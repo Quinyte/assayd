@@ -364,9 +364,9 @@ done
 if [ -z "$ready" ]; then
   echo "No operator pod became Ready within 5 minutes. STOP here and check:"
   kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
-  exit 1
+else
+  echo "Operator ready"
 fi
-echo "Operator ready"
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
