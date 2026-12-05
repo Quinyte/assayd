@@ -279,7 +279,7 @@ func getCard(t *testing.T, binPath string, env []string) responderCard {
 	if err != nil {
 		t.Fatalf("get card: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var card responderCard
 	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
@@ -320,7 +320,7 @@ func sendMessage(t *testing.T, binPath string, env []string, message string) str
 	if err != nil {
 		t.Fatalf("send message: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	var out struct {
 		Task *struct {
@@ -345,7 +345,7 @@ func getFreePort(t *testing.T) int {
 		t.Fatalf("get free port: %v", err)
 	}
 	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	_ = l.Close()
 	return port
 }
 
@@ -355,7 +355,7 @@ func waitForReady(t *testing.T, url string, timeout time.Duration) {
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(url)
 		if err == nil {
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return
 			}
@@ -414,7 +414,9 @@ printf '"%s"' "$input"
 
 	runScript := func(args ...string) (string, error) {
 		// Clear the log file.
-		os.WriteFile(logFile, nil, 0644)
+		if err := os.WriteFile(logFile, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.Command("bash", append([]string{scriptPath}, args...)...)
 		cmd.Env = append(os.Environ(), "PATH="+tempDir+":"+os.Getenv("PATH"))
 		out, err := cmd.CombinedOutput()
@@ -478,7 +480,9 @@ if [[ "$*" == *"get httproute"* ]]; then
 fi
 exit 0
 `, logFile)
-		os.WriteFile(fakeKubectl, []byte(fakeScript2), 0755)
+		if err := os.WriteFile(fakeKubectl, []byte(fakeScript2), 0755); err != nil {
+			t.Fatal(err)
+		}
 
 		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		if err != nil {
