@@ -48,13 +48,13 @@ make e2e     # k3d: a real cluster, a real gateway, real agents
 
 `make e2e` creates the cluster, builds and pushes the fixtures, installs Gateway API and agentgateway, and runs the suite. Needs Docker and k3d. Some tests **skip and report an axis unverified** rather than pass — NetworkPolicy enforcement belongs to the CNI, and on one that does not implement it a policy is accepted and silently does nothing.
 
-**To install on your own cluster**, follow `docs/install.md`: the prerequisites the chart needs before it installs, the published chart, API keys, and one A2A task through the gateway, answered `200`, `401` or `403` by key. What a container must do to run as an Agent is `docs/agent-contract.md`.
+**To install on your own cluster**, follow `docs/install.md`: prerequisites, the published chart or a checkout, API keys, and an auth smoke test (`200`, `401`, `403`). What a container must do to run as an Agent is `docs/agent-contract.md`.
 
 ## Orientation
 
 | Doc | What |
 |---|---|
-| `docs/install.md` | Installing with a gateway, API keys, CRD upgrades, one A2A task end to end, and an MCP tool behind the gateway |
+| `docs/install.md` | Installing with a gateway, API keys, CRD upgrades, auth smoke test |
 | `docs/agent-contract.md` | What a container must do to run as an Agent, what the operator injects, and how it calls an MCP tool |
 | `docs/architecture.md` | The full architecture (canonical) |
 | `docs/designs/README.md` | Per-component designs **and their real status** — start here |
