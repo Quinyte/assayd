@@ -106,6 +106,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# kind_nodes prints the sorted container IDs of a kind cluster's nodes.
+kind_nodes() {
+  docker ps -a --no-trunc --filter "label=io.x-k8s.kind.cluster=$1" --format '{{.ID}}' | sort
+}
+
 # Delete the cluster, image, and state directory -- only for a cluster this
 # script created, as recorded in its (non-symlinked) state directory.
 delete_cluster() {
@@ -114,15 +119,24 @@ delete_cluster() {
     echo "error: ${state_dir} is a symlink; refusing to use it" >&2
     exit 1
   fi
-  if [[ ! -d "${state_dir}" || -L "${state_dir}/owner" || ! -f "${state_dir}/owner" ]] \
-      || [[ "$(head -1 "${state_dir}/owner")" != "${CLUSTER}" ]]; then
+  local recorded current
+  if [[ -d "${state_dir}" && -f "${state_dir}/owner" && ! -L "${state_dir}/owner" ]]; then
+    recorded="$(cat "${state_dir}/owner")"
+  fi
+  if ! current="$(kind_nodes "${CLUSTER}")"; then
+    echo "error: could not list docker containers; nothing deleted" >&2
+    exit 1
+  fi
+  # A run that never finished creating its cluster recorded no nodes; then only
+  # the state dir and image are ours, and a same-named cluster is left alone.
+  if [[ ! -d "${state_dir}" ]] || { [[ -n "${current}" ]] && [[ "${recorded:-}" != "${current}" ]]; }; then
     echo "error: no quickstart record for cluster '${CLUSTER}' in ${state_dir}." >&2
     echo "       This script deletes only clusters it created. If you are sure, delete it yourself:" >&2
     echo "         kind delete cluster --name ${CLUSTER} --kubeconfig \"\$(mktemp)\"" >&2
     exit 1
   fi
 
-  local del_error=0 clusters del_kcfg
+  local del_error=0 clusters del_kcfg images
   echo "==> deleting kind cluster ${CLUSTER}"
   if ! clusters="$(kind get clusters 2>&1)"; then
     echo "ERROR: could not list kind clusters: ${clusters}" >&2
@@ -151,7 +165,10 @@ delete_cluster() {
     if ! docker info >/dev/null 2>&1; then
       echo "ERROR: docker is not reachable; image ${run_image} not removed" >&2
       del_error=1
-    elif ! docker image inspect "${run_image}" >/dev/null 2>&1; then
+    elif ! images="$(docker images --format '{{.Repository}}:{{.Tag}}')"; then
+      echo "ERROR: could not list docker images; ${run_image} not checked" >&2
+      del_error=1
+    elif ! grep -qxF "${run_image}" <<<"${images}"; then
       echo "    image not present"
     elif docker rmi "${run_image}" >/dev/null; then
       echo "    image removed"
@@ -206,8 +223,6 @@ KCFG="${STATE_DIR}/kubeconfig"
 # Record this run's image so --delete removes the image this run built, not
 # one named for the moment --delete runs.
 printf '%s\n' "${IMAGE}" > "${STATE_DIR}/image"
-# The ownership record --delete requires before it deletes anything.
-printf '%s\n' "${CLUSTER}" > "${STATE_DIR}/owner"
 export KUBECONFIG="${KCFG}"
 
 echo "==> assayd quickstart"
@@ -219,6 +234,11 @@ echo ""
 # Create the kind cluster.
 echo "==> creating kind cluster ${CLUSTER}"
 kind create cluster --name "${CLUSTER}" --kubeconfig "${KCFG}" --wait 5m
+# The ownership record --delete requires: the node containers this run
+# created, written only after the create succeeded, so a same-named cluster
+# someone else created first is never recorded as ours.
+kind_nodes "${CLUSTER}" > "${STATE_DIR}/owner" || { echo "ERROR: could not record the cluster's nodes" >&2; exit 1; }
+[[ -s "${STATE_DIR}/owner" ]] || { echo "ERROR: kind created no node containers for ${CLUSTER}" >&2; exit 1; }
 
 # Pre-load agentgateway images to speed up install.
 preload_agw_images kind "${CLUSTER}"
