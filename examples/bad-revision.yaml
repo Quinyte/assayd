@@ -18,6 +18,10 @@ spec:
   runtime:
     image: ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21
     env:
+      # The responder's card name must match the Agent name.
+      - name: AGENT_NAME
+        value: echo
+      # Changes the answer prefix so the response no longer contains "echo:".
       - name: ANSWER_PREFIX
         value: "wrong: "
   gates:

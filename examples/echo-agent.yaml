@@ -22,5 +22,11 @@ spec:
     # Published from main by .github/workflows/echo-image.yml. Pinned by digest
     # because a tag can be repointed after a revision is gated (design 02 §3.2).
     image: ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21
+    env:
+      # The responder's card name must match the Agent name, or the operator
+      # reports Registered=False/CardNameMismatch. The responder defaults to
+      # "responder" (test/responder/main.go ~line 106).
+      - name: AGENT_NAME
+        value: echo
   gates:
     - evalSuiteRef: echo-suite
