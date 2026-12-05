@@ -305,7 +305,9 @@ func TestTheClassifierStep(t *testing.T) {
 			var scriptToRun string
 			if tc.diffFails {
 				// Corrupt the repo to make git diff fail
-				scriptToRun = "git() { if [ \"$1\" = \"diff\" ]; then return 1; fi; command git \"$@\"; }; " + script
+				// Emit a NUL-terminated docs path before failing, so a script that
+				// ignores diff's exit status would see docs-only output and say false.
+				scriptToRun = "git() { if [ \"$1\" = \"diff\" ]; then printf 'docs/x.md\\0'; return 1; fi; command git \"$@\"; }; " + script
 			} else {
 				scriptToRun = script
 			}
@@ -565,14 +567,15 @@ func TestE2EJobSkipsStepsNotJob(t *testing.T) {
 	wantIf := map[string]string{
 		// Steps with only the code check
 		"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": codeCheck,
-		"actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e":  codeCheck,
+		"actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e": codeCheck,
 		"e2e": codeCheck,
 		// Distro-specific steps
-		"install k3d":          codeCheck + " && matrix.distro == 'k3d'",
-		"create kind cluster":  codeCheck + " && matrix.distro == 'kind'",
+		"install k3d":              codeCheck + " && matrix.distro == 'k3d'",
+		"create kind cluster":      codeCheck + " && matrix.distro == 'kind'",
 		"operator logs on failure": "failure() && " + codeCheck,
 	}
 
+	seen := map[string]bool{}
 	for _, step := range e2eJob.Steps {
 		label := step.Name
 		if label == "" {
@@ -582,6 +585,10 @@ func TestE2EJobSkipsStepsNotJob(t *testing.T) {
 			continue // skip unlabeled steps
 		}
 
+		seen[label] = true
+		if label == "e2e" && strings.TrimSpace(step.Run) != "make e2e" {
+			t.Errorf("e2e step runs %q, want exactly \"make e2e\"", step.Run)
+		}
 		want, known := wantIf[label]
 		if !known {
 			t.Errorf("e2e step %q is not in the expected set; add it to wantIf", label)
@@ -589,6 +596,14 @@ func TestE2EJobSkipsStepsNotJob(t *testing.T) {
 		}
 		if step.If != want {
 			t.Errorf("e2e step %q if is %q, want exactly %q", label, step.If, want)
+		}
+	}
+
+	// Every expected step must be present: deleting `make e2e` would leave both
+	// required matrix checks green without running e2e.
+	for label := range wantIf {
+		if !seen[label] {
+			t.Errorf("e2e step %q is missing", label)
 		}
 	}
 
