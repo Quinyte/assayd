@@ -311,9 +311,13 @@ func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 		}
 		time.Sleep(5 * time.Second)
 	}
-	if got.State != "TASK_STATE_FAILED" || !strings.Contains(got.StatusText, "Unknown tool: delete_everything") {
+	// agentgateway 1.8.1 returns "unknown resource" (no tool name) for a denied
+	// MCP tool call. The retry predicate above waits for a task mentioning the
+	// tool name because the agent includes it in its failure message, but the
+	// gateway's error body does not. Assert the exact 1.8.1 error shape.
+	if got.State != "TASK_STATE_FAILED" || !strings.Contains(got.StatusText, "unknown resource") {
 		t.Errorf("under an allowlist naming only echo_text the agent's delete_everything task is %+v; "+
-			"want TASK_STATE_FAILED carrying the gateway's `Unknown tool` refusal", got)
+			"want TASK_STATE_FAILED carrying the gateway's `unknown resource` refusal (1.8.1 error redaction)", got)
 	}
 	if got = ask("tool-allowed", "echo_text", "still allowed"); got.State != "TASK_STATE_COMPLETED" ||
 		got.Artifact != "tool echo_text: echo: still allowed" {

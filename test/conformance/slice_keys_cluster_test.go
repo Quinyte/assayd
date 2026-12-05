@@ -243,6 +243,11 @@ func TestSliceADuplicateKeyHashIsNotRefused(t *testing.T) {
 			i+1, groups["a"], groups["b"], order[0], order[1], got[0], winner)
 	}
 	t.Logf("DUPLICATE-KEY winners by name %v, by write order %v", byName, byOrder)
+	// TODO(#197): 1.8.1 is deterministic (upstream #3885 sorts sources for xDS stability).
+	// The owner must decide whether to assert the deterministic winner. Currently this
+	// test only checks that the gateway picks ONE entry, not which one. See
+	// docs/research/agentgateway-1.8-bump-2026-12.md for the measured delta.
+	//
 	// Each missing side means something different. Never admitted: the key
 	// was refused whichever ConfigMap gave it the admitted group, which is what
 	// a gateway that requires every entry to admit (an intersection) does.
