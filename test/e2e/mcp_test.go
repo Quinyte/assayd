@@ -303,19 +303,22 @@ func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 
 	// The gateway's allowlist, and the tool it excludes.
 	applyToolAllowlist(t, ctx, toolsNS, backend, `mcp.tool.name == "echo_text"`)
+	// agentgateway 1.8.1 returns "unknown resource" (no tool name) for a denied
+	// MCP tool call due to 1.7.0's error redaction. Use ONE predicate for both
+	// the retry loop and the final assertion: TASK_STATE_FAILED with the 1.8.1
+	// refusal text.
+	refusalPredicate := func(r toolTask) bool {
+		return r.State == "TASK_STATE_FAILED" && strings.Contains(r.StatusText, "unknown resource")
+	}
 	deadline = time.Now().Add(2 * time.Minute)
 	for i := 0; time.Now().Before(deadline); i++ {
-		if got = ask(fmt.Sprintf("tool-refused-%d", i), "delete_everything", "x"); got.State == "TASK_STATE_FAILED" &&
-			strings.Contains(got.StatusText, "delete_everything") {
+		got = ask(fmt.Sprintf("tool-refused-%d", i), "delete_everything", "x")
+		if refusalPredicate(got) {
 			break
 		}
 		time.Sleep(5 * time.Second)
 	}
-	// agentgateway 1.8.1 returns "unknown resource" (no tool name) for a denied
-	// MCP tool call. The retry predicate above waits for a task mentioning the
-	// tool name because the agent includes it in its failure message, but the
-	// gateway's error body does not. Assert the exact 1.8.1 error shape.
-	if got.State != "TASK_STATE_FAILED" || !strings.Contains(got.StatusText, "unknown resource") {
+	if !refusalPredicate(got) {
 		t.Errorf("under an allowlist naming only echo_text the agent's delete_everything task is %+v; "+
 			"want TASK_STATE_FAILED carrying the gateway's `unknown resource` refusal (1.8.1 error redaction)", got)
 	}

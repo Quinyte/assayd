@@ -148,11 +148,21 @@ agentgateway 1.8.1 adds three fields not in design 03's frozen field table:
 - `traffic.compression`
 
 These are tracked in `conservativelyCountsFields` (internal/controller/authabove_test.go).
-At runtime, any field not in `harmlessPolicyFields` or `authenticationFields` defaults
-to "counts" — the most conservative classification, which holds -auth transactions
-when the field is set on a Gateway-level policy, and probe attribution CANNOT BE
-ESTABLISHED. A one-page design per ADR-0036 is needed to classify them as harmless
-or as authentication-only.
+At runtime, any field not in `harmlessPolicyFields`, `authenticationFields`, or
+`classifiedCountingFields` defaults to "counts" — the most conservative classification,
+which holds -auth transactions when the field is set on a Gateway-level policy.
+
+**Product code message change (within this bump, no design 03 text edited):** When a
+Gateway-level policy counts ONLY due to unclassified fields, the GatewayAuthPolicy hold
+and served-Agent report now say "CANNOT BE ESTABLISHED" rather than asserting the
+policy can answer the probe or widen the route. This is a truthful hedge: design 03's
+field table does not cover these fields, so whether they can answer a 401 or widen
+authentication is genuinely unknown. The reason remains `GatewayAuthPolicy` and the
+conservative hold is unchanged. Classified counting fields (like `traffic.authorization`)
+retain the original assertion message.
+
+A one-page design per ADR-0036 is needed to classify them as harmless or as
+authentication-only.
 
 The vendored CRD chart `agentgateway-crds-1.8.1.tgz` is added to `test/conformance/testdata`
 with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
