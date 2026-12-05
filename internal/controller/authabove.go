@@ -119,6 +119,11 @@ type gatewayAuth struct {
 	// WIDENING message must be hedged. This is populated when len(unclassified)
 	// > 0 AND the policy widens.
 	unclassifiedWidening map[string][]string
+	// classifiedWidening maps policy keys to their classified widening fields.
+	// A policy may have both classified and unclassified widening fields (e.g.,
+	// Override + compression). The message should name the known classified
+	// cause AND hedge the unclassified fields' effect.
+	classifiedWidening map[string][]string
 	// unlisted says that the policy list failed: nothing on the Gateway is
 	// ruled out, and on a served Agent GovernanceSkipped says so.
 	unlisted bool
@@ -230,19 +235,29 @@ func (g gatewayAuth) wideningMessage(gw GatewayConfig) string {
 		where = "on a listener that may take this Agent's traffic (" + g.unreadable + ", so no sectionName " +
 			"or selector is taken as keeping it off this route)"
 	}
-	// Split widening policies into those with classified widening and those
-	// that widen due to unclassified fields (even if they have classified
-	// counting fields like authentication). Use unclassifiedWidening.
-	var classified, unclassified []string
+	// Split widening policies into three categories:
+	// 1. classifiedOnly: only classified widening fields (known cause)
+	// 2. unclassifiedOnly: only unclassified fields (uncertainty message)
+	// 3. both: has both classified AND unclassified widening fields (combined message)
+	var classifiedOnly, unclassifiedOnly, both []string
 	for _, p := range g.widening {
-		if fields, ok := g.unclassifiedWidening[p]; ok {
-			unclassified = append(unclassified, fmt.Sprintf("%s (fields: %s)", p, strings.Join(fields, ", ")))
-		} else {
-			classified = append(classified, p)
+		hasClassified := len(g.classifiedWidening[p]) > 0
+		unclassifiedFields := g.unclassifiedWidening[p]
+		hasUnclassified := len(unclassifiedFields) > 0
+		switch {
+		case hasClassified && hasUnclassified:
+			// Combined: preserve the known cause AND hedge the unclassified fields.
+			both = append(both, fmt.Sprintf("%s sets %s, which can widen this route; it also sets %s, which "+
+				"this release has not classified, so its effect CANNOT BE ESTABLISHED",
+				p, strings.Join(g.classifiedWidening[p], ", "), strings.Join(unclassifiedFields, ", ")))
+		case hasClassified:
+			classifiedOnly = append(classifiedOnly, p)
+		case hasUnclassified:
+			unclassifiedOnly = append(unclassifiedOnly, fmt.Sprintf("%s (fields: %s)", p, strings.Join(unclassifiedFields, ", ")))
 		}
 	}
 	var parts []string
-	if len(classified) > 0 {
+	if len(classifiedOnly) > 0 {
 		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s, and sets more than "+
 			"authentication alone, so it cannot be ruled out that it widens or bypasses this route's "+
 			"<agent>-auth. Measured: a Gateway-level authorization rule merges with the route's and admitted a "+
@@ -251,15 +266,19 @@ func (g gatewayAuth) wideningMessage(gw GatewayConfig) string {
 			"processor or authorizer, or a PreRouting phase, could add a credential or answer for the route. "+
 			"So this route may admit whatever the Gateway-level policy allows, beyond its own <agent>-auth, "+
 			"until the policy is removed, or rescoped off the Gateway or off its serving listener %q",
-			strings.Join(classified, ", "), gw.Namespace, gw.Name, where, GatewayListenerName))
+			strings.Join(classifiedOnly, ", "), gw.Namespace, gw.Name, where, GatewayListenerName))
 	}
-	if len(unclassified) > 0 {
+	if len(both) > 0 {
+		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s",
+			strings.Join(both, "; "), gw.Namespace, gw.Name, where))
+	}
+	if len(unclassifiedOnly) > 0 {
 		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s, and sets "+
 			"field(s) this release has not classified. Whether the policy can answer an anonymous request "+
 			"with 401, or widen or bypass this route's authentication, CANNOT BE ESTABLISHED. The hold is "+
 			"conservative: remove the policy, scope it off that listener by a sectionName, target the routes "+
 			"it is meant for, or wait until a release classifies the field",
-			strings.Join(unclassified, ", "), gw.Namespace, gw.Name, where))
+			strings.Join(unclassifiedOnly, ", "), gw.Namespace, gw.Name, where))
 	}
 	msg := strings.Join(parts, "; and ")
 	if msg == "" {
@@ -356,7 +375,7 @@ func (r gatewayPolicyReads) gatewayAuthPolicies(ctx context.Context, host string
 	}
 	for i := range items {
 		p := &items[i]
-		counts, widens, hasClassified, unclassified := classifyPolicy(p)
+		counts, widens, hasClassified, unclassified, classifiedWidening := classifyPolicy(p)
 		if !counts || !targetsGateway(p, gw.Name, g.Labels, capture, known) {
 			continue
 		}
@@ -365,13 +384,16 @@ func (r gatewayPolicyReads) gatewayAuthPolicies(ctx context.Context, host string
 		if widens {
 			out.widening = append(out.widening, key)
 		}
-		// Two maps for different message purposes:
+		// Three maps for different message purposes:
 		// - unclassifiedOnly: policies that count ONLY due to unclassified fields
 		//   (no classified counting field set). The COUNTING message says probe
 		//   attribution CANNOT BE ESTABLISHED.
 		// - unclassifiedWidening: policies that WIDEN due to unclassified fields
 		//   (even if they have classified counting fields like authentication).
 		//   The WIDENING message must be hedged.
+		// - classifiedWidening: policies with classified widening fields (Override,
+		//   classifiedCountingFields, PreRouting). Used to preserve the known cause
+		//   in the widening message even when unclassified fields are also set.
 		if len(unclassified) > 0 {
 			if !hasClassified {
 				if out.unclassifiedOnly == nil {
@@ -386,6 +408,13 @@ func (r gatewayPolicyReads) gatewayAuthPolicies(ctx context.Context, host string
 				}
 				out.unclassifiedWidening[key] = unclassified
 			}
+		}
+		// Track classified widening fields.
+		if len(classifiedWidening) > 0 && widens {
+			if out.classifiedWidening == nil {
+				out.classifiedWidening = make(map[string][]string)
+			}
+			out.classifiedWidening[key] = classifiedWidening
 		}
 	}
 	sort.Strings(out.policies)
@@ -432,7 +461,11 @@ func admitsListenerSets(g *gatewayv1.Gateway) string {
 //   - unclassifiedWidening: if the policy widens and has unclassified fields, the
 //     WIDENING message must be hedged (even if it has classified counting fields
 //     like authentication that don't widen).
-func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassifiedCounting bool, unclassifiedFields []string) {
+//
+// classifiedWideningFields returns classified fields that widen (from
+// classifiedCountingFields or Override or PreRouting). Used to preserve the
+// known cause in the widening message when unclassified fields are also set.
+func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassifiedCounting bool, unclassifiedFields, classifiedWideningFields []string) {
 	spec, _, _ := unstructured.NestedMap(p.Object, "spec")
 	preRouting := false
 	for section, v := range spec {
@@ -452,6 +485,7 @@ func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassified
 				if s, _ := fv.(string); s != "Default" && s != "" {
 					counts, widens = true, true
 					hasClassifiedCounting = true
+					classifiedWideningFields = append(classifiedWideningFields, "Override")
 				}
 			case key == "traffic.phase":
 				if s, _ := fv.(string); s != "PostRouting" && s != "" {
@@ -468,6 +502,7 @@ func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassified
 				counts = true
 				widens = true
 				hasClassifiedCounting = true
+				classifiedWideningFields = append(classifiedWideningFields, key)
 			default:
 				// Not in any table: unclassified. Counts and widens conservatively.
 				counts = true
@@ -478,10 +513,12 @@ func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassified
 	}
 	if counts && preRouting {
 		widens = true
+		classifiedWideningFields = append(classifiedWideningFields, "PreRouting")
 	}
 	// Sort for deterministic output.
 	sort.Strings(unclassifiedFields)
-	return counts, widens, hasClassifiedCounting, unclassifiedFields
+	sort.Strings(classifiedWideningFields)
+	return counts, widens, hasClassifiedCounting, unclassifiedFields, classifiedWideningFields
 }
 
 // capturingListeners are the names of the Gateway's listeners that can take

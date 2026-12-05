@@ -156,3 +156,160 @@ func TestUnclassifiedWideningPopulatedThroughReader(t *testing.T) {
 		t.Errorf("wideningMessage should say CANNOT BE ESTABLISHED; got %q", wMsg)
 	}
 }
+
+// TestCompressionPlusAuthThroughReader tests that a policy with API-key
+// authentication (classified counting, but doesn't widen) plus compression
+// (unclassified widening) correctly reports: unclassifiedWidening is populated,
+// but classifiedWidening is NOT (auth doesn't widen). The served-Agent hedge
+// must remain because compression's effect cannot be established.
+//
+// MUTATION TEST: restricting the unclassifiedWidening assignment to
+// !hasClassified must fail this test, because even with auth (hasClassified=true),
+// compression still contributes to unclassifiedWidening.
+func TestCompressionPlusAuthThroughReader(t *testing.T) {
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "assayd", Namespace: "gw"},
+		Spec: gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{
+			{Name: GatewayListenerName, Port: 80},
+		}},
+	}
+
+	// Policy with API-key auth (classified counting) + compression (unclassified).
+	policy := policySpec(map[string]any{
+		"targetRefs": []any{
+			map[string]any{"kind": "Gateway", "name": "assayd", "group": string(gatewayv1.GroupName)},
+		},
+		"traffic": map[string]any{
+			"apiKeyAuthentication": map[string]any{"enabled": true},
+			"compression":          map[string]any{"enabled": true},
+		},
+	})
+	policy.SetName("auth-plus-compression")
+	policy.SetNamespace("gw")
+	policy.SetAPIVersion("agentgateway.dev/v1")
+	policy.SetKind("AgentgatewayPolicy")
+
+	reads := gatewayPolicyReads{
+		uncached: &policyReadScript{gw: gw, policies: []unstructured.Unstructured{*policy}},
+		Gateway:  GatewayConfig{Enabled: true, Name: "assayd", Namespace: "gw"},
+	}
+	out := reads.gatewayAuthPolicies(context.Background(), "agent.team.example")
+
+	// Policy counts (auth) and widens (compression), but auth doesn't widen.
+	if len(out.policies) != 1 || out.policies[0] != "gw/auth-plus-compression" {
+		t.Errorf("policies=%v, want [gw/auth-plus-compression]", out.policies)
+	}
+	if len(out.widening) != 1 || out.widening[0] != "gw/auth-plus-compression" {
+		t.Errorf("widening=%v, want [gw/auth-plus-compression]", out.widening)
+	}
+
+	// MUTATION TEST: unclassifiedWidening must be populated even though
+	// hasClassified is true (auth is classified). Restricting the assignment
+	// to !hasClassified would break this.
+	if out.unclassifiedWidening == nil {
+		t.Fatalf("unclassifiedWidening is nil; restricting the assignment to !hasClassified " +
+			"would cause this. Auth doesn't widen; compression does, and must be tracked.")
+	}
+	fields, ok := out.unclassifiedWidening["gw/auth-plus-compression"]
+	if !ok {
+		t.Errorf("unclassifiedWidening has no entry; got %v", out.unclassifiedWidening)
+	}
+	if len(fields) != 1 || fields[0] != "traffic.compression" {
+		t.Errorf("unclassifiedWidening=%v, want [traffic.compression]", fields)
+	}
+
+	// Auth doesn't widen, so classifiedWidening should NOT contain this policy.
+	if len(out.classifiedWidening["gw/auth-plus-compression"]) > 0 {
+		t.Errorf("classifiedWidening should be empty for auth-only (auth doesn't widen); got %v",
+			out.classifiedWidening)
+	}
+
+	// unclassifiedOnly should NOT be populated (auth is classified counting).
+	if len(out.unclassifiedOnly["gw/auth-plus-compression"]) > 0 {
+		t.Errorf("unclassifiedOnly should be empty (has classified counting: auth); got %v",
+			out.unclassifiedOnly)
+	}
+
+	// The widening message must be hedged (compression is unclassified).
+	gwConfig := GatewayConfig{Namespace: "gw", Name: "assayd"}
+	wMsg := out.wideningMessage(gwConfig)
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("wideningMessage must say CANNOT BE ESTABLISHED; got %q", wMsg)
+	}
+}
+
+// TestOverridePlusCompressionThroughReader tests that a policy with Override
+// (classified widening) plus compression (unclassified widening) correctly
+// reports BOTH causes in the widening message.
+//
+// MUTATION TEST: Deleting the classifiedWidening assignment (or the combined
+// case in wideningMessage) must fail this test.
+func TestOverridePlusCompressionThroughReader(t *testing.T) {
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "assayd", Namespace: "gw"},
+		Spec: gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{
+			{Name: GatewayListenerName, Port: 80},
+		}},
+	}
+
+	// Policy with Override (classified widening) + compression (unclassified).
+	policy := policySpec(map[string]any{
+		"targetRefs": []any{
+			map[string]any{"kind": "Gateway", "name": "assayd", "group": string(gatewayv1.GroupName)},
+		},
+		"strategy": map[string]any{"inheritance": "Override"},
+		"traffic": map[string]any{
+			"compression": map[string]any{"enabled": true},
+		},
+	})
+	policy.SetName("override-plus-compression")
+	policy.SetNamespace("gw")
+	policy.SetAPIVersion("agentgateway.dev/v1")
+	policy.SetKind("AgentgatewayPolicy")
+
+	reads := gatewayPolicyReads{
+		uncached: &policyReadScript{gw: gw, policies: []unstructured.Unstructured{*policy}},
+		Gateway:  GatewayConfig{Enabled: true, Name: "assayd", Namespace: "gw"},
+	}
+	out := reads.gatewayAuthPolicies(context.Background(), "agent.team.example")
+
+	// Policy counts and widens due to both Override and compression.
+	if len(out.policies) != 1 || out.policies[0] != "gw/override-plus-compression" {
+		t.Errorf("policies=%v, want [gw/override-plus-compression]", out.policies)
+	}
+	if len(out.widening) != 1 || out.widening[0] != "gw/override-plus-compression" {
+		t.Errorf("widening=%v, want [gw/override-plus-compression]", out.widening)
+	}
+
+	// MUTATION TEST: Both widening maps must be populated.
+	if out.classifiedWidening == nil {
+		t.Fatalf("classifiedWidening is nil")
+	}
+	cfields := out.classifiedWidening["gw/override-plus-compression"]
+	if len(cfields) != 1 || cfields[0] != "Override" {
+		t.Errorf("classifiedWidening=%v, want [Override]", cfields)
+	}
+
+	if out.unclassifiedWidening == nil {
+		t.Fatalf("unclassifiedWidening is nil")
+	}
+	ufields := out.unclassifiedWidening["gw/override-plus-compression"]
+	if len(ufields) != 1 || ufields[0] != "traffic.compression" {
+		t.Errorf("unclassifiedWidening=%v, want [traffic.compression]", ufields)
+	}
+
+	// MUTATION TEST: The widening message must name BOTH causes.
+	gwConfig := GatewayConfig{Namespace: "gw", Name: "assayd"}
+	wMsg := out.wideningMessage(gwConfig)
+	// Must name Override (the known cause)
+	if !strings.Contains(wMsg, "Override") {
+		t.Errorf("wideningMessage must name Override (classified cause); got %q", wMsg)
+	}
+	// Must hedge compression (the unclassified field)
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("wideningMessage must say CANNOT BE ESTABLISHED (compression); got %q", wMsg)
+	}
+	if !strings.Contains(wMsg, "traffic.compression") {
+		t.Errorf("wideningMessage must name the unclassified field; got %q", wMsg)
+	}
+}
