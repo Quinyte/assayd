@@ -199,5 +199,6 @@ Gateway.
 Such a route must name its listener by `sectionName` and list hostnames that
 are not an Agent's. The value grants no RBAC: each identity also needs its own
 `create` and `update` on the routes it writes, and `patch` for `kubectl apply`.
-Nothing checks where a tool route sends traffic. Section 6 of
-https://github.com/Quinyte/assayd/blob/main/docs/install.md is the recipe.
+Nothing checks where a tool route sends traffic.
+https://github.com/Quinyte/assayd/blob/main/docs/troubleshooting.md appendix
+"Publishing MCP tools manually" is the recipe.
