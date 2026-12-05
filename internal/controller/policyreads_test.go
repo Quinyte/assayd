@@ -393,3 +393,45 @@ func TestPreRoutingCorsPlusSessionAffinityThroughReader(t *testing.T) {
 		t.Errorf("wideningMessage must name the unclassified field; got %q", wMsg)
 	}
 }
+
+// TestPreRoutingAuthenticationThroughReader is the positive half of the phase
+// rule (design 03 A75): a Gateway-level policy that runs API-key
+// authentication at PreRouting, and sets nothing else, widens because of its
+// phase, so its diagnosis must name PreRouting and must not be blank.
+func TestPreRoutingAuthenticationThroughReader(t *testing.T) {
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "assayd", Namespace: "gw"},
+		Spec: gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{
+			{Name: GatewayListenerName, Port: 80},
+		}},
+	}
+	policy := policySpec(map[string]any{
+		"targetRefs": []any{
+			map[string]any{"kind": "Gateway", "name": "assayd", "group": string(gatewayv1.GroupName)},
+		},
+		"traffic": map[string]any{
+			"phase":                "PreRouting",
+			"apiKeyAuthentication": map[string]any{"enabled": true},
+		},
+	})
+	policy.SetName("prerouting-auth")
+	policy.SetNamespace("gw")
+	policy.SetAPIVersion("agentgateway.dev/v1")
+	policy.SetKind("AgentgatewayPolicy")
+
+	reads := gatewayPolicyReads{
+		uncached: &policyReadScript{gw: gw, policies: []unstructured.Unstructured{*policy}},
+		Gateway:  GatewayConfig{Enabled: true, Name: "assayd", Namespace: "gw"},
+	}
+	out := reads.gatewayAuthPolicies(context.Background(), "agent.team.example")
+	if len(out.widening) != 1 || out.widening[0] != "gw/prerouting-auth" {
+		t.Fatalf("widening=%v, want [gw/prerouting-auth]", out.widening)
+	}
+	wMsg := out.wideningMessage(GatewayConfig{Namespace: "gw", Name: "assayd"})
+	if strings.TrimSpace(wMsg) == "" || !strings.Contains(wMsg, "PreRouting") {
+		t.Errorf("wideningMessage for PreRouting authentication must name PreRouting; got %q", wMsg)
+	}
+	if strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("a fully classified policy must not be hedged; got %q", wMsg)
+	}
+}

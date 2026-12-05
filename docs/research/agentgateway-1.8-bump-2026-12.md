@@ -36,8 +36,8 @@ All tests PASSED. The dependency contract (which design 03 is pinned to) remains
 intact. This confirms backward compatibility with the original design assumptions.
 
 ### Phase 2: slice cases on agentgateway 1.8.1
-All 18 TestSlice* tests passed. All API-key authentication semantics are
-preserved — the same responses (401/200/403) in all tested shapes.
+All 18 TestSlice* tests passed. Outside the duplicate-hash case below, every tested
+shape gives the same responses (401/200/403) as on 1.5.0.
 
 **One behavioral difference documented:**
 - `TestSliceAnExplicitStrictBehavesAsTheDefault`: In 1.5.0, the CRD stored a
@@ -118,14 +118,16 @@ in #197.
 agentgateway 1.8.x provides native support for:
 - **MCP authorization rules on standalone endpoints** (1.8.0): `mcpAuthorization.rules`
   on the standalone `mcp:` config block with allow/deny CEL expressions
-- **MCP authorization rules on Kubernetes backends** (pre-1.8.0): `backend.mcp.authorization`
-  on `AgentgatewayBackend` CRD — this is what the e2e tests
+- **MCP authorization on Kubernetes backends** (pre-1.8.0): an `AgentgatewayPolicy` targeting an
+  `AgentgatewayBackend`, with `spec.backend.mcp.authorization.policy.matchExpressions` — this is
+  what the e2e tests
 - **Per-client MCP tool rate limits** (1.8.0): documented example for per-client
   limiting
 - **Local rate limits with CEL-derived keys** (1.6.0): per-user/per-key buckets
 
-The tool allowlist the e2e currently uses (`backend.mcp.authorization.rules` on
-`AgentgatewayBackend`) works on 1.8.1. WS-2b can emit native `AgentgatewayBackend` objects.
+The tool allowlist the e2e currently uses (an `AgentgatewayPolicy` targeting the
+`AgentgatewayBackend`, with `spec.backend.mcp.authorization.policy.matchExpressions`) works on
+1.8.1. WS-2b can emit these native objects.
 
 ## New CRD fields in 1.8.1 not in 1.5.0
 
