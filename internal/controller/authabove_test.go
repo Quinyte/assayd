@@ -391,7 +391,7 @@ func TestWhichPoliciesCountAndWhichWiden(t *testing.T) {
 			false, false, nil},
 		{"targets alone", map[string]any{"targetRefs": []any{}}, false, false, nil},
 	} {
-		counts, widens, hasClassified, unclassified := classifyPolicy(policySpec(c.spec))
+		counts, widens, hasClassified, unclassified, _ := classifyPolicy(policySpec(c.spec))
 		if counts != c.counts || widens != c.widens {
 			t.Errorf("%s: counts=%v widens=%v, want %v %v", c.name, counts, widens, c.counts, c.widens)
 		}
@@ -428,9 +428,11 @@ func TestUnclassifiedFieldsGetCannotBeEstablishedMessage(t *testing.T) {
 	gw := GatewayConfig{Namespace: "assayd", Name: "agw"}
 
 	// A policy with only a classified counting field (authorization): original message.
+	// Note: authorization is in classifiedCountingFields, so it widens.
 	classifiedAuth := gatewayAuth{
-		policies: []string{"assayd/classified-auth"},
-		widening: []string{"assayd/classified-auth"},
+		policies:           []string{"assayd/classified-auth"},
+		widening:           []string{"assayd/classified-auth"},
+		classifiedWidening: map[string][]string{"assayd/classified-auth": {"traffic.authorization"}},
 	}
 	msg := classifiedAuth.describe(gw)
 	if !strings.Contains(msg, "can answer an anonymous request with a status of its choosing") {
@@ -459,9 +461,10 @@ func TestUnclassifiedFieldsGetCannotBeEstablishedMessage(t *testing.T) {
 
 	// Mixed: one classified, one unclassified-only. Both messages appear.
 	mixedAuth := gatewayAuth{
-		policies:         []string{"assayd/classified", "assayd/unclassified"},
-		widening:         []string{"assayd/classified", "assayd/unclassified"},
-		unclassifiedOnly: map[string][]string{"assayd/unclassified": {"backend.sessionAffinity"}},
+		policies:           []string{"assayd/classified", "assayd/unclassified"},
+		widening:           []string{"assayd/classified", "assayd/unclassified"},
+		unclassifiedOnly:   map[string][]string{"assayd/unclassified": {"backend.sessionAffinity"}},
+		classifiedWidening: map[string][]string{"assayd/classified": {"traffic.authorization"}},
 	}
 	msg = mixedAuth.describe(gw)
 	if !strings.Contains(msg, "can answer an anonymous request with a status of its choosing") {
@@ -495,7 +498,8 @@ func TestUnclassifiedFieldsGetCannotBeEstablishedMessage(t *testing.T) {
 	}
 
 	// Auth + compression: has classified counting (auth) but widens due to
-	// unclassified (compression). The WIDENING message must be hedged.
+	// unclassified (compression). Auth doesn't widen, only compression does.
+	// The WIDENING message must be hedged (unclassified-only widening).
 	authPlusCompressionAuth := gatewayAuth{
 		policies: []string{"assayd/auth-plus-compression"},
 		widening: []string{"assayd/auth-plus-compression"},
@@ -503,6 +507,8 @@ func TestUnclassifiedFieldsGetCannotBeEstablishedMessage(t *testing.T) {
 		unclassifiedOnly: nil,
 		// IS in unclassifiedWidening (widens due to compression)
 		unclassifiedWidening: map[string][]string{"assayd/auth-plus-compression": {"traffic.compression"}},
+		// NO classifiedWidening (auth doesn't widen)
+		classifiedWidening: nil,
 	}
 	wMsg = authPlusCompressionAuth.wideningMessage(gw)
 	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
@@ -512,6 +518,31 @@ func TestUnclassifiedFieldsGetCannotBeEstablishedMessage(t *testing.T) {
 	msg = authPlusCompressionAuth.describe(gw)
 	if strings.Contains(msg, "CANNOT BE ESTABLISHED") {
 		t.Errorf("auth+compression describe() should NOT say CANNOT BE ESTABLISHED (has classified counting: auth); got %q", msg)
+	}
+
+	// Override + compression: has BOTH classified widening (Override) AND unclassified
+	// widening (compression). The message must name the known cause (Override) AND
+	// hedge the unclassified field's effect (compression).
+	overridePlusCompressionAuth := gatewayAuth{
+		policies: []string{"assayd/override-plus-compression"},
+		widening: []string{"assayd/override-plus-compression"},
+		// NOT in unclassifiedOnly (has classified counting field: Override)
+		unclassifiedOnly: nil,
+		// IS in both widening maps
+		unclassifiedWidening: map[string][]string{"assayd/override-plus-compression": {"traffic.compression"}},
+		classifiedWidening:   map[string][]string{"assayd/override-plus-compression": {"Override"}},
+	}
+	wMsg = overridePlusCompressionAuth.wideningMessage(gw)
+	// Must name Override (the known cause)
+	if !strings.Contains(wMsg, "Override") {
+		t.Errorf("override+compression wideningMessage MUST name Override (the known cause); got %q", wMsg)
+	}
+	// Must also hedge compression (the unclassified field)
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("override+compression wideningMessage MUST say CANNOT BE ESTABLISHED (compression is unclassified); got %q", wMsg)
+	}
+	if !strings.Contains(wMsg, "traffic.compression") {
+		t.Errorf("override+compression wideningMessage MUST name the unclassified field; got %q", wMsg)
 	}
 
 	// holdMessage for unclassified-only: lead should be about attribution.
