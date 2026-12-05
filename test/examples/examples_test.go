@@ -440,14 +440,26 @@ printf '"%s"' "$escaped"
 	// catches a script that constructs the hostname instead of reading it.
 	const knownHostname = "random-xyz-9f3k2.example.test"
 
-	// Create a fake kubectl that logs all calls and captures patch payload.
+	// Create a fake kubectl that logs all calls as JSON arrays and captures patch payload.
 	logFile := filepath.Join(tempDir, "kubectl.log")
 	patchFile := filepath.Join(tempDir, "patch.json")
 	fakeKubectl := filepath.Join(tempDir, "kubectl")
 
 	writeFakeKubectl := func(configMapExists bool) {
+		// Log each call as a JSON array of arguments for exact parsing.
 		fakeScript := fmt.Sprintf(`#!/bin/bash
-echo "$@" >> %q
+# Log argv as JSON array
+printf '[' >> %q
+first=1
+for arg in "$@"; do
+  if [[ $first -eq 0 ]]; then printf ',' >> %q; fi
+  first=0
+  # Escape quotes and backslashes in the argument
+  escaped=$(printf '%%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '"%%s"' "$escaped" >> %q
+done
+printf ']\n' >> %q
+
 # Simulate successful commands
 if [[ "$*" == *"get configmap"* ]]; then
   if %s; then
@@ -471,7 +483,7 @@ if [[ "$*" == *"patch configmap"* ]]; then
   exit 0
 fi
 exit 0
-`, logFile, fmt.Sprintf("%t", configMapExists), knownHostname, patchFile)
+`, logFile, logFile, logFile, logFile, fmt.Sprintf("%t", configMapExists), knownHostname, patchFile)
 		if err := os.WriteFile(fakeKubectl, []byte(fakeScript), 0755); err != nil {
 			t.Fatalf("write fake kubectl: %v", err)
 		}
@@ -491,7 +503,27 @@ exit 0
 		return string(out), err
 	}
 
-	readLog := func() string {
+	// readLogCalls parses the log file into a slice of kubectl calls (each a []string of args).
+	readLogCalls := func() [][]string {
+		data, _ := os.ReadFile(logFile)
+		var calls [][]string
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var args []string
+			if err := json.Unmarshal([]byte(line), &args); err != nil {
+				// Fall back to treating line as raw text for backwards compat.
+				calls = append(calls, []string{line})
+				continue
+			}
+			calls = append(calls, args)
+		}
+		return calls
+	}
+
+	// readLogRaw returns the raw log file content.
+	readLogRaw := func() string {
 		data, _ := os.ReadFile(logFile)
 		return string(data)
 	}
@@ -501,6 +533,35 @@ exit 0
 		return string(data)
 	}
 
+	// findCallWith returns the first call containing all the given substrings.
+	findCallWith := func(calls [][]string, substrs ...string) []string {
+		outer:
+		for _, call := range calls {
+			joined := strings.Join(call, " ")
+			for _, s := range substrs {
+				if !strings.Contains(joined, s) {
+					continue outer
+				}
+			}
+			return call
+		}
+		return nil
+	}
+
+	// getArgValue returns the value of a flag (e.g., getArgValue(call, "-n") returns the namespace).
+	getArgValue := func(call []string, flag string) string {
+		for i, arg := range call {
+			if arg == flag && i+1 < len(call) {
+				return call[i+1]
+			}
+			// Handle --flag=value form
+			if strings.HasPrefix(arg, flag+"=") {
+				return strings.TrimPrefix(arg, flag+"=")
+			}
+		}
+		return ""
+	}
+
 	// T12. Script refuses to run without --context (no kubectl calls at all).
 	t.Run("refuses without context", func(t *testing.T) {
 		writeFakeKubectl(false)
@@ -508,8 +569,8 @@ exit 0
 		if err == nil {
 			t.Error("script should fail without --context")
 		}
-		if log := readLog(); log != "" {
-			t.Errorf("kubectl was called without --context: %s", log)
+		if calls := readLogCalls(); len(calls) > 0 {
+			t.Errorf("kubectl was called without --context: %v", calls)
 		}
 	})
 
@@ -517,13 +578,11 @@ exit 0
 	t.Run("all calls have context", func(t *testing.T) {
 		writeFakeKubectl(false)
 		_, _ = runScript("--context", "test-ctx", "--namespace", "myns", "--agent", "echo")
-		log := readLog()
-		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
-			if line == "" {
-				continue
-			}
-			if !strings.Contains(line, "--context test-ctx") {
-				t.Errorf("kubectl call missing --context: %s", line)
+		calls := readLogCalls()
+		for _, call := range calls {
+			ctx := getArgValue(call, "--context")
+			if ctx != "test-ctx" {
+				t.Errorf("kubectl call has --context=%q, want test-ctx: %v", ctx, call)
 			}
 		}
 	})
@@ -532,7 +591,7 @@ exit 0
 	t.Run("uses product label", func(t *testing.T) {
 		writeFakeKubectl(false)
 		_, _ = runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
-		log := readLog()
+		log := readLogRaw()
 		if !strings.Contains(log, "assayd.dev/api-keys=true") {
 			t.Errorf("script does not use product label assayd.dev/api-keys=true: %s", log)
 		}
@@ -540,29 +599,49 @@ exit 0
 
 	// T15. Second invocation patches (doesn't replace) and uses JSON-encoded string.
 	t.Run("second invocation patches with JSON-encoded string", func(t *testing.T) {
+		const (
+			givenContext   = "test-ctx"
+			givenNamespace = "payments"
+			wantRunNS      = "assayd-run-payments"
+			wantConfigMap  = "assayd-api-keys"
+		)
 		writeFakeKubectl(true) // ConfigMap exists
-		out, err := runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
+		out, err := runScript("--context", givenContext, "--namespace", givenNamespace, "--agent", "echo")
 		if err != nil {
 			t.Errorf("second invocation failed: %v\n%s", err, out)
 		}
-		log := readLog()
+		calls := readLogCalls()
 
-		// Verify the patch targets the run-namespace ConfigMap.
-		var patchLine string
-		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
-			if strings.Contains(line, "patch") && strings.Contains(line, "configmap") {
-				patchLine = line
+		// Find the patch call and verify EXACT values.
+		patchCall := findCallWith(calls, "patch", "configmap")
+		if patchCall == nil {
+			t.Fatalf("no patch configmap call in log: %v", calls)
+		}
+
+		// Verify --context is EXACTLY the given value.
+		gotContext := getArgValue(patchCall, "--context")
+		if gotContext != givenContext {
+			t.Errorf("patch --context = %q, want %q", gotContext, givenContext)
+		}
+
+		// Verify -n is EXACTLY the run namespace.
+		gotNS := getArgValue(patchCall, "-n")
+		if gotNS != wantRunNS {
+			t.Errorf("patch -n = %q, want %q", gotNS, wantRunNS)
+		}
+
+		// Verify the resource name is EXACTLY the ConfigMap name.
+		// The call looks like: ["--context", "ctx", "-n", "ns", "patch", "configmap", "name", ...]
+		// Find the position after "configmap" to get the resource name.
+		var gotConfigMap string
+		for i, arg := range patchCall {
+			if arg == "configmap" && i+1 < len(patchCall) {
+				gotConfigMap = patchCall[i+1]
 				break
 			}
 		}
-		if patchLine == "" {
-			t.Fatalf("no patch configmap call in log: %s", log)
-		}
-		if !strings.Contains(patchLine, "-n assayd-run-payments") {
-			t.Errorf("patch does not target run namespace: %s", patchLine)
-		}
-		if !strings.Contains(patchLine, "assayd-api-keys") {
-			t.Errorf("patch does not target assayd-api-keys ConfigMap: %s", patchLine)
+		if gotConfigMap != wantConfigMap {
+			t.Errorf("patch configmap name = %q, want %q", gotConfigMap, wantConfigMap)
 		}
 
 		// Decode the patch payload and verify data values are JSON-encoded strings.
@@ -645,19 +724,14 @@ exit 0
 	t.Run("httproute read from run namespace", func(t *testing.T) {
 		writeFakeKubectl(false)
 		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
-		log := readLog()
-		// Find the httproute line and verify it targets the run namespace.
-		var foundHTTPRoute bool
-		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
-			if strings.Contains(line, "httproute") {
-				foundHTTPRoute = true
-				if !strings.Contains(line, "-n assayd-run-payments") {
-					t.Errorf("httproute not read from run namespace: %s", line)
-				}
-			}
+		calls := readLogCalls()
+		routeCall := findCallWith(calls, "httproute")
+		if routeCall == nil {
+			t.Fatal("no httproute read in kubectl log")
 		}
-		if !foundHTTPRoute {
-			t.Error("no httproute read in kubectl log")
+		gotNS := getArgValue(routeCall, "-n")
+		if gotNS != "assayd-run-payments" {
+			t.Errorf("httproute -n = %q, want assayd-run-payments", gotNS)
 		}
 	})
 
@@ -675,11 +749,13 @@ exit 0
 	t.Run("configmap operations target run namespace", func(t *testing.T) {
 		writeFakeKubectl(false)
 		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
-		log := readLog()
-		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
-			if strings.Contains(line, "configmap") {
-				if !strings.Contains(line, "-n assayd-run-payments") {
-					t.Errorf("configmap operation not targeting run namespace: %s", line)
+		calls := readLogCalls()
+		for _, call := range calls {
+			joined := strings.Join(call, " ")
+			if strings.Contains(joined, "configmap") {
+				gotNS := getArgValue(call, "-n")
+				if gotNS != "assayd-run-payments" {
+					t.Errorf("configmap operation -n = %q, want assayd-run-payments: %v", gotNS, call)
 				}
 			}
 		}
@@ -773,6 +849,13 @@ func TestScriptUsesRunNamespace(t *testing.T) {
 func TestScriptChecksDependencies(t *testing.T) {
 	scriptPath := filepath.Join(examplesDir(t), "api-key.sh")
 
+	// Resolve bash path in this process (before we build an isolated PATH).
+	// This is portable across macOS and Ubuntu where /bin may be a symlink.
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
 	// For each required tool, run with it missing and verify the script fails.
 	for _, missingTool := range []string{"kubectl", "openssl", "jq"} {
 		t.Run("missing_"+missingTool, func(t *testing.T) {
@@ -823,19 +906,23 @@ printf '"%s"' "$escaped"
 			}
 
 			// Create symlinks for system utilities the script needs.
-			// We DON'T include /usr/bin in PATH to ensure missing tools aren't found.
-			for _, util := range []string{"/usr/bin/sed", "/bin/cat", "/usr/bin/awk"} {
-				base := filepath.Base(util)
-				if err := os.Symlink(util, filepath.Join(tempDir, base)); err != nil && !os.IsExist(err) {
-					t.Fatalf("symlink %s: %v", base, err)
+			// Use exec.LookPath to find them portably (works on macOS and Ubuntu
+			// where /bin may be a symlink to /usr/bin).
+			for _, util := range []string{"sed", "cat", "awk"} {
+				realPath, err := exec.LookPath(util)
+				if err != nil {
+					t.Fatalf("%s not found: %v", util, err)
+				}
+				if err := os.Symlink(realPath, filepath.Join(tempDir, util)); err != nil && !os.IsExist(err) {
+					t.Fatalf("symlink %s: %v", util, err)
 				}
 			}
 
-			// Run with PATH containing ONLY tempDir (and /bin for bash builtins).
-			// The missing tool won't be found.
-			cmd := exec.Command("bash", scriptPath,
+			// Run with PATH containing ONLY tempDir. Launch bash by absolute path
+			// (resolved above) so it doesn't need to be in PATH.
+			cmd := exec.Command(bashPath, scriptPath,
 				"--context", "test-ctx", "--namespace", "default", "--agent", "echo")
-			cmd.Env = []string{"PATH=" + tempDir + ":/bin"}
+			cmd.Env = []string{"PATH=" + tempDir}
 			out, err := cmd.CombinedOutput()
 
 			// Must fail.
