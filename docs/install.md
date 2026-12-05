@@ -11,7 +11,7 @@ These are the versions the e2e suite runs against. They are what has been measur
 | Component | Version | Source |
 |---|---|---|
 | Gateway API CRDs | `v1.6.0`, standard channel | `hack/e2e.sh` (`GWAPI_VERSION`) |
-| agentgateway (CRDs and controller) | `1.5.0` | `hack/e2e.sh` (`AGW_VERSION`) |
+| agentgateway (CRDs and controller) | `1.8.1` | `hack/e2e.sh` (`AGW_VERSION`) |
 | assayd chart | `0.4.0`, `oci://ghcr.io/quinyte/charts/assayd`. Section 6's `admission.toolRouteWriters` arrived in it (section 6.2). **The newest release is `v0.5.0` (2026-11-05), and this walkthrough has not been re-run against it or against `v0.4.1`**, so the pinned version here is the last one verified end to end, not the newest. | `docs/supply-chain.md` |
 | Kubernetes | k3d (k3s). The chart requires `>=1.30.0` | `charts/assayd/Chart.yaml` |
 
@@ -51,9 +51,9 @@ Both charts, into the `agentgateway` namespace. The CRDs alone are not enough: t
 
 ```bash
 helm upgrade --install agentgateway-crds oci://ghcr.io/agentgateway/charts/agentgateway-crds \
-  --version 1.5.0 -n agentgateway --create-namespace
+  --version 1.8.1 -n agentgateway --create-namespace
 helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgateway \
-  --version 1.5.0 -n agentgateway --wait --timeout 5m
+  --version 1.8.1 -n agentgateway --wait --timeout 5m
 ```
 
 ### 1.3 The Gateway's namespace, at PodSecurity `baseline`

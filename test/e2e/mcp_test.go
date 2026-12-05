@@ -156,12 +156,17 @@ func TestAnAgentCallsAnMCPToolThroughTheGateway(t *testing.T) {
 		t.Fatalf("the refused tool was CALLED: %+v — the allowlist filtered it from "+
 			"discovery and then let it through, which is worse than not filtering", out)
 	}
-	// Recorded because it is a diagnosability trap, not because it is wrong: the
-	// gateway reports a forbidden tool as "Unknown tool", indistinguishable from
-	// one that does not exist. Good for non-disclosure, bad for the operator who
-	// asks why their agent cannot call a tool they can see in the server.
-	if msg, _ := rpcErr["message"].(string); !strings.Contains(msg, "delete_everything") {
-		t.Errorf("the refusal does not name the tool: %v", rpcErr)
+	// The gateway reports a forbidden tool indistinguishably from one that does
+	// not exist. Good for non-disclosure, bad for the operator who asks why their
+	// agent cannot call a tool they can see in the server. The error message
+	// has varied across releases: 1.5.0 said "Unknown tool", 1.8.1 says
+	// "unknown resource". Neither names the tool.
+	msg, _ := rpcErr["message"].(string)
+	if !strings.Contains(msg, "unknown resource") {
+		t.Errorf("the refusal message changed from 1.8.1's 'unknown resource': %v", rpcErr)
+	}
+	if strings.Contains(msg, "delete_everything") {
+		t.Errorf("the refusal names the tool, which is new: %v", rpcErr)
 	}
 }
 
@@ -298,17 +303,24 @@ func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 
 	// The gateway's allowlist, and the tool it excludes.
 	applyToolAllowlist(t, ctx, toolsNS, backend, `mcp.tool.name == "echo_text"`)
+	// agentgateway 1.8.1 returns "unknown resource" (no tool name) for a denied
+	// MCP tool call due to 1.7.0's error redaction. Use ONE predicate for both
+	// the retry loop and the final assertion: TASK_STATE_FAILED with the 1.8.1
+	// refusal text.
+	refusalPredicate := func(r toolTask) bool {
+		return r.State == "TASK_STATE_FAILED" && strings.Contains(r.StatusText, "unknown resource")
+	}
 	deadline = time.Now().Add(2 * time.Minute)
 	for i := 0; time.Now().Before(deadline); i++ {
-		if got = ask(fmt.Sprintf("tool-refused-%d", i), "delete_everything", "x"); got.State == "TASK_STATE_FAILED" &&
-			strings.Contains(got.StatusText, "delete_everything") {
+		got = ask(fmt.Sprintf("tool-refused-%d", i), "delete_everything", "x")
+		if refusalPredicate(got) {
 			break
 		}
 		time.Sleep(5 * time.Second)
 	}
-	if got.State != "TASK_STATE_FAILED" || !strings.Contains(got.StatusText, "Unknown tool: delete_everything") {
+	if !refusalPredicate(got) {
 		t.Errorf("under an allowlist naming only echo_text the agent's delete_everything task is %+v; "+
-			"want TASK_STATE_FAILED carrying the gateway's `Unknown tool` refusal", got)
+			"want TASK_STATE_FAILED carrying the gateway's `unknown resource` refusal (1.8.1 error redaction)", got)
 	}
 	if got = ask("tool-allowed", "echo_text", "still allowed"); got.State != "TASK_STATE_COMPLETED" ||
 		got.Artifact != "tool echo_text: echo: still allowed" {
