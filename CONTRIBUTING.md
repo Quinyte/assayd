@@ -17,10 +17,10 @@ That is all `make unit` needs. With no C compiler installed, run it as `CGO_ENAB
 
 ### Fork, clone, verify
 
-Fork `Quinyte/assayd` on GitHub, then clone **your fork**:
+Fork `Quinyte/assayd` on GitHub, then clone **your fork**: copy its clone URL from the green **Code** button. Pushing over HTTPS needs a credential; see GitHub's [authenticating with the command line](https://docs.github.com/en/get-started/getting-started-with-git/about-remote-repositories#cloning-with-https-urls), or use the SSH URL.
 
 ```bash
-git clone https://github.com/<you>/assayd.git
+git clone https://github.com/YOUR-USERNAME/assayd.git   # your fork's URL
 cd assayd
 make unit
 ```
@@ -29,7 +29,7 @@ This runs the unit tests only: no cluster, no Docker. It took about 23 s with a 
 
 ### Pick an issue
 
-Look for [`good first issue`](https://github.com/Quinyte/assayd/labels/good%20first%20issue). Each one carries a comment with acceptance criteria, the files involved and how to verify. Read the document the issue points at first.
+Look for [`good first issue`](https://github.com/Quinyte/assayd/labels/good%20first%20issue). Each one carries acceptance criteria, in the issue or in a comment, with the files involved and how to verify. Read the document the issue points at first.
 
 ### Branch, commit, push
 
@@ -38,7 +38,7 @@ git config user.name  "Your Name"          # first time only
 git config user.email "you@example.com"    # first time only
 git checkout -b fix/short-description
 # ... make your change ...
-git add <the files you changed>
+git add -- path/to/changed-file           # substitute the paths you changed
 git commit -s -m "fix(component): short description"
 git push origin fix/short-description       # origin is your fork
 ```
