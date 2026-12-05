@@ -37,11 +37,20 @@ type ciWorkflow struct {
 }
 
 type ciJob struct {
-	Name    string    `yaml:"name"`
-	If      string    `yaml:"if"`
-	Needs   yaml.Node `yaml:"needs"`
-	Steps   []ciStep  `yaml:"steps"`
-	Outputs yaml.Node `yaml:"outputs"`
+	Name     string      `yaml:"name"`
+	If       string      `yaml:"if"`
+	Needs    yaml.Node   `yaml:"needs"`
+	Steps    []ciStep    `yaml:"steps"`
+	Outputs  yaml.Node   `yaml:"outputs"`
+	Strategy jobStrategy `yaml:"strategy"`
+}
+
+type jobStrategy struct {
+	Matrix jobMatrix `yaml:"matrix"`
+}
+
+type jobMatrix struct {
+	Include []map[string]string `yaml:"include"`
 }
 
 // needsList returns the job's needs as a string slice.
@@ -191,6 +200,12 @@ func TestTheClassifierStep(t *testing.T) {
 			files:    []string{"docs/foo.md", "test/docs/bar_test.go", "CHANGELOG.md"},
 			wantCode: "false",
 		},
+		{
+			name:     "non-ASCII path in docs is docs-only",
+			event:    "pull_request",
+			files:    []string{"docs/café.md"},
+			wantCode: "false",
+		},
 	}
 
 	for _, tc := range cases {
@@ -335,6 +350,16 @@ func TestTheClassifierStep(t *testing.T) {
 	}
 }
 
+// findStep returns the step with the given name or id, or nil if not found.
+func findStep(steps []ciStep, nameOrID string) *ciStep {
+	for i := range steps {
+		if steps[i].Name == nameOrID || steps[i].ID == nameOrID {
+			return &steps[i]
+		}
+	}
+	return nil
+}
+
 // TestTheGateJob verifies the gate job structure and script behavior.
 func TestTheGateJob(t *testing.T) {
 	w := loadCI(t)
@@ -369,10 +394,32 @@ func TestTheGateJob(t *testing.T) {
 		}
 	}
 
-	// Extract and test the gate script
-	script := extractRunScript(t, gateJob.Steps, "check upstream jobs")
-	if script == "" {
+	// Find the check step and verify its env bindings match the expected expressions.
+	// This catches mutations like STATIC_RESULT pointing at the wrong job's result.
+	checkStep := findStep(gateJob.Steps, "check upstream jobs")
+	if checkStep == nil {
 		t.Fatal("gate job has no step named 'check upstream jobs'")
+	}
+	wantEnv := map[string]string{
+		"CHANGES_RESULT": "${{ needs.changes.result }}",
+		"STATIC_RESULT":  "${{ needs.static.result }}",
+		"RACE_RESULT":    "${{ needs.race.result }}",
+		"ENVTEST_RESULT": "${{ needs.envtest.result }}",
+		"CODE":           "${{ needs.changes.outputs.code }}",
+	}
+	for k, want := range wantEnv {
+		if got := checkStep.Env[k]; got != want {
+			t.Errorf("gate step env %s is %q, want %q", k, got, want)
+		}
+	}
+	if len(checkStep.Env) != len(wantEnv) {
+		t.Errorf("gate step has %d env vars, want exactly %d", len(checkStep.Env), len(wantEnv))
+	}
+
+	// Extract and test the gate script
+	script := checkStep.Run
+	if script == "" {
+		t.Fatal("gate step has no run script")
 	}
 
 	bash, err := exec.LookPath("bash")
@@ -512,29 +559,53 @@ func TestE2EJobSkipsStepsNotJob(t *testing.T) {
 			"this would skip the job and leave the matrix name pending")
 	}
 
-	// Every step must have if containing the code check
+	// Define the expected if conditions for each step.
+	// The code check is required; distro-specific steps add their own condition.
 	codeCheck := "needs.changes.outputs.code != 'false'"
-	for i, step := range e2eJob.Steps {
+	wantIf := map[string]string{
+		// Steps with only the code check
+		"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": codeCheck,
+		"actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e":  codeCheck,
+		"e2e": codeCheck,
+		// Distro-specific steps
+		"install k3d":          codeCheck + " && matrix.distro == 'k3d'",
+		"create kind cluster":  codeCheck + " && matrix.distro == 'kind'",
+		"operator logs on failure": "failure() && " + codeCheck,
+	}
+
+	for _, step := range e2eJob.Steps {
 		label := step.Name
-		if label == "" {
-			label = step.ID
-		}
 		if label == "" {
 			label = step.Uses
 		}
 		if label == "" {
-			label = fmt.Sprintf("step %d", i)
+			continue // skip unlabeled steps
 		}
 
-		if !strings.Contains(step.If, codeCheck) {
-			t.Errorf("e2e step %q does not have if containing %q", label, codeCheck)
+		want, known := wantIf[label]
+		if !known {
+			t.Errorf("e2e step %q is not in the expected set; add it to wantIf", label)
+			continue
+		}
+		if step.If != want {
+			t.Errorf("e2e step %q if is %q, want exactly %q", label, step.If, want)
 		}
 	}
 
 	// Job should still use a matrix that expands to k3d and kind
-	// This is implicitly checked by looking at the job name pattern
 	if e2eJob.Name != "e2e (${{ matrix.distro }})" {
 		t.Errorf("e2e job name is %q, want %q", e2eJob.Name, "e2e (${{ matrix.distro }})")
+	}
+
+	// Verify the matrix contains exactly k3d and kind
+	var distros []string
+	for _, inc := range e2eJob.Strategy.Matrix.Include {
+		if d, ok := inc["distro"]; ok {
+			distros = append(distros, d)
+		}
+	}
+	if len(distros) != 2 || distros[0] != "k3d" || distros[1] != "kind" {
+		t.Errorf("e2e matrix distros are %v, want [k3d kind]", distros)
 	}
 }
 
@@ -607,7 +678,8 @@ func TestRaceAndEnvtestSkipOnDocsOnly(t *testing.T) {
 	}
 }
 
-// TestChangesJobOutputsCode verifies the changes job declares the code output.
+// TestChangesJobOutputsCode verifies the changes job declares the code output
+// and that it is wired exactly to the classify step's output (not hard-coded).
 func TestChangesJobOutputsCode(t *testing.T) {
 	w := loadCI(t)
 	changesJob, ok := w.Jobs["changes"]
@@ -615,12 +687,13 @@ func TestChangesJobOutputsCode(t *testing.T) {
 		t.Fatal("ci.yml has no `changes` job")
 	}
 
-	// Check outputs
+	// Check outputs - must be wired to the classify step, not hard-coded
 	var outputs map[string]string
 	if err := changesJob.Outputs.Decode(&outputs); err != nil {
 		t.Fatalf("cannot decode changes job outputs: %v", err)
 	}
-	if _, ok := outputs["code"]; !ok {
-		t.Error("changes job does not declare 'code' output")
+	wantOutput := "${{ steps.classify.outputs.code }}"
+	if got := outputs["code"]; got != wantOutput {
+		t.Errorf("changes job output 'code' is %q, want %q", got, wantOutput)
 	}
 }
