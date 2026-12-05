@@ -1,17 +1,18 @@
 name: Design Proposal
 description: Propose a design for a feature that needs one
-labels: ["design", "triage"]
+labels: ["enhancement", "documentation"]
 body:
   - type: markdown
     attributes:
       value: |
         Use this template to propose a design for a feature that needs architectural work.
 
-        **The lightweight design track** (from the v0.6.0 roadmap):
+        **The lightweight design track** (ADR-0036):
         - Write a one-page design or ADR
         - At most two critique rounds
         - If it still fails after two rounds, cut scope rather than adding mechanism
-        - The approved text of designs 03 and 16 is frozen; write no new amendments to them
+        - Designs 03 and 16 are frozen entirely; new work in their areas goes to a separate one-page design
+        - The work is then built and proven by tests
 
         For small features, start with a [feature request](https://github.com/Quinyte/assayd/issues/new?template=feature_request.yml) instead.
 
