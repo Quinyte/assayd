@@ -8,6 +8,11 @@
 # here, kind is expected to exist already (CI's kind-action makes it).
 set -euo pipefail
 
+# Shared install helpers.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=hack/lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+
 DISTRO="${DISTRO:-k3d}"
 KEEP="${KEEP:-0}"
 
@@ -154,6 +159,7 @@ RESPONDER_REPO="assayd-responder"
 MCPSERVER_REPO="assayd-mcpserver"
 # Pinned, not floated. agentgateway is the component every governance claim in
 # this project rests on, and design 03 is written against a specific release.
+# These override lib.sh's defaults.
 GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
 AGW_VERSION="${AGW_VERSION:-1.5.0}"
 GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
@@ -378,41 +384,12 @@ esac
 # listener does not admit is rejected, so this is the whole of the cross-namespace
 # consent the run-namespace move needs.
 if [ "${DISTRO}" = "k3d" ] && [ "${ASSAYD_E2E_GATEWAY:-1}" = "1" ]; then
-  echo "==> installing Gateway API + agentgateway ${AGW_VERSION}"
   # Put agentgateway's two images into the node from the HOST, rather than let
   # the node pull them. Measured on 2026-09-23: a fresh k3d node took 7m1s to
   # pull the 29 MB controller image that the host pulled in ~10s, so the
   # install below (--wait --timeout 5m) failed on every fresh cluster.
-  #
-  # Both images are multi-platform indexes, and `k3d image import <name>` is
-  # NOT reliable for them: the host holds only its own platform's layers, the
-  # import fails on the other platform's missing blobs — and still exits 0 and
-  # prints "Successfully imported". So this saves a SINGLE-platform tar and
-  # imports that, then checks the node actually has the image, instead of
-  # trusting any exit code. Both images are pulled `IfNotPresent` (the proxy by
-  # Kubernetes' default, since the controller sets no policy for it), so a
-  # present image is used as-is. Best effort: on any failure it warns, saying
-  # why, and the node pulls as before.
-  agw_arch="$(docker version --format '{{.Server.Arch}}' 2>/dev/null || echo amd64)"
-  agw_tar="$(mktemp "${TMPDIR:-/tmp}/assayd-e2e-agw.XXXXXX")"
-  for agw_img in "cr.agentgateway.dev/controller:v${AGW_VERSION}" "cr.agentgateway.dev/agentgateway:v${AGW_VERSION}"; do
-    if ! agw_err="$(docker pull -q --platform "linux/${agw_arch}" "${agw_img}" 2>&1)"; then
-      echo "WARNING: could not pull ${agw_img} on the host (${agw_err##*$'\n'}); the node will pull it" >&2
-      continue
-    fi
-    # A Docker whose `save` has no --platform falls back to a plain save. The
-    # presence check below is what decides whether either one worked.
-    docker save --platform "linux/${agw_arch}" -o "${agw_tar}" "${agw_img}" >/dev/null 2>&1 \
-      || docker save -o "${agw_tar}" "${agw_img}" >/dev/null 2>&1 || true
-    agw_err="$(k3d image import "${agw_tar}" -c "${CLUSTER}" 2>&1)" || true
-    if ! docker exec "k3d-${CLUSTER}-server-0" crictl inspecti "${agw_img}" >/dev/null 2>&1; then
-      echo "WARNING: ${agw_img} is not on the node after import ($(printf '%s' "${agw_err}" | grep -iE 'erro|fail' | tail -1)); the node will pull it" >&2
-    fi
-  done
-  rm -f "${agw_tar}"
-  kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GWAPI_VERSION}/standard-install.yaml" >/dev/null
-  helm upgrade --install agentgateway-crds     oci://ghcr.io/agentgateway/charts/agentgateway-crds --version "${AGW_VERSION}"     -n agentgateway --create-namespace >/dev/null
-  helm upgrade --install agentgateway     oci://ghcr.io/agentgateway/charts/agentgateway --version "${AGW_VERSION}"     -n agentgateway --wait --timeout 5m >/dev/null
+  preload_agw_images k3d "${CLUSTER}"
+  install_gwapi_and_agw
   # The Gateway gets its OWN namespace, and it is NOT PodSecurity-restricted.
   #
   # Measured, not assumed: with the Gateway in assayd-system the data-plane
@@ -548,14 +525,12 @@ else
   GATEWAY_SETTINGS=()
 fi
 
-echo "==> applying this build's CRDs"
 # `helm upgrade` never updates a chart's crds/, so a reused cluster keeps the
 # Agent CRD it was first installed with, and the suite would test this build's
 # operator against an older schema. Measured on 2026-09-12: the CRD predated
 # `status.auth`, the API server pruned every write of it, and the operator's
-# `-auth` transaction could not keep its own record. Applied server-side, so the
-# field manager can take over fields an earlier `helm install` set.
-kubectl apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+# `-auth` transaction could not keep its own record.
+apply_crds
 
 echo "==> installing the chart"
 # CRDs ship in the chart's crds/ directory, so a FIRST install creates them.

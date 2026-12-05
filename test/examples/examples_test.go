@@ -535,7 +535,7 @@ exit 0
 
 	// findCallWith returns the first call containing all the given substrings.
 	findCallWith := func(calls [][]string, substrs ...string) []string {
-		outer:
+	outer:
 		for _, call := range calls {
 			joined := strings.Join(call, " ")
 			for _, s := range substrs {

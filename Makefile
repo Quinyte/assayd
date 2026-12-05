@@ -187,7 +187,7 @@ verify: ## what CI runs — generation must be reproducible
 	@echo "generation is reproducible and committed"
 
 ## ---------- local cluster ----------
-.PHONY: cluster-up cluster-down install-crds
+.PHONY: cluster-up cluster-down install-crds quickstart quickstart-clean
 cluster-up: ## k3d cluster matching the local profile
 	k3d cluster list | grep -q '^$(CLUSTER) ' || k3d cluster create $(CLUSTER) --agents 1 --wait
 cluster-down: ; -k3d cluster delete $(CLUSTER)
@@ -195,3 +195,8 @@ cluster-down: ; -k3d cluster delete $(CLUSTER)
 # the eval controller shipped (design 16 §1.1 build step 6), the EvalSuite CRD.
 install-crds: manifests ## apply the generated CRDs to the current context
 	kubectl apply -f config/crd/
+
+quickstart: ## kind cluster with the full quickstart demo
+	./hack/quickstart.sh
+quickstart-clean: ## delete the quickstart cluster
+	./hack/quickstart.sh --delete
