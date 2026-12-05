@@ -285,14 +285,12 @@ if ! kubectl cluster-info >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> building the operator image"
 # DOCKER_BUILD_NETWORK is an escape hatch for hosts whose container DNS returns
 # an IPv6 address the bridge network cannot route — the build then fails on
 # `go mod download` with "network is unreachable". Setting it to `host` sidesteps
 # that. It is a WORKAROUND: the real fix is the host's Docker DNS config, since
 # a build that needs the host network is a build that is not isolated.
-docker build ${DOCKER_BUILD_NETWORK:+--network "${DOCKER_BUILD_NETWORK}"} \
-  -t "${IMAGE}" -f Dockerfile .
+build_operator_image "${IMAGE}"
 
 # The responder needs a registry the cluster can pull from, and the registry is
 # wired into a cluster at CREATE time. This script creates the k3d cluster and
@@ -357,10 +355,9 @@ export ASSAYD_E2E_MCP_IMAGE="k3d-${REG_NAME}:${REG_PORT}/${MCPSERVER_REPO}@${MCP
 echo "    mcpserver: ${ASSAYD_E2E_MCP_IMAGE}"
 fi
 
-echo "==> loading the image into ${DISTRO}"
 case "${DISTRO}" in
-k3d)  k3d image import "${IMAGE}" -c "${CLUSTER}" ;;
-kind) kind load docker-image "${IMAGE}" --name "${CLUSTER}" ;;
+k3d)  k3d_load_operator "${IMAGE}" "${CLUSTER}" ;;
+kind) kind_load_operator "${IMAGE}" "${CLUSTER}" ;;
 esac
 
 # A REAL gateway, so that "governance becomes real at the gateway" can be
@@ -467,13 +464,11 @@ spec:
             kubernetes.io/metadata.name: __TOOLS_NS__
 GWEOF
   kubectl create ns "${TOOLS_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl -n "${GATEWAY_NS}" wait --for=condition=Programmed gateway/assayd --timeout=180s >/dev/null
   # Programmed is NOT enough. The first run of this harness reported a Programmed
   # Gateway whose Service had zero endpoints, and the test then failed on a
   # connection refused that the harness had already called healthy. Wait for the
   # data plane the Service actually routes to.
-  # 600s, not 180s: a cold pull of the agentgateway image alone took over 3m.
-  kubectl -n "${GATEWAY_NS}" rollout status deploy/assayd --timeout=600s >/dev/null
+  wait_gateway_ready assayd "${GATEWAY_NS}"
   export ASSAYD_E2E_GATEWAY_NS="${GATEWAY_NS}"
   export ASSAYD_E2E_GATEWAY_NAME="assayd"
   # The release installed, so a test can hold the operator's messages to the

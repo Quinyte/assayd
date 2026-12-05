@@ -69,9 +69,9 @@ preload_agw_images() {
         fi
         ;;
       kind)
-        agw_err="$(kind load image-archive "${agw_tar}" --name "${cluster}" 2>&1)" || true
-        # kind does not give us an easy way to check the image on the node,
-        # but the archive load rarely fails silently.
+        if ! agw_err="$(kind load image-archive "${agw_tar}" --name "${cluster}" 2>&1)"; then
+          echo "WARNING: could not load ${agw_img} into kind (${agw_err##*$'\n'}); the node will pull it" >&2
+        fi
         ;;
     esac
   done
