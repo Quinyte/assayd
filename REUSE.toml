@@ -16,9 +16,9 @@ SPDX-PackageName = "assayd"
 SPDX-PackageSupplier = "Quinyte <engineer@quinyte.com>"
 SPDX-PackageDownloadLocation = "https://github.com/Quinyte/assayd"
 
-# Documentation: designs, ADRs, research notes, and the root-level project files.
+# Documentation: designs, ADRs, research notes, examples, and the root-level project files.
 [[annotations]]
-path = ["docs/**", "*.md", "AGENTS.md", "CLAUDE.md"]
+path = ["docs/**", "examples/**", "*.md", "AGENTS.md", "CLAUDE.md"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Quinyte"
 SPDX-License-Identifier = "Apache-2.0"

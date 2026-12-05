@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# A suite with one case that the default responder passes. The responder with
+# no ANSWER_PREFIX env answers "echo: <message>", so a message of "hello" is
+# answered "echo: hello", which contains "echo: hello".
+#
+# Apply this before echo-agent.yaml: the operator refuses to evaluate an agent
+# whose suite does not exist.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: echo-suite
+spec:
+  dataset:
+    cases:
+      - id: echo-hello
+        message: "hello"
+        expect:
+          contains: "echo: hello"
