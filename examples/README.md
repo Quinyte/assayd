@@ -10,6 +10,7 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
   - agentgateway 1.5.0+ running
   - A Gateway in the assayd-gateway namespace (the chart can ship one with `gateway.enabled=true` and the quickstart values)
 - `kubectl` configured with an explicit context (this example never uses the ambient context)
+- `jq` (the api-key.sh script uses it to JSON-encode the key entry)
 
 **Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The install must list the writer:
 
@@ -115,7 +116,15 @@ This patch changes the answer prefix so the agent's response no longer contains 
 kubectl --context "$CONTEXT" -n "$NAMESPACE" apply -f bad-revision.yaml
 ```
 
-The edit mints a new revision. The operator runs the suite against it and fails it. Check the condition:
+The edit mints a new revision. The operator runs the suite against it and fails it. Wait for the gate to fail (this takes ~30 s while the eval runs):
+
+```bash
+kubectl --context "$CONTEXT" -n "$NAMESPACE" wait agent echo \
+  --for=jsonpath='{.status.conditions[?(@.type=="GatesPassed")].reason}'=EvalFailed \
+  --timeout=120s
+```
+
+Then check the condition:
 
 ```bash
 kubectl --context "$CONTEXT" -n "$NAMESPACE" get agent echo \

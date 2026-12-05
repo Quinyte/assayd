@@ -28,6 +28,14 @@
 
 set -euo pipefail
 
+# Check for required external tools before any other work.
+for tool in kubectl openssl jq; do
+  if ! command -v "$tool" &>/dev/null; then
+    echo "error: $tool is required but not found in PATH." >&2
+    exit 1
+  fi
+done
+
 usage() {
   cat >&2 <<EOF
 Usage: $0 --context <context> --namespace <namespace> --agent <name> [--gateway-url <url>]

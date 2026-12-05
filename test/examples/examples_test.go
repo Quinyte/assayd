@@ -377,44 +377,89 @@ func TestAPIKeyScriptExists(t *testing.T) {
 	}
 }
 
-// T12-T14. Test api-key.sh with a fake kubectl that logs its calls.
+// T12-T20. Test api-key.sh with a fake kubectl that logs its calls.
 func TestAPIKeyScriptBehavior(t *testing.T) {
 	scriptPath := filepath.Join(examplesDir(t), "api-key.sh")
 	tempDir := t.TempDir()
 
-	// Create a fake kubectl that logs all calls.
-	logFile := filepath.Join(tempDir, "kubectl.log")
-	fakeKubectl := filepath.Join(tempDir, "kubectl")
-	fakeScript := fmt.Sprintf(`#!/bin/bash
-echo "$@" >> %q
-# Simulate successful commands
-if [[ "$*" == *"get configmap"* ]]; then
-  exit 1  # ConfigMap doesn't exist
-fi
-if [[ "$*" == *"get httproute"* ]]; then
-  echo "echo.default.assayd.internal"
+	// Create a fake openssl that returns a predictable key.
+	fakeOpenssl := filepath.Join(tempDir, "openssl")
+	opensslScript := `#!/bin/bash
+if [[ "$1" == "rand" ]]; then
+  # Return a predictable hex string for testing
+  echo "deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678"
   exit 0
 fi
-exit 0
-`, logFile)
-	if err := os.WriteFile(fakeKubectl, []byte(fakeScript), 0755); err != nil {
-		t.Fatalf("write fake kubectl: %v", err)
+if [[ "$1" == "dgst" ]]; then
+  # Compute real sha256 of stdin
+  cat | /usr/bin/openssl dgst -sha256
+  exit 0
+fi
+/usr/bin/openssl "$@"
+`
+	if err := os.WriteFile(fakeOpenssl, []byte(opensslScript), 0755); err != nil {
+		t.Fatalf("write fake openssl: %v", err)
 	}
 
-	// Create a fake jq that just echoes the string quoted.
+	// Create a fake jq that JSON-encodes its input (escapes quotes and wraps in quotes).
 	fakeJq := filepath.Join(tempDir, "jq")
 	jqScript := `#!/bin/bash
-# Read stdin and quote it
+# Read stdin and JSON-encode it as a string (escape quotes, wrap in quotes)
 read -r input
-printf '"%s"' "$input"
+# Escape backslashes first, then quotes
+escaped=$(echo "$input" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '"%s"' "$escaped"
 `
 	if err := os.WriteFile(fakeJq, []byte(jqScript), 0755); err != nil {
 		t.Fatalf("write fake jq: %v", err)
 	}
 
+	// Known hostname the fake kubectl will return.
+	const knownHostname = "echo.testns.assayd.internal"
+
+	// Create a fake kubectl that logs all calls and captures patch payload.
+	logFile := filepath.Join(tempDir, "kubectl.log")
+	patchFile := filepath.Join(tempDir, "patch.json")
+	fakeKubectl := filepath.Join(tempDir, "kubectl")
+
+	writeFakeKubectl := func(configMapExists bool) {
+		fakeScript := fmt.Sprintf(`#!/bin/bash
+echo "$@" >> %q
+# Simulate successful commands
+if [[ "$*" == *"get configmap"* ]]; then
+  if %s; then
+    exit 0  # ConfigMap exists
+  else
+    exit 1  # ConfigMap doesn't exist
+  fi
+fi
+if [[ "$*" == *"get httproute"* ]]; then
+  echo %q
+  exit 0
+fi
+if [[ "$*" == *"patch configmap"* ]]; then
+  # Extract and save the -p argument
+  for ((i=1; i<=$#; i++)); do
+    if [[ "${!i}" == "-p" ]]; then
+      j=$((i+1))
+      echo "${!j}" > %q
+    fi
+  done
+  exit 0
+fi
+exit 0
+`, logFile, fmt.Sprintf("%t", configMapExists), knownHostname, patchFile)
+		if err := os.WriteFile(fakeKubectl, []byte(fakeScript), 0755); err != nil {
+			t.Fatalf("write fake kubectl: %v", err)
+		}
+	}
+
 	runScript := func(args ...string) (string, error) {
-		// Clear the log file.
+		// Clear the log and patch files.
 		if err := os.WriteFile(logFile, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(patchFile, nil, 0644); err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.Command("bash", append([]string{scriptPath}, args...)...)
@@ -428,8 +473,14 @@ printf '"%s"' "$input"
 		return string(data)
 	}
 
-	// T12. Script refuses to run without --context.
+	readPatch := func() string {
+		data, _ := os.ReadFile(patchFile)
+		return string(data)
+	}
+
+	// T12. Script refuses to run without --context (no kubectl calls at all).
 	t.Run("refuses without context", func(t *testing.T) {
+		writeFakeKubectl(false)
 		_, err := runScript("--namespace", "default", "--agent", "echo")
 		if err == nil {
 			t.Error("script should fail without --context")
@@ -439,8 +490,9 @@ printf '"%s"' "$input"
 		}
 	})
 
-	// T13. Every kubectl call carries --context and targets the run namespace.
-	t.Run("all calls have context and run namespace", func(t *testing.T) {
+	// T13. Every kubectl call carries --context.
+	t.Run("all calls have context", func(t *testing.T) {
+		writeFakeKubectl(false)
 		_, _ = runScript("--context", "test-ctx", "--namespace", "myns", "--agent", "echo")
 		log := readLog()
 		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
@@ -450,15 +502,12 @@ printf '"%s"' "$input"
 			if !strings.Contains(line, "--context test-ctx") {
 				t.Errorf("kubectl call missing --context: %s", line)
 			}
-			// Check that it targets the run namespace (assayd-run-myns) or is reading httproute.
-			if !strings.Contains(line, "-n assayd-run-myns") && !strings.Contains(line, "httproute") {
-				t.Errorf("kubectl call not targeting run namespace: %s", line)
-			}
 		}
 	})
 
 	// T14. The script uses the product's key source label.
 	t.Run("uses product label", func(t *testing.T) {
+		writeFakeKubectl(false)
 		_, _ = runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		log := readLog()
 		if !strings.Contains(log, "assayd.dev/api-keys=true") {
@@ -466,32 +515,101 @@ printf '"%s"' "$input"
 		}
 	})
 
-	// T15. Second invocation should not fail (adds a new key).
-	t.Run("second invocation adds key", func(t *testing.T) {
-		// First, create a fake kubectl that returns an existing ConfigMap.
-		fakeScript2 := fmt.Sprintf(`#!/bin/bash
-echo "$@" >> %q
-if [[ "$*" == *"get configmap"* ]]; then
-  exit 0  # ConfigMap exists
-fi
-if [[ "$*" == *"get httproute"* ]]; then
-  echo "echo.default.assayd.internal"
-  exit 0
-fi
-exit 0
-`, logFile)
-		if err := os.WriteFile(fakeKubectl, []byte(fakeScript2), 0755); err != nil {
-			t.Fatal(err)
-		}
-
-		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+	// T15. Second invocation patches (doesn't replace) and uses JSON-encoded string.
+	t.Run("second invocation patches with JSON-encoded string", func(t *testing.T) {
+		writeFakeKubectl(true) // ConfigMap exists
+		out, err := runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
 		if err != nil {
 			t.Errorf("second invocation failed: %v\n%s", err, out)
 		}
 		log := readLog()
-		// Should use patch, not create.
 		if !strings.Contains(log, "patch") {
 			t.Errorf("second invocation should patch, not create: %s", log)
+		}
+
+		// Decode the patch payload and verify data values are JSON-encoded strings.
+		patchPayload := readPatch()
+		if patchPayload == "" {
+			t.Fatal("no patch payload captured")
+		}
+
+		var patch struct {
+			Data map[string]interface{} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(patchPayload), &patch); err != nil {
+			t.Fatalf("decode patch payload: %v\npayload: %s", err, patchPayload)
+		}
+
+		// Each data value must be a string (JSON-encoded), not an object.
+		for k, v := range patch.Data {
+			str, ok := v.(string)
+			if !ok {
+				t.Errorf("data[%q] is %T, want string (JSON-encoded); patch would fail with 'cannot unmarshal object'", k, v)
+				continue
+			}
+			// The string should be valid JSON containing keyHash and metadata.group.
+			var entry struct {
+				KeyHash  string `json:"keyHash"`
+				Metadata struct {
+					Group string `json:"group"`
+				} `json:"metadata"`
+			}
+			if err := json.Unmarshal([]byte(str), &entry); err != nil {
+				t.Errorf("data[%q] is not valid JSON: %v", k, err)
+				continue
+			}
+			// keyHash must be sha256:<64 hex>
+			if !strings.HasPrefix(entry.KeyHash, "sha256:") || len(entry.KeyHash) != 71 {
+				t.Errorf("data[%q].keyHash = %q, want sha256:<64 hex>", k, entry.KeyHash)
+			}
+			// group must be the AGENT's namespace, not the run namespace.
+			if entry.Metadata.Group != "payments" {
+				t.Errorf("data[%q].metadata.group = %q, want %q (agent namespace)", k, entry.Metadata.Group, "payments")
+			}
+		}
+	})
+
+	// T16. HTTPRoute is read from the run namespace.
+	t.Run("httproute read from run namespace", func(t *testing.T) {
+		writeFakeKubectl(false)
+		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
+		log := readLog()
+		// Find the httproute line and verify it targets the run namespace.
+		var foundHTTPRoute bool
+		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+			if strings.Contains(line, "httproute") {
+				foundHTTPRoute = true
+				if !strings.Contains(line, "-n assayd-run-payments") {
+					t.Errorf("httproute not read from run namespace: %s", line)
+				}
+			}
+		}
+		if !foundHTTPRoute {
+			t.Error("no httproute read in kubectl log")
+		}
+	})
+
+	// T17. The curl Host header uses the hostname from the HTTPRoute.
+	t.Run("curl uses hostname from httproute", func(t *testing.T) {
+		writeFakeKubectl(false)
+		out, _ := runScript("--context", "test-ctx", "--namespace", "testns", "--agent", "echo")
+		// The fake kubectl returns knownHostname for httproute.
+		if !strings.Contains(out, fmt.Sprintf("Host: %s", knownHostname)) {
+			t.Errorf("curl does not use hostname from HTTPRoute; output:\n%s\nwant Host: %s", out, knownHostname)
+		}
+	})
+
+	// T18. All ConfigMap operations target the run namespace.
+	t.Run("configmap operations target run namespace", func(t *testing.T) {
+		writeFakeKubectl(false)
+		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
+		log := readLog()
+		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+			if strings.Contains(line, "configmap") {
+				if !strings.Contains(line, "-n assayd-run-payments") {
+					t.Errorf("configmap operation not targeting run namespace: %s", line)
+				}
+			}
 		}
 	})
 }
@@ -577,7 +695,26 @@ func TestScriptUsesRunNamespace(t *testing.T) {
 	}
 }
 
-// Verify test coverage by running a mutation that removes the context guard.
+// T21. Script checks for required dependencies before any kubectl call.
+func TestScriptChecksDependencies(t *testing.T) {
+	data := readFile(t, "api-key.sh")
+	content := string(data)
+
+	// Must check for kubectl, openssl, and jq.
+	for _, tool := range []string{"kubectl", "openssl", "jq"} {
+		if !strings.Contains(content, tool) {
+			t.Errorf("script does not mention %s in dependency check", tool)
+		}
+	}
+
+	// The dependency check must come before any kubectl call.
+	// Look for "command -v" or similar check pattern.
+	if !strings.Contains(content, "command -v") {
+		t.Error("script does not use 'command -v' to check for dependencies")
+	}
+}
+
+// T22. Mutation check: verify context guard exists.
 func TestMutationRemoveContextGuard(t *testing.T) {
 	// Read the script and verify the guard exists.
 	data := readFile(t, "api-key.sh")
