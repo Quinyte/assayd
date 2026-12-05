@@ -278,7 +278,7 @@ func TestGoldenExternalDigest(t *testing.T) {
 // so the fixture would have been declared incomplete forever and the check
 // would have been deleted rather than believed.
 func readLeaf(v reflect.Value, l Leaf) (reflect.Value, bool) {
-	for v.Kind() == reflect.Ptr {
+	for v.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			return reflect.Value{}, false
 		}
@@ -298,7 +298,7 @@ func readLeaf(v reflect.Value, l Leaf) (reflect.Value, bool) {
 	f := v.Field(l.Chain[0])
 	rest := Leaf{Path: l.Path, Chain: l.Chain[1:], Typ: l.Typ}
 	if len(rest.Chain) == 0 {
-		for f.Kind() == reflect.Ptr {
+		for f.Kind() == reflect.Pointer {
 			if f.IsNil() {
 				return reflect.Value{}, false
 			}

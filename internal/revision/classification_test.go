@@ -66,7 +66,7 @@ func TestEveryFieldIsClassified(t *testing.T) {
 
 			if prefix == "" && descend[f.Name] {
 				ft := f.Type
-				for ft.Kind() == reflect.Ptr {
+				for ft.Kind() == reflect.Pointer {
 					ft = ft.Elem()
 				}
 				walk(ft, f.Name)
@@ -186,7 +186,7 @@ func TestEveryEnvVarSourceArmIsDistinct(t *testing.T) {
 		// so two arms cannot coincide by both being zero.
 		src := &corev1.EnvVarSource{}
 		v := reflect.ValueOf(src).Elem().Field(i)
-		if v.Kind() != reflect.Ptr {
+		if v.Kind() != reflect.Pointer {
 			continue
 		}
 		v.Set(reflect.New(v.Type().Elem()))

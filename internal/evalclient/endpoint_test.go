@@ -113,7 +113,7 @@ func TestTheCardURLHostIsNeverDialled(t *testing.T) {
 	var gotPath atomic.Value
 	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath.Store(r.URL.Path)
-		writeTask(w, "TASK_STATE_COMPLETED", "4")
+		writeTask(t, w, "TASK_STATE_COMPLETED", "4")
 	}))
 	defer svc.Close()
 

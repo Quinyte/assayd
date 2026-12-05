@@ -131,11 +131,7 @@ func trackedFiles(t *testing.T) []string {
 	if err != nil {
 		t.Skipf("git ls-files unavailable, so file coverage cannot be checked: %v", err)
 	}
-	var files []string
-	for _, f := range strings.Fields(string(out)) {
-		files = append(files, f)
-	}
-	return files
+	return append([]string(nil), strings.Fields(string(out))...)
 }
 
 func hasSPDX(t *testing.T, rel string) bool {

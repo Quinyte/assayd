@@ -218,6 +218,30 @@ jobs:
       - name: envtest against a real API server
         run: make envtest
 
+  lint-vuln:
+    name: lint, govulncheck
+    runs-on: ubuntu-latest
+    # Not a required check. Runs on every PR, docs-only included: the docs-only
+    # allowlist includes Go tests under test/docs/, which lint must still see.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # golangci-lint runs with a pinned version from the Makefile via `go run`.
+      # setup-go's module cache (keyed on go.sum) caches its dependencies.
+      - name: lint
+        run: make lint
+
+      # govulncheck fails on any reachable vulnerability. A silent suppression
+      # of a vuln would be the platform failing its own bar; we fix by
+      # upgrading the dependency or the Go toolchain.
+      - name: govulncheck
+        run: make vuln
+
   # Required check for branch protection. Named exactly what it was before the
   # split, so the branch protection rule does not need updating.
   gate:

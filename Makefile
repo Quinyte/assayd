@@ -59,6 +59,10 @@ ENVTEST_VERSION          ?= release-0.24
 # target, so a restored binary skips the install entirely. Bump this version and
 # the cache key changes with it.
 CRDOC_VERSION            ?= v0.6.4
+# golangci-lint: lints Go source. Pinned like the other tools.
+GOLANGCI_LINT_VERSION    ?= v2.15.0
+# govulncheck: finds reachable vulnerabilities in dependencies. Pinned.
+GOVULNCHECK_VERSION      ?= v1.10.0
 
 .PHONY: help
 help: ## show targets
@@ -107,9 +111,13 @@ print-crdoc-version: ## the pinned crdoc version, for CI to key a cache on
 	@echo $(CRDOC_VERSION)
 
 ## ---------- the loop ----------
-.PHONY: fmt vet unit envtest docs conformance conformance-cluster chart chart-conform release-workflow test race cover e2e verify
+.PHONY: fmt vet lint vuln unit envtest docs conformance conformance-cluster chart chart-conform release-workflow test race cover e2e verify
 fmt: ; go fmt ./...
 vet: ; go vet ./...
+lint: ## static analysis
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
+vuln: ## reachable vulnerabilities in dependencies
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 # The e2e fixtures' own tests are unit tests too (#129): hack/e2e.sh builds the
 # fixtures, but runs none of their tests. test/docs fails on a tested package
 # that `make test` or CI does not reach.

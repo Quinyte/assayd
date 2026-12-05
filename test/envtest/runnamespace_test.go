@@ -907,8 +907,7 @@ func TestTheNamespaceReconcilerRunsTheHandler(t *testing.T) {
 	}
 	if _, err := (&controller.RunNamespaceReconciler{}).Reconcile(context.Background(),
 		ctrl.Request{NamespacedName: types.NamespacedName{Name: runNS(ns)}}); err == nil {
-		// A zero reconciler must not silently succeed; the constructor path
-		// below is the real one.
+		t.Fatal("zero-value RunNamespaceReconciler.Reconcile returned nil error; a nil client must fail")
 	}
 	n := controller.NewRunNamespaceReconciler(r)
 	if _, err := n.Reconcile(context.Background(),

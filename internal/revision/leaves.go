@@ -82,7 +82,7 @@ func leaves(t Fataler, typ reflect.Type, prefix string, chain []int, stack []ref
 		}
 		path, next := prefix+"."+f.Name, append(append([]int{}, chain...), i)
 		ft := f.Type
-		for ft.Kind() == reflect.Ptr || ft.Kind() == reflect.Slice {
+		for ft.Kind() == reflect.Pointer || ft.Kind() == reflect.Slice {
 			if ft.Kind() == reflect.Slice {
 				path += "[]"
 			}
@@ -134,7 +134,7 @@ func SetLeaf(t Fataler, root reflect.Value, l Leaf, n int) {
 	t.Helper()
 	v := root
 	for si, i := range l.Chain {
-		for v.Kind() == reflect.Ptr {
+		for v.Kind() == reflect.Pointer {
 			if v.IsNil() {
 				v.Set(reflect.New(v.Type().Elem()))
 			}
@@ -142,8 +142,8 @@ func SetLeaf(t Fataler, root reflect.Value, l Leaf, n int) {
 		}
 		v = v.Field(i)
 		last := si == len(l.Chain)-1
-		for !last && (v.Kind() == reflect.Ptr || v.Kind() == reflect.Slice) {
-			if v.Kind() == reflect.Ptr {
+		for !last && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Slice) {
+			if v.Kind() == reflect.Pointer {
 				if v.IsNil() {
 					v.Set(reflect.New(v.Type().Elem()))
 				}
@@ -158,7 +158,7 @@ func SetLeaf(t Fataler, root reflect.Value, l Leaf, n int) {
 	}
 	// At the leaf: unwrap pointers, then write.
 	ft := l.Typ
-	for ft.Kind() == reflect.Ptr {
+	for ft.Kind() == reflect.Pointer {
 		if v.IsNil() {
 			v.Set(reflect.New(ft.Elem()))
 		}
@@ -297,7 +297,7 @@ func SetLeafString(t Fataler, root reflect.Value, l Leaf, v string) {
 	SetLeaf(t, root, l, 0) // allocate the pointer/slice chain
 	cur := root
 	for si, i := range l.Chain {
-		for cur.Kind() == reflect.Ptr {
+		for cur.Kind() == reflect.Pointer {
 			cur = cur.Elem()
 		}
 		if cur.Kind() == reflect.Slice {
@@ -305,7 +305,7 @@ func SetLeafString(t Fataler, root reflect.Value, l Leaf, v string) {
 		}
 		cur = cur.Field(i)
 		last := si == len(l.Chain)-1
-		for !last && (cur.Kind() == reflect.Ptr || cur.Kind() == reflect.Slice) {
+		for !last && (cur.Kind() == reflect.Pointer || cur.Kind() == reflect.Slice) {
 			if cur.Kind() == reflect.Slice {
 				cur = cur.Index(0)
 			} else {
@@ -313,7 +313,7 @@ func SetLeafString(t Fataler, root reflect.Value, l Leaf, v string) {
 			}
 		}
 	}
-	for cur.Kind() == reflect.Ptr {
+	for cur.Kind() == reflect.Pointer {
 		cur = cur.Elem()
 	}
 	if cur.Kind() != reflect.String {

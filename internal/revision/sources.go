@@ -44,7 +44,8 @@ func ContentDigest(data map[string]string, binary map[string][]byte) string {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		fmt.Fprintf(h, "data:%d:%s=%d:%s\n", len(k), k, len(data[k]), data[k])
+		// hash.Hash.Write never returns an error.
+		_, _ = fmt.Fprintf(h, "data:%d:%s=%d:%s\n", len(k), k, len(data[k]), data[k])
 	}
 	bkeys := make([]string, 0, len(binary))
 	for k := range binary {
@@ -52,7 +53,8 @@ func ContentDigest(data map[string]string, binary map[string][]byte) string {
 	}
 	sort.Strings(bkeys)
 	for _, k := range bkeys {
-		fmt.Fprintf(h, "binaryData:%d:%s=%d:", len(k), k, len(binary[k]))
+		// hash.Hash.Write never returns an error.
+		_, _ = fmt.Fprintf(h, "binaryData:%d:%s=%d:", len(k), k, len(binary[k]))
 		h.Write(binary[k])
 		h.Write([]byte("\n"))
 	}

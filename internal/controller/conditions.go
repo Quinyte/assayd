@@ -222,6 +222,3 @@ func equalStatus(a, b *assaydv1alpha1.AgentStatus) bool {
 	}
 	return reflect.DeepEqual(x, y)
 }
-
-// conditionTypeSource is the file scanned by TestNoConditionTypeIsALiteral.
-const conditionTypeSource = "agent_controller.go"

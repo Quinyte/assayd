@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# golangci-lint v2 configuration.
+# This file uses only the default linters (errcheck, govet, ineffassign,
+# staticcheck, unused) with explicit exclusions. Each exclusion has a reason.
+# See: https://golangci-lint.run/usage/linters/
+
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+
+  exclusions:
+    warn-unused: true
+    rules:
+      # --- errcheck ---
+
+      # Body.Close after a bounded read: the card fetch reads at most 1 MiB
+      # (literal 1<<20); the HTTP result is what matters.
+      - path: internal/controller/card\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # os.RemoveAll in generator cleanup: failure to remove a temp dir
+      # does not affect correctness.
+      - path: internal/refgen/crd\.go
+        linters: [errcheck]
+        text: "os\\.RemoveAll"
+
+      # fmt.Fprintln in /healthz handler: the HTTP status code is what
+      # callers check; a failing write surfaces as an empty body.
+      - path: test/mcpserver/main\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintln"
+
+      # Body.Close in tests: some responses are closed without being read. A
+      # close error carries nothing these tests assert on.
+      - path: test/mcpserver/main_test\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # fmt.Fprintln in /healthz handler.
+      - path: test/responder/main\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintln"
+
+      # Body.Close after a bounded read (1 MiB), which need not reach EOF. A
+      # close error carries nothing the caller acts on; the read result and
+      # status are what it checks.
+      - path: test/responder/main\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # Body.Close in tests, some without reading the body; the tests assert
+      # on the status code, and a close error carries nothing they check.
+      - path: test/responder/main_test\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # --- staticcheck ---
+
+      # SA1019: scheme.Builder is deprecated but is the kubebuilder and
+      # controller-runtime pattern; every generated API package uses it.
+      - path: api/v1alpha1/groupversion_info\.go
+        linters: [staticcheck]
+        text: "SA1019.*scheme\\.Builder"
+
+      # SA1019: parser.Parse is deprecated; the replacement is verbose in
+      # test assertions and the pinned CEL version is stable.
+      - path: internal/compiler/auth_test\.go
+        linters: [staticcheck]
+        text: "SA1019.*parser\\.Parse"
+
+      # SA1019: Result.Requeue is deprecated. The deprecation message says
+      # to use RequeueAfter, but RequeueAfter only triggers when > 0, and
+      # RequeueAfter(0) has no effect. Requeue is used intentionally for
+      # immediate rate-limited requeue after adding a finalizer.
+      - path: internal/controller/agent_controller\.go
+        linters: [staticcheck]
+        text: "SA1019.*Requeue"
+
+      # QF1001: De Morgan's law. The negated conjunction is clearer here
+      # because it matches the prose ("held unless both conditions").
+      - path: internal/controller/agent_controller\.go
+        linters: [staticcheck]
+        text: "QF1001"
+
+      # QF1008: embedded field selector. Explicit .Time/.Client is clearer
+      # when the outer type is not the focus.
+      - path: internal/controller/authnack\.go
+        linters: [staticcheck]
+        text: "QF1008"
+
+      # QF1012: WriteString(fmt.Sprintf(...)) vs fmt.Fprintf(&b, ...). A style
+      # suggestion only: both write the same bytes to the strings.Builder, so the
+      # generator's output does not change either way.
+      - path: internal/refgen/
+        linters: [staticcheck]
+        text: "QF1012"
+
+      # QF1001: De Morgan's law in test helper. The negation matches the
+      # character-class logic.
+      - path: internal/revision/revision_test\.go
+        linters: [staticcheck]
+        text: "QF1001"
+
+      # QF1001: De Morgan's law in table parser.
+      - path: test/docs/tables_test\.go
+        linters: [staticcheck]
+        text: "QF1001"
+
+      # QF1008: embedded field selector in test.
+      - path: test/envtest/authgate_test\.go
+        linters: [staticcheck]
+        text: "QF1008"
+
+      # QF1008: embedded field selector in test.
+      - path: test/envtest/service_test\.go
+        linters: [staticcheck]
+        text: "QF1008"
+
+      # QF1001: De Morgan's law in YAML helper.
+      - path: test/release/release_test\.go
+        linters: [staticcheck]
+        text: "QF1001"

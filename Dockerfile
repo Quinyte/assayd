@@ -7,6 +7,9 @@
 # CPU to run a compiler that does not need emulating. A multi-arch release went
 # from >20 minutes to about one.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+# Respect go.mod's toolchain directive; a cached image with GOTOOLCHAIN=local
+# would ignore the directive and build with the base image's Go version.
+ENV GOTOOLCHAIN=auto
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
