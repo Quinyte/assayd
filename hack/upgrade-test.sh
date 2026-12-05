@@ -9,18 +9,23 @@
 #      (rule 8: GatesSkipped=True/EvalSuiteCRDAbsent on a gated Agent).
 #   2. Recovery: apply CRDs after the upgrade, trigger a reconcile after TTL,
 #      and verify the transition (rule 1: a transition beats a value).
-#   3. With the documented apply step (CRDs applied BEFORE helm upgrade),
-#      the agent reconciles healthily (rule 1: test the documented path).
+#   3. Documented path on a FRESH cluster: apply CRDs BEFORE helm upgrade,
+#      then verify healthy state.
 #   4. Smoke upgrade from 0.5.0 (which has both CRDs) completes without issues.
 #
-# It runs against a kind cluster it creates and deletes on exit. kind is chosen
+# TEST 3 runs on a separate cluster because TEST 2's teardown leaves
+# assayd-run-default and HEAD CRDs, which would make TEST 3's install inherit
+# the wrong schema and cause RunNamespaceUnavailable/NotCreatedByOperator.
+#
+# It runs against kind clusters it creates and deletes on exit. kind is chosen
 # over k3d because upgrade tests do not need the registry wiring responder tests
 # need, and kind setup is simpler for this single-purpose script.
 set -euo pipefail
 
 # --- Configuration -----------------------------------------------------------
 RUN_ID="$(date +%s)-$$"
-CLUSTER="assayd-upgrade-${RUN_ID}"
+CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
+CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
 TMPDIR_RUN="/tmp/assayd-upgrade-${RUN_ID}"
 
 # Chart versions. 0.4.1 has status.auth and status.eval, but lacks the newer
@@ -34,20 +39,23 @@ CHART_REPO="oci://ghcr.io/quinyte/charts/assayd"
 # The detector refreshes on a CALL after this TTL, not on a timer.
 EVAL_SUITE_TTL=30
 
-# The run's own kubeconfig, isolated from the shared default.
-KUBECONFIG="$(mktemp "${TMPDIR:-/tmp}/assayd-upgrade-kubeconfig.XXXXXX")"
-export KUBECONFIG
+# Kubeconfigs, isolated from the shared default.
+KUBECONFIG_1="$(mktemp "${TMPDIR:-/tmp}/assayd-upgrade-kubeconfig-1.XXXXXX")"
+KUBECONFIG_2="$(mktemp "${TMPDIR:-/tmp}/assayd-upgrade-kubeconfig-2.XXXXXX")"
 
 # --- Cleanup -----------------------------------------------------------------
 cleanup() {
   local exit_code=$?
   if [ "${KEEP:-0}" = "1" ]; then
-    echo "==> KEEP=1: cluster ${CLUSTER} and kubeconfig ${KUBECONFIG} kept"
+    echo "==> KEEP=1: clusters and kubeconfigs kept"
+    echo "    CLUSTER_1=${CLUSTER_1} KUBECONFIG_1=${KUBECONFIG_1}"
+    echo "    CLUSTER_2=${CLUSTER_2} KUBECONFIG_2=${KUBECONFIG_2}"
     return
   fi
-  echo "==> cleanup: deleting cluster ${CLUSTER}"
-  kind delete cluster --name "${CLUSTER}" >/dev/null 2>&1 || true
-  rm -f "${KUBECONFIG}"
+  echo "==> cleanup: deleting clusters"
+  kind delete cluster --name "${CLUSTER_1}" >/dev/null 2>&1 || true
+  kind delete cluster --name "${CLUSTER_2}" >/dev/null 2>&1 || true
+  rm -f "${KUBECONFIG_1}" "${KUBECONFIG_2}"
   rm -rf "${TMPDIR_RUN}"
   exit "${exit_code}"
 }
@@ -91,7 +99,7 @@ wait_for_crd() {
 crd_exists() {
   local crd="$1"
   local output
-  if output=$(kubectl get "crd/${crd}" -o name 2>&1); then
+  if output=$(kubectl get "crd/${crd}" -o name --request-timeout=10s 2>&1); then
     return 0  # exists
   elif echo "${output}" | grep -q "NotFound"; then
     return 1  # NotFound
@@ -112,7 +120,6 @@ crd_has_field() {
 }
 
 # create_gated_agent creates a GATED Agent (with spec.gates) for testing conditions.
-# A gated Agent with the EvalSuite CRD absent should report GatesSkipped=True/EvalSuiteCRDAbsent.
 create_gated_agent() {
   local name="$1" ns="${2:-default}"
   local pause_image="gcr.io/google-containers/pause@sha256:1ff6c18fbef2045af6b9c16bf034cc421a29027b800e4f9b68ae9b1cb3e9ae07"
@@ -197,10 +204,65 @@ wait_for_observed_generation() {
   return 1
 }
 
+# assert_healthy_state performs ONE Agent read (via JSON) and asserts:
+# - GatesSkipped is ABSENT
+# - GatesPassed=False/EvalSuiteNotFound
+# Fails on API error or missing conditions.
+assert_healthy_state() {
+  local name="$1"
+  local json gs_status gs_reason gp_status gp_reason
+  
+  # One read as JSON, fail on API error
+  if ! json=$(kubectl get agent "${name}" -o json --request-timeout=10s 2>&1); then
+    die "API error reading Agent ${name}: ${json}"
+  fi
+  
+  # Extract conditions using jq (more reliable than YAML grep)
+  gs_status=$(echo "${json}" | jq -r '.status.conditions[] | select(.type=="GatesSkipped") | .status // empty' 2>/dev/null)
+  gs_reason=$(echo "${json}" | jq -r '.status.conditions[] | select(.type=="GatesSkipped") | .reason // empty' 2>/dev/null)
+  gp_status=$(echo "${json}" | jq -r '.status.conditions[] | select(.type=="GatesPassed") | .status // empty' 2>/dev/null)
+  gp_reason=$(echo "${json}" | jq -r '.status.conditions[] | select(.type=="GatesPassed") | .reason // empty' 2>/dev/null)
+  
+  # Assert GatesSkipped is absent
+  if [ -n "${gs_status}" ]; then
+    die "FAIL: GatesSkipped should be absent, but found status=${gs_status}, reason=${gs_reason}"
+  fi
+  
+  # Assert GatesPassed=False/EvalSuiteNotFound
+  if [ "${gp_status}" != "False" ] || [ "${gp_reason}" != "EvalSuiteNotFound" ]; then
+    die "FAIL: Expected GatesPassed=False/EvalSuiteNotFound, got status=${gp_status}, reason=${gp_reason}"
+  fi
+  
+  log "    PASS: GatesSkipped absent, GatesPassed=False/EvalSuiteNotFound"
+}
+
+# create_kind_cluster creates a kind cluster with the given name and kubeconfig.
+create_kind_cluster() {
+  local cluster="$1" kubeconfig="$2"
+  log "creating kind cluster ${cluster}"
+  kind create cluster --name "${cluster}" --wait 120s >/dev/null
+  kind export kubeconfig --name "${cluster}" --kubeconfig "${kubeconfig}" >/dev/null
+  export KUBECONFIG="${kubeconfig}"
+  kubectl cluster-info >/dev/null 2>&1 || die "cluster ${cluster} is not reachable"
+}
+
+# load_head_image builds and loads the HEAD operator image into kind.
+load_head_image() {
+  local cluster="$1" tag="$2"
+  local image="assayd-operator:${tag}"
+  
+  log "building HEAD operator image"
+  docker build -t "${image}" -f Dockerfile . >/dev/null
+  
+  log "loading image into kind"
+  kind load docker-image "${image}" --name "${cluster}" >/dev/null
+}
+
 # --- Check prerequisites -----------------------------------------------------
 command -v kind >/dev/null || die "kind is not installed"
 command -v helm >/dev/null || die "helm is not installed"
 command -v docker >/dev/null || die "docker is not installed"
+command -v jq >/dev/null || die "jq is not installed"
 
 mkdir -p "${TMPDIR_RUN}"
 
@@ -210,32 +272,24 @@ helm show chart "${CHART_REPO}" --version "${CHART_OLD}" >/dev/null 2>&1 \
 helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
   || die "chart version ${CHART_SMOKE} not found in ${CHART_REPO}"
 
-# --- Create cluster ----------------------------------------------------------
-log "creating kind cluster ${CLUSTER}"
-kind create cluster --name "${CLUSTER}" --wait 120s >/dev/null
-kind export kubeconfig --name "${CLUSTER}" --kubeconfig "${KUBECONFIG}" >/dev/null
+# =============================================================================
+# CLUSTER 1: TEST 1 (stale state) and TEST 2 (recovery)
+# =============================================================================
 
-kubectl cluster-info >/dev/null 2>&1 || die "cluster ${CLUSTER} is not reachable"
+create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}"
 
-# --- Build HEAD operator image -----------------------------------------------
-log "building HEAD operator image"
-IMAGE_TAG="upgrade-${RUN_ID}"
-IMAGE="assayd-operator:${IMAGE_TAG}"
-docker build -t "${IMAGE}" -f Dockerfile . >/dev/null
+IMAGE_TAG_1="upgrade-${RUN_ID}-1"
+load_head_image "${CLUSTER_1}" "${IMAGE_TAG_1}"
 
-log "loading image into kind"
-kind load docker-image "${IMAGE}" --name "${CLUSTER}" >/dev/null
+# Pull the old chart to get its values-local.yaml
+log "pulling chart ${CHART_OLD}"
+helm pull "${CHART_REPO}" --version "${CHART_OLD}" --untar --untardir "${TMPDIR_RUN}"
+OLD_CHART_DIR="${TMPDIR_RUN}/assayd"
 
 # =============================================================================
 # TEST 1: Upgrade from 0.4.1 WITHOUT CRD apply — defect should be REPORTED
-# This sets up the stale state for TEST 2 (recovery).
 # =============================================================================
 log "TEST 1: upgrade from ${CHART_OLD} WITHOUT CRD apply step (rule 8: never silent)"
-
-# Pull the old chart to get its values-local.yaml
-log "  pulling chart ${CHART_OLD}"
-helm pull "${CHART_REPO}" --version "${CHART_OLD}" --untar --untardir "${TMPDIR_RUN}"
-OLD_CHART_DIR="${TMPDIR_RUN}/assayd"
 
 log "  installing chart ${CHART_OLD}"
 helm upgrade --install assayd "${CHART_REPO}" --version "${CHART_OLD}" \
@@ -245,9 +299,7 @@ helm upgrade --install assayd "${CHART_REPO}" --version "${CHART_OLD}" \
 wait_for_any_deployment "assayd-system" 180
 log "  chart ${CHART_OLD} installed, operator running"
 
-# Create a GATED test agent before upgrade. On 0.4.1 it won't have GatesSkipped
-# because the old operator doesn't know about gates, but after upgrade to HEAD
-# the agent should report GatesSkipped=True/EvalSuiteCRDAbsent.
+# Create a GATED test agent before upgrade
 log "  creating gated agent for rule 8 test"
 create_gated_agent "test-gated-1"
 
@@ -259,7 +311,7 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-# Verify v0.4.1 Agent CRD lacks status.eval.passed (the field HEAD needs)
+# Verify v0.4.1 Agent CRD lacks status.eval.passed
 if crd_has_field "agents.assayd.dev" "status.eval.passed"; then
   die "TEST 1 FAIL: v0.4.1 CRD has status.eval.passed — test logic error"
 fi
@@ -270,14 +322,14 @@ log "  upgrading to HEAD without CRD apply"
 helm upgrade assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
-  --set operator.image.tag="${IMAGE_TAG}" \
+  --set operator.image.tag="${IMAGE_TAG_1}" \
   --set operator.image.pullPolicy=Never \
   --wait --timeout 5m >/dev/null
 
 wait_for_deployment "assayd-system" "assayd-agent-operator"
 log "  HEAD operator running"
 
-# Check that EvalSuite CRD does NOT exist (confirms helm upgrade didn't add it)
+# Check that EvalSuite CRD does NOT exist
 if crd_exists "evalsuites.assayd.dev"; then
   die "TEST 1 FAIL: EvalSuite CRD exists after upgrade without apply — test logic error"
 fi
@@ -289,9 +341,7 @@ if crd_has_field "agents.assayd.dev" "status.eval.passed"; then
 fi
 log "  PASS: Agent CRD still lacks status.eval.passed"
 
-# Rule 8: the operator MUST REPORT the stale CRD, not silently proceed.
-# A gated Agent with EvalSuite CRD absent should have:
-#   GatesSkipped=True reason=EvalSuiteCRDAbsent
+# Rule 8: the operator MUST REPORT the stale CRD
 log "  waiting for GatesSkipped=True/EvalSuiteCRDAbsent (rule 8: never silent)"
 if ! wait_for_condition_reason "test-gated-1" "GatesSkipped" "True" "EvalSuiteCRDAbsent" 60; then
   actual_status="$(get_condition "test-gated-1" "GatesSkipped" "status")"
@@ -300,14 +350,10 @@ if ! wait_for_condition_reason "test-gated-1" "GatesSkipped" "True" "EvalSuiteCR
 fi
 log "  PASS: GatesSkipped=True/EvalSuiteCRDAbsent reported (rule 8 satisfied)"
 
-# Record state for TEST 2 (recovery test)
-BEFORE_GS_REASON="$(get_condition "test-gated-1" "GatesSkipped" "reason")"
-log "  condition before recovery: GatesSkipped reason=${BEFORE_GS_REASON}"
 log "  TEST 1 PASS"
 
 # =============================================================================
 # TEST 2: RECOVERY — apply CRDs after upgrade, trigger reconcile after TTL
-# This continues from TEST 1's stale state.
 # =============================================================================
 log "TEST 2: recovery — apply CRDs after upgrade, trigger reconcile after TTL"
 
@@ -324,75 +370,62 @@ if ! crd_has_field "agents.assayd.dev" "status.eval.passed"; then
 fi
 log "  PASS: Agent CRD has status.eval.passed"
 
-# Mutation check: apply only EvalSuite CRD should still fail (Agent CRD is stale)
-# This is verified by the fact that we applied BOTH CRDs above.
-
 # Wait for the EvalSuite detector TTL to expire (30s) plus margin
-# The detector refreshes on a CALL after its TTL, not on a timer.
 log "  waiting for EvalSuite detector TTL to expire (${EVAL_SUITE_TTL}s + 5s margin)"
 sleep $((EVAL_SUITE_TTL + 5))
 
 # Trigger reconcile by annotating the Agent (no restart required)
 log "  triggering reconcile by annotating the agent"
-kubectl annotate agent test-gated-1 crd-recovery="$(date +%s)" --overwrite >/dev/null
+kubectl annotate agent test-gated-1 assayd.dev/crd-recovery="$(date +%s)" --overwrite >/dev/null
 
 # Wait for the transition
 log "  waiting for condition transition"
 for _ in $(seq 1 60); do
   gp_status="$(get_condition "test-gated-1" "GatesPassed" "status")"
+  gp_reason="$(get_condition "test-gated-1" "GatesPassed" "reason")"
   gs_reason="$(get_condition "test-gated-1" "GatesSkipped" "reason")"
-  # Transition: GatesSkipped/EvalSuiteCRDAbsent clears, GatesPassed appears
-  if [ "${gs_reason}" != "EvalSuiteCRDAbsent" ] && [ -n "${gp_status}" ]; then
-    break
+  # Transition: GatesSkipped/EvalSuiteCRDAbsent clears, GatesPassed=False/EvalSuiteNotFound
+  if [ -z "${gs_reason}" ] || [ "${gs_reason}" != "EvalSuiteCRDAbsent" ]; then
+    if [ "${gp_status}" = "False" ] && [ "${gp_reason}" = "EvalSuiteNotFound" ]; then
+      break
+    fi
   fi
   sleep 1
 done
 
-# Assert the transition: GatesSkipped cleared AND GatesPassed=False/EvalSuiteNotFound
-AFTER_GS_REASON="$(get_condition "test-gated-1" "GatesSkipped" "reason")"
-AFTER_GP_STATUS="$(get_condition "test-gated-1" "GatesPassed" "status")"
-AFTER_GP_REASON="$(get_condition "test-gated-1" "GatesPassed" "reason")"
-
-if [ "${AFTER_GS_REASON}" = "EvalSuiteCRDAbsent" ]; then
-  die "TEST 2 FAIL: GatesSkipped/EvalSuiteCRDAbsent did not clear (still ${AFTER_GS_REASON})"
-fi
-log "  PASS: GatesSkipped/EvalSuiteCRDAbsent cleared"
-
-if [ "${AFTER_GP_STATUS}" != "False" ] || [ "${AFTER_GP_REASON}" != "EvalSuiteNotFound" ]; then
-  die "TEST 2 FAIL: Expected GatesPassed=False/EvalSuiteNotFound, got status=${AFTER_GP_STATUS}, reason=${AFTER_GP_REASON}"
-fi
-log "  PASS: GatesPassed=False/EvalSuiteNotFound (gate enforced)"
+# Assert the transition with ONE Agent read
+log "  asserting healthy state (one read)"
+assert_healthy_state "test-gated-1"
 
 log "  TEST 2 PASS: recovery via CRD apply + reconcile trigger works (no restart required)"
 
-# Clean up for TEST 3
-kubectl delete agent test-gated-1 --ignore-not-found --timeout=30s --wait=false >/dev/null 2>&1
-helm uninstall assayd --wait >/dev/null 2>&1 || true
+# =============================================================================
+# CLUSTER 2: TEST 3 (documented path) and TEST 4 (smoke)
+# A fresh cluster avoids inheriting HEAD CRDs and assayd-run-default from CLUSTER 1.
+# =============================================================================
 
-# Wait for namespace to terminate
-for _ in $(seq 1 60); do
-  if ! kubectl get ns assayd-system >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
+log "creating second cluster for documented upgrade path test"
+create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}"
+
+IMAGE_TAG_2="upgrade-${RUN_ID}-2"
+load_head_image "${CLUSTER_2}" "${IMAGE_TAG_2}"
 
 # =============================================================================
 # TEST 3: DOCUMENTED upgrade path — apply CRDs BEFORE helm upgrade
+# This runs on a FRESH cluster with its own (old) CRDs.
 # =============================================================================
-log "TEST 3: documented upgrade path — apply CRDs BEFORE helm upgrade"
+log "TEST 3: documented upgrade path — apply CRDs BEFORE helm upgrade (fresh cluster)"
 
-# CRDs are already applied from TEST 2. Install v0.4.1 with --skip-crds to avoid conflicts.
-log "  installing chart ${CHART_OLD} (with --skip-crds)"
+# Install v0.4.1 normally (its own CRDs)
+log "  installing chart ${CHART_OLD}"
 helm upgrade --install assayd "${CHART_REPO}" --version "${CHART_OLD}" \
   -f "${OLD_CHART_DIR}/values-local.yaml" \
-  --skip-crds \
   --wait --timeout 10m >/dev/null
 
 wait_for_any_deployment "assayd-system" 180
 log "  chart ${CHART_OLD} installed"
 
-# Create a gated agent BEFORE upgrading
+# Create a gated agent BEFORE applying CRDs or upgrading
 log "  creating gated agent before documented upgrade"
 create_gated_agent "test-gated-3"
 
@@ -404,58 +437,60 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-# Note: CRDs are already applied (from TEST 2)
-log "  CRDs already applied (from TEST 2)"
+# Assert the stale schema: EvalSuite CRD absent, Agent CRD lacks status.eval.passed
+if crd_exists "evalsuites.assayd.dev"; then
+  die "TEST 3 FAIL: EvalSuite CRD exists on fresh cluster with 0.4.1 — test logic error"
+fi
+log "  PASS: EvalSuite CRD absent (stale schema)"
+
+if crd_has_field "agents.assayd.dev" "status.eval.passed"; then
+  die "TEST 3 FAIL: Agent CRD has status.eval.passed on fresh cluster with 0.4.1 — test logic error"
+fi
+log "  PASS: Agent CRD lacks status.eval.passed (stale schema)"
+
+# DOCUMENTED PATH: Apply HEAD CRDs BEFORE helm upgrade
+log "  applying HEAD CRDs (documented step, BEFORE upgrade)"
+kubectl apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+
+# Verify CRDs established
+wait_for_crd "evalsuites.assayd.dev" 30 || die "EvalSuite CRD not established"
+log "  PASS: EvalSuite CRD established"
+
+if ! crd_has_field "agents.assayd.dev" "status.eval.passed"; then
+  die "TEST 3 FAIL: Agent CRD lacks status.eval.passed after apply"
+fi
+log "  PASS: Agent CRD now has status.eval.passed"
 
 # Now upgrade to HEAD
-log "  upgrading to HEAD (CRDs already applied)"
+log "  upgrading to HEAD (after CRD apply)"
 helm upgrade assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
-  --set operator.image.tag="${IMAGE_TAG}" \
+  --set operator.image.tag="${IMAGE_TAG_2}" \
   --set operator.image.pullPolicy=Never \
   --wait --timeout 5m >/dev/null
 
 wait_for_deployment "assayd-system" "assayd-agent-operator"
 log "  HEAD operator running"
 
-# Wait for the agent to be reconciled by HEAD operator.
-# We need to trigger a reconcile because the agent was created by the old operator.
+# Trigger reconcile by annotating the Agent
 log "  triggering reconcile by annotating the agent"
-kubectl annotate agent test-gated-3 upgraded="$(date +%s)" --overwrite >/dev/null
+kubectl annotate agent test-gated-3 assayd.dev/upgraded="$(date +%s)" --overwrite >/dev/null
 
+# Wait for the agent to be reconciled by HEAD operator
 log "  waiting for HEAD operator to reconcile agent"
 for _ in $(seq 1 90); do
   gp_status="$(get_condition "test-gated-3" "GatesPassed" "status")"
   gp_reason="$(get_condition "test-gated-3" "GatesPassed" "reason")"
-  # In healthy state: GatesPassed present and reason is EvalSuiteNotFound (not GateControllerUnimplemented from old operator)
-  if [ -n "${gp_status}" ] && [ "${gp_reason}" = "EvalSuiteNotFound" ]; then
+  if [ "${gp_status}" = "False" ] && [ "${gp_reason}" = "EvalSuiteNotFound" ]; then
     break
   fi
   sleep 1
 done
 
-# Assert healthy state: GatesSkipped absent (or not EvalSuiteCRDAbsent),
-# GatesPassed=False/EvalSuiteNotFound (suite doesn't exist)
-gp_status="$(get_condition "test-gated-3" "GatesPassed" "status")"
-gp_reason="$(get_condition "test-gated-3" "GatesPassed" "reason")"
-gs_reason="$(get_condition "test-gated-3" "GatesSkipped" "reason")"
-
-if [ "${gp_status}" != "False" ] || [ "${gp_reason}" != "EvalSuiteNotFound" ]; then
-  die "TEST 3 FAIL: Expected GatesPassed=False/EvalSuiteNotFound, got status=${gp_status}, reason=${gp_reason}"
-fi
-log "  PASS: GatesPassed=False/EvalSuiteNotFound (gate enforced, suite not found)"
-
-if [ "${gs_reason}" = "EvalSuiteCRDAbsent" ]; then
-  die "TEST 3 FAIL: GatesSkipped=True/EvalSuiteCRDAbsent still present — CRD detection failed"
-fi
-log "  PASS: GatesSkipped/EvalSuiteCRDAbsent absent (CRD detected)"
-
-# Verify no CRD-stale conditions (EvalRecordNotKept, EvalRecordUnverifiable)
-if [ "${gp_reason}" = "EvalRecordNotKept" ] || [ "${gp_reason}" = "EvalRecordUnverifiable" ]; then
-  die "TEST 3 FAIL: Agent shows CRD-stale condition: ${gp_reason}"
-fi
-log "  PASS: No CRD-stale conditions present"
+# Assert healthy state with ONE Agent read
+log "  asserting healthy state (one read)"
+assert_healthy_state "test-gated-3"
 
 # Create an EvalSuite to prove CRD is working
 log "  creating EvalSuite to verify CRD is functional"
@@ -500,7 +535,7 @@ log "  pulling chart ${CHART_SMOKE}"
 helm pull "${CHART_REPO}" --version "${CHART_SMOKE}" --untar --untardir "${TMPDIR_RUN}/smoke"
 SMOKE_CHART_DIR="${TMPDIR_RUN}/smoke/assayd"
 
-# CRDs are already applied from TEST 2/3. Install with --skip-crds to avoid conflicts.
+# CRDs are already applied from TEST 3. Use --skip-crds to avoid conflicts.
 log "  installing chart ${CHART_SMOKE} (with --skip-crds)"
 helm upgrade --install assayd "${CHART_REPO}" --version "${CHART_SMOKE}" \
   -f "${SMOKE_CHART_DIR}/values-local.yaml" \
@@ -514,7 +549,7 @@ log "  upgrading to HEAD"
 helm upgrade assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
-  --set operator.image.tag="${IMAGE_TAG}" \
+  --set operator.image.tag="${IMAGE_TAG_2}" \
   --set operator.image.pullPolicy=Never \
   --wait --timeout 5m >/dev/null
 
@@ -535,7 +570,6 @@ INITIAL_OBS="$(get_observed_generation "test-smoke")"
 log "  initial: generation=${INITIAL_GEN}, observedGeneration=${INITIAL_OBS}"
 
 # Make a spec edit to force a new reconcile (annotations don't bump generation)
-# Change replicas from default (1) to 2 and back
 log "  making spec edit to force reconcile"
 kubectl patch agent test-smoke --type=merge -p '{"spec":{"runtime":{"replicas":2}}}' >/dev/null
 
@@ -573,22 +607,23 @@ echo "========================================"
 echo "All upgrade tests passed"
 echo "========================================"
 echo ""
-echo "TEST 1: Upgrade from ${CHART_OLD} WITHOUT CRD apply"
+echo "TEST 1: Upgrade from ${CHART_OLD} WITHOUT CRD apply (cluster 1)"
 echo "  - EvalSuite CRD absent as expected"
 echo "  - Agent CRD lacks status.eval.passed"
 echo "  - GatesSkipped=True/EvalSuiteCRDAbsent reported (rule 8)"
 echo ""
-echo "TEST 2: Recovery (apply CRDs after upgrade, trigger reconcile after TTL)"
+echo "TEST 2: Recovery (apply CRDs after upgrade, trigger reconcile) (cluster 1)"
 echo "  - Applied CRDs, waited for TTL (${EVAL_SUITE_TTL}s), annotated agent"
 echo "  - Transitioned to healthy state (no restart required)"
+echo "  - Verified in one Agent read: GatesSkipped absent, GatesPassed=False/EvalSuiteNotFound"
 echo ""
-echo "TEST 3: Documented upgrade path (apply CRDs BEFORE helm upgrade)"
-echo "  - EvalSuite CRD established"
-echo "  - Agent CRD has status.eval.passed"
+echo "TEST 3: Documented upgrade path (apply CRDs BEFORE upgrade) (cluster 2)"
+echo "  - Fresh cluster with stale schema"
+echo "  - Applied CRDs BEFORE helm upgrade"
 echo "  - GatesPassed=False/EvalSuiteNotFound (healthy state)"
 echo "  - EvalSuite creation succeeded"
 echo ""
-echo "TEST 4: Smoke upgrade from ${CHART_SMOKE}"
+echo "TEST 4: Smoke upgrade from ${CHART_SMOKE} (cluster 2)"
 echo "  - Created agent AFTER upgrade"
 echo "  - observedGeneration matched generation after spec edit"
 echo "  - No CRD-stale conditions"

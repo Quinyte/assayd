@@ -741,7 +741,7 @@ With `gateway.managed: true` (requires `gateway.enabled: true`) the chart render
 |---|---|---|---|
 | `GatesSkipped=True` | `EvalSuiteCRDAbsent` | EvalSuite CRD absent | Rollout proceeds ungated (design 02 §3.3, core tier) |
 | `GatesPassed=False` | `EvalRecordNotKept` | Agent CRD lacks `status.eval.passed` or other required subfields | Candidate held at zero traffic; `Ready=True` if an earlier revision serves, else `Ready=False/EvalRecordNotKept` |
-| `GatesPassed=False` | `EvalRecordUnverifiable` | Agent CRD cannot be read and no cached answer exists | Candidate held at zero traffic; `Ready=True` if an earlier revision serves, else `Ready=False/EvalRecordUnverifiable` |
+| `GatesPassed=False` | `EvalRecordUnverifiable` | Agent CRD read failed and no cached answer exists (not a stale-schema condition) | Candidate held at zero traffic; `Ready=True` if an earlier revision serves, else `Ready=False/EvalRecordUnverifiable` |
 | `PolicyApplyIncomplete=True`, `Ready=False` | `AuthRecordNotKept` | Gateway-enabled Create: `status.auth` was written but pruned | Create stops before route write; nothing written to gateway |
 
 Each message names the cause and the `kubectl apply` remedy. The EvalSuite detector caches its answer for 30 s (DefaultEvalRecordCheckTTL); after applying CRDs, trigger a reconcile (e.g., annotate the Agent) or restart the operator to refresh at once.
