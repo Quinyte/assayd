@@ -121,8 +121,9 @@ linters:
         linters: [staticcheck]
         text: "QF1008"
 
-      # QF1012: WriteString(Sprintf) vs Fprintf. strings.Builder does not
-      # implement io.Writer, so Fprintf is not an option.
+      # QF1012: WriteString(fmt.Sprintf(...)) vs fmt.Fprintf(&b, ...). A style
+      # suggestion only: both write the same bytes to the strings.Builder, so the
+      # generator's output does not change either way.
       - path: internal/refgen/
         linters: [staticcheck]
         text: "QF1012"
