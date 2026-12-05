@@ -2,6 +2,59 @@
 
 Thank you for considering it. This document is short on ceremony and specific about the two or three things this project is genuinely strict about, because those are the ones that will get a pull request sent back.
 
+## Your first PR in 30 minutes
+
+### Prerequisites
+
+| Tool | Version | Check |
+|------|---------|-------|
+| Git | any recent | `git --version` |
+| Go | 1.26.0+ (`go.mod`) | `go version` |
+| GNU make and Bash | any recent | `make --version`, `bash --version` |
+| A GitHub account | | |
+
+That is all `make unit` needs. With no C compiler installed, run it as `CGO_ENABLED=0 make unit`. The full `make test` also needs Helm (for `make chart`) and downloads envtest binaries on first run.
+
+### Fork, clone, verify
+
+Fork `Quinyte/assayd` on GitHub, then clone **your fork**: copy its clone URL from the green **Code** button. Pushing over HTTPS needs a credential; see GitHub's [authenticating with the command line](https://docs.github.com/en/get-started/getting-started-with-git/about-remote-repositories#cloning-with-https-urls), or use the SSH URL.
+
+```bash
+git clone https://github.com/YOUR-USERNAME/assayd.git   # your fork's URL
+cd assayd
+make unit
+```
+
+This runs the unit tests only: no cluster, no Docker. It took about 23 s with a warm Go build cache and about 37 s with a cold one, plus the first module download.
+
+### Pick an issue
+
+Look for [`good first issue`](https://github.com/Quinyte/assayd/labels/good%20first%20issue). Each one carries acceptance criteria, in the issue or in a comment, with the files involved and how to verify. Read the document the issue points at first.
+
+### Branch, commit, push
+
+```bash
+git config user.name  "Your Name"          # first time only
+git config user.email "you@example.com"    # first time only
+git checkout -b fix/short-description
+# ... make your change ...
+git add -- path/to/changed-file           # substitute the paths you changed
+git commit -s -m "fix(component): short description"
+git push origin fix/short-description       # origin is your fork
+```
+
+**Sign every commit** (`-s`, see below). Use [Conventional Commits](https://www.conventionalcommits.org/): `fix`, `feat`, `docs`, `test`, `refactor`. The body explains *why* and states what is *not* done.
+
+### Open the PR
+
+On GitHub, open a pull request from your branch to `Quinyte/assayd:main`. Put `Closes #N` in the description if the PR finishes issue N, or `Refs #N` if it does not.
+
+### What happens next
+
+CI runs, among other jobs, `make verify` (generated files match), `make vet`, `make unit`, `make race`, `make envtest`, `make chart`, `make conformance`, `make docs`, and two e2e lanes. Locally, `make test` is the pre-commit gate. A reviewer will check the diff against `AGENTS.md` rule 1: **if you add a test, break the thing it tests and show that the test fails.** A test that passes both ways measures nothing.
+
+---
+
 ## Sign your commits (DCO)
 
 assayd uses the [Developer Certificate of Origin](https://developercertificate.org/), not a CLA. Signing off certifies that you wrote the patch or otherwise have the right to submit it under the project's licence; it transfers nothing and takes one flag:
@@ -38,12 +91,15 @@ Designs are not documentation of the code; the code is downstream of them. If yo
 
 ## Testing
 
-```
-make test          # unit, envtest, chart, docs, conformance
-make e2e           # k3d: a real cluster, a real gateway, real agents
-```
+| Command | What it runs |
+|---------|--------------|
+| `make unit` | unit tests only — no cluster, no Docker |
+| `make test` | unit, envtest, chart, docs, conformance — the pre-commit gate |
+| `make e2e` | k3d: a real cluster, a real gateway, real agents |
 
 `make e2e` builds and pushes the fixtures, installs Gateway API and agentgateway, and runs the suite. It needs Docker and k3d. Some tests **skip and report an axis unverified** rather than pass — NetworkPolicy enforcement is the CNI's, and on a CNI that does not implement it a policy is accepted and does nothing. A skip that says "unverified" is the honest result and is not a failure to fix by making it pass.
+
+**On Colima, raise `fs.inotify.max_user_instances` before running clusters** — see `docs/supply-chain.md`. The default starves k3s and kind, and the failure presents as something else.
 
 ## Pull requests
 
