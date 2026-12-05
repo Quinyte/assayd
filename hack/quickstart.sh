@@ -281,30 +281,32 @@ HOST=$(kubectl -n "${RUN_NAMESPACE}" get httproute echo-serving \
 # Port-forward the gateway in the background.
 echo ""
 echo "==> port-forwarding the gateway"
-kubectl -n "${GATEWAY_NS}" port-forward svc/assayd 8080:8080 &
+# ":8080" lets kubectl pick a free local port, so a service already on 8080
+# (common on laptops) neither blocks the quickstart nor answers in its place.
+PF_LOG="${STATE_DIR}/port-forward.log"
+kubectl -n "${GATEWAY_NS}" port-forward svc/assayd :8080 >"${PF_LOG}" 2>&1 &
 PF_PID=$!
 
-# Wait for port-forward to bind by polling until curl can connect.
+# The forward is ready when kubectl reports the local port it bound.
 echo "    waiting for port-forward to bind..."
-pf_ready=0
+LOCAL_PORT=""
 for _ in $(seq 1 30); do
-  if curl -s --connect-timeout 1 -o /dev/null http://localhost:8080 2>/dev/null; then
-    pf_ready=1
-    break
-  fi
-  # Also check if port-forward process is still alive.
+  LOCAL_PORT="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 8080$/\1/p' "${PF_LOG}" | head -1)"
+  [[ -n "${LOCAL_PORT}" ]] && break
   if ! kill -0 "${PF_PID}" 2>/dev/null; then
-    echo "    ERROR: port-forward process died" >&2
+    echo "    ERROR: port-forward process died:" >&2
+    cat "${PF_LOG}" >&2
     PF_PID=""
     exit 1
   fi
   sleep 1
 done
-if [[ $pf_ready -ne 1 ]]; then
-  echo "    ERROR: port-forward did not bind within 30s" >&2
+if [[ -z "${LOCAL_PORT}" ]]; then
+  echo "    ERROR: port-forward did not bind within 30s:" >&2
+  cat "${PF_LOG}" >&2
   exit 1
 fi
-echo "    port-forward ready"
+echo "    port-forward ready on localhost:${LOCAL_PORT}"
 
 # Test the agent through the gateway. Require HTTP 200 AND valid A2A response.
 echo ""
@@ -313,7 +315,7 @@ HTTP_CODE=""
 RESPONSE=""
 # Use a temp file to capture both body and status code.
 RESP_FILE="$(mktemp)"
-HTTP_CODE=$(curl -s -w '%{http_code}' -o "${RESP_FILE}" -X POST 'http://localhost:8080/message:send' \
+HTTP_CODE=$(curl -s -w '%{http_code}' -o "${RESP_FILE}" -X POST "http://localhost:${LOCAL_PORT}/message:send" \
   -H 'Content-Type: application/json' \
   -H "Host: ${HOST}" \
   -H 'A2A-Version: 1.0' \
@@ -331,11 +333,11 @@ fi
 
 # Verify the A2A response: task state should be completed and artifact text
 # should contain "echo: hello".
-TASK_STATE=$(echo "${RESPONSE}" | jq -r '.result.status.state // empty' 2>/dev/null || true)
-ARTIFACT_TEXT=$(echo "${RESPONSE}" | jq -r '.result.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
+TASK_STATE=$(echo "${RESPONSE}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
+ARTIFACT_TEXT=$(echo "${RESPONSE}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
 
-if [[ "${TASK_STATE}" != "completed" ]]; then
-  echo "    ERROR: expected task state 'completed', got '${TASK_STATE}'" >&2
+if [[ "${TASK_STATE}" != "TASK_STATE_COMPLETED" ]]; then
+  echo "    ERROR: expected task state 'TASK_STATE_COMPLETED', got '${TASK_STATE}'" >&2
   echo "    Response:" >&2
   echo "${RESPONSE}" | jq . 2>/dev/null || echo "${RESPONSE}" >&2
   exit 1
@@ -376,7 +378,7 @@ fi
 echo ""
 echo "==> verifying the old revision still serves through the gateway"
 RESP_FILE2="$(mktemp)"
-HTTP_CODE2=$(curl -s -w '%{http_code}' -o "${RESP_FILE2}" -X POST 'http://localhost:8080/message:send' \
+HTTP_CODE2=$(curl -s -w '%{http_code}' -o "${RESP_FILE2}" -X POST "http://localhost:${LOCAL_PORT}/message:send" \
   -H 'Content-Type: application/json' \
   -H "Host: ${HOST}" \
   -H 'A2A-Version: 1.0' \
@@ -391,10 +393,10 @@ if [[ "${HTTP_CODE2}" != "200" ]]; then
   exit 1
 fi
 
-TASK_STATE2=$(echo "${RESPONSE2}" | jq -r '.result.status.state // empty' 2>/dev/null || true)
-ARTIFACT_TEXT2=$(echo "${RESPONSE2}" | jq -r '.result.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
+TASK_STATE2=$(echo "${RESPONSE2}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
+ARTIFACT_TEXT2=$(echo "${RESPONSE2}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
 
-if [[ "${TASK_STATE2}" != "completed" ]] || [[ "${ARTIFACT_TEXT2}" != *"echo: hello"* ]]; then
+if [[ "${TASK_STATE2}" != "TASK_STATE_COMPLETED" ]] || [[ "${ARTIFACT_TEXT2}" != *"echo: hello"* ]]; then
   echo "    ERROR: old revision not serving correctly" >&2
   echo "    Response:" >&2
   echo "${RESPONSE2}" | jq . 2>/dev/null || echo "${RESPONSE2}" >&2
@@ -425,10 +427,10 @@ echo "A bad revision was applied and held by its failing eval."
 echo ""
 echo "To re-run the curl yourself, start port-forwarding in another terminal:"
 echo "  export KUBECONFIG=\"${KCFG}\""
-echo "  kubectl -n ${GATEWAY_NS} port-forward svc/assayd 8080:8080"
+echo "  kubectl -n ${GATEWAY_NS} port-forward svc/assayd 18080:8080   # any free local port"
 echo ""
 echo "Then:"
-echo "  curl -X POST 'http://localhost:8080/message:send' \\"
+echo "  curl -X POST 'http://localhost:18080/message:send' \\"
 echo "    -H 'Content-Type: application/json' \\"
 echo "    -H 'Host: ${HOST}' \\"
 echo "    -H 'A2A-Version: 1.0' \\"
