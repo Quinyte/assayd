@@ -15,9 +15,12 @@ on:
 permissions:
   contents: read
 
+# cancel-in-progress only for pull_request: an already-running push to main
+# should finish, since we want that commit to have green CI even if another
+# push follows. A pending main run can still be replaced.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   K3D_VERSION: v5.9.0
@@ -25,8 +28,75 @@ env:
   RUNNER_ARCH_SUFFIX: amd64
 
 jobs:
-  verify:
-    name: build, vet, unit, envtest, chart
+  # Classify the change: docs-only PRs skip race and envtest.
+  # Why static still runs: api/v1alpha1/schema_contract_test.go,
+  # internal/controller/authabove_test.go and internal/refgen tests read
+  # docs/designs and docs/reference; test/chart reads ADR-0035 and web/docs;
+  # make verify regenerates docs/reference; make docs reads docs, root md, ci.yml.
+  changes:
+    name: classify the change
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: classify
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # pull_request triggers check out the merge commit; HEAD^1 is the base.
+          # On any other event, treat as code (fail closed).
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # --no-renames: a rename from code to docs is a code change.
+          # -z: NUL-delimited output handles paths with non-ASCII or newlines.
+          diff_file=$(mktemp)
+          if ! git diff -z --name-only --no-renames HEAD^1 HEAD > "$diff_file"; then
+            # git diff failed; fail closed
+            rm -f "$diff_file"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -s "$diff_file" ]; then
+            # empty diff (e.g., merge commit with no changes); fail closed
+            rm -f "$diff_file"
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Docs-only allowlist: docs/, web/, test/docs/, or root-level *.md
+          docs_only=true
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/*|web/*|test/docs/*) ;;
+              *.md)
+                # Only root-level .md files count as docs
+                if [[ "$path" == */* ]]; then
+                  docs_only=false
+                  break
+                fi
+                ;;
+              *)
+                docs_only=false
+                break
+                ;;
+            esac
+          done < "$diff_file"
+          rm -f "$diff_file"
+          if [ "$docs_only" = true ]; then
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  static:
+    name: static checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,12 +169,6 @@ jobs:
       - name: release workflow refuses a dispatch from the wrong ref
         run: make release-workflow
 
-      - name: unit (race)
-        run: make race
-
-      - name: envtest against a real API server
-        run: make envtest
-
       - name: chart doctrine (pod budget, stateful allowlist, RBAC drift)
         run: make chart
 
@@ -122,13 +186,91 @@ jobs:
       - name: rendered manifests validate against supported k8s versions
         run: make chart-conform
 
+  race:
+    name: unit (race)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: unit (race)
+        run: make race
+
+  envtest:
+    name: envtest
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: envtest against a real API server
+        run: make envtest
+
+  # Required check for branch protection. Named exactly what it was before the
+  # split, so the branch protection rule does not need updating.
+  gate:
+    name: build, vet, unit, envtest, chart
+    runs-on: ubuntu-latest
+    needs: [changes, static, race, envtest]
+    if: always()
+    steps:
+      - name: check upstream jobs
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          STATIC_RESULT: ${{ needs.static.result }}
+          RACE_RESULT: ${{ needs.race.result }}
+          ENVTEST_RESULT: ${{ needs.envtest.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+        run: |
+          set -euo pipefail
+          # changes and static must succeed
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::changes job did not succeed: $CHANGES_RESULT"
+            exit 1
+          fi
+          if [ "$STATIC_RESULT" != "success" ]; then
+            echo "::error::static job did not succeed: $STATIC_RESULT"
+            exit 1
+          fi
+          # race and envtest must succeed, or be skipped when CODE=false
+          for job in RACE ENVTEST; do
+            result_var="${job}_RESULT"
+            result="${!result_var}"
+            if [ "$result" = "success" ]; then
+              continue
+            fi
+            if [ "$result" = "skipped" ] && [ "$CODE" = "false" ]; then
+              continue
+            fi
+            echo "::error::$job job did not succeed: $result (CODE=$CODE)"
+            exit 1
+          done
+          echo "All required jobs passed"
+
   # NFR-3 says assayd runs anywhere. Design 07 §5 makes that enforced rather than
   # aspirational by running the same scenario on more than one distro: a bug that
   # only appears on k3s's storage class or kind's networking is exactly what a
   # single-distro pipeline misses.
+  #
+  # If the changes job fails, e2e is skipped at job level (needs fails), leaving
+  # the required checks "e2e (k3d)" and "e2e (kind)" pending, which blocks merge.
+  # This is the intended fail-safe: a classifier failure should block, not pass.
   e2e:
     name: e2e (${{ matrix.distro }})
     runs-on: ubuntu-latest
+    needs: changes
     strategy:
       fail-fast: false
       # The cluster is NAMED here rather than left to hack/e2e.sh. Unnamed, the
@@ -145,8 +287,10 @@ jobs:
             cluster: assayd-local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code != 'false'
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: needs.changes.outputs.code != 'false'
         with:
           go-version-file: go.mod
           cache: true
@@ -159,7 +303,7 @@ jobs:
       # same commit, which is the signature of exactly that.
 
       - name: install k3d
-        if: matrix.distro == 'k3d'
+        if: needs.changes.outputs.code != 'false' && matrix.distro == 'k3d'
         run: |
           set -euo pipefail
           curl -sSLo /tmp/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-${RUNNER_ARCH_SUFFIX}"
@@ -167,7 +311,7 @@ jobs:
           k3d version
 
       - name: create kind cluster
-        if: matrix.distro == 'kind'
+        if: needs.changes.outputs.code != 'false' && matrix.distro == 'kind'
         uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
         with:
           cluster_name: ${{ matrix.cluster }}
@@ -176,13 +320,14 @@ jobs:
       # than skipping, and the suite itself registers a failing sentinel when
       # ASSAYD_E2E is unset.
       - name: e2e
+        if: needs.changes.outputs.code != 'false'
         run: make e2e
         env:
           DISTRO: ${{ matrix.distro }}
           CLUSTER: ${{ matrix.cluster }}
 
       - name: operator logs on failure
-        if: failure()
+        if: failure() && needs.changes.outputs.code != 'false'
         run: |
           # hack/e2e.sh keeps its kubeconfig to itself and never writes the
           # default one — that is exactly what stops two runs measuring each
