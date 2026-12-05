@@ -4,8 +4,11 @@
 package envtest
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 // WS-4a: refuse spec.knowledge, spec.llm and spec.loop at admission. Each is
@@ -44,9 +47,6 @@ func TestKnowledgeLLMAndLoopAreRefusedWhileNothingEnforcesThem(t *testing.T) {
 			value:   "[{name: policies, version: v12}]",
 			message: knowledgeRefusedMessage,
 		},
-		// An empty knowledge slice [] is normalized to null/absent by omitempty,
-		// so has(self.knowledge) returns false and it is admitted — harmless,
-		// since an empty list grants nothing.
 		{
 			name:    "spec.llm with a provider",
 			field:   "llm",
@@ -91,6 +91,29 @@ func TestKnowledgeLLMAndLoopAreRefusedWhileNothingEnforcesThem(t *testing.T) {
 		ns := newNamespace(t)
 		if _, err := applyYAML(t, ns, admissionAgent("plain", "", "")); err != nil {
 			t.Fatalf("an Agent with no refused fields must be admitted: %v", err)
+		}
+	})
+
+	// An explicit empty slice knowledge: [] IS refused over the wire. It is not
+	// normalized to null by omitempty because the unstructured object carries
+	// the field explicitly. Test with unstructured to prove this.
+	t.Run("spec.knowledge as empty slice (unstructured)", func(t *testing.T) {
+		ns := newNamespace(t)
+		agent := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "assayd.dev/v1alpha1",
+			"kind":       "Agent",
+			"metadata":   map[string]any{"name": "empty-knowledge", "namespace": ns},
+			"spec": map[string]any{
+				"runtime":   map[string]any{"image": admissionImage},
+				"knowledge": []any{}, // Explicit empty slice
+			},
+		}}
+		err := k8s.Create(context.Background(), agent)
+		if err == nil {
+			t.Fatal("an explicit empty knowledge: [] was admitted; the transition rule should refuse it")
+		}
+		if !strings.Contains(err.Error(), knowledgeRefusedMessage) {
+			t.Errorf("refused, but not with the refusal message.\n got: %v\nwant substring: %s", err, knowledgeRefusedMessage)
 		}
 	})
 }

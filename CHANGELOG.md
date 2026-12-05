@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`spec.knowledge`, `spec.llm` and `spec.loop` are now refused at admission.** Nothing enforces these fields — design 01's KnowledgeGraph binding, design 20's model routing, design 03's egress policy, and design 22's re-entry guard do not exist — so an admitted value is a declaration the developer believes in and nothing applies. `spec.sandbox` keeps its announced downgrade (`SandboxDowngraded`). **Upgrade note:** existing Agents stored with these fields before the update are still updatable and finalizable via CRD validation ratcheting (Kubernetes ≥1.30); an update that leaves the refused field unchanged is admitted. Remove the field to edit the spec. ([#201])
+- **`spec.knowledge`, `spec.llm` and `spec.loop` are now refused at admission.** Nothing enforces these fields — design 01's KnowledgeGraph binding, design 20's model routing, design 03's egress policy, and design 22's re-entry guard do not exist — so an admitted value is a declaration the developer believes in and nothing applies. `spec.runtime.sandbox` keeps its announced downgrade (`SandboxDowngraded`). **Upgrade note:** the rules take effect when the CRD is applied (`kubectl apply -f config/crd/` or manually applying the chart's `crds/` directory); `helm upgrade` does not update `crds/`. The rules are transition rules (`optionalOldSelf=true`): an existing Agent stored with these fields before the CRD update can still receive status writes, spec edits (including to the refused fields themselves), and finalization; adding a refused field to an existing Agent that never had it is refused. **Requires CRDValidationRatcheting:** this feature gate must be enabled on Kubernetes 1.30–1.32 (default on; GA from 1.33). With the gate disabled, the API server rejects the CRD itself. ([#201](https://github.com/Quinyte/assayd/issues/201))
 
 <!-- WS-6 owns the v0.6.0 entry. -->
 
@@ -208,4 +208,4 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 [commit b8124b6]: https://github.com/Quinyte/assayd/commit/b8124b6
 [commit 2eb2577]: https://github.com/Quinyte/assayd/commit/2eb2577
 [commit dabf9f3]: https://github.com/Quinyte/assayd/commit/dabf9f3
-[#201]: https://github.com/Quinyte/assayd/pull/201
+[#201]: https://github.com/Quinyte/assayd/issues/201

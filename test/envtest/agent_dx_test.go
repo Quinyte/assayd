@@ -78,6 +78,8 @@ func TestMinimalAgentIsAccepted(t *testing.T) {
 
 // The realistic adoption case: an agent with domain knowledge and a tool. If
 // this is not readable at a glance, the platform is too complex to adopt.
+// spec.knowledge, spec.llm and spec.loop are refused at admission (WS-4a),
+// so the realistic agent does not include them.
 const realisticAgent = `
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
@@ -86,9 +88,6 @@ metadata:
 spec:
   runtime:
     image: ghcr.io/acme/claims-triage@sha256:79b86a71cc2ef03d000000000000000000000000000000000000000000000000
-  knowledge:
-    - name: claims-policy
-      version: "2026.3"
   tools:
     - name: claims-db
 `

@@ -63,6 +63,11 @@ spec:
               into a governed, discoverable, eval-gated workload.
 
               Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
+
+              WS-4a: refuse spec.knowledge and spec.llm while nothing enforces them.
+              These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
+              before the rule was added to continue working. The spec.loop rule is on the Loop
+              field itself to avoid CEL's __loop__ escape issues with oldSelf.value().
             properties:
               budget:
                 description: |-
@@ -638,6 +643,11 @@ spec:
                     minimum: 1
                     type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: 'spec.loop is not enforced yet: design 22''s re-entry guard
+                    does not exist. Remove spec.loop.'
+                  optionalOldSelf: true
+                  rule: oldSelf.hasValue()
               release:
                 description: |-
                   Release selects which revision serves, when that is not simply the one
@@ -1069,13 +1079,12 @@ spec:
               rule: '!has(self.budget)'
             - message: 'spec.knowledge is not enforced yet: design 01''s KnowledgeGraph
                 binding does not exist. Remove spec.knowledge.'
-              rule: '!has(self.knowledge)'
+              optionalOldSelf: true
+              rule: '!has(self.knowledge) || (oldSelf.hasValue() && has(oldSelf.value().knowledge))'
             - message: 'spec.llm is not enforced yet: design 20''s model routing and
                 design 03''s egress policy do not exist. Remove spec.llm.'
-              rule: '!has(self.llm)'
-            - message: 'spec.loop is not enforced yet: design 22''s re-entry guard
-                does not exist. Remove spec.loop.'
-              rule: '!has(self.loop)'
+              optionalOldSelf: true
+              rule: '!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))'
           status:
             properties:
               activeRevision:
