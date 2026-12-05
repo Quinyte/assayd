@@ -158,7 +158,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2257` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2258` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/envtest/suite_reads_test.go`
 
@@ -981,8 +981,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2228` in `assessPromotedGate()` — constant at the call site
-- `internal/controller/agent_controller.go:2234` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2229` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2235` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`
 
@@ -1432,7 +1432,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/agent_controller.go:1140` in `Reconcile()` — constant at the call site
-- `internal/controller/agent_controller.go:2155` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2156` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/passunrecorded_test.go`
 
@@ -1556,7 +1556,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:575` in `Reconcile()` — constant at the call site
 - `internal/controller/agent_controller.go:1127` in `Reconcile()` — constant at the call site
 - `internal/controller/agent_controller.go:1129` in `Reconcile()` — constant at the call site
-- `internal/controller/agent_controller.go:2148` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2149` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/pin_test.go`
 
@@ -1597,7 +1597,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2303` in `assessTaskState()` — constant at the call site
+- `internal/controller/agent_controller.go:2304` in `assessTaskState()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -1838,7 +1838,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2278` in `assessSandbox()` — constant at the call site
+- `internal/controller/agent_controller.go:2279` in `assessSandbox()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 

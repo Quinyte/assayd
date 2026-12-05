@@ -273,6 +273,15 @@ func TestGatesDeclaredWithoutTheCRDIsLoudAboutIt(t *testing.T) {
 		t.Errorf("reason is %q; here the operative cause IS the missing CRD, because gates "+
 			"were declared and would otherwise have applied", c.Reason)
 	}
+	// The message must include recovery guidance: apply CRDs and trigger reconcile.
+	// Design 07 A6.17 requires the message to name the remedy.
+	if !strings.Contains(c.Message, "Apply the chart's CRDs") {
+		t.Errorf("message must include 'Apply the chart's CRDs' guidance; got %q", c.Message)
+	}
+	if !strings.Contains(c.Message, "trigger a reconcile after the configured discovery interval") {
+		t.Errorf("message must say to trigger a reconcile after the configured discovery interval "+
+			"(an immediate retry reuses the cached answer); got %q", c.Message)
+	}
 	if got.Status.ActiveRevision == "" {
 		t.Error("core tier: with no EvalSuite CRD the rollout proceeds (loudly) rather than " +
 			"blocking on a controller that was never installed")
