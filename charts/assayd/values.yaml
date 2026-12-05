@@ -108,15 +108,24 @@ gateway:
   # (design 03 A86/A87).
   #
   # The Gateway API CRDs must be installed: with this true and them absent the
-  # operator refuses to start rather than reporting everything is fine. The
-  # chart does not install them and neither does it ship a Gateway (A1).
+  # operator refuses to start rather than reporting everything is fine.
   enabled: false
+  # Whether this chart creates the Gateway and its namespace. With this true the
+  # chart renders a Gateway named gateway.name in gateway.namespace, with
+  # gatewayClassName agentgateway, two listeners (http on 8080, tools on 8081),
+  # and the namespace itself with PodSecurity baseline. The Gateway API CRDs and
+  # agentgateway must be installed before the chart; this does not install them.
+  #
+  # Requires gateway.enabled: true — the operator must know the Gateway exists.
+  # The default is false so the default install renders exactly as before.
+  managed: false
   # The Gateway an emitted route's parentRef names. Fixed here because the
   # route-authoring admission policy must know it before the Gateway exists.
   #
   # The LISTENER is not configurable: an emitted route always attaches to the
-  # listener named `http` (design 07 A5.3), because nothing in this chart renders
-  # a Gateway and there is no value to read one from. Name your listener
+  # listener named `http` (design 07 A5.3). With gateway.managed: true, this
+  # chart renders a Gateway with that listener; without it, the Gateway must
+  # have a listener named `http` on whatever port you choose. Name your listener
   # something else and every route reports `NoMatchingParent`, and anonymous
   # requests 404. The operator reads route status (Accepted, ResolvedRefs) only
   # while a Create or Lock is in flight, so a NEW Agent says so: an API-key
@@ -179,15 +188,20 @@ gateway:
   # assayd-system while this read `.Values.namespace` let an ordinary test
   # identity attach one.
   #
-  # Empty means `.Values.namespace` above -- the namespace the OPERATOR runs in,
-  # which is where a single-namespace install puts everything. It is NOT the Helm
-  # release namespace: hack/e2e.sh installs the release into `default` while the
-  # operator runs in `assayd-system`, so this default must not be read as
-  # "wherever you helm-installed to".
+  # With gateway.managed=false (the default): empty falls back to
+  # `.Values.namespace` above -- the namespace the OPERATOR runs in. It is NOT
+  # the Helm release namespace: hack/e2e.sh installs the release into `default`
+  # while the operator runs in `assayd-system`. Only a namespace the chart does
+  # NOT create must pre-exist: with gateway.enabled=true the chart renders a
+  # Role/RoleBinding in this namespace for the operator's NACK Event read
+  # (design 03 §3.3), so it must exist before `helm install`; with
+  # gateway.enabled=false no Gateway-specific resources are rendered there.
   #
-  # With gateway.enabled, the chart also renders a Role and RoleBinding IN this
-  # namespace (the operator's read of the gateway's NACK Events, design 03
-  # 3.3), so it must exist before `helm install`, or the install fails.
+  # With gateway.managed=true: the chart renders the Gateway and its namespace,
+  # so it need not pre-exist. gateway.namespace must be set explicitly and must
+  # differ from the operator's namespace, because the two have incompatible
+  # PodSecurity labels (the Gateway's runs baseline; the operator's restricted).
+  # The chart refuses an empty, equal, or non-DNS-1123-label namespace at render.
   namespace: ""
 
   # The suffix appended to `<agent>.<agent-namespace>` to form the hostname the

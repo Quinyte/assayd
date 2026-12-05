@@ -388,8 +388,8 @@ func TestStatefulDependencyAllowlist(t *testing.T) {
 }
 
 // renderMatrix is ADR-0035's render matrix: the local profile or not, crossed
-// with the gateway on or off. gateway.enabled=true needs gateway.servingUrl,
-// or templates/operator.yaml fails the render.
+// with the gateway on or off, and the quickstart values. gateway.enabled=true
+// needs gateway.servingUrl, or templates/operator.yaml fails the render.
 var renderMatrix = []struct {
 	name string
 	args []string
@@ -399,6 +399,8 @@ var renderMatrix = []struct {
 	{"prod+gateway", []string{"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://gw.example:8080"}},
 	{"local+gateway", []string{"-f", filepath.Join(chartPath, "values-local.yaml"),
 		"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://gw.example:8080"}},
+	// WS-1c: the quickstart values, which enable gateway.managed.
+	{"quickstart", []string{"-f", filepath.Join(chartPath, "values-quickstart.yaml")}},
 }
 
 // plusRefusal is the start of the message templates/_helpers.tpl fails with.
