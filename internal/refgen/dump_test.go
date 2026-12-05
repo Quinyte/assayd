@@ -60,39 +60,3 @@ func TestDumpReturnsErrorOnWriteFailure(t *testing.T) {
 		})
 	}
 }
-
-// TestDumpReturnsErrorOnWriteFailure_mutation verifies that removing each
-// error check individually causes the test to fail. Run manually:
-//
-//	go test -run TestDumpReturnsErrorOnWriteFailure -v
-//
-// Then mutate dump.go by suppressing each `return err` after a fmt.Fprint*
-// call and confirm one subtest fails.
-func TestDumpWritesCountForMutation(t *testing.T) {
-	// Count total writes so mutations can be verified.
-	type countWriter struct{ n int }
-	cw := &countWriter{}
-	cw.n = 0
-	w := writerFunc(func(p []byte) (int, error) {
-		cw.n++
-		return len(p), nil
-	})
-	if err := Dump(repoRoot, w); err != nil {
-		t.Fatalf("Dump: %v", err)
-	}
-	// Log the count for reference when mutating.
-	t.Logf("Dump made %d writes", cw.n)
-	v, _ := ExtractVocabulary(repoRoot)
-	t.Logf("Sites: %d, expected writes: 1 header + %d sites + 1 reasons header + N reasons",
-		len(v.Sites), len(v.Sites))
-}
-
-type writerFunc func([]byte) (int, error)
-
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
-// TestDumpExitCodeOnClosedStdout documents the repro for the original bug.
-func TestDumpExitCodeOnClosedStdout(t *testing.T) {
-	// Before the fix, `refgen -dump 1</dev/null` exited 0 despite writing nothing.
-	t.Log("Repro: refgen -dump 1</dev/null (should exit 1 on write failure)")
-}

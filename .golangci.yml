@@ -40,8 +40,9 @@ linters:
         linters: [errcheck]
         text: "fmt\\.Fprintln"
 
-      # Body.Close in test code after the body has been read; closed sockets
-      # are reclaimed eventually and test failures surface directly.
+      # Body.Close in tests: some responses are closed without being read. A
+      # close error carries nothing these tests assert on; the status code is
+      # what each test checks.
       - path: test/mcpserver/main_test\.go
         linters: [errcheck]
         text: "Body\\.Close"
@@ -51,12 +52,15 @@ linters:
         linters: [errcheck]
         text: "fmt\\.Fprintln"
 
-      # Body.Close after a bounded read (1 MiB): the response has been consumed.
+      # Body.Close after a bounded read (1 MiB), which need not reach EOF. A
+      # close error carries nothing the caller acts on; the read result and
+      # status are what it checks.
       - path: test/responder/main\.go
         linters: [errcheck]
         text: "Body\\.Close"
 
-      # Body.Close in test code after the body has been read.
+      # Body.Close in tests, some without reading the body; the tests assert
+      # on the status code, and a close error carries nothing they check.
       - path: test/responder/main_test\.go
         linters: [errcheck]
         text: "Body\\.Close"

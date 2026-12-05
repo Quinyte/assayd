@@ -221,9 +221,8 @@ jobs:
   lint-vuln:
     name: lint, govulncheck
     runs-on: ubuntu-latest
-    # Not a required check. Go source and go.mod cannot change on a docs-only PR.
-    needs: changes
-    if: needs.changes.outputs.code != 'false'
+    # Not a required check. Runs on every PR, docs-only included: the docs-only
+    # allowlist includes Go tests under test/docs/, which lint must still see.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
