@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`spec.knowledge`, `spec.llm` and `spec.loop` are now refused at admission.** Nothing enforces these fields — design 01's KnowledgeGraph binding, design 20's model routing, design 03's egress policy, and design 22's re-entry guard do not exist — so an admitted value is a declaration the developer believes in and nothing applies. `spec.runtime.sandbox` keeps its announced downgrade (`SandboxDowngraded`). **Upgrade note:** the rules take effect when the CRD is applied (`kubectl apply -f config/crd/` or manually applying the chart's `crds/` directory); `helm upgrade` does not update `crds/`. The rules are transition rules (`optionalOldSelf=true`): an existing Agent stored with these fields before the CRD update can still receive status writes, spec edits, and finalization. For `knowledge` and `llm`, adding the field to an existing Agent that never had it is refused; for `loop`, only new creates are refused (adding loop to an existing Agent is allowed due to a Kubernetes CEL bug where the `__loop__` escape does not work inside `oldSelf.value()`). ([#201](https://github.com/Quinyte/assayd/issues/201))
+
 <!-- WS-6 owns the v0.6.0 entry. -->
 
 ## [0.5.0] - 2026-11-05
@@ -204,3 +208,4 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 [commit b8124b6]: https://github.com/Quinyte/assayd/commit/b8124b6
 [commit 2eb2577]: https://github.com/Quinyte/assayd/commit/2eb2577
 [commit dabf9f3]: https://github.com/Quinyte/assayd/commit/dabf9f3
+[#201]: https://github.com/Quinyte/assayd/issues/201
