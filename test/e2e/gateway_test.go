@@ -303,29 +303,6 @@ func getEmittedRoute(ctx context.Context, t *testing.T, agentName string) (*unst
 	return &rt, err
 }
 
-// waitForEmittedRoute polls for the operator's route. It never creates one: a
-// helper that fell back to authoring the route would turn "the operator does
-// not emit" into a green run, which is the whole failure this change exists to
-// make impossible.
-func waitForEmittedRoute(t *testing.T, ctx context.Context, agentName string, d time.Duration) *unstructured.Unstructured {
-	t.Helper()
-	key := emittedRouteKey(t, agentName)
-	deadline := time.Now().Add(d)
-	var last error
-	for time.Now().Before(deadline) {
-		rt, err := getEmittedRoute(ctx, t, agentName)
-		if err == nil {
-			return rt
-		}
-		last = err
-		time.Sleep(2 * time.Second)
-	}
-	t.Fatalf("the operator emitted no HTTPRoute %s within %s (%v). ADR-0030 step 3's second "+
-		"half is exactly this object; the chart was installed with gateway.enabled=true, so "+
-		"either the operator is not reading the flag or it is not emitting.", key, d, last)
-	return nil
-}
-
 var httpRouteGVK = schema.GroupVersionKind{
 	Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute",
 }

@@ -379,11 +379,6 @@ var rules = []rule{
 	},
 }
 
-// frozenMarker identifies a document whose content may no longer be edited —
-// a superseded ADR, or a note that has been replaced. Scanning one would demand
-// an edit the corpus's own rules forbid.
-var frozenMarker = regexp.MustCompile(`(?i)SUPERSEDED|superseded-by`)
-
 // supersedes reports whether this document declares that it replaces the thing
 // the rule bans. ADR-0028 must be able to say which ADR it supersedes.
 //

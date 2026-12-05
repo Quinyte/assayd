@@ -523,15 +523,6 @@ func yesNo(b bool) string {
 	return "no"
 }
 
-func cell(s string) string {
-	s = strings.ReplaceAll(s, "|", "\\|")
-	s = strings.ReplaceAll(s, "\n", " ")
-	if s == "" {
-		return "—"
-	}
-	return s
-}
-
 // bulletsPlain lists names WITHOUT linking them, for the condition types that
 // have no section of their own on this page. Linking them emitted 23 dead
 // anchors in the first version — an index entry for every declared-but-unwritten

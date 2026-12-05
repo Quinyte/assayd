@@ -291,7 +291,10 @@ func TestReconcilerIsSafeUnderGenerationChangedPredicate(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Errorf("manager.Start returned error: %v", err)
+			}
 		case <-time.After(30 * time.Second):
 			t.Error("manager did not shut down within 30s")
 		}

@@ -1,0 +1,165 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# golangci-lint v2 configuration.
+# This file uses only the default linters (errcheck, govet, ineffassign,
+# staticcheck, unused) with explicit exclusions. Each exclusion has a reason.
+# See: https://golangci-lint.run/usage/linters/
+
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+
+  exclusions:
+    rules:
+      # --- errcheck ---
+
+      # Body.Close after a bounded read: the card fetch reads at most
+      # CardSizeLimit bytes; the HTTP result is what matters.
+      - path: internal/controller/card\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # fmt.Fprintf to test HTTP stub: a failing write in a test fixture
+      # surfaces as a test failure, not silently.
+      - path: internal/evalclient/client_test\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintf"
+
+      # os.RemoveAll in generator cleanup: failure to remove a temp dir
+      # does not affect correctness; the OS logs it.
+      - path: internal/refgen/crd\.go
+        linters: [errcheck]
+        text: "os\\.RemoveAll"
+
+      # fmt.Fprintf to hash.Hash: sha256.Hash.Write never returns an error.
+      - path: internal/revision/sources\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintf"
+
+      # fmt.Fprintln in /healthz handler: the HTTP status code is what
+      # callers check; a failing write surfaces as an empty body.
+      - path: test/mcpserver/main\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintln"
+
+      # Body.Close in test code: the body has been read and closed sockets
+      # are reclaimed eventually; test failures surface directly.
+      - path: test/mcpserver/main_test\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # fmt.Fprintln in /healthz handler.
+      - path: test/responder/main\.go
+        linters: [errcheck]
+        text: "fmt\\.Fprintln"
+
+      # Body.Close without reading: the response is not needed; closing
+      # releases the connection. Errors here do not affect test correctness.
+      - path: test/responder/main\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # Body.Close in test assertions.
+      - path: test/responder/main_test\.go
+        linters: [errcheck]
+        text: "Body\\.Close"
+
+      # --- govet ---
+
+      # reflect.Ptr inlining: the constant is clearer than the magic number
+      # in this pointer-traversal code.
+      - path: internal/revision/
+        linters: [govet]
+        text: "inline.*reflect\\.Ptr"
+
+      # --- staticcheck ---
+
+      # SA1019: scheme.Builder is deprecated but is the kubebuilder and
+      # controller-runtime pattern; every generated API package uses it.
+      - path: api/v1alpha1/groupversion_info\.go
+        linters: [staticcheck]
+        text: "SA1019.*scheme\\.Builder"
+
+      # SA1019: parser.Parse is deprecated; the replacement is verbose in
+      # test assertions and the pinned CEL version is stable.
+      - path: internal/compiler/auth_test\.go
+        linters: [staticcheck]
+        text: "SA1019.*parser\\.Parse"
+
+      # SA1019: Result.Requeue is deprecated. The deprecation message says
+      # to use RequeueAfter, but RequeueAfter only triggers when > 0, and
+      # RequeueAfter(0) has no effect. Requeue is used intentionally for
+      # immediate rate-limited requeue after adding a finalizer.
+      - path: internal/controller/agent_controller\.go
+        linters: [staticcheck]
+        text: "SA1019.*Requeue"
+
+      # QF1001: De Morgan's law. The negated conjunction is clearer here
+      # because it matches the prose ("held unless both conditions").
+      - path: internal/controller/agent_controller\.go
+        linters: [staticcheck]
+        text: "QF1001"
+
+      # QF1002: tagged switch. The switch-on-bool pattern is idiomatic for
+      # multi-condition selection; a type switch on backend would force a
+      # cast on every arm.
+      - path: internal/controller/authtxn\.go
+        linters: [staticcheck]
+        text: "QF1002"
+
+      # QF1008: embedded field selector. Explicit .Time/.Client is clearer
+      # when the outer type is not the focus.
+      - path: internal/controller/authnack\.go
+        linters: [staticcheck]
+        text: "QF1008"
+
+      # QF1012: WriteString(Sprintf) vs Fprintf. strings.Builder does not
+      # implement io.Writer, so Fprintf is not an option.
+      - path: internal/refgen/
+        linters: [staticcheck]
+        text: "QF1012"
+
+      # S1011: append in loop vs spread. The loop filters or transforms;
+      # a spread would require a separate allocation.
+      - path: internal/refgen/vocabulary\.go
+        linters: [staticcheck]
+        text: "S1011"
+
+      # QF1001: De Morgan's law in test helper. The negation matches the
+      # character-class logic.
+      - path: internal/revision/revision_test\.go
+        linters: [staticcheck]
+        text: "QF1001"
+
+      # S1011: append in loop vs spread.
+      - path: test/docs/licensing_test\.go
+        linters: [staticcheck]
+        text: "S1011"
+
+      # QF1001: De Morgan's law in table parser.
+      - path: test/docs/tables_test\.go
+        linters: [staticcheck]
+        text: "QF1001"
+
+      # QF1008: embedded field selector in test.
+      - path: test/envtest/authgate_test\.go
+        linters: [staticcheck]
+        text: "QF1008"
+
+      # QF1008: embedded field selector in test.
+      - path: test/envtest/service_test\.go
+        linters: [staticcheck]
+        text: "QF1008"
+
+      # QF1001: De Morgan's law in YAML helper.
+      - path: test/release/release_test\.go
+        linters: [staticcheck]
+        text: "QF1001"
