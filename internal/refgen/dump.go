@@ -17,6 +17,20 @@ func Dump(root string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return dumpVocab(v, func() (map[string]TestReference, error) {
+		return ScanTestReferences(root, v)
+	}, w)
+}
+
+// dumpVocab writes vocabulary and reference data to w.
+//
+// The scanRefs function is called lazily at the point where references are
+// needed (after printing Sites), preserving the original error ordering:
+// a scan error appears only after the diagnostic lines are printed.
+//
+// For production, scanRefs does the actual scan; for tests with memoized refs,
+// it returns the cached result.
+func dumpVocab(v *Vocabulary, scanRefs func() (map[string]TestReference, error), w io.Writer) error {
 	if _, err := fmt.Fprintf(w, "== %d condition types, %d Reason* constants, %d call sites\n",
 		len(v.Conditions), len(v.ReasonConsts), len(v.Sites)); err != nil {
 		return err
@@ -27,7 +41,8 @@ func Dump(root string, w io.Writer) error {
 			return err
 		}
 	}
-	refs, err := ScanTestReferences(root, v)
+	// Scan happens here — after Sites are printed, preserving original ordering.
+	refs, err := scanRefs()
 	if err != nil {
 		return err
 	}

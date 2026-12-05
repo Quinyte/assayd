@@ -141,11 +141,26 @@ func renderConditions(root, out string) error {
 	if err != nil {
 		return err
 	}
+	return renderConditionsVocab(v, func() (map[string]TestReference, error) {
+		return ScanTestReferences(root, v)
+	}, out)
+}
+
+// renderConditionsVocab renders with pre-extracted vocabulary.
+//
+// The scanRefs function is called lazily at the point where references are
+// needed (after loading annotations), preserving the original error ordering:
+// an annotation error is reported before a scan error.
+//
+// For production, scanRefs does the actual scan; for tests with memoized refs,
+// it returns the cached result.
+func renderConditionsVocab(v *Vocabulary, scanRefs func() (map[string]TestReference, error), out string) error {
 	ann, err := loadAnnotations(v)
 	if err != nil {
 		return err
 	}
-	refs, err := ScanTestReferences(root, v)
+	// Scan happens here — after annotations are loaded, preserving original ordering.
+	refs, err := scanRefs()
 	if err != nil {
 		return err
 	}

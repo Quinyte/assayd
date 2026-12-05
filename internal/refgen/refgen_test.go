@@ -4,6 +4,7 @@
 package refgen
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,168 @@ func TestEveryReasonTheOperatorCanSetIsDescribed(t *testing.T) {
 	v := vocabulary(t)
 	if _, err := loadAnnotations(v); err != nil {
 		t.Fatalf("the reference's prose and the operator's code have parted company:\n%v", err)
+	}
+}
+
+// The annotation check must happen BEFORE the scan. If both fail, the user
+// should see the annotation error (which they can fix in reasons.yaml) rather
+// than a scan error (which might be transient or harder to diagnose).
+//
+// This test verifies the lazy scan ordering is preserved after the refactor:
+// renderConditionsVocab calls loadAnnotations before scanRefs().
+func TestAnnotationErrorComesBeforeScanError(t *testing.T) {
+	// Create a vocabulary with a reason that has no annotation.
+	v := &Vocabulary{
+		ReasonsByName: map[string][]Site{
+			"FakeReasonWithNoAnnotation": {{Condition: "Ready", Reasons: []string{"FakeReasonWithNoAnnotation"}}},
+		},
+		Conditions: []ConditionType{{Name: "Ready", Reasons: []string{"FakeReasonWithNoAnnotation"}}},
+	}
+
+	// A scan func that would fail if called.
+	scanErr := fmt.Errorf("simulated scan error")
+	scanCalled := false
+	scanRefs := func() (map[string]TestReference, error) {
+		scanCalled = true
+		return nil, scanErr
+	}
+
+	err := renderConditionsVocab(v, scanRefs, t.TempDir())
+
+	// The annotation error should be reported, not the scan error.
+	if err == nil {
+		t.Fatal("expected an error from loadAnnotations, got nil")
+	}
+	if strings.Contains(err.Error(), "simulated scan error") {
+		t.Error("scan error was reported; annotation error should come first")
+	}
+	if !strings.Contains(err.Error(), "FakeReasonWithNoAnnotation") {
+		t.Errorf("expected annotation error mentioning the missing reason, got: %v", err)
+	}
+	if scanCalled {
+		t.Error("scanRefs was called despite annotation error; scan should be lazy")
+	}
+}
+
+// createOrderingFixture builds an isolated fixture (under t.TempDir()) with:
+// - Minimal api/v1alpha1 and internal/controller packages
+// - A dangling symlink in test/ (would trigger scan error if reached)
+//
+// The fixture does NOT have all k8s.io dependencies, so ExtractVocabulary may
+// fail during type-checking. The tests verify that if extraction fails, it's
+// NOT because of a scan error (which would indicate eager scanning).
+func createOrderingFixture(t *testing.T) string {
+	t.Helper()
+	fixture := t.TempDir()
+
+	// Create minimal go.mod.
+	gomod := `module github.com/Quinyte/assayd
+
+go 1.26.0
+`
+	if err := os.WriteFile(filepath.Join(fixture, "go.mod"), []byte(gomod), 0644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+
+	// Create api/v1alpha1 with a ConditionType (no external deps).
+	apiDir := filepath.Join(fixture, "api", "v1alpha1")
+	if err := os.MkdirAll(apiDir, 0755); err != nil {
+		t.Fatalf("create api dir: %v", err)
+	}
+	apiCode := `package v1alpha1
+
+// ConditionType is the type name for a condition.
+type ConditionType string
+
+// Condition types.
+const CondReady ConditionType = "Ready"
+
+// designConditions returns the designed conditions.
+func designConditions() []ConditionType { return []ConditionType{CondReady} }
+`
+	if err := os.WriteFile(filepath.Join(apiDir, "conditions.go"), []byte(apiCode), 0644); err != nil {
+		t.Fatalf("write api: %v", err)
+	}
+
+	// Create internal/controller (minimal, no external deps).
+	ctrlDir := filepath.Join(fixture, "internal", "controller")
+	if err := os.MkdirAll(ctrlDir, 0755); err != nil {
+		t.Fatalf("create controller dir: %v", err)
+	}
+	ctrlCode := `package controller
+
+func init() {}
+`
+	if err := os.WriteFile(filepath.Join(ctrlDir, "agent.go"), []byte(ctrlCode), 0644); err != nil {
+		t.Fatalf("write controller: %v", err)
+	}
+
+	// Create test/ with a dangling symlink (would cause scan error if reached).
+	testDir := filepath.Join(fixture, "test")
+	if err := os.MkdirAll(testDir, 0755); err != nil {
+		t.Fatalf("create test dir: %v", err)
+	}
+	dangling := filepath.Join(testDir, "dangling.go")
+	if err := os.Symlink("/nonexistent/path", dangling); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	return fixture
+}
+
+// Test through the PUBLIC Dump entry point with an isolated fixture.
+// The fixture is completely under t.TempDir() — nothing is written to the
+// real checkout, so concurrent runs cannot collide.
+//
+// The fixture has a dangling symlink in test/. Extraction succeeds, the
+// header and Sites are printed, and then the lazy scan fails on the symlink.
+// An eager scan (no header) and a fixture whose extraction fails (no scan
+// error) each fail this test.
+func TestPublicDumpPrintsDiagnosticsBeforeScanError(t *testing.T) {
+	fixture := createOrderingFixture(t)
+
+	var buf bytes.Buffer
+	err := Dump(fixture, &buf)
+
+	// We expect an error (the fixture won't fully pass).
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+
+	// The fixture's outcome is fixed: extraction succeeds, the header is
+	// printed, then the lazy scan meets the dangling symlink. Both halves are
+	// required, so an eager scan (no header) and an extraction failure (no
+	// scan error) each fail this test.
+	if !strings.Contains(err.Error(), "dangling.go") || !strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("want the scan error on test/dangling.go; got %v", err)
+	}
+	if !strings.Contains(buf.String(), "condition types") {
+		t.Errorf("scan error with no header printed first; the scan ran before the Sites: %q", buf.String())
+	}
+}
+
+// Test through the PUBLIC renderConditions entry point with an isolated fixture
+// under t.TempDir(), so nothing is written to the real checkout. Extraction
+// succeeds and the annotation check fails, because the fixture's controller
+// writes none of the reasons reasons.yaml describes; that error must be
+// reported, not the scan error on the fixture's dangling symlink.
+func TestPublicRenderConditionsReportsTheAnnotationErrorNotTheScanError(t *testing.T) {
+	fixture := createOrderingFixture(t)
+
+	err := renderConditions(fixture, t.TempDir())
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+
+	// The fixture's outcome is fixed: extraction succeeds and the annotation
+	// check fails, because the fixture's controller writes none of the reasons
+	// reasons.yaml describes. That error must win over the dangling symlink,
+	// so an eager scan, and a fixture whose extraction fails, each fail here.
+	if strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("the scan error was reported; the annotation check must run first: %v", err)
+	}
+	if !strings.Contains(err.Error(), "reasons.yaml and internal/controller disagree") {
+		t.Fatalf("want the annotation error; got %v", err)
 	}
 }
 
@@ -174,10 +337,7 @@ func TestTheTestReferenceScanMatchesOnWordBoundaries(t *testing.T) {
 	// And over the real repository, both halves must be non-empty: all-referenced
 	// means the matcher matches anything, none-referenced means it matches
 	// nothing, and either way the published list is worthless.
-	real, err := ScanTestReferences(repoRoot, v)
-	if err != nil {
-		t.Fatalf("scan: %v", err)
-	}
+	real := testRefs(t)
 	if len(real) != len(v.ReasonsByName) {
 		t.Fatalf("scanned %d reasons, the operator can set %d", len(real), len(v.ReasonsByName))
 	}
@@ -259,16 +419,39 @@ func TestTheGeneratedReferenceCarriesNoLocalPath(t *testing.T) {
 // Two generations of unchanged inputs must be byte-identical, or `make verify`
 // fails for whoever runs it second and the drift check becomes noise people
 // learn to re-run until it passes.
+//
+// This test does TWO INDEPENDENT end-to-end generations (fresh extract + fresh
+// scan + render) BACK-TO-BACK. It does NOT reuse the memoized generation for
+// the comparison, because other tests may consume extractions before this one
+// runs, making the extraction count non-deterministic. By doing two consecutive
+// fresh generations, the test is immune to extraction count from other tests.
+//
+// The memoized generation is still populated (for other read-only tests) but
+// is not used in the determinism comparison itself.
 func TestGenerationIsDeterministic(t *testing.T) {
-	a, b := t.TempDir(), t.TempDir()
-	for _, dir := range []string{a, b} {
-		if err := renderValues(repoRoot, dir); err != nil {
-			t.Fatalf("render values: %v", err)
-		}
-		if err := renderConditions(repoRoot, dir); err != nil {
-			t.Fatalf("render conditions: %v", err)
-		}
+	// Populate the memoized generation for other tests that need it.
+	// This is not used in the comparison below.
+	firstGen(t)
+
+	// Generation A: fresh extraction + scan + render.
+	a := t.TempDir()
+	if err := renderValues(repoRoot, a); err != nil {
+		t.Fatalf("render values (A): %v", err)
 	}
+	if err := renderConditions(repoRoot, a); err != nil {
+		t.Fatalf("render conditions (A): %v", err)
+	}
+
+	// Generation B: another fresh extraction + scan + render, immediately after A.
+	// If the pipeline is deterministic, A and B must be identical.
+	b := t.TempDir()
+	if err := renderValues(repoRoot, b); err != nil {
+		t.Fatalf("render values (B): %v", err)
+	}
+	if err := renderConditions(repoRoot, b); err != nil {
+		t.Fatalf("render conditions (B): %v", err)
+	}
+
 	for _, name := range []string{"helm-values.md", "conditions.md"} {
 		x, err := os.ReadFile(filepath.Join(a, name))
 		if err != nil {
@@ -288,19 +471,12 @@ func TestGenerationIsDeterministic(t *testing.T) {
 // verify` enforces, asserted here too so that `make unit` catches it without a
 // working crdoc install. crd-agent.md is not covered: it needs the pinned
 // binary, and `make verify` is where that is checked.
+//
+// Uses the memoized first generation from firstGenFile, shared with
+// TestGenerationIsDeterministic.
 func TestTheCommittedReferenceMatchesAFreshGeneration(t *testing.T) {
-	dir := t.TempDir()
-	if err := renderValues(repoRoot, dir); err != nil {
-		t.Fatalf("render values: %v", err)
-	}
-	if err := renderConditions(repoRoot, dir); err != nil {
-		t.Fatalf("render conditions: %v", err)
-	}
 	for _, name := range []string{"helm-values.md", "conditions.md"} {
-		fresh, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
+		fresh := firstGenFile(t, name)
 		committed, err := os.ReadFile(filepath.Join(repoRoot, "docs", "reference", name))
 		if err != nil {
 			t.Fatalf("read the committed %s: %v — run `make reference`", name, err)
@@ -685,27 +861,40 @@ func dropSection(page, heading string) string {
 	return page[:i] + rest[end:]
 }
 
-func conditionsPage(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := renderConditions(repoRoot, dir); err != nil {
-		t.Fatalf("render conditions: %v", err)
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "conditions.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
+// ============================================================================
+// Test-side memoization.
+//
+// The extraction type-checks two packages with their dependencies, which is
+// under a second normally and over a minute under -race. The reference scan
+// walks every test file and runs one regex per reason over each — also tens
+// of seconds under -race.
+//
+// Tests that only READ the vocabulary or the scan results share the first
+// extraction through these helpers. TestGenerationIsDeterministic is the
+// exception: it must do TWO INDEPENDENT end-to-end generations to verify
+// that the pipeline is deterministic. It uses firstGenDir for one and does
+// a second fresh call for the other.
+// ============================================================================
 
-// The extraction type-checks two packages, which is a second or so normally and
-// well over ten under -race. Six tests wanted it, and re-running it six times
-// put `make race` up by two minutes for no extra coverage: every caller treats
-// the result as read-only.
 var (
+	// First extraction — shared by vocabulary(t) and firstGen.
 	vocabOnce sync.Once
 	vocabVal  *Vocabulary
 	vocabErr  error
+
+	// First reference scan — shared by testRefs(t) and firstGen.
+	refsOnce sync.Once
+	refsVal  map[string]TestReference
+	refsErr  error
+
+	// First full generation (extract + scan + render) — cached file contents.
+	// Used by TestGenerationIsDeterministic (as one of its two generations) and
+	// by read-only tests like TestTheCommittedReferenceMatchesAFreshGeneration.
+	// Caches rendered bytes rather than a temp dir to avoid leaking directories.
+	gen1Once       sync.Once
+	gen1Values     []byte // helm-values.md content
+	gen1Conditions []byte // conditions.md content
+	gen1Err        error
 )
 
 func vocabulary(t *testing.T) *Vocabulary {
@@ -715,6 +904,78 @@ func vocabulary(t *testing.T) *Vocabulary {
 		t.Fatalf("extract: %v", vocabErr)
 	}
 	return vocabVal
+}
+
+func testRefs(t *testing.T) map[string]TestReference {
+	t.Helper()
+	v := vocabulary(t) // ensure vocab is extracted first
+	refsOnce.Do(func() { refsVal, refsErr = ScanTestReferences(repoRoot, v) })
+	if refsErr != nil {
+		t.Fatalf("scan: %v", refsErr)
+	}
+	return refsVal
+}
+
+// firstGen populates the cached first generation (helm-values.md and conditions.md).
+// It uses memoized vocabulary and refs to avoid redundant extraction.
+func firstGen(t *testing.T) {
+	t.Helper()
+	refs := testRefs(t) // also ensures vocab is extracted
+	gen1Once.Do(func() {
+		dir, err := os.MkdirTemp("", "refgen-test-gen1-*")
+		if err != nil {
+			gen1Err = fmt.Errorf("create temp dir: %w", err)
+			return
+		}
+		defer func() { _ = os.RemoveAll(dir) }() // clean up immediately after reading contents
+
+		if err := renderValues(repoRoot, dir); err != nil {
+			gen1Err = fmt.Errorf("render values: %w", err)
+			return
+		}
+		// Use pre-extracted vocabulary and refs to avoid redundant extraction.
+		// The lazy func returns memoized refs.
+		if err := renderConditionsVocab(vocabVal, func() (map[string]TestReference, error) {
+			return refs, nil
+		}, dir); err != nil {
+			gen1Err = fmt.Errorf("render conditions: %w", err)
+			return
+		}
+
+		gen1Values, err = os.ReadFile(filepath.Join(dir, "helm-values.md"))
+		if err != nil {
+			gen1Err = fmt.Errorf("read helm-values.md: %w", err)
+			return
+		}
+		gen1Conditions, err = os.ReadFile(filepath.Join(dir, "conditions.md"))
+		if err != nil {
+			gen1Err = fmt.Errorf("read conditions.md: %w", err)
+			return
+		}
+	})
+	if gen1Err != nil {
+		t.Fatalf("first generation: %v", gen1Err)
+	}
+}
+
+// firstGenFile returns the cached content of the named file from the first generation.
+func firstGenFile(t *testing.T, name string) []byte {
+	t.Helper()
+	firstGen(t)
+	switch name {
+	case "helm-values.md":
+		return gen1Values
+	case "conditions.md":
+		return gen1Conditions
+	default:
+		t.Fatalf("unknown file %q in first generation", name)
+		return nil
+	}
+}
+
+func conditionsPage(t *testing.T) string {
+	t.Helper()
+	return string(firstGenFile(t, "conditions.md"))
 }
 
 func reasonsOf(t *testing.T, v *Vocabulary, condition string) []string {
