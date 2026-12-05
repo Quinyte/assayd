@@ -313,3 +313,83 @@ func TestOverridePlusCompressionThroughReader(t *testing.T) {
 		t.Errorf("wideningMessage must name the unclassified field; got %q", wMsg)
 	}
 }
+
+// TestPreRoutingCorsPlusSessionAffinityThroughReader tests that a policy with
+// PreRouting phase + CORS (harmless) + sessionAffinity (unclassified) does NOT
+// claim PreRouting as a classified widening cause. Per design 03 A75, phase
+// changes WHEN a policy runs; it only widens when authentication runs at that
+// phase. Without authentication, PreRouting is NOT a widening cause by itself.
+//
+// MUTATION TEST: Removing the hasAuth check from the PreRouting condition must
+// fail this test (it would falsely claim PreRouting widens).
+func TestPreRoutingCorsPlusSessionAffinityThroughReader(t *testing.T) {
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "assayd", Namespace: "gw"},
+		Spec: gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{
+			{Name: GatewayListenerName, Port: 80},
+		}},
+	}
+
+	// Policy with PreRouting + CORS (harmless) + sessionAffinity (unclassified).
+	// No authentication, so PreRouting should NOT be a classified widening cause.
+	policy := policySpec(map[string]any{
+		"targetRefs": []any{
+			map[string]any{"kind": "Gateway", "name": "assayd", "group": string(gatewayv1.GroupName)},
+		},
+		"traffic": map[string]any{
+			"phase": "PreRouting",
+			"cors":  map[string]any{"enabled": true}, // harmless
+		},
+		"backend": map[string]any{
+			"sessionAffinity": map[string]any{"enabled": true}, // unclassified
+		},
+	})
+	policy.SetName("prerouting-cors-sessionaffinity")
+	policy.SetNamespace("gw")
+	policy.SetAPIVersion("agentgateway.dev/v1")
+	policy.SetKind("AgentgatewayPolicy")
+
+	reads := gatewayPolicyReads{
+		uncached: &policyReadScript{gw: gw, policies: []unstructured.Unstructured{*policy}},
+		Gateway:  GatewayConfig{Enabled: true, Name: "assayd", Namespace: "gw"},
+	}
+	out := reads.gatewayAuthPolicies(context.Background(), "agent.team.example")
+
+	// Policy counts (sessionAffinity) and widens (PreRouting + unclassified).
+	if len(out.policies) != 1 || out.policies[0] != "gw/prerouting-cors-sessionaffinity" {
+		t.Errorf("policies=%v, want [gw/prerouting-cors-sessionaffinity]", out.policies)
+	}
+	if len(out.widening) != 1 || out.widening[0] != "gw/prerouting-cors-sessionaffinity" {
+		t.Errorf("widening=%v, want [gw/prerouting-cors-sessionaffinity]", out.widening)
+	}
+
+	// MUTATION TEST: classifiedWidening must NOT contain PreRouting.
+	// Without authentication, PreRouting is not a classified widening cause.
+	if len(out.classifiedWidening["gw/prerouting-cors-sessionaffinity"]) > 0 {
+		t.Errorf("classifiedWidening should be empty (no auth at PreRouting); got %v",
+			out.classifiedWidening["gw/prerouting-cors-sessionaffinity"])
+	}
+
+	// unclassifiedWidening must contain sessionAffinity.
+	if out.unclassifiedWidening == nil {
+		t.Fatalf("unclassifiedWidening is nil")
+	}
+	ufields := out.unclassifiedWidening["gw/prerouting-cors-sessionaffinity"]
+	if len(ufields) != 1 || ufields[0] != "backend.sessionAffinity" {
+		t.Errorf("unclassifiedWidening=%v, want [backend.sessionAffinity]", ufields)
+	}
+
+	// The widening message must NOT claim PreRouting widens.
+	gwConfig := GatewayConfig{Namespace: "gw", Name: "assayd"}
+	wMsg := out.wideningMessage(gwConfig)
+	if strings.Contains(wMsg, "PreRouting") {
+		t.Errorf("wideningMessage must NOT claim PreRouting widens (no auth); got %q", wMsg)
+	}
+	// But must hedge the unclassified field.
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("wideningMessage must say CANNOT BE ESTABLISHED (sessionAffinity); got %q", wMsg)
+	}
+	if !strings.Contains(wMsg, "backend.sessionAffinity") {
+		t.Errorf("wideningMessage must name the unclassified field; got %q", wMsg)
+	}
+}

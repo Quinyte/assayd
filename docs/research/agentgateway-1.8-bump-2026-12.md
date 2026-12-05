@@ -11,22 +11,23 @@ latest stable 1.8.x release), for issue #197.
 |---------|--------------------------------|----------|
 | **v1.6.0** | JWT validation options (`validation.requiredClaims`); runtime `Allow` default; ListenerSet status decoupling; server-side CRD defaults removed (controller applies at runtime) | [#3381](https://github.com/agentgateway/agentgateway/pull/3381), [#3457](https://github.com/agentgateway/agentgateway/pull/3457), [#3516](https://github.com/agentgateway/agentgateway/pull/3516), [#3652](https://github.com/agentgateway/agentgateway/pull/3652) |
 | **v1.7.0** | CEL header lookups breaking change (returns list when header appears >1); `mcpGuardrails` CEL processor; AgentgatewayModel/AgentgatewayBackend ancestor matching and order fix; conflicted-listener exclusion from xDS; invalid OAuth configuration reports `Accepted=False` (fail-closed); MCP error redaction (no internal details in responses); **API-key source sorting for xDS stability** ([#3885](https://github.com/agentgateway/agentgateway/pull/3885)) | [#3990](https://github.com/agentgateway/agentgateway/pull/3990), [#4046](https://github.com/agentgateway/agentgateway/pull/4046), [#3762](https://github.com/agentgateway/agentgateway/pull/3762), [#3885](https://github.com/agentgateway/agentgateway/pull/3885) |
-| **v1.8.0** | Default user identity change (`agentgateway.user` resolution); `recurse()` CEL function; Gateway API moved to v1.7.0; **standalone MCP endpoints with `mcpAuthorization.rules`** (see note below); path normalization (`frontendPolicies.http.normalize`); security fix for stateful MCP sessions retaining backend credentials across routes (CVSS 4.2); **delegated-route ResolvedRefs fix** ([#4353](https://github.com/agentgateway/agentgateway/pull/4353), [#4352](https://github.com/agentgateway/agentgateway/issues/4352)); **NACK guard**: controller rejects diagnostic feedback for unwatched xDS resource types | [#4253](https://github.com/agentgateway/agentgateway/pull/4253), [#4353](https://github.com/agentgateway/agentgateway/pull/4353) |
+| **v1.8.0** | Default user identity change (`agentgateway.user` resolution); `recurse()` CEL function; Gateway API moved to v1.7.0; **standalone MCP endpoints with `mcpAuthorization.rules`** (see note below); path normalization (`frontendPolicies.http.normalize`); security fix for stateful MCP sessions retaining backend credentials across routes (CVSS 4.2); **delegated-route ResolvedRefs fix** ([#4353](https://github.com/agentgateway/agentgateway/pull/4353), [#4352](https://github.com/agentgateway/agentgateway/issues/4352)); **NACK guard** ([#4550](https://github.com/agentgateway/agentgateway/pull/4550)): controller rejects diagnostic feedback for unwatched xDS resource types | [#4253](https://github.com/agentgateway/agentgateway/pull/4253), [#4353](https://github.com/agentgateway/agentgateway/pull/4353), [#4550](https://github.com/agentgateway/agentgateway/pull/4550) |
 | **v1.8.1** | Helm CRD chart fix for Flux deployments | — |
 
-**Note on MCP authorization:** 1.8.0's `mcpAuthorization.rules` is for **standalone config** (the
-`mcp:` block in YAML config files). Kubernetes deployments use `AgentgatewayBackend` with
-`backend.mcp.authorization`, which predates 1.8.0 and is what the e2e currently tests. The two
-configurations are functionally equivalent but live in different CRDs.
+**Note on MCP authorization:** 1.8.0's standalone `mcpAuthorization.rules` is for standalone config
+(the `mcp:` block in YAML config files). Kubernetes deployments use an `AgentgatewayPolicy`
+targeting an `AgentgatewayBackend` with `spec.backend.mcp.authorization.policy.matchExpressions`
+(see `test/e2e/mcp_test.go` ~519). This predates 1.8.0 and is what the e2e currently tests.
 
 **Note on delegated-route ResolvedRefs:** [#4353](https://github.com/agentgateway/agentgateway/pull/4353)
 fixes [#4352](https://github.com/agentgateway/agentgateway/issues/4352): delegated child routes
 now report their real `ResolvedRefs` status rather than hard-coding `True`. This does not affect
 assayd, which emits no delegated routes.
 
-**Note on NACK guard:** The diagnostic feedback fix prevents a spurious NACK from an unwatched
-xDS resource type from blocking later ACKs. This does not affect assayd, which does not emit
-xDS resources outside the controller's watch.
+**Note on NACK guard:** [#4550](https://github.com/agentgateway/agentgateway/pull/4550) rejects
+diagnostic feedback (NACKs) for resource types that have no watch on that connection. Without
+this guard, a spurious NACK before any response could block later acknowledgements. This does
+not affect assayd, which does not emit xDS resources outside the controller's watch.
 
 ## What was measured
 
@@ -204,12 +205,16 @@ with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
 
 ## Conclusion
 
-**No authentication or authorization semantic changes.** All request outcomes
-(401/200/403) are identical between 1.5.0 and 1.8.1 in every measured shape.
+**No authentication or authorization semantic changes outside the duplicate-hash case.**
+All request outcomes (401/200/403) are identical between 1.5.0 and 1.8.1 in every
+measured shape, EXCEPT the duplicate-hash delta: when the same hash appears in two
+ConfigMaps with different groups, 1.5.0's nondeterminism could change group assignment
+between writes, causing 200 → 403 or 403 → 200 on successive requests. 1.8.1 is
+deterministic: the same ConfigMap wins every time.
 
 **Pending owner decision on [#197](https://github.com/Quinyte/assayd/issues/197):**
-The duplicate-hash delta (1.5.0 nondeterministic → 1.8.1 deterministic) changes
-testable behavior. The owner must decide how to treat this before the bump merges.
+The duplicate-hash delta changes testable behavior. The owner must decide how to
+treat this before the bump merges.
 
 Changes in 1.6.0–1.8.1 that this measurement covers:
 - Server-side CRD defaults removed (cosmetic)
