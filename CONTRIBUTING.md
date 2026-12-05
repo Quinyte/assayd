@@ -8,43 +8,50 @@ Thank you for considering it. This document is short on ceremony and specific ab
 
 | Tool | Version | Check |
 |------|---------|-------|
-| Go | 1.26.0+ | `go version` |
-| make | any | `make --version` |
+| Git | any recent | `git --version` |
+| Go | 1.26.0+ (`go.mod`) | `go version` |
+| GNU make and Bash | any recent | `make --version`, `bash --version` |
+| A GitHub account | | |
 
-That is all `make unit` needs. The full `make test` also needs Helm (for `make chart`) and downloads envtest binaries on first run.
+That is all `make unit` needs. With no C compiler installed, run it as `CGO_ENABLED=0 make unit`. The full `make test` also needs Helm (for `make chart`) and downloads envtest binaries on first run.
 
-### Clone and verify
+### Fork, clone, verify
+
+Fork `Quinyte/assayd` on GitHub, then clone **your fork**:
 
 ```bash
-git clone https://github.com/Quinyte/assayd.git
+git clone https://github.com/<you>/assayd.git
 cd assayd
 make unit
 ```
 
-This runs unit tests only — no cluster, no Docker. Expect about 20–30 seconds on a recent laptop.
+This runs the unit tests only: no cluster, no Docker. It took about 23 s with a warm Go build cache and about 37 s with a cold one, plus the first module download.
 
 ### Pick an issue
 
-Look for [`good first issue`](https://github.com/Quinyte/assayd/labels/good%20first%20issue). Each points at the document that owns the work; read that first.
+Look for [`good first issue`](https://github.com/Quinyte/assayd/labels/good%20first%20issue). Each one carries a comment with acceptance criteria, the files involved and how to verify. Read the document the issue points at first.
 
 ### Branch, commit, push
 
 ```bash
+git config user.name  "Your Name"          # first time only
+git config user.email "you@example.com"    # first time only
 git checkout -b fix/short-description
 # ... make your change ...
+git add <the files you changed>
 git commit -s -m "fix(component): short description"
-git push origin fix/short-description
+git push origin fix/short-description       # origin is your fork
 ```
 
-**Sign every commit** (`-s`). Use [Conventional Commits](https://www.conventionalcommits.org/): `fix`, `feat`, `docs`, `test`, `refactor`. The body explains *why* and states what is *not* done.
+**Sign every commit** (`-s`, see below). Use [Conventional Commits](https://www.conventionalcommits.org/): `fix`, `feat`, `docs`, `test`, `refactor`. The body explains *why* and states what is *not* done.
 
 ### Open the PR
 
-Push to your fork, open a PR against `main`, and put `Closes #N` in the description (where N is the issue number). That links the issue.
+On GitHub, open a pull request from your branch to `Quinyte/assayd:main`. Put `Closes #N` in the description if the PR finishes issue N, or `Refs #N` if it does not.
 
 ### What happens next
 
-CI runs `make test` (unit, envtest, chart, docs, conformance) and `make verify` (generated files match). A reviewer will check the diff against `AGENTS.md` rule 1: **if you add a test, mutate the thing it tests and show the test fails** — a test that passes both ways measures nothing.
+CI runs, among other jobs, `make verify` (generated files match), `make vet`, `make unit`, `make race`, `make envtest`, `make chart`, `make conformance`, `make docs`, and two e2e lanes. Locally, `make test` is the pre-commit gate. A reviewer will check the diff against `AGENTS.md` rule 1: **if you add a test, break the thing it tests and show that the test fails.** A test that passes both ways measures nothing.
 
 ---
 
