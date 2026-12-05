@@ -10,6 +10,8 @@ package examples
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -107,15 +109,24 @@ func TestEchoAgentDecodesAndImageIsPinned(t *testing.T) {
 	}
 }
 
-// T2. The echo-agent.yaml references the suite by name.
-func TestEchoAgentGatesOnTheSuite(t *testing.T) {
-	a := decodeAgent(t, "echo-agent.yaml")
-
-	if len(a.Spec.Gates) == 0 {
-		t.Fatal("agent has no gates")
+// T2. Both Agent manifests reference the suite by its actual metadata.name.
+func TestAgentsGateOnTheSuite(t *testing.T) {
+	suite := decodeSuite(t, "echo-suite.yaml")
+	suiteName := suite.Name
+	if suiteName == "" {
+		t.Fatal("echo-suite.yaml has no metadata.name")
 	}
-	if a.Spec.Gates[0].EvalSuiteRef != "echo-suite" {
-		t.Errorf("gate references %q, want echo-suite", a.Spec.Gates[0].EvalSuiteRef)
+
+	for _, agentFile := range []string{"echo-agent.yaml", "bad-revision.yaml"} {
+		a := decodeAgent(t, agentFile)
+		if len(a.Spec.Gates) == 0 {
+			t.Errorf("%s has no gates", agentFile)
+			continue
+		}
+		if a.Spec.Gates[0].EvalSuiteRef != suiteName {
+			t.Errorf("%s gate references %q, want %q (from echo-suite.yaml metadata.name)",
+				agentFile, a.Spec.Gates[0].EvalSuiteRef, suiteName)
+		}
 	}
 }
 
@@ -365,6 +376,16 @@ func waitForReady(t *testing.T, url string, timeout time.Duration) {
 	t.Fatalf("responder not ready at %s within %s", url, timeout)
 }
 
+// isHex returns true if s consists entirely of lowercase hex characters.
+func isHex(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 // T11. The api-key.sh script exists and is executable.
 func TestAPIKeyScriptExists(t *testing.T) {
 	path := filepath.Join(examplesDir(t), "api-key.sh")
@@ -414,8 +435,10 @@ printf '"%s"' "$escaped"
 		t.Fatalf("write fake jq: %v", err)
 	}
 
-	// Known hostname the fake kubectl will return.
-	const knownHostname = "echo.testns.assayd.internal"
+	// Known hostname the fake kubectl will return. This is deliberately NOT
+	// derivable from the inputs (agent name, namespace, any suffix) so the test
+	// catches a script that constructs the hostname instead of reading it.
+	const knownHostname = "random-xyz-9f3k2.example.test"
 
 	// Create a fake kubectl that logs all calls and captures patch payload.
 	logFile := filepath.Join(tempDir, "kubectl.log")
@@ -523,8 +546,23 @@ exit 0
 			t.Errorf("second invocation failed: %v\n%s", err, out)
 		}
 		log := readLog()
-		if !strings.Contains(log, "patch") {
-			t.Errorf("second invocation should patch, not create: %s", log)
+
+		// Verify the patch targets the run-namespace ConfigMap.
+		var patchLine string
+		for _, line := range strings.Split(strings.TrimSpace(log), "\n") {
+			if strings.Contains(line, "patch") && strings.Contains(line, "configmap") {
+				patchLine = line
+				break
+			}
+		}
+		if patchLine == "" {
+			t.Fatalf("no patch configmap call in log: %s", log)
+		}
+		if !strings.Contains(patchLine, "-n assayd-run-payments") {
+			t.Errorf("patch does not target run namespace: %s", patchLine)
+		}
+		if !strings.Contains(patchLine, "assayd-api-keys") {
+			t.Errorf("patch does not target assayd-api-keys ConfigMap: %s", patchLine)
 		}
 
 		// Decode the patch payload and verify data values are JSON-encoded strings.
@@ -539,6 +577,30 @@ exit 0
 		if err := json.Unmarshal([]byte(patchPayload), &patch); err != nil {
 			t.Fatalf("decode patch payload: %v\npayload: %s", err, patchPayload)
 		}
+
+		// The patch must add exactly one new entry.
+		if len(patch.Data) != 1 {
+			t.Errorf("patch.Data has %d entries, want exactly 1", len(patch.Data))
+		}
+
+		// Extract the generated key from script output to verify the hash.
+		// The script prints: "API Key (save this — it is not stored anywhere):\n  <key>"
+		var generatedKey string
+		for _, line := range strings.Split(out, "\n") {
+			trimmed := strings.TrimSpace(line)
+			// The key is 64 hex chars on a line by itself (after trimming).
+			if len(trimmed) == 64 && isHex(trimmed) {
+				generatedKey = trimmed
+				break
+			}
+		}
+		if generatedKey == "" {
+			t.Fatalf("could not find generated key in output:\n%s", out)
+		}
+
+		// Compute expected hash: sha256:<hex(sha256(key))>
+		h := sha256.Sum256([]byte(generatedKey))
+		expectedHash := "sha256:" + hex.EncodeToString(h[:])
 
 		// Each data value must be a string (JSON-encoded), not an object.
 		for k, v := range patch.Data {
@@ -558,9 +620,19 @@ exit 0
 				t.Errorf("data[%q] is not valid JSON: %v", k, err)
 				continue
 			}
-			// keyHash must be sha256:<64 hex>
-			if !strings.HasPrefix(entry.KeyHash, "sha256:") || len(entry.KeyHash) != 71 {
-				t.Errorf("data[%q].keyHash = %q, want sha256:<64 hex>", k, entry.KeyHash)
+			// keyHash must be sha256:<64 lowercase hex>
+			if !strings.HasPrefix(entry.KeyHash, "sha256:") {
+				t.Errorf("data[%q].keyHash = %q, want sha256:... prefix", k, entry.KeyHash)
+			} else {
+				hashPart := strings.TrimPrefix(entry.KeyHash, "sha256:")
+				if len(hashPart) != 64 || !isHex(hashPart) {
+					t.Errorf("data[%q].keyHash = %q, want sha256:<64 lowercase hex>", k, entry.KeyHash)
+				}
+			}
+			// Verify the hash matches sha256(generated key).
+			if entry.KeyHash != expectedHash {
+				t.Errorf("data[%q].keyHash = %q, want %q (sha256 of generated key)",
+					k, entry.KeyHash, expectedHash)
 			}
 			// group must be the AGENT's namespace, not the run namespace.
 			if entry.Metadata.Group != "payments" {
@@ -696,21 +768,94 @@ func TestScriptUsesRunNamespace(t *testing.T) {
 }
 
 // T21. Script checks for required dependencies before any kubectl call.
+// This is a BEHAVIORAL test: run the script with each tool missing and verify
+// it fails with a clear error and no kubectl calls.
 func TestScriptChecksDependencies(t *testing.T) {
-	data := readFile(t, "api-key.sh")
-	content := string(data)
+	scriptPath := filepath.Join(examplesDir(t), "api-key.sh")
 
-	// Must check for kubectl, openssl, and jq.
-	for _, tool := range []string{"kubectl", "openssl", "jq"} {
-		if !strings.Contains(content, tool) {
-			t.Errorf("script does not mention %s in dependency check", tool)
-		}
-	}
+	// For each required tool, run with it missing and verify the script fails.
+	for _, missingTool := range []string{"kubectl", "openssl", "jq"} {
+		t.Run("missing_"+missingTool, func(t *testing.T) {
+			tempDir := t.TempDir()
+			logFile := filepath.Join(tempDir, "kubectl.log")
 
-	// The dependency check must come before any kubectl call.
-	// Look for "command -v" or similar check pattern.
-	if !strings.Contains(content, "command -v") {
-		t.Error("script does not use 'command -v' to check for dependencies")
+			// Create fake versions of all tools EXCEPT the missing one.
+			// These fakes are standalone and do NOT call the real binaries,
+			// so if the dependency check is removed, the script will still
+			// fail when it can't find the missing tool.
+			for _, tool := range []string{"kubectl", "openssl", "jq"} {
+				if tool == missingTool {
+					continue
+				}
+				fakePath := filepath.Join(tempDir, tool)
+				var script string
+				switch tool {
+				case "kubectl":
+					script = fmt.Sprintf(`#!/bin/bash
+echo "$@" >> %q
+exit 0
+`, logFile)
+				case "openssl":
+					// Standalone fake that returns predictable values.
+					script = `#!/bin/bash
+if [[ "$1" == "rand" ]]; then
+  echo "deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678"
+  exit 0
+fi
+if [[ "$1" == "dgst" ]]; then
+  # Return a fixed hash (doesn't need to be correct for this test).
+  echo "SHA2-256(stdin)= d6468a4a3b1987b2675ef2112ad8b77b1b2a21afaa53efd5019973eab31a0b6c"
+  exit 0
+fi
+exit 0
+`
+				case "jq":
+					// Standalone fake that JSON-encodes input.
+					script = `#!/bin/bash
+read -r input
+escaped=$(echo "$input" | sed 's/\\/\\\\/g; s/"/\\"/g')
+printf '"%s"' "$escaped"
+`
+				}
+				if err := os.WriteFile(fakePath, []byte(script), 0755); err != nil {
+					t.Fatalf("write fake %s: %v", tool, err)
+				}
+			}
+
+			// Create symlinks for system utilities the script needs.
+			// We DON'T include /usr/bin in PATH to ensure missing tools aren't found.
+			for _, util := range []string{"/usr/bin/sed", "/bin/cat", "/usr/bin/awk"} {
+				base := filepath.Base(util)
+				if err := os.Symlink(util, filepath.Join(tempDir, base)); err != nil && !os.IsExist(err) {
+					t.Fatalf("symlink %s: %v", base, err)
+				}
+			}
+
+			// Run with PATH containing ONLY tempDir (and /bin for bash builtins).
+			// The missing tool won't be found.
+			cmd := exec.Command("bash", scriptPath,
+				"--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+			cmd.Env = []string{"PATH=" + tempDir + ":/bin"}
+			out, err := cmd.CombinedOutput()
+
+			// Must fail.
+			if err == nil {
+				t.Errorf("script should fail when %s is missing, but succeeded", missingTool)
+			}
+
+			// Error message must be from the dependency check, not a later failure.
+			// The check prints: "error: <tool> is required but not found in PATH."
+			expectedMsg := fmt.Sprintf("%s is required but not found", missingTool)
+			if !strings.Contains(string(out), expectedMsg) {
+				t.Errorf("error message should be from dependency check; got:\n%s\nwant substring: %q",
+					out, expectedMsg)
+			}
+
+			// No kubectl calls should have been made (dependency check runs BEFORE any kubectl).
+			if logData, _ := os.ReadFile(logFile); len(logData) > 0 {
+				t.Errorf("kubectl was called despite missing %s: %s", missingTool, logData)
+			}
+		})
 	}
 }
 
