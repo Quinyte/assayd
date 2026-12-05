@@ -92,13 +92,17 @@ helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 **Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. Wait until at least one pod is Ready:
 
 ```bash
-until kubectl -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator \
-    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-    | grep -qx True; do
+ready=""
+for _ in $(seq 1 150); do   # up to 5 minutes
+  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+      | grep -qx True; then ready=1; break; fi
   sleep 2
 done
-echo "Operator ready"
+if [ -n "$ready" ]; then echo "Operator ready"; else
+  echo "No operator pod became Ready within 5 minutes:"
+  kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
+fi
 ```
 
 If it hangs, check pod events:
@@ -267,12 +271,14 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 **Wait for the operator** (same check as install—`rollout status` times out at 1/2 available, which is the healthy prod state):
 
 ```bash
-until kubectl -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator \
-    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-    | grep -qx True; do
+ready=""
+for _ in $(seq 1 150); do   # up to 5 minutes
+  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+      | grep -qx True; then ready=1; break; fi
   sleep 2
 done
+[ -n "$ready" ] && echo "Operator ready" || echo "No operator pod became Ready within 5 minutes; see the events check in section 3."
 ```
 
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
