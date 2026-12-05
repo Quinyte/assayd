@@ -280,7 +280,7 @@ This is load-bearing, not cosmetic. assayd-gateway-routes reserves route authors
 
 With gateway.managed=false (the default): empty falls back to `.Values.namespace` above -- the namespace the OPERATOR runs in. It is NOT the Helm release namespace: hack/e2e.sh installs the release into `default` while the operator runs in `assayd-system`. Only a namespace the chart does NOT create must pre-exist: with gateway.enabled=true the chart renders a Role/RoleBinding in this namespace for the operator's NACK Event read (design 03 §3.3), so it must exist before `helm install`; with gateway.enabled=false no Gateway-specific resources are rendered there.
 
-With gateway.managed=true: the chart renders the Gateway and its namespace, so it need not pre-exist. gateway.namespace must be set explicitly and must differ from the operator's namespace, because the two have incompatible PodSecurity labels (the Gateway's runs baseline; the operator's restricted). The chart refuses an empty, equal, or non-DNS-1123-label namespace at render.
+With gateway.managed=true: the chart renders the Gateway and its namespace, so it need not pre-exist. gateway.namespace must be set explicitly and must differ from the operator's namespace, because the two have incompatible PodSecurity labels (the Gateway's runs baseline; the operator's restricted). With gateway.managed, the chart refuses at render an empty or equal namespace, a non-string, and any value that is not a DNS-1123 label starting with a letter, or is one of y n yes no on off true false null (YAML would not read it as a string).
 
 ### `gateway.hostnameSuffix`
 

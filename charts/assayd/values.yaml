@@ -201,7 +201,9 @@ gateway:
   # so it need not pre-exist. gateway.namespace must be set explicitly and must
   # differ from the operator's namespace, because the two have incompatible
   # PodSecurity labels (the Gateway's runs baseline; the operator's restricted).
-  # The chart refuses an empty, equal, or non-DNS-1123-label namespace at render.
+  # With gateway.managed, the chart refuses at render an empty or equal namespace, a
+  # non-string, and any value that is not a DNS-1123 label starting with a letter,
+  # or is one of y n yes no on off true false null (YAML would not read it as a string).
   namespace: ""
 
   # The suffix appended to `<agent>.<agent-namespace>` to form the hostname the

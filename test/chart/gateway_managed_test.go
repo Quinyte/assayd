@@ -6,6 +6,7 @@ package chart
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -199,7 +200,7 @@ func TestManagedWithNoncanonicalOperatorNamespaceIsRefused(t *testing.T) {
 // parsing. The scope cut: refuse rather than accommodate.
 func TestManagedWithYAMLCoercibleValuesIsRefused(t *testing.T) {
 	// Values that YAML 1.1 coerces to booleans, null, or numbers
-	coercible := []string{"yes", "on", "true", "null", "123"}
+	coercible := []string{"y", "n", "yes", "no", "on", "off", "true", "false", "null", "123", "0x10", "0b10", "0o77", "1e3"}
 
 	for _, val := range coercible {
 		// gateway.namespace
@@ -255,9 +256,8 @@ func TestManagedWithNonStringValuesIsRefused(t *testing.T) {
 			"--set", "gateway.managed=true",
 			"--set", "gateway.servingUrl=http://gw.example:8080",
 			"--set", "gateway.namespace=false") // boolean, not string
-		if err == nil {
-			t.Error("gateway.namespace=false (boolean) was accepted; " +
-				"the chart should refuse non-string values")
+		if err == nil || !strings.Contains(err.Error(), "--set-string gateway.namespace") {
+			t.Errorf("gateway.namespace=false (boolean): err %v; want a refusal naming --set-string gateway.namespace", err)
 		}
 	})
 
@@ -269,9 +269,8 @@ func TestManagedWithNonStringValuesIsRefused(t *testing.T) {
 			"--set", "gateway.servingUrl=http://gw.example:8080",
 			"--set", "gateway.namespace=assayd-gateway",
 			"--set", "gateway.name=true") // boolean, not string
-		if err == nil {
-			t.Error("gateway.name=true (boolean) was accepted; " +
-				"the chart should refuse non-string values")
+		if err == nil || !strings.Contains(err.Error(), "--set-string gateway.name") {
+			t.Errorf("gateway.name=true (boolean): err %v; want a refusal naming --set-string gateway.name", err)
 		}
 	})
 
@@ -283,9 +282,8 @@ func TestManagedWithNonStringValuesIsRefused(t *testing.T) {
 			"--set", "gateway.servingUrl=http://gw.example:8080",
 			"--set", "gateway.namespace=assayd-gateway",
 			"--set", "namespace=false") // boolean, not string
-		if err == nil {
-			t.Error("namespace=false (boolean) was accepted; " +
-				"the chart should refuse non-string values")
+		if err == nil || !strings.Contains(err.Error(), "--set-string namespace") {
+			t.Errorf("namespace=false (boolean): err %v; want a refusal naming --set-string namespace", err)
 		}
 	})
 }

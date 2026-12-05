@@ -36,12 +36,12 @@ listens for them; hack/e2e.sh creates its own TOOLS_NS separately.
 {{- fail (printf "namespace is %T, not a string. Use --set-string namespace=... instead of --set." .Values.namespace) -}}
 {{- end -}}
 {{- /*
-  YAML 1.1 coercion refusal: values like yes/no/on/off/true/false/null and all-digit
-  strings are valid DNS labels but YAML 1.1 coerces them to booleans/nulls/numbers.
-  With --set-string they arrive as strings but other templates render them unquoted,
-  causing inconsistent parsing. Refuse them outright.
+  YAML 1.1 coercion refusal: y/n/yes/no/on/off/true/false/null are valid DNS labels
+  but YAML 1.1 reads them as booleans or null. Numeric forms (123, 0x10, 0o77, 1e3)
+  are refused below by requiring a leading letter. Other templates render these
+  values unquoted (#218), so refuse them outright.
 */ -}}
-{{- $yamlCoerced := "^(y|n|yes|no|on|off|true|false|null|[0-9]+)$" -}}
+{{- $yamlCoerced := "^(y|n|yes|no|on|off|true|false|null)$" -}}
 {{- $gwNS := .Values.gateway.namespace -}}
 {{- $gwName := .Values.gateway.name -}}
 {{- $opNS := .Values.namespace -}}
@@ -54,20 +54,21 @@ listens for them; hack/e2e.sh creates its own TOOLS_NS separately.
 {{- if regexMatch $yamlCoerced $opNS -}}
 {{- fail (printf "namespace %q (the operator's namespace) is a boolean, null or number in YAML 1.1; choose another name to avoid coercion issues in other templates." $opNS) -}}
 {{- end -}}
-{{- /* DNS-1123 label regex: lowercase alphanumeric, may contain hyphens, 1-63 chars */ -}}
-{{- $dns1123 := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- /* A DNS-1123 label that starts with a letter: a leading letter rules out every
+       YAML numeric form (123, 0x10, 0o77, 1e3), which other templates render unquoted. */ -}}
+{{- $dns1123 := "^[a-z]([-a-z0-9]*[a-z0-9])?$" -}}
 {{- /* Validate gateway.namespace */ -}}
 {{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123 $gwNS)) -}}
-{{- fail (printf "gateway.namespace %q is not a valid DNS-1123 label (must be lowercase alphanumeric, may contain hyphens, 1-63 chars, matching %s)." $gwNS $dns1123) -}}
+{{- fail (printf "gateway.namespace %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars, matching %s)." $gwNS $dns1123) -}}
 {{- end -}}
 {{- /* Validate gateway.name */ -}}
 {{- if or (eq $gwName "") (gt (len $gwName) 63) (not (regexMatch $dns1123 $gwName)) -}}
-{{- fail (printf "gateway.name %q is not a valid DNS-1123 label (must be lowercase alphanumeric, may contain hyphens, 1-63 chars, matching %s)." $gwName $dns1123) -}}
+{{- fail (printf "gateway.name %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars, matching %s)." $gwName $dns1123) -}}
 {{- end -}}
 {{- /* Validate operator namespace before comparing — a trailing-space operator namespace
        would compare unequal to gateway.namespace but render as the same Namespace name */ -}}
 {{- if or (eq $opNS "") (gt (len $opNS) 63) (not (regexMatch $dns1123 $opNS)) -}}
-{{- fail (printf "namespace %q (the operator's namespace) is not a valid DNS-1123 label (must be lowercase alphanumeric, may contain hyphens, 1-63 chars, matching %s). With gateway.managed=true, both namespaces must be valid and distinct." $opNS $dns1123) -}}
+{{- fail (printf "namespace %q (the operator's namespace) is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars, matching %s). With gateway.managed=true, both namespaces must be valid and distinct." $opNS $dns1123) -}}
 {{- end -}}
 {{- /* Ensure gateway namespace is distinct from operator's */ -}}
 {{- if eq $gwNS $opNS -}}
