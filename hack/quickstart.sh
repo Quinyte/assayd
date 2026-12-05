@@ -136,7 +136,7 @@ delete_cluster() {
     exit 1
   fi
 
-  local del_error=0 del_kcfg images
+  local del_error=0 images
   echo "==> deleting kind cluster ${CLUSTER}"
   if [[ -z "${current}" ]]; then
     # No nodes in the snapshot: there is nothing of ours to delete, and a
@@ -144,17 +144,19 @@ delete_cluster() {
     # not asked to delete anything by name.
     echo "    cluster ${CLUSTER} does not exist"
   else
-    # The snapshot matched our recorded node IDs. While those nodes exist, kind
-    # cannot create another cluster of this name, so deleting by name deletes
-    # exactly the cluster we recorded.
-    del_kcfg="$(mktemp)"   # fresh private file: kind edits only this
-    if kind delete cluster --name "${CLUSTER}" --kubeconfig "${del_kcfg}"; then
-      echo "    cluster deleted"
-    else
-      echo "ERROR: failed to delete cluster ${CLUSTER}" >&2
-      del_error=1
-    fi
-    rm -f "${del_kcfg}"
+    # Delete exactly the node containers this run recorded, by ID, never by
+    # name: a name can be reused between any check and a delete. With its own
+    # kubeconfig file, quickstart leaves nothing else of kind's to clean.
+    local id
+    while read -r id; do
+      [[ -n "${id}" ]] || continue
+      if docker rm -f -v "${id}" >/dev/null; then
+        echo "    removed node container ${id:0:12}"
+      else
+        echo "ERROR: failed to remove node container ${id:0:12}" >&2
+        del_error=1
+      fi
+    done <<<"${recorded}"
   fi
 
   # Remove the operator image the run built, as recorded in its state dir.
