@@ -78,12 +78,13 @@ jobs:
             "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
 
       # Verify what we just published, from the outside, exactly as a consumer
-      # would. The certificate identity is bound to this workflow in this repo.
+      # would. The certificate identity is matched exactly: this workflow file,
+      # in this repo, at the ref that ran it (github.workflow_ref).
       - name: verify the published image
         run: |
           set -euo pipefail
           cosign verify \
-            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
 

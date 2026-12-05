@@ -6,7 +6,8 @@
 #
 # Same shape as the operator's Dockerfile, and for the same reasons — read that
 # one for the rationale behind --platform, CGO_ENABLED=0 and the digest-pinned
-# base. This is a test fixture and is not published, but it is built the way a
+# base. It is a test fixture, also published as the example image
+# ghcr.io/quinyte/assayd-echo by .github/workflows/echo-image.yml, and it is built the way a
 # real agent image must be: the chart's admission rejects a tagged image, so a
 # fixture built any other way could not be deployed by the thing it tests.
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build
