@@ -1,0 +1,88 @@
+name: Design Proposal
+description: Propose a design for a feature that needs one
+labels: ["enhancement", "documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template to propose a design for a feature that needs architectural work.
+
+        **The lightweight design track** (ADR-0036):
+        - Write a one-page design or ADR
+        - At most two critique rounds
+        - If it still fails after two rounds, cut scope rather than adding mechanism
+        - Designs 03 and 16 are frozen entirely; new work in their areas goes to a separate one-page design
+        - The work is then built and proven by tests
+
+        For small features, start with a [feature request](https://github.com/Quinyte/assayd/issues/new?template=feature_request.yml) instead.
+
+  - type: input
+    id: related-issue
+    attributes:
+      label: Related issue
+      description: Link to the feature request or problem this design addresses
+      placeholder: "#123"
+    validations:
+      required: false
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One paragraph describing what this design proposes
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: Why is this change needed? What problem does it solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: design
+    attributes:
+      label: Design
+      description: |
+        The proposed design. Keep it to one page. Include:
+        - What changes in the API, operator, or chart
+        - How it interacts with existing features
+        - What is explicitly out of scope
+      placeholder: |
+        ## API changes
+
+        ## Operator changes
+
+        ## Out of scope
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: What other approaches did you consider and why did you reject them?
+    validations:
+      required: false
+
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks and mitigations
+      description: What could go wrong? How will you test this?
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission checklist
+      options:
+        - label: I have read `AGENTS.md` and the relevant existing designs
+          required: true
+        - label: This design is scoped to fit in one page
+          required: true
+        - label: I understand this will go through at most two critique rounds
+          required: true
