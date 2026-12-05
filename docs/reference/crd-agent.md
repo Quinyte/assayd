@@ -98,9 +98,16 @@ Agent is any container that speaks A2A and serves an Agent Card.
           AgentSpec is the platform's front door: it turns a container that speaks A2A
 into a governed, discoverable, eval-gated workload.
 
-Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.<br/>
+Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
+
+WS-4a: refuse spec.knowledge, spec.llm, and spec.loop while nothing enforces them.
+These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
+before the rule was added to continue working. knowledge and llm check existence on
+oldSelf.value() to fully block adding the field. loop uses a simpler rule that only
+blocks creates due to a Kubernetes CEL bug where __loop__ escapes don't work inside
+oldSelf.value().<br/>
           <br/>
-            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li><li>!has(self.loop): spec.loop is not enforced yet: design 22&#39;s re-entry guard does not exist. Remove spec.loop.</li></ul>
+            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().knowledge)): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().llm)): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li><li>!has(self.__loop__) || oldSelf.hasValue(): spec.loop is not enforced yet: design 22&#39;s re-entry guard does not exist. Remove spec.loop.</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
@@ -124,6 +131,13 @@ AgentSpec is the platform's front door: it turns a container that speaks A2A
 into a governed, discoverable, eval-gated workload.
 
 Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
+
+WS-4a: refuse spec.knowledge, spec.llm, and spec.loop while nothing enforces them.
+These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
+before the rule was added to continue working. knowledge and llm check existence on
+oldSelf.value() to fully block adding the field. loop uses a simpler rule that only
+blocks creates due to a Kubernetes CEL bug where __loop__ escapes don't work inside
+oldSelf.value().
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec. Scroll or use the arrow keys to pan.">
 <table>
@@ -3504,19 +3518,19 @@ has(self.runtime) != has(self.external)
 > spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's -ratelimit and design 04's spend aggregation ship.
 
 ```cel
-!has(self.knowledge)
+!has(self.knowledge) || (oldSelf.hasValue() && has(oldSelf.value().knowledge))
 ```
 
 > spec.knowledge is not enforced yet: design 01's KnowledgeGraph binding does not exist. Remove spec.knowledge.
 
 ```cel
-!has(self.llm)
+!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))
 ```
 
 > spec.llm is not enforced yet: design 20's model routing and design 03's egress policy do not exist. Remove spec.llm.
 
 ```cel
-!has(self.loop)
+!has(self.__loop__) || oldSelf.hasValue()
 ```
 
 > spec.loop is not enforced yet: design 22's re-entry guard does not exist. Remove spec.loop.

@@ -77,6 +77,10 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 			inst := &assaydv1alpha1.CustomInstance{Host: "h"}
 			ep.Custom, ae.Custom = inst, inst.DeepCopy()
 		}
+		// spec.knowledge, spec.llm and spec.loop are refused at admission
+		// (WS-4a), so they are NOT seeded. Any leaf under those paths is
+		// classified by refusedByDesign below rather than by an admissible
+		// perturbation.
 		return assaydv1alpha1.AgentSpec{
 			Runtime: &assaydv1alpha1.AgentRuntime{
 				// Sandbox is NOT seeded: replicas>1 with a sandbox is an admission
@@ -85,13 +89,7 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 				// test is the profile itself.
 				Image: digest,
 			},
-			LLM: &assaydv1alpha1.LLMSpec{
-				Providers:       []assaydv1alpha1.LLMEndpoint{ep},
-				EgressAllowlist: []assaydv1alpha1.LLMAllowEntry{*ae.DeepCopy()},
-				Fallback:        ep.DeepCopy(),
-			},
-			Knowledge: []assaydv1alpha1.KnowledgeBinding{{Name: "kg", Version: "v1"}},
-			Tools:     []assaydv1alpha1.ToolBinding{{Name: "tool"}},
+			Tools:  []assaydv1alpha1.ToolBinding{{Name: "tool"}},
 			Expose: &assaydv1alpha1.ExposeSpec{
 				A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: "oauth"},
 			},
@@ -117,11 +115,7 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 		"spec.Card.Path":             {"/.well-known/agent-card.json", "/card.json"},
 		"spec.Expose.A2A.Visibility": {"cluster", "org"},
 		"spec.Expose.A2A.Auth":       {"none", "oauth"},
-		// The arm is an enum, and switching it must keep the instance block valid
-		// — so the pair is the two arms that carry no instance block at all.
-		"spec.LLM.Providers[].Arm":       {"anthropic", "openai"},
-		"spec.LLM.EgressAllowlist[].Arm": {"anthropic", "openai"},
-		"spec.LLM.Fallback.Arm":          {"anthropic", "openai"},
+		// spec.LLM.* valid pairs removed: the whole LLM block is refused (WS-4a).
 	}
 
 	admissible := func(t *testing.T, name string, spec assaydv1alpha1.AgentSpec) error {
@@ -158,6 +152,26 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 		"spec.Budget.TaskTimeout.Duration": "ADR-0034 B2",
 		"spec.Budget.MaxHops":              "ADR-0034 B2",
 	}
+	// WS-4a: spec.knowledge, spec.llm and spec.loop are refused at admission
+	// while nothing enforces them. The rule is a transition rule, so values
+	// stored before the CRD gained the rule still pass, but no new create can
+	// set them.
+	refusedPrefixes := []struct {
+		prefix string
+		why    string
+	}{
+		{"spec.Knowledge", "WS-4a"},
+		{"spec.LLM", "WS-4a"},
+		{"spec.Loop", "WS-4a"},
+	}
+	isRefusedPrefix := func(path string) (string, bool) {
+		for _, p := range refusedPrefixes {
+			if strings.HasPrefix(path, p.prefix) {
+				return p.why, true
+			}
+		}
+		return "", false
+	}
 
 	for i, l := range leaves {
 		t.Run(l.Path, func(t *testing.T) {
@@ -173,7 +187,13 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 			a, b := mk(0), mk(1)
 			errA := admissible(t, fmt.Sprintf("leaf-a-%d", i), a)
 			errB := admissible(t, fmt.Sprintf("leaf-b-%d", i), b)
-			if why, refused := refusedByDesign[l.Path]; refused {
+
+			// Check if this leaf is refused by exact path or by prefix.
+			why, refused := refusedByDesign[l.Path]
+			if !refused {
+				why, refused = isRefusedPrefix(l.Path)
+			}
+			if refused {
 				// This leaf is unreachable because a decision made it so. That is
 				// not a gap in coverage, but it is only true while admission
 				// actually refuses it — so assert the refusal rather than skipping.

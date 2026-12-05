@@ -63,6 +63,13 @@ spec:
               into a governed, discoverable, eval-gated workload.
 
               Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
+
+              WS-4a: refuse spec.knowledge, spec.llm, and spec.loop while nothing enforces them.
+              These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
+              before the rule was added to continue working. knowledge and llm check existence on
+              oldSelf.value() to fully block adding the field. loop uses a simpler rule that only
+              blocks creates due to a Kubernetes CEL bug where __loop__ escapes don't work inside
+              oldSelf.value().
             properties:
               budget:
                 description: |-
@@ -1069,13 +1076,16 @@ spec:
               rule: '!has(self.budget)'
             - message: 'spec.knowledge is not enforced yet: design 01''s KnowledgeGraph
                 binding does not exist. Remove spec.knowledge.'
-              rule: '!has(self.knowledge)'
+              optionalOldSelf: true
+              rule: '!has(self.knowledge) || (oldSelf.hasValue() && has(oldSelf.value().knowledge))'
             - message: 'spec.llm is not enforced yet: design 20''s model routing and
                 design 03''s egress policy do not exist. Remove spec.llm.'
-              rule: '!has(self.llm)'
+              optionalOldSelf: true
+              rule: '!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))'
             - message: 'spec.loop is not enforced yet: design 22''s re-entry guard
                 does not exist. Remove spec.loop.'
-              rule: '!has(self.loop)'
+              optionalOldSelf: true
+              rule: '!has(self.__loop__) || oldSelf.hasValue()'
           status:
             properties:
               activeRevision:
