@@ -197,7 +197,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Constant:** `ReasonAPIKeySourceEmpty` (`internal/controller/authkeysource.go:46`)
 
-> ReasonAPIKeySourceEmpty is PolicyApplyIncomplete's, and Ready's and Degraded's under K1: a live list of the key source this Agent's &lt;agent&gt;-auth selects succeeded and found no entry in data. An entry under binaryData is not one, since agentgateway 1.5.0 does not read binaryData (A89, §9 D8 (R1)).
+> ReasonAPIKeySourceEmpty is PolicyApplyIncomplete's, and Ready's and Degraded's under K1: a live list of the key source this Agent's &lt;agent&gt;-auth selects succeeded and found no entry in data. An entry under binaryData is not one, since agentgateway 1.8.1 does not read binaryData (A89, §9 D8 (R1)).
 
 **Set at:**
 

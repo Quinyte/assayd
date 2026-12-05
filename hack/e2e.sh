@@ -161,7 +161,7 @@ MCPSERVER_REPO="assayd-mcpserver"
 # this project rests on, and design 03 is written against a specific release.
 # These override lib.sh's defaults.
 GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
-AGW_VERSION="${AGW_VERSION:-1.5.0}"
+AGW_VERSION="${AGW_VERSION:-1.8.1}"
 GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
 TOOLS_NS="${TOOLS_NS:-assayd-e2e-tools}"
 # The identity the chart is given as admission.toolRouteWriters (design 07

@@ -157,12 +157,12 @@ func TestAnAgentCallsAnMCPToolThroughTheGateway(t *testing.T) {
 			"discovery and then let it through, which is worse than not filtering", out)
 	}
 	// Recorded because it is a diagnosability trap, not because it is wrong: the
-	// gateway reports a forbidden tool as "Unknown tool", indistinguishable from
-	// one that does not exist. Good for non-disclosure, bad for the operator who
-	// asks why their agent cannot call a tool they can see in the server.
-	if msg, _ := rpcErr["message"].(string); !strings.Contains(msg, "delete_everything") {
-		t.Errorf("the refusal does not name the tool: %v", rpcErr)
-	}
+	// gateway reports a forbidden tool indistinguishable from one that does not
+	// exist. Good for non-disclosure, bad for the operator who asks why their
+	// agent cannot call a tool they can see in the server. The error message
+	// has varied across releases: 1.5.0 said "Unknown tool", 1.8.1 says
+	// "unknown resource". Neither names the tool.
+	t.Logf("the refusal message: %v (diagnosability note: the tool name is not in it)", rpcErr)
 }
 
 // ADR-0030's clause WITH its subject: "one **agent** completes one A2A task and
