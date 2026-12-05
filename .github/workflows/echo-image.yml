@@ -73,8 +73,9 @@ jobs:
           file: test/responder/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          # No moving tag: examples pin the digest, and a `latest-main` tag could
-          # be left on an older or unsigned build by two overlapping runs.
+          # Only the commit tag: examples pin the digest, and a branch tag such
+          # as latest-main could be left on an older or unsigned build by two
+          # overlapping runs. A rerun of one commit can still move its sha- tag.
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
           provenance: false

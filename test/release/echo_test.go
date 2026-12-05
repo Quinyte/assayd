@@ -5,6 +5,7 @@ package release
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -69,8 +70,24 @@ func TestEchoImagePublishesOnlyFromMain(t *testing.T) {
 	if first.Env["REF"] != "${{ github.ref }}" {
 		t.Errorf("first step's env REF = %q; want ${{ github.ref }}", first.Env["REF"])
 	}
-	if !strings.Contains(first.Run, `[ "${REF}" != "refs/heads/main" ]`) || !strings.Contains(first.Run, "exit 1") {
-		t.Errorf("first step does not refuse a ref other than refs/heads/main:\n%s", first.Run)
+	// Behaviour, not text: run the step's own script under bash with each ref.
+	for _, c := range []struct {
+		ref  string
+		pass bool
+	}{
+		{"refs/heads/main", true},
+		{"refs/heads/feature", false},
+		{"refs/heads/Main", false},
+		{"refs/tags/main", false},
+		{"refs/heads/main-x", false},
+		{"", false},
+	} {
+		cmd := exec.Command("bash", "-c", first.Run)
+		cmd.Env = append(os.Environ(), "REF="+c.ref)
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != c.pass {
+			t.Errorf("ref guard with REF=%q: exit error %v, want pass=%v\n%s", c.ref, err, c.pass, out)
+		}
 	}
 	if first.If != "" || continues(first.ContinueOnError) {
 		t.Errorf("the ref guard must not be conditional or continue on error (if=%q)", first.If)
@@ -80,8 +97,10 @@ func TestEchoImagePublishesOnlyFromMain(t *testing.T) {
 	}
 }
 
-// TestEchoImagePushesNoMovingTag: examples pin the digest; a moving tag could
-// be left on an older or unsigned build by overlapping runs.
+// TestEchoImagePushesNoMovingTag: the only tag is sha-<commit>. Examples pin the
+// digest; a branch tag such as latest-main could be left on an older or
+// unsigned build by overlapping runs. (A rerun of one commit can still move its
+// sha- tag; the digest is what is pinned.)
 func TestEchoImagePushesNoMovingTag(t *testing.T) {
 	found := false
 	for _, s := range loadEcho(t).Jobs["publish"].Steps {
@@ -97,7 +116,7 @@ func TestEchoImagePushesNoMovingTag(t *testing.T) {
 			}
 			n++
 			if !strings.HasSuffix(tag, ":sha-${{ github.sha }}") {
-				t.Errorf("tag %q is not the immutable sha-<commit> tag", tag)
+				t.Errorf("tag %q is not the sha-<commit> tag", tag)
 			}
 		}
 		if n == 0 {
