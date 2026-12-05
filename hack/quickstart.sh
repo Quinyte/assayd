@@ -136,14 +136,18 @@ delete_cluster() {
     exit 1
   fi
 
-  local del_error=0 clusters del_kcfg images
+  local del_error=0 del_kcfg images
   echo "==> deleting kind cluster ${CLUSTER}"
-  if ! clusters="$(kind get clusters 2>&1)"; then
-    echo "ERROR: could not list kind clusters: ${clusters}" >&2
-    del_error=1
-  elif grep -qx "${CLUSTER}" <<<"${clusters}"; then
-    # A fresh private file: kind edits only this, never a kubeconfig we did not create.
-    del_kcfg="$(mktemp)"
+  if [[ -z "${current}" ]]; then
+    # No nodes in the snapshot: there is nothing of ours to delete, and a
+    # same-named cluster created after the snapshot is not ours, so kind is
+    # not asked to delete anything by name.
+    echo "    cluster ${CLUSTER} does not exist"
+  else
+    # The snapshot matched our recorded node IDs. While those nodes exist, kind
+    # cannot create another cluster of this name, so deleting by name deletes
+    # exactly the cluster we recorded.
+    del_kcfg="$(mktemp)"   # fresh private file: kind edits only this
     if kind delete cluster --name "${CLUSTER}" --kubeconfig "${del_kcfg}"; then
       echo "    cluster deleted"
     else
@@ -151,8 +155,6 @@ delete_cluster() {
       del_error=1
     fi
     rm -f "${del_kcfg}"
-  else
-    echo "    cluster ${CLUSTER} does not exist"
   fi
 
   # Remove the operator image the run built, as recorded in its state dir.
