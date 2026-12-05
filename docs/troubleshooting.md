@@ -10,7 +10,7 @@ This page covers common issues when installing and operating assayd. For install
 | `helm install` fails naming the Gateway's namespace | Namespace does not exist | Create the namespace, or use `gateway.managed: true` (checkout only) |
 | Chart refuses to render: `gateway.servingUrl is empty` | Missing required value | Set `gateway.servingUrl` |
 | Anonymous requests get `404` | Listener not named `http`, or selector wrong | Fix the listener name and `allowedRoutes` selector |
-| `PolicyApplyIncomplete/AuthEnforcementUnverified` | `gateway.servingUrl` reaches no listener, or reaches something that answers `401` on its own | Set the correct URL; check the Gateway's status directly |
+| `PolicyApplyIncomplete/AuthEnforcementUnverified` | `gateway.servingUrl` reaches no listener | Set the correct URL; check the Gateway's status directly |
 | `PolicyApplyIncomplete/GatewayAuthPolicy` | Gateway admits ListenerSets or has a Gateway-level policy | Set `spec.allowedListeners` to `from: None`; remove the policy |
 | `PolicyApplyIncomplete/AuthRecordNotKept` | Agent CRD predates `status.auth` | Apply the chart's CRDs (install.md §6) |
 | `PolicyApplyIncomplete/ApiKeySourceEmpty` | No key set exists, or entries only under `binaryData` | Write a key set with entries under `data` |
@@ -228,12 +228,31 @@ This appendix follows `TestAnAgentCallsAnMCPToolThroughTheGateway` and `TestAnAg
 
 Build and push `test/mcpserver`, the e2e's two-tool MCP server. It serves Streamable HTTP on port `8080` with two tools, `echo_text` and `delete_everything`.
 
+**On k3d, the host and the nodes know the registry by different names.** Push to one repository and reference the other (this matches install.md §3 Path B):
+
 ```bash
-docker build -t your-registry/assayd-mcpserver:latest -f test/mcpserver/Dockerfile .
-docker push your-registry/assayd-mcpserver:latest
-MCP_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' your-registry/assayd-mcpserver:latest)
-echo "MCP_DIGEST=${MCP_DIGEST}"
+# These must match the registry you created with k3d
+REG_NAME=your-registry    # e.g. assayd-registry
+REG_PORT=5120             # the port you created it on
+
+PUSH_REPO="localhost:$REG_PORT/assayd-mcpserver"      # the host's name for the registry
+PULL_REPO="k3d-$REG_NAME:$REG_PORT/assayd-mcpserver"  # the nodes' name for it
+
+docker build -t "$PUSH_REPO:demo" -f test/mcpserver/Dockerfile .
+MCP_DIGEST=$(docker push "$PUSH_REPO:demo" | awk '/digest: sha256:/ {print $3}')
+if [ -z "$MCP_DIGEST" ]; then
+  echo "the push failed or printed no digest: stop here" >&2
+else
+  MCP_IMAGE="$PULL_REPO@$MCP_DIGEST"
+  echo "MCP_IMAGE=$MCP_IMAGE"
+fi
 ```
+
+- **Do not push to `k3d-$REG_NAME:$REG_PORT` from the host.** That name resolves only inside the cluster's network, and the push fails with `no such host`.
+- **Take the digest from `docker push`, not `docker inspect`.** With Docker's containerd image store, `{{index .RepoDigests 0}}` can name a local index digest the registry does not serve, and the Pod's pull then gets `404`.
+- **Stop if `MCP_IMAGE` is empty.** A Deployment with an empty image fails to create.
+
+On any other cluster, push to a name your nodes can pull from, and use the digest the registry reports.
 
 ### Create the tool namespace and RBAC
 
@@ -313,6 +332,8 @@ EOF
 
 ### Upgrade the chart with `gateway.url` and `admission.toolRouteWriters`
 
+**This section is Path A only** (published chart 0.5.0 with a bring-your-own Gateway). If you installed from a checkout (Path B), upgrade with your existing chart directory and values—see install.md §6.
+
 Discover the Gateway Service and upgrade:
 
 ```bash
@@ -328,14 +349,27 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
   --set 'admission.toolRouteWriters.users={tool-publisher}' \
   --timeout 5m
+```
 
-until kubectl -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator \
-    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-    | grep -qx True; do
+**Wait for the operator** (bounded, same check as install.md §3):
+
+```bash
+ready=""
+for _ in $(seq 1 150); do   # up to 5 minutes
+  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+      | grep -qx True; then ready=1; break; fi
   sleep 2
 done
+if [ -z "$ready" ]; then
+  echo "No operator pod became Ready within 5 minutes. STOP here and check:"
+  kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
+  exit 1
+fi
+echo "Operator ready"
 ```
+
+**STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
 
 `admission.toolRouteWriters` lifts the admission refusal; it grants no RBAC.
 
@@ -360,7 +394,7 @@ spec:
     spec:
       containers:
       - name: mcpserver
-        image: ${MCP_DIGEST}
+        image: ${MCP_IMAGE}
         ports:
         - containerPort: 8080
         readinessProbe:
@@ -463,6 +497,19 @@ kubectl run mcp-list --rm -i --restart=Never --quiet --image=curlimages/curl:8.1
 
 Expect both tools: `echo_text` and `delete_everything`.
 
+### Test tools/call before allowlist
+
+Call `delete_everything` before applying the allowlist to establish a baseline—this proves the refusal later is the allowlist's doing:
+
+```bash
+kubectl run mcp-call-delete-pre --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
+  curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}'
+```
+
+Expect a successful result: `deleted nothing, as promised`. The MCP server answers the call normally. This proves any later refusal is the allowlist, not the server.
+
 ### Add an allowlist
 
 ```bash
@@ -495,12 +542,12 @@ Wait up to two minutes for the allowlist to take effect (`Accepted=True` on the 
 kubectl run mcp-list2 --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}'
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}'
 ```
 
 Expect only `echo_text`. The disallowed `delete_everything` is removed from the listing.
 
-### Test tools/call
+### Test tools/call after allowlist
 
 Allowed tool:
 
@@ -508,7 +555,7 @@ Allowed tool:
 kubectl run mcp-call-allowed --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo_text","arguments":{"text":"hello"}}}'
+  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"echo_text","arguments":{"text":"hello"}}}'
 ```
 
 Expect a result with the echoed text.
@@ -519,7 +566,60 @@ Disallowed tool:
 kubectl run mcp-call-refused --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}'
+  -d '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}'
 ```
 
 Expect JSON-RPC error: `Unknown tool: delete_everything`. The gateway says "unknown", not "forbidden"—when an agent cannot call a tool the server offers, check the allowlist first.
+
+### An agent that calls the tool
+
+An agent reaches the tool at `<ASSAYD_GATEWAY_URL>/mcp`, with the tool route's hostname as its `Host` header. The operator injects the URL and nothing else, so the agent must be told the hostname some other way. The responder reads it from `MCP_TOOL_HOST`, a name of the fixture's, not of assayd's. See `docs/agent-contract.md` for the request shapes.
+
+Create a second Agent. It needs `MCP_TOOL_HOST`, which `echo` (from install.md §5) does not set. This assumes you have set `IMAGE` from install.md §3 Path B, or from the responder build in a prior run:
+
+```bash
+kubectl apply -f - <<EOF
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: toolcaller
+  namespace: demo
+spec:
+  runtime:
+    image: ${IMAGE}
+    env:
+    - name: AGENT_NAME
+      value: toolcaller
+    - name: MCP_TOOL_HOST
+      value: mcp.demo-tools.example
+EOF
+kubectl -n demo wait agent/toolcaller --for=jsonpath='{.status.auth.mode}'=apikey --timeout=10m
+kubectl -n demo wait agent/toolcaller --for=condition=Registered --timeout=2m
+```
+
+It is in namespace `demo`, so section 5's `$PERMITTED` key admits it. The responder's `call_tool` skill runs when the message's `metadata.tool` names a tool. It sends the message text as the tool's `text` argument, and the tool's answer becomes the task's artifact.
+
+Define a helper and test both tools:
+
+```bash
+GW_URL="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080"
+tool() {  # tool name, then text
+  kubectl run "tool-$RANDOM" --rm -i --restart=Never --quiet \
+    --image=curlimages/curl:8.11.1 -- \
+    curl -sS -X POST "$GW_URL/message:send" \
+      -H 'Host: toolcaller.demo.assayd.internal' \
+      -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
+      -H "Authorization: Bearer $PERMITTED" \
+      -d "{\"message\":{\"messageId\":\"demo-$RANDOM\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"$2\"}],\"metadata\":{\"tool\":\"$1\"}}}"
+}
+
+tool echo_text "from the agent"
+tool delete_everything x
+```
+
+| Task | Expect |
+|---|---|
+| `echo_text` | `TASK_STATE_COMPLETED`, with the artifact `tool echo_text: echo: from the agent` |
+| `delete_everything`, under the allowlist | `TASK_STATE_FAILED`, with a status message carrying `Unknown tool: delete_everything` |
+
+The first task can fail while the backend resolves its target; the e2e retries for up to two minutes.

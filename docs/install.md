@@ -2,7 +2,7 @@
 
 This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md).
 
-**What you get:** authentication and the eval gate. The operator emits each Agent's route and, for API-key agents, an `AgentgatewayPolicy` that checks the caller's key and group. Revisions that declare an `EvalSuite` gate are held until they pass. No budget, rate limit or tool allowlist is enforced, and no NetworkPolicy is created. See [Not supported in v0.6](#9-not-supported-in-v06).
+**What you get:** authentication and the eval gate. The operator emits each Agent's route and, for API-key agents, an `AgentgatewayPolicy` that checks the caller's key and group. Revisions that declare an `EvalSuite` gate are held until they pass. No budget, rate limit or tool allowlist is enforced, and no NetworkPolicy is created. See [Not shipped today](#9-not-shipped-today).
 
 ## Prerequisites
 
@@ -255,7 +255,11 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 
 ## 6. Upgrading
 
-**`helm upgrade` never updates `crds/`.** Apply them before every upgrade:
+**`helm upgrade` never updates `crds/`.** Apply them before every upgrade.
+
+### Path A: Upgrading from the published chart
+
+If you installed via Path A (published chart 0.5.0 with a bring-your-own Gateway):
 
 ```bash
 helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 --untar --untardir assayd-chart
@@ -268,7 +272,25 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --timeout 5m
 ```
 
-**Wait for the operator** (same check as install—`rollout status` times out at 1/2 available, which is the healthy prod state):
+### Path B: Upgrading from a checkout
+
+If you installed via Path B (from a checkout with `gateway.managed: true`), **do NOT switch to the published chart**—it does not render the managed Gateway, so the upgrade would remove it. Upgrade with your existing chart directory and values:
+
+```bash
+kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
+helm upgrade assayd charts/assayd \
+  -f charts/assayd/values-quickstart.yaml \
+  --set operator.image.repository=your-registry/assayd-operator \
+  --set "operator.image.tag=${IMAGE_TAG}" \
+  --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
+  --timeout 5m
+```
+
+Keep the same `operator.image.*` overrides you used at install. If you built a new image, set `IMAGE_TAG` to its tag.
+
+### Wait for the operator
+
+Same check as install—`rollout status` times out at 1/2 available, which is the healthy prod state:
 
 ```bash
 ready=""
@@ -322,12 +344,12 @@ cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-## 9. Not supported in v0.6
+## 9. Not shipped today
 
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
 - Budget, rate limiting and tool allowlisting at the gateway (operator-compiled; manual publication works today—see [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually))
-- NetworkPolicy (not shipped today; WS-2c is in v0.6 scope)
+- NetworkPolicy (WS-2c, in v0.6 scope)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions
 - SPIRE integration
