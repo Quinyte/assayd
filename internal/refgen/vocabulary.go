@@ -33,10 +33,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -136,23 +134,6 @@ const (
 	controllerPkg = "github.com/Quinyte/assayd/internal/controller"
 )
 
-// vocabCache caches ExtractVocabulary results by absolute path.
-//
-// The extraction type-checks two packages with their dependencies, which is
-// under a second normally and over a minute under -race. Tests and render
-// functions call it repeatedly with the same root; caching here makes them all
-// share one extraction without changing any signature.
-var (
-	vocabCacheMu sync.Mutex
-	vocabCache   = map[string]*cachedVocab{}
-)
-
-type cachedVocab struct {
-	once  sync.Once
-	vocab *Vocabulary
-	err   error
-}
-
 // ExtractVocabulary type-checks the API and controller packages and reads the
 // condition vocabulary out of them.
 //
@@ -162,32 +143,7 @@ type cachedVocab struct {
 // which. A walker that guessed would publish a union of every reason every
 // struct can carry, under a condition that can carry a quarter of them — the
 // loud-and-wrong failure AGENTS.md rule 8 names.
-//
-// Results are cached per absolute root path: the extraction is deterministic
-// for unchanged inputs, so repeating it wastes time — over a minute under -race
-// for every call.
 func ExtractVocabulary(root string) (*Vocabulary, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		// Fall back to uncached if Abs fails.
-		return extractVocabularyImpl(root)
-	}
-
-	vocabCacheMu.Lock()
-	cached, ok := vocabCache[absRoot]
-	if !ok {
-		cached = &cachedVocab{}
-		vocabCache[absRoot] = cached
-	}
-	vocabCacheMu.Unlock()
-
-	cached.once.Do(func() {
-		cached.vocab, cached.err = extractVocabularyImpl(root)
-	})
-	return cached.vocab, cached.err
-}
-
-func extractVocabularyImpl(root string) (*Vocabulary, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
 			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedDeps |

@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 )
 
 // TestReference records where the test suites mention a reason.
@@ -46,48 +45,9 @@ var testTrees = []string{"internal", "api", "test"}
 // here, where it would be a number to keep correct by hand.
 var excludedTrees = []string{filepath.Join("internal", "refgen")}
 
-// refCache caches ScanTestReferences results by absolute path.
-//
-// The scan walks every test file in the repository and runs one regex per
-// reason over each — fast normally but tens of seconds under -race. Tests and
-// render functions call it repeatedly with the same root; caching here makes
-// them all share one scan.
-var (
-	refCacheMu sync.Mutex
-	refCache   = map[string]*cachedRefs{}
-)
-
-type cachedRefs struct {
-	once sync.Once
-	refs map[string]TestReference
-	err  error
-}
-
 // ScanTestReferences finds, for every reason, the test files that mention it —
 // either as the quoted string or as the Reason* identifier that carries it.
-//
-// Results are cached per absolute root path.
 func ScanTestReferences(root string, v *Vocabulary) (map[string]TestReference, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return scanTestReferencesImpl(root, v)
-	}
-
-	refCacheMu.Lock()
-	cached, ok := refCache[absRoot]
-	if !ok {
-		cached = &cachedRefs{}
-		refCache[absRoot] = cached
-	}
-	refCacheMu.Unlock()
-
-	cached.once.Do(func() {
-		cached.refs, cached.err = scanTestReferencesImpl(root, v)
-	})
-	return cached.refs, cached.err
-}
-
-func scanTestReferencesImpl(root string, v *Vocabulary) (map[string]TestReference, error) {
 	identOf := map[string]string{}
 	for _, rc := range v.ReasonConsts {
 		identOf[rc.Value] = rc.Ident
