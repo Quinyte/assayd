@@ -324,7 +324,7 @@ Never list a group every identity carries, such as `system:authenticated` or `sy
 
 A group of 2 key(s).
 
-Design 07 A6.15: who besides the operator may attach an HTTPRoute or a GRPCRoute to the assayd Gateway, on any listener BUT the serving listener `http`. An MCP tool route on a `tools` listener is what this is for (docs/install.md, section 6). Nothing in assayd emits tool routes, and assayd-gateway-routes refuses every other author, so with this empty no one can publish a tool through the Gateway without impersonating the operator.
+Design 07 A6.15: who besides the operator may attach an HTTPRoute or a GRPCRoute to the assayd Gateway, on any listener BUT the serving listener `http`. An MCP tool route on a `tools` listener is what this is for (docs/troubleshooting.md, appendix "Publishing MCP tools manually"). Nothing in assayd emits tool routes, and assayd-gateway-routes refuses every other author, so with this empty no one can publish a tool through the Gateway without impersonating the operator.
 
 What an identity here may write, and nothing more:
 
