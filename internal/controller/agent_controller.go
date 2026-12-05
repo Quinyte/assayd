@@ -2139,7 +2139,7 @@ func (r *AgentReconciler) assessGates(agent *assaydv1alpha1.Agent, mode gateMode
 	case gateCRDAbsent:
 		c.set(assaydv1alpha1.CondGatesSkipped, metav1.ConditionTrue, "EvalSuiteCRDAbsent",
 			"the EvalSuite CRD is not installed, so this rollout is NOT eval-gated (design 02 §3.3, core tier). "+
-				"Apply the chart's CRDs (docs/install.md, upgrading); the operator re-checks within 30 s on the next reconcile")
+				"Apply the chart's CRDs (docs/install.md, upgrading), then trigger a reconcile after the configured discovery interval (default 30 s)")
 	case gateEnforced:
 		// A pin naming the revision serving, which status.eval's pair records
 		// no Passed verdict for, bypasses the gate (design 16 Q5 (a)). Derived

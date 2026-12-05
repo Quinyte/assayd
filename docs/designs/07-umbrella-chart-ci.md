@@ -744,7 +744,7 @@ With `gateway.managed: true` (requires `gateway.enabled: true`) the chart render
 | `GatesPassed=False` | `EvalRecordUnverifiable` | Agent CRD read failed and no cached answer exists (not a stale-schema condition) | Candidate held at zero traffic; `Ready=True` if an earlier revision serves, else `Ready=False/EvalRecordUnverifiable` |
 | `PolicyApplyIncomplete=True`, `Ready=False` | `AuthRecordNotKept` | Gateway-enabled Create: `status.auth` was written but pruned | Create stops before route write; nothing written to gateway |
 
-Each message names the cause and the `kubectl apply` remedy. The EvalSuite detector caches its answer for 30 s (DefaultEvalRecordCheckTTL); after applying CRDs, trigger a reconcile (e.g., annotate the Agent) or restart the operator to refresh at once.
+Each message names the cause and, where applicable, the `kubectl apply` remedy (`EvalRecordUnverifiable` is a read failure, not a stale schema, so it does not prescribe an apply). The EvalSuite detector caches its answer for the configured discovery interval (default 30 s, `DefaultEvalRecordCheckTTL`); after applying CRDs, trigger a reconcile (e.g., annotate the Agent) after that interval, or restart the operator to refresh at once.
 
 **What is not reported:** Pruning `status.revisionServices` is logged but raises no condition on the normal path (`service.go` lines 406–409); v0.4.1 already carries `status.auth` and `status.eval` (though it lacks newer subfields of `status.eval`), so `AuthRecordNotKept` is not a v0.4.1-to-HEAD issue.
 
