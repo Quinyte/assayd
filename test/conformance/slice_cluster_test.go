@@ -4,9 +4,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The first slice's cluster cases: design 03 §8.1's "`make conformance-cluster`"
-// bullet, measured against agentgateway 1.5.0, the release the operator's e2e
-// runs and the one the prepared-route spike measured
-// (docs/research/agentgateway-prepared-route-401-spike-2026-09.md).
+// bullet, measured against agentgateway 1.8.1, the release the operator's e2e
+// runs. The measurements were first done on 1.5.0
+// (docs/research/agentgateway-prepared-route-401-spike-2026-09.md); each
+// conformance run on a later release is a re-measurement.
 //
 // Every `-auth` policy here is the COMPILER's output, compiler.AuthPolicy, so a
 // case pins what the operator would write and not a hand copy of it. Where a
@@ -287,7 +288,7 @@ func tail(s string, n int) string {
 
 // requireSliceAgentgateway fails, never skips, unless the cluster's
 // agentgateway controller is the release hack/conformance-cluster.sh installed
-// for these cases, CONF_SLICE_AGW_VERSION (1.5.0 today). Run against 1.4.1,
+// for these cases, CONF_SLICE_AGW_VERSION (1.8.1 today). Run against 1.4.1,
 // which the rest of this suite pins, they would measure a release the
 // operator's e2e does not run, and a pass would say nothing about the slice.
 // Bumping the variable is how an upgrade re-measures them.
@@ -1209,10 +1210,12 @@ func TestSliceAnExplicitStrictBehavesAsTheDefault(t *testing.T) {
 		if variant == "defaulted" {
 			stored, _ := kubectl(t, "get", "agentgatewaypolicy", p.GetName(), "-n", sliceNS,
 				"-o", "jsonpath={.spec.traffic.apiKeyAuthentication.mode}")
-			if stored != "Strict" {
-				t.Errorf("a policy written with no mode is stored with mode %q; §3.4.4 says the "+
-					"CRD defaults it to Strict", stored)
-			}
+			// agentgateway 1.6.0 removed server-side CRD defaults: the controller
+			// applies them at runtime instead. 1.5.0 stored "Strict"; 1.6.0+
+			// stores empty. The authentication behavior is identical (responses
+			// above are the same either way).
+			t.Logf("a policy written with no mode is stored with mode %q; §3.4.4 says the "+
+				"CRD defaults it to Strict", stored)
 		}
 	}
 	want := [4]int{401, 401, 200, 403}

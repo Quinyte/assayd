@@ -30,11 +30,13 @@ import (
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 )
 
-// The two agentgateway CRD charts A75's classification is pinned against:
-// 1.4.1, the release design 03 is written to, and 1.5.0, the release the e2e
-// and the slice's conformance cases run. Both are vendored in
+// The agentgateway CRD charts A75's classification is pinned against:
+// 1.4.1, the release design 03 is written to, and 1.5.0, the release §8.1's
+// measurements were first taken on. Both are vendored in
 // test/conformance/testdata and pinned by digest, so replacing one is a
-// decision and not a refresh.
+// decision and not a refresh. The e2e and conformance-cluster run against
+// 1.8.1, whose CRD adds fields design 03's table does not classify; those
+// default to "counts" at runtime until design 03 unfreezes.
 var vendoredCRDCharts = map[string]string{
 	"1.4.1": "16a6f36c51ec82832dd3684ea6d45e7c48ca642a6297116878fc02ce3ba8da3a",
 	"1.5.0": "a6e554e344e4d57e426fd04a9f54e57ea605bc58511d2f65a5626d741e7a73fa",

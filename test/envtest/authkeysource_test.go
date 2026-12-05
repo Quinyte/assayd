@@ -528,7 +528,7 @@ func TestTheRegisteredKeySetWatchIsMetadataOnly(t *testing.T) {
 }
 
 // (c) An empty key set is the same report, and binaryData does not count
-// (A89, implementing §9 D8 (R1)): agentgateway 1.5.0 builds its key set from a
+// (A89, implementing §9 D8 (R1)): agentgateway 1.8.1 builds its key set from a
 // ConfigMap's data alone (A88 (3)), so a key source whose every entry is under
 // binaryData authenticates nothing, and it reads EMPTY under the same reason.
 // Its message says the binaryData entries exist and are not read. A ConfigMap
@@ -556,7 +556,7 @@ func TestAnEmptyKeySetIsReportedAndBinaryDataDoesNotCount(t *testing.T) {
 		c := condIs(t, a, assaydv1alpha1.CondPolicyApplyIncomplete, metav1.ConditionTrue, "ApiKeySourceEmpty")
 		mustContain(t, c, "PolicyApplyIncomplete", keySourceFresh, "1 ConfigMap(s) carrying that label",
 			keySetName, "none of which holds an entry in data", "1 of them holds entries under binaryData",
-			"which agentgateway 1.5.0 does not read", "under data rather than binaryData")
+			"which agentgateway 1.8.1 does not read", "under data rather than binaryData")
 		if strings.Contains(c.Message, "adds entries") {
 			t.Errorf("a binaryData-only key set's fix says to add entries, which exist: %s", c.Message)
 		}

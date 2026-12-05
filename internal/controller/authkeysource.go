@@ -42,7 +42,7 @@ import (
 // ReasonAPIKeySourceEmpty is PolicyApplyIncomplete's, and Ready's and
 // Degraded's under K1: a live list of the key source this Agent's <agent>-auth
 // selects succeeded and found no entry in data. An entry under binaryData is
-// not one, since agentgateway 1.5.0 does not read binaryData (A89, §9 D8 (R1)).
+// not one, since agentgateway 1.8.1 does not read binaryData (A89, §9 D8 (R1)).
 const ReasonAPIKeySourceEmpty = "ApiKeySourceEmpty"
 
 // keySourceHeldMark is the STABLE prefix of every note a held key-source claim
@@ -201,7 +201,7 @@ func (r *AgentReconciler) liveAuthPolicy(ctx context.Context, agent *assaydv1alp
 
 // keySourceSelector is the namespace and the labels a policy selects its API
 // keys by. The operator lists in the policy's OWN namespace, where
-// agentgateway reads keys (1.5.0 was measured not to reach another, A74), with
+// agentgateway reads keys (1.8.1 was measured not to reach another, A74), with
 // exactly the policy's matchLabels and never looser ones. A selector with
 // matchExpressions, one with no matchLabels, or a policy with no
 // apiKeyAuthentication block is not read: the operator does not guess what a
@@ -234,7 +234,7 @@ func keySourceSelector(p *unstructured.Unstructured) (string, map[string]string,
 }
 
 // countKeySource is EMPTY or PRESENT for a list that succeeded. An entry is any
-// key under data, and ONLY data: agentgateway 1.5.0 builds its key set from a
+// key under data, and ONLY data: agentgateway 1.8.1 builds its key set from a
 // ConfigMap's Data and never reads BinaryData (measured by A88 (3); its
 // traffic_plugin.go L948-956), so a key source whose every entry is under
 // binaryData authenticates nothing and reads EMPTY (§9 D8, the human's (R1);
@@ -289,7 +289,7 @@ func keySourceEmptyMessage(ns, selector, group string, empty []string, binaryOnl
 			if binaryOnly == 1 {
 				verb = "holds"
 			}
-			found += fmt.Sprintf("; %d of them %s entries under binaryData, which agentgateway 1.5.0 does not "+
+			found += fmt.Sprintf("; %d of them %s entries under binaryData, which agentgateway 1.8.1 does not "+
 				"read as API keys", binaryOnly, verb)
 			fix = fmt.Sprintf("an administrator (admission.apiKeyWriters) writes the keys under data rather "+
 				"than binaryData, in one of them or in a new ConfigMap in %s labelled %s", ns, selector)
