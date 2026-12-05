@@ -209,7 +209,7 @@ with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
 All request outcomes (401/200/403) are identical between 1.5.0 and 1.8.1 in every
 measured shape, EXCEPT the duplicate-hash delta: when the same hash appears in two
 ConfigMaps with different groups, 1.5.0's nondeterminism could change group assignment
-between writes, causing 200 → 403 or 403 → 200 on successive requests. 1.8.1 is
+between writes of the key sources, so the same key could move between 200 and 403 from one write to the next. Within one write the outcome was stable. 1.8.1 is
 deterministic: the same ConfigMap wins every time.
 
 **Pending owner decision on [#197](https://github.com/Quinyte/assayd/issues/197):**
