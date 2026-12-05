@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# A patch that changes the answer prefix so the agent fails its suite. The
+# responder reads ANSWER_PREFIX and uses it instead of "echo: ", so with this
+# patch it answers "wrong: hello" to a "hello" message — which does not contain
+# "echo: hello", so the suite fails it.
+#
+# Apply this after the agent is Serving. The edit mints a new revision, whose
+# container comes up and serves its card; the eval runs the suite against it
+# and fails; the agent reads GatesPassed=False/EvalFailed, phase Held, while
+# the first revision keeps serving every request through the gateway.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: echo
+spec:
+  runtime:
+    image: ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21
+    env:
+      # The responder's card name must match the Agent name.
+      - name: AGENT_NAME
+        value: echo
+      # Changes the answer prefix so the response no longer contains "echo:".
+      - name: ANSWER_PREFIX
+        value: "wrong: "
+  gates:
+    - evalSuiteRef: echo-suite

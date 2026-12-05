@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# A minimal echo agent gated by an EvalSuite. It reuses test/responder, the
+# same fixture the e2e uses, published to GHCR and pinned by digest so a
+# newcomer does not have to build anything.
+#
+# Apply this after echo-suite.yaml. The operator holds the first revision while
+# the eval runs (~30 s), then promotes it on a Passed verdict, creates its
+# route and publishes it once an anonymous 401 is credited. Without a Gateway
+# the route sits at ProbingBefore and the agent reads Degraded; with one it
+# reads Serving, GatesPassed=True/EvalPassed.
+#
+# Then apply bad-revision.yaml to see a held candidate: its answer no longer
+# contains "echo:", so the suite fails it and the first revision keeps serving.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: echo
+spec:
+  runtime:
+    # Published from main by .github/workflows/echo-image.yml. Pinned by digest
+    # because a tag can be repointed after a revision is gated (design 02 §3.2).
+    image: ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21
+    env:
+      # The responder's card name must match the Agent name, or the operator
+      # reports Registered=False/CardNameMismatch. The responder defaults to
+      # "responder" (test/responder/main.go ~line 106).
+      - name: AGENT_NAME
+        value: echo
+  gates:
+    - evalSuiteRef: echo-suite
