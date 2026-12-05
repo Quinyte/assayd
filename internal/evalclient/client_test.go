@@ -24,10 +24,13 @@ import (
 func contains(s string) assaydv1alpha1.EvalExpect { return assaydv1alpha1.EvalExpect{Contains: s} }
 func equals(s string) assaydv1alpha1.EvalExpect   { return assaydv1alpha1.EvalExpect{Equals: s} }
 
-func writeTask(w http.ResponseWriter, state, text string) {
+func writeTask(t *testing.T, w http.ResponseWriter, state, text string) {
+	t.Helper()
 	w.Header().Set("Content-Type", "application/a2a+json")
-	fmt.Fprintf(w, `{"task":{"id":"t","status":{"state":%q},"artifacts":[{"artifactId":"a","parts":[{"text":%q}]}]}}`,
-		state, text)
+	if _, err := fmt.Fprintf(w, `{"task":{"id":"t","status":{"state":%q},"artifacts":[{"artifactId":"a","parts":[{"text":%q}]}]}}`,
+		state, text); err != nil {
+		t.Errorf("writeTask: %v", err)
+	}
 }
 
 // stub answers every request with a fixed status and body.
@@ -362,7 +365,7 @@ func TestTheRequest(t *testing.T) {
 		mu.Lock()
 		reqs, bodies = append(reqs, r), append(bodies, b)
 		mu.Unlock()
-		writeTask(w, "TASK_STATE_COMPLETED", "4")
+		writeTask(t, w, "TASK_STATE_COMPLETED", "4")
 	}))
 	defer srv.Close()
 
@@ -442,7 +445,7 @@ func TestARedirectIsNotFollowed(t *testing.T) {
 			var hits atomic.Int32
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				hits.Add(1)
-				writeTask(w, "TASK_STATE_COMPLETED", "4")
+				writeTask(t, w, "TASK_STATE_COMPLETED", "4")
 			}))
 			defer target.Close()
 			redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

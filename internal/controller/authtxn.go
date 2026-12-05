@@ -2125,8 +2125,8 @@ func missingPolicyRouteNote(agent *assaydv1alpha1.Agent, status *assaydv1alpha1.
 	route, _ := compiler.ServingRouteName(agent.Name)
 	backend := singleBackend(rt)
 	named := ""
-	switch {
-	case backend == "":
+	switch backend {
+	case "":
 		named = fmt.Sprintf("%s/%s does not carry exactly one backendRef, so it names no revision "+
 			"and is unattributable until it does", runNS, route)
 	default:

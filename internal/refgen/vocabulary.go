@@ -250,10 +250,7 @@ func ExtractVocabulary(root string) (*Vocabulary, error) {
 // designConditions is the closure test's list, and a constant missing from it
 // is exactly the drift that list exists to catch.
 func conditionTypes(api *packages.Package) ([]NamedDoc, error) {
-	var out []NamedDoc
-	for _, nd := range constantsOfType(api, "ConditionType") {
-		out = append(out, nd)
-	}
+	out := append([]NamedDoc(nil), constantsOfType(api, "ConditionType")...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Value < out[j].Value })
 
 	inList := map[string]bool{}
