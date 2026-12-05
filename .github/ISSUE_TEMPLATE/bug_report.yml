@@ -1,0 +1,135 @@
+name: Bug Report
+description: Report a bug in assayd
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please fill out the sections below so we can reproduce and fix it.
+
+        **Security vulnerabilities**: do NOT report security issues here. See [SECURITY.md](https://github.com/Quinyte/assayd/blob/main/SECURITY.md) for the reporting process.
+
+  - type: input
+    id: assayd-version
+    attributes:
+      label: assayd version
+      description: Operator image tag or chart version (e.g., `0.5.0` or `ghcr.io/quinyte/assayd-operator:0.5.0`)
+      placeholder: "0.5.0"
+    validations:
+      required: true
+
+  - type: input
+    id: chart-version
+    attributes:
+      label: Helm chart version
+      description: If different from the operator version, or installed from a local chart
+      placeholder: "0.5.0"
+    validations:
+      required: false
+
+  - type: input
+    id: agentgateway-version
+    attributes:
+      label: agentgateway version
+      description: If `gateway.enabled=true`, the agentgateway image or release you are running
+      placeholder: "1.5.0"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: k8s-distro
+    attributes:
+      label: Kubernetes distribution
+      description: Which Kubernetes distribution are you running?
+      options:
+        - k3d
+        - kind
+        - k3s
+        - minikube
+        - EKS
+        - GKE
+        - AKS
+        - OpenShift
+        - Other (specify in description)
+    validations:
+      required: true
+
+  - type: input
+    id: k8s-version
+    attributes:
+      label: Kubernetes version
+      description: Output of `kubectl version --short` or server version
+      placeholder: "v1.30.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug
+      placeholder: Describe what you observed and what you expected to happen instead
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce this bug?
+      placeholder: |
+        1. Apply this Agent YAML...
+        2. Wait for...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: agent-yaml
+    attributes:
+      label: Agent YAML
+      description: The Agent manifest you applied (redact secrets)
+      render: yaml
+      placeholder: |
+        apiVersion: assayd.dev/v1alpha1
+        kind: Agent
+        metadata:
+          name: example
+        spec:
+          ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: agent-status
+    attributes:
+      label: Agent status conditions
+      description: Output of `kubectl get agent <name> -o yaml` (the `status` section)
+      render: yaml
+      placeholder: |
+        status:
+          conditions:
+            - type: Ready
+              status: "False"
+              reason: ...
+              message: ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Operator logs, events, or other relevant output
+      render: text
+      placeholder: Paste relevant log snippets here
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Any other context, screenshots, or information
+    validations:
+      required: false
