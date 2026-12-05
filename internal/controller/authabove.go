@@ -463,11 +463,15 @@ func admitsListenerSets(g *gatewayv1.Gateway) string {
 //     like authentication that don't widen).
 //
 // classifiedWideningFields returns classified fields that widen (from
-// classifiedCountingFields or Override or PreRouting). Used to preserve the
+// classifiedCountingFields, Override, or PreRouting when authentication is set).
+// PreRouting is recorded only when authentication fields are set, because
+// per design 03 A75, phase changes WHEN a policy runs; it widens only when
+// authentication runs at PreRouting (before route match). Used to preserve the
 // known cause in the widening message when unclassified fields are also set.
 func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassifiedCounting bool, unclassifiedFields, classifiedWideningFields []string) {
 	spec, _, _ := unstructured.NestedMap(p.Object, "spec")
 	preRouting := false
+	hasAuth := false // whether any authenticationFields are set
 	for section, v := range spec {
 		if section == "targetRefs" || section == "targetSelectors" {
 			continue
@@ -497,6 +501,7 @@ func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassified
 				// Authentication: counts but does not widen, and is classified.
 				counts = true
 				hasClassifiedCounting = true
+				hasAuth = true
 			case classifiedCountingFields[key]:
 				// Classified as counting and widening in design 03's table.
 				counts = true
@@ -513,7 +518,14 @@ func classifyPolicy(p *unstructured.Unstructured) (counts, widens, hasClassified
 	}
 	if counts && preRouting {
 		widens = true
-		classifiedWideningFields = append(classifiedWideningFields, "PreRouting")
+		// PreRouting is a classified widening cause ONLY when authentication is set.
+		// Per design 03 A75, phase changes WHEN a policy runs; it widens only when
+		// authentication runs at PreRouting (before route match) instead of
+		// PostRouting (after). PreRouting + unclassified-only doesn't claim
+		// PreRouting as a known cause.
+		if hasAuth {
+			classifiedWideningFields = append(classifiedWideningFields, "PreRouting")
+		}
 	}
 	// Sort for deterministic output.
 	sort.Strings(unclassifiedFields)
