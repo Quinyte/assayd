@@ -40,6 +40,19 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     steps:
+      # Only main publishes. A workflow_dispatch from another branch would
+      # otherwise build that branch and sign it with that branch's identity.
+      # A shell comparison, because Actions expression equality ignores case.
+      - name: refuse any ref but main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${REF}" != "refs/heads/main" ]; then
+            echo "::error::echo-image publishes only from refs/heads/main, not ${REF}"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
@@ -60,10 +73,10 @@ jobs:
           file: test/responder/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          # No moving tag: examples pin the digest, and a `latest-main` tag could
+          # be left on an older or unsigned build by two overlapping runs.
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest-main
-          # Reproducibility: the same source produces the same image.
           provenance: false
           sbom: false
 
@@ -72,24 +85,31 @@ jobs:
       # Sign the DIGEST, never the tag. A tag can be moved to point at something
       # else after signing; a digest is the content.
       - name: cosign sign
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
-          cosign sign --yes \
-            "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+          cosign sign --yes "${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
 
-      # Verify what we just published, from the outside, exactly as a consumer
-      # would. The certificate identity is matched exactly: this workflow file,
-      # in this repo, at the ref that ran it (github.workflow_ref).
-      - name: verify the published image
+      # Verify the signature on the digest just pushed, against this workflow's
+      # exact identity (github.workflow_ref, which the ref guard above holds to
+      # main). This runs logged in to GHCR, so it does NOT show that an
+      # anonymous user can pull: check that once the package is made public.
+      - name: verify the signature
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
           cosign verify \
-            --certificate-identity "https://github.com/${{ github.workflow_ref }}" \
+            --certificate-identity "https://github.com/${WORKFLOW_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+            "${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
 
       # Print the digest in the job summary so examples/ manifests can pin it.
       - name: summary
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
           {
@@ -97,10 +117,10 @@ jobs:
             echo ""
             echo "**Image:** \`${REGISTRY}/${IMAGE_NAME}\`"
             echo ""
-            echo "**Digest:** \`${{ steps.push.outputs.digest }}\`"
+            echo "**Digest:** \`${DIGEST}\`"
             echo ""
             echo "Pin in manifests as:"
             echo "\`\`\`"
-            echo "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+            echo "${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
