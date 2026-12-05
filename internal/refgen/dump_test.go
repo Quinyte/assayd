@@ -126,5 +126,3 @@ func TestDumpScanOrderingMutation(t *testing.T) {
 		t.Error("no output produced before scan error; scan ordering may have changed")
 	}
 }
-
-

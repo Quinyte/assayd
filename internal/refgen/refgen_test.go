@@ -161,19 +161,15 @@ func TestPublicDumpPrintsDiagnosticsBeforeScanError(t *testing.T) {
 		t.Fatal("expected an error, got nil")
 	}
 
-	errStr := err.Error()
-	output := buf.String()
-
-	// The key assertion: if we see a scan error ("no such file"), there must
-	// also be output (Sites were printed first). If scan moved before printing,
-	// we'd see scan error with empty output.
-	if strings.Contains(errStr, "no such file") {
-		if output == "" {
-			t.Error("scan error with no output; Sites should be printed before scan")
-		}
-		if !strings.Contains(output, "condition types") {
-			t.Error("scan error but header not printed; lazy scan ordering broken")
-		}
+	// The fixture's outcome is fixed: extraction succeeds, the header is
+	// printed, then the lazy scan meets the dangling symlink. Both halves are
+	// required, so an eager scan (no header) and an extraction failure (no
+	// scan error) each fail this test.
+	if !strings.Contains(err.Error(), "dangling.go") || !strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("want the scan error on test/dangling.go; got %v", err)
+	}
+	if !strings.Contains(buf.String(), "condition types") {
+		t.Errorf("scan error with no header printed first; the scan ran before the Sites: %q", buf.String())
 	}
 }
 
@@ -198,16 +194,16 @@ func TestPublicRenderConditionsReportsExtractionOrAnnotationErrorNotScanError(t 
 		t.Fatal("expected an error, got nil")
 	}
 
-	errStr := err.Error()
-
-	// The key assertion: the error should NOT be the scan error.
-	// If scan ran before extraction/annotation, we'd see "no such file".
-	if strings.Contains(errStr, "no such file") {
-		t.Errorf("scan error was reported; extraction/annotation should fail first: %v", err)
+	// The fixture's outcome is fixed: extraction succeeds and the annotation
+	// check fails, because the fixture's controller writes none of the reasons
+	// reasons.yaml describes. That error must win over the dangling symlink,
+	// so an eager scan, and a fixture whose extraction fails, each fail here.
+	if strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("the scan error was reported; the annotation check must run first: %v", err)
 	}
-
-	// Log the actual error for debugging.
-	t.Logf("error (expected extraction or annotation error): %v", err)
+	if !strings.Contains(err.Error(), "reasons.yaml and internal/controller disagree") {
+		t.Fatalf("want the annotation error; got %v", err)
+	}
 }
 
 // A reason the extractor cannot fold is a hole in the published vocabulary: the
