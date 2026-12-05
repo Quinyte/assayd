@@ -661,6 +661,20 @@ if [ "${FINAL_OBS}" != "${FINAL_GEN}" ]; then
 fi
 log "  PASS: observedGeneration matches generation after edit"
 
+# The edit asked for two replicas: HEAD must carry it into the workload, not
+# only acknowledge the generation.
+log "  waiting for the Deployment to carry spec.replicas=2"
+smoke_run_ns="assayd-run-$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get agent test-smoke -o jsonpath='{.metadata.namespace}' --request-timeout=10s)"
+replicas_ok=""
+for _ in $(seq 1 120); do
+  r=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n "${smoke_run_ns}" get deploy -l "assayd.dev/agent=test-smoke" \
+    -o jsonpath='{.items[0].spec.replicas}' --request-timeout=10s 2>/dev/null) || true
+  if [ "${r}" = "2" ]; then replicas_ok=1; break; fi
+  sleep 1
+done
+[ -n "${replicas_ok}" ] || die "TEST 4 FAIL: the Deployment never reached spec.replicas=2 after the edit (last: ${r:-none})"
+log "  PASS: the Deployment carries spec.replicas=2"
+
 # Verify workload still exists after edit (not RunNamespaceUnavailable)
 ready_reason="$(get_condition "test-smoke" "Ready" "reason")"
 if [ "${ready_reason}" = "RunNamespaceUnavailable" ]; then

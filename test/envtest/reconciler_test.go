@@ -278,8 +278,9 @@ func TestGatesDeclaredWithoutTheCRDIsLoudAboutIt(t *testing.T) {
 	if !strings.Contains(c.Message, "Apply the chart's CRDs") {
 		t.Errorf("message must include 'Apply the chart's CRDs' guidance; got %q", c.Message)
 	}
-	if !strings.Contains(c.Message, "trigger a reconcile") {
-		t.Errorf("message must include 'trigger a reconcile' guidance; got %q", c.Message)
+	if !strings.Contains(c.Message, "trigger a reconcile after the configured discovery interval") {
+		t.Errorf("message must say to trigger a reconcile after the configured discovery interval "+
+			"(an immediate retry reuses the cached answer); got %q", c.Message)
 	}
 	if got.Status.ActiveRevision == "" {
 		t.Error("core tier: with no EvalSuite CRD the rollout proceeds (loudly) rather than " +
