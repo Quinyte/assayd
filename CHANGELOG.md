@@ -17,11 +17,11 @@ The EvalSuite gate: a revision earns its traffic.
 
 - **EvalSuite CRD** — one to twenty cases per suite, each one message with a `contains` or `equals` expectation and an optional `task_completion` threshold. Admission refuses malformed suites and a second gate on one Agent. ([#103])
 - **Eval controller** beside the Agent reconciler sends cases as A2A `SendMessage` to the candidate revision's own Service (not through the gateway, no credential). Each case is claimed in `status.eval` before it is sent. ([#112])
-- **Promotion only on a `Passed` verdict** for the candidate's full digest, when the EvalSuite CRD is installed; with the CRD absent, a gated Agent promotes without evaluation under `GatesSkipped=True/EvalSuiteCRDAbsent`. A failing case holds the candidate at zero traffic; a revision+suite pair in `status.eval.failed[]` is never re-run. ([#110])
-- **Pin rule (Q5)** — `spec.release.targetRevisionDigest` pins a retained revision past the gate, reported as `GatesBypassed=PinnedRollback`; it refuses a pin to the current candidate or to a revision recorded as failed against the current suite. ([#119])
+- **Promotion only on a `Passed` verdict** for a gated, unpinned candidate's full digest, with the EvalSuite CRD installed. An Agent with no gate, and a rollback pin the gate admits, promote without one; with the CRD absent, a gated Agent promotes without evaluation under `GatesSkipped=True/EvalSuiteCRDAbsent`. A failing case holds the candidate at zero traffic; a revision+suite pair in `status.eval.failed[]` is never re-run. ([#110])
+- **Pin rule (Q5)** — `spec.release.targetRevisionDigest` pins a retained revision past the gate, reported as `GatesBypassed=PinnedRollback`; while the gate is enforced, it refuses a pin to the current candidate or to a revision recorded as failed against the current suite. ([#119])
 - **Admission policy for EvalSuite writers** (`assayd-evalsuite-writers`) restricts who may send a namespace's held candidate its cases. ([#125])
 - **Gate waiting states** named in `status.eval.blocked` with four reasons, plus `GatesPassed` reasons including `EvalCandidateUnaddressable` and `NoGatesDeclared`. ([#118], [#142], [#138])
-- **`ActiveRevisionPassUnrecorded` condition** (reason `NoPassedVerdictRecorded`) when the active revision has no recorded `Passed` verdict. ([#148])
+- **`ActiveRevisionPassUnrecorded` condition** (reason `NoPassedVerdictRecorded`), set while the gate is enforced, when the active revision has no recorded `Passed` verdict. ([#148])
 - **Gateway auth reporting** — a served Agent whose route the Gateway explicitly reports `Accepted=False` or `ResolvedRefs=False` at the route's current generation reads `Ready=False`, phase `Degraded`, reason `ServingRouteNotAccepted`. Missing or stale Gateway status raises nothing. Traffic is not withdrawn. ([#52])
 - **Policy-half reporting** says which of the Gateway's answers fired, hedging where agentgateway 1.5.0's `PartiallyValid` cannot be attributed. ([#55])
 - **Empty key source detection** — a served API-key Agent whose key source holds no key reads `Ready=False`, reason `ApiKeySourceEmpty`. Only `data` entries count; agentgateway 1.5.0 does not read `binaryData`. ([#71], [#73])
@@ -71,10 +71,10 @@ The gateway authenticates API-key Agents the operator publishes through the Crea
 
 ### Added
 
-- **The operator writes and verifies each API-key Agent's auth policy** (`<agent>-auth`): one `AgentgatewayPolicy` with API-key authentication, plus a CEL rule admitting the namespace group. `auth: none` is published at once with no probe. ([#27]–[#31])
+- **The operator writes and verifies the auth policy of an API-key Agent it publishes by `Create` or locks by `Lock`** (`<agent>-auth`): one `AgentgatewayPolicy` with API-key authentication, plus a CEL rule admitting the namespace group. `auth: none` is published at once with no probe. A route published before the compiler is refused as `Adopt` and gets no policy. ([#27]–[#31])
 - **Create transaction** — a new API-key Agent's route is published only after an anonymous request through the Gateway gets an attributable `401`. ([#30])
-- **Lock transaction** — a served `auth: none` Agent edited to `apikey` is locked in place and trusted only after an anonymous request through its route gets an attributable `401`. Also applies when the owner of an adopted Agent edits it to `apikey`. ([#31])
-- Deleted route is re-created from recorded state. A deleted policy is re-written without withdrawing the route, leaving a window between the deletion and the next reconcile. ([#31])
+- **Lock transaction** — a served `auth: none` Agent edited to `apikey` is locked in place and trusted only after an anonymous request through its route gets an attributable `401`. A refused `Adopt` is locked the same way only when its recorded `refusedMode` is not already `apikey`: the owner edits `auth` to `none`, waits for `refusedMode` to read `none`, then edits it to `apikey`. ([#31])
+- Deleted route is re-created from recorded state. A deleted policy is re-written without withdrawing the route; the route stays published while the policy is recovered, and nothing bounds when enforcement returns (the write can fail, and a written policy must still converge at the Gateway). ([#31])
 - Gateway-level auth policies are detected and hold new API-key Agents; a policy that could widen an already-served API-key Agent sets `GovernanceSkipped=True` and `PolicyApplyIncomplete=True`, both reason `GatewayAuthPolicy`. ([#35])
 - `ForeignTrafficPolicy` reports a policy on the route that the operator did not emit. ([#31])
 - Admission reserves `AgentgatewayPolicy` authorship and API-key `ConfigMap`s in run namespaces to the operator and listed administrators. ([#29])
@@ -141,7 +141,7 @@ Fixes for the first release and CI stabilization.
 
 ## [0.1.0] - 2026-08-23
 
-Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.k8s.io/pause`; nothing was measured.
+Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.k8s.io/pause`: it verified that a workload starts (`TestWorkloadActuallyRuns`), not A2A or gateway behaviour.
 
 ### Added
 
