@@ -236,7 +236,7 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version <version> \
 
 Keep `--wait` only under `profile=local`. Under `prod` it never completes, for the reason in section 2: drop it, and wait for one `Ready` operator Pod as shown there.
 
-`--server-side --force-conflicts` lets the apply take over fields the first `helm install` set. It is the command the harness runs before each install (`hack/e2e.sh`). An upgrade from one published chart version to another is not exercised by any test.
+`--server-side --force-conflicts` lets the apply take over fields the first `helm install` set. It is the command the harness runs before each install (`hack/e2e.sh`). `hack/upgrade-test.sh` (`make upgrade-test`) exercises the upgrade from chart `0.4.1` and `0.5.0` to HEAD, with and without the apply step (design 07 A6.17, #114).
 
 **What changes when you do apply it.** `spec.card.path` becomes a bounded, character-constrained path (design 02 A76): it must start with `/`, use only the unreserved characters (letters, digits, `-`, `.`, `_`, `~`), the sub-delimiters `!$&'()*+,;=`, `:` and `@`, and be at most 1024 characters. So `path: ""` — which the older CRD accepted — and any path carrying `?`, `#`, `%`, a space or a non-ASCII byte are **refused on your next re-apply of that Agent**. An Agent already stored with one keeps working: CRD validation ratcheting accepts its status writes and any spec edit that leaves the path alone, so nothing goes `Ready=False` at upgrade. Change such a path before you edit the Agent for any other reason.
 

@@ -1,6 +1,6 @@
 # Design 07: Umbrella chart, profiles, e2e CI
 
-- **Status**: **not approved by the human** — critique PASS at r2 (reviews/07-review.md) · ADR-0022 · amendments A1–A6 below; A5 (2026-09-03), A6 (2026-09-09), A6.10 (2026-09-10), A6.11, A6.12 and A6.13 (2026-09-11), A6.14 (2026-09-12), A6.15 (2026-09-14), and A6.16 (2026-12-05) not yet critiqued · **Corrected 2026-09-23 by the human's decision**: until then this line opened "approved". The human has not approved any part of this design; a critique PASS is evidence about the prose, not an approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **not approved by the human** — critique PASS at r2 (reviews/07-review.md) · ADR-0022 · amendments A1–A6 below; A5 (2026-09-03), A6 (2026-09-09), A6.10 (2026-09-10), A6.11, A6.12 and A6.13 (2026-09-11), A6.14 (2026-09-12), A6.15 (2026-09-14), A6.16 and A6.17 (2026-12-05) not yet critiqued · **Corrected 2026-09-23 by the human's decision**: until then this line opened "approved". The human has not approved any part of this design; a critique PASS is evidence about the prose, not an approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Date**: 2026-08-20
 - **ADRs**: 0002 (rules 5/6), 0012 (ambient profile), NFR-1/3/7/8 · interfaces: every P1 design (it packages them)
 
@@ -730,3 +730,38 @@ The reviewer's tool raised two items it had not verified. Both were real:
 With `gateway.managed: true` (requires `gateway.enabled: true`) the chart renders a Gateway and its namespace. The default is `false`, so the default install is byte-identical to before. The Gateway's shape follows `hack/e2e.sh` for the serving listener: `gatewayClassName: agentgateway`, listener `http` on port 8080 selecting `assayd.dev/run-namespace: "true"`. The `tools` listener (port 8081) differs deliberately: the harness selects a separate `TOOLS_NS` namespace it creates, while the chart uses `allowedRoutes.namespaces.from: Same` — the Gateway's own namespace — because a quickstart install has no separate tools namespace and `Same` is a reasonable default an administrator can override with a custom Gateway. The namespace carries PodSecurity `baseline` because agentgateway v1.5.0's proxy cannot run under `restricted` (A6.3). The Service agentgateway 1.5.0 creates is named after the Gateway (`assayd`, not `assayd-agentgateway`), measured on kind by label `gateway.networking.k8s.io/gateway-name=assayd`.
 
 `gateway.namespace` must be set explicitly when `gateway.managed` is true, must differ from the operator's namespace, and must be a DNS-1123 label that starts with a letter and is not one of `y n yes no on off true false null`; the same rule applies to `gateway.name` and the operator's `namespace`, and each must be a string. The chart refuses anything else at render, because a value YAML would read as a boolean, null or number breaks the templates that render it unquoted (#218). The two namespaces have incompatible PSA labels (baseline vs restricted), measured on kind: placing both in `assayd-system` violates `restricted:latest` on the proxy's `seccompProfile`. `charts/assayd/values-quickstart.yaml` enables both flags and sets `servingUrl` and `url` to the chart Gateway's in-cluster Service, so `helm install --wait` completes on a cluster with Gateway API CRDs and agentgateway already installed, once the operator image is built and loaded. The agentgateway subchart is still not bundled, and `hack/e2e.sh` still creates its own Gateway.
+
+### A6.17 (2026-12-05, #114) — CRD upgrade step is documented `kubectl apply`, not a hook or separate chart
+
+**The gap.** `helm upgrade` never updates a chart's `crds/` directory. An install upgraded from a chart version that lacks newer `status.eval` subfields (like `passed[]`, `blocked`, `cases`) keeps the old schema: the API server prunes those fields without an error, and a verdict or eval record the operator writes is lost. An install upgraded from before the EvalSuite CRD has no EvalSuite kind at all. The gap was measured on 2026-09-12 against `status.auth` (design 03 §3.3) and was confirmed as a defect: an Agent's `-auth` transaction could not keep its record. The e2e harness (`hack/e2e.sh`, lines 552–559) has applied `charts/assayd/crds/` before every install since then, so CI never sees the upgrade path.
+
+**What the operator already reports:**
+
+| Condition | Reason | Trigger | Consequence |
+|---|---|---|---|
+| `GatesSkipped=True` | `EvalSuiteCRDAbsent` | EvalSuite CRD absent | Rollout proceeds ungated (design 02 §3.3, core tier) |
+| `GatesPassed=False` | `EvalRecordNotKept` | Agent CRD lacks `status.eval.passed` or other required subfields | Candidate held at zero traffic; `Ready=True` if an earlier revision serves, else `Ready=False/EvalRecordNotKept` |
+| `GatesPassed=False` | `EvalRecordUnverifiable` | Agent CRD cannot be read and no cached answer exists | Candidate held at zero traffic; `Ready=True` if an earlier revision serves, else `Ready=False/EvalRecordUnverifiable` |
+| `PolicyApplyIncomplete=True`, `Ready=False` | `AuthRecordNotKept` | Gateway-enabled Create: `status.auth` was written but pruned | Create stops before route write; nothing written to gateway |
+
+Each message names the cause and the `kubectl apply` remedy. The EvalSuite detector caches its answer for 30 s (DefaultEvalRecordCheckTTL); after applying CRDs, trigger a reconcile (e.g., annotate the Agent) or restart the operator to refresh at once.
+
+**What is not reported:** Pruning `status.revisionServices` is logged but raises no condition on the normal path (`service.go` lines 406–409); v0.4.1 already carries `status.auth` and `status.eval` (though it lacks newer subfields of `status.eval`), so `AuthRecordNotKept` is not a v0.4.1-to-HEAD issue.
+
+**Options considered:**
+
+1. **(a) Document `kubectl apply` before `helm upgrade`.** This is what the harness does. The user copies the command from `docs/install.md`, which already says this in §4. The command is: `kubectl apply --server-side --force-conflicts -f charts/assayd/crds/`. Cost: one copy-paste per upgrade. Benefit: no RBAC change, no new chart, no hook, no failure mode beyond what apply itself can produce.
+
+2. **(b) A pre-upgrade hook Job that applies CRDs.** This grants the hook's ServiceAccount `create`/`patch`/`update` on `customresourcedefinitions.apiextensions.k8s.io` **cluster-wide** — a CRD decides what the whole cluster admits, which is more authority than the operator holds. Neither rollback nor a failed hook undoes CRD writes already made. Many clusters do not grant CRD write to accounts in a chart's namespace.
+
+3. **(c) A separate CRD-only chart (`assayd-crds`).** Viable for large CRD sets or CRDs shared across releases. assayd has two CRDs, neither shared. A separate chart adds a release to coordinate (the chart and CRD chart versions can diverge) and must not put CRDs back under `crds/`. It solves the same problem as (a) with more moving parts.
+
+**Decision: (a).** The documented step is already in `docs/install.md` §4. It is verified by a test (`hack/upgrade-test.sh`, WS-3e) that upgrades from chart `0.4.1` — which has no EvalSuite CRD and an Agent CRD without `status.eval.passed` — in three variants: (1) without the apply step, asserting `GatesSkipped=True/EvalSuiteCRDAbsent` is reported; (2) with the apply step BEFORE upgrade (the documented path), asserting healthy state; (3) recovery: apply CRDs after upgrade, trigger reconcile after the detector TTL, asserting the transition. A smoke upgrade from `0.5.0` is also run.
+
+**What is not built:**
+
+- An `assayd upgrade crds` CLI command (§3 and §6's row name it, §6 cites design 08, and design 08 is not built).
+- An `assayd doctor` check for CRD version skew (§6 names it; design 08 is not built).
+- Any hook or separate chart.
+
+Issue #114 tracks this amendment.

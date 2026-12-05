@@ -366,3 +366,28 @@ jobs:
           kubectl -n assayd-system describe deploy/assayd-agent-operator || true
           kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true
           kubectl get agents -A -o yaml || true
+
+  # Chart upgrade test: CRD apply step, from 0.4.1 and 0.5.0 (design 07 A6.17, #114).
+  # Non-required: documents the gap but does not block merge.
+  upgrade:
+    name: upgrade (kind)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: install kind
+        run: |
+          set -euo pipefail
+          curl -sSLo /tmp/kind "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64"
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: upgrade test
+        run: make upgrade-test
