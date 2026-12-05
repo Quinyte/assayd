@@ -1067,6 +1067,15 @@ spec:
                 is accepted again when design 03''s -ratelimit and design 04''s spend
                 aggregation ship.'
               rule: '!has(self.budget)'
+            - message: 'spec.knowledge is not enforced yet: design 01''s KnowledgeGraph
+                binding does not exist. Remove spec.knowledge.'
+              rule: '!has(self.knowledge)'
+            - message: 'spec.llm is not enforced yet: design 20''s model routing and
+                design 03''s egress policy do not exist. Remove spec.llm.'
+              rule: '!has(self.llm)'
+            - message: 'spec.loop is not enforced yet: design 22''s re-entry guard
+                does not exist. Remove spec.loop.'
+              rule: '!has(self.loop)'
           status:
             properties:
               activeRevision:

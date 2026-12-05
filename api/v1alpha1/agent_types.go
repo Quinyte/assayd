@@ -16,6 +16,9 @@ import (
 //
 // +kubebuilder:validation:XValidation:rule="has(self.runtime) != has(self.external)",message="set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)"
 // +kubebuilder:validation:XValidation:rule="!has(self.budget)",message="spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's -ratelimit and design 04's spend aggregation ship."
+// +kubebuilder:validation:XValidation:rule="!has(self.knowledge)",message="spec.knowledge is not enforced yet: design 01's KnowledgeGraph binding does not exist. Remove spec.knowledge."
+// +kubebuilder:validation:XValidation:rule="!has(self.llm)",message="spec.llm is not enforced yet: design 20's model routing and design 03's egress policy do not exist. Remove spec.llm."
+// +kubebuilder:validation:XValidation:rule="!has(self.loop)",message="spec.loop is not enforced yet: design 22's re-entry guard does not exist. Remove spec.loop."
 type AgentSpec struct {
 	// Runtime describes an in-cluster agent workload.
 	// +optional
