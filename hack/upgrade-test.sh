@@ -476,6 +476,10 @@ log "  TEST 2 PASS: recovery via CRD apply + reconcile trigger works (no restart
 # =============================================================================
 
 log "creating second cluster for documented upgrade path test"
+# One cluster at a time: three concurrent kind clusters starve a CI runner
+# (measured: chart 0.5.0's operator never became Available on cluster 3).
+log "deleting ${CLUSTER_1} (TESTs 1 and 2 are done)"
+kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true
 create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}"
 
 IMAGE_TAG_2="upgrade-${RUN_ID}-2"
@@ -589,6 +593,8 @@ log "  TEST 3 PASS: documented upgrade path works correctly"
 # =============================================================================
 
 log "creating third cluster for smoke upgrade test"
+log "deleting ${CLUSTER_2} (TEST 3 is done)"
+kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true
 create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}"
 
 IMAGE_TAG_3="upgrade-${RUN_ID}-3"
