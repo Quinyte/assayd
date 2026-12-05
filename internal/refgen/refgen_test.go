@@ -145,11 +145,10 @@ func init() {}
 // The fixture is completely under t.TempDir() — nothing is written to the
 // real checkout, so concurrent runs cannot collide.
 //
-// The fixture has a dangling symlink in test/. With lazy scan ordering:
-// - If extraction fails, we see extraction error (acceptable)
-// - If extraction succeeds, Sites are printed, then scan fails
-//
-// If scan is moved before Sites printing, we'd see scan error with no output.
+// The fixture has a dangling symlink in test/. Extraction succeeds, the
+// header and Sites are printed, and then the lazy scan fails on the symlink.
+// An eager scan (no header) and a fixture whose extraction fails (no scan
+// error) each fail this test.
 func TestPublicDumpPrintsDiagnosticsBeforeScanError(t *testing.T) {
 	fixture := createOrderingFixture(t)
 
@@ -173,20 +172,12 @@ func TestPublicDumpPrintsDiagnosticsBeforeScanError(t *testing.T) {
 	}
 }
 
-// Test through the PUBLIC renderConditions entry point with an isolated fixture.
-// The fixture is completely under t.TempDir() — nothing is written to the
-// real checkout, so concurrent runs cannot collide.
-//
-// The fixture has a dangling symlink in test/. The key property we verify:
-// - The error is NOT "no such file" (the scan error)
-//
-// If scan moved before extraction/annotation, we'd see the scan error. Since
-// extraction happens before scan in both lazy and eager cases, if extraction
-// fails, that's correct behavior — scan never ran.
-//
-// Combined with TestAnnotationErrorComesBeforeScanError (helper level, with
-// mocked scan), this provides coverage for the lazy scan ordering.
-func TestPublicRenderConditionsReportsExtractionOrAnnotationErrorNotScanError(t *testing.T) {
+// Test through the PUBLIC renderConditions entry point with an isolated fixture
+// under t.TempDir(), so nothing is written to the real checkout. Extraction
+// succeeds and the annotation check fails, because the fixture's controller
+// writes none of the reasons reasons.yaml describes; that error must be
+// reported, not the scan error on the fixture's dangling symlink.
+func TestPublicRenderConditionsReportsTheAnnotationErrorNotTheScanError(t *testing.T) {
 	fixture := createOrderingFixture(t)
 
 	err := renderConditions(fixture, t.TempDir())
