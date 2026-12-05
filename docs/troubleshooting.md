@@ -10,7 +10,7 @@ This page covers common issues when installing and operating assayd. For install
 | `helm install` fails naming the Gateway's namespace | Namespace does not exist | Create the namespace, or use `gateway.managed: true` (checkout only) |
 | Chart refuses to render: `gateway.servingUrl is empty` | Missing required value | Set `gateway.servingUrl` |
 | Anonymous requests get `404` | Listener not named `http`, or selector wrong | Fix the listener name and `allowedRoutes` selector |
-| `PolicyApplyIncomplete/AuthEnforcementUnverified` | `gateway.servingUrl` reaches no listener | Set the correct URL |
+| `PolicyApplyIncomplete/AuthEnforcementUnverified` | `gateway.servingUrl` reaches no listener, or reaches something that answers `401` on its own | Set the correct URL; check the Gateway's status directly |
 | `PolicyApplyIncomplete/GatewayAuthPolicy` | Gateway admits ListenerSets or has a Gateway-level policy | Set `spec.allowedListeners` to `from: None`; remove the policy |
 | `PolicyApplyIncomplete/AuthRecordNotKept` | Agent CRD predates `status.auth` | Apply the chart's CRDs (install.md §6) |
 | `PolicyApplyIncomplete/ApiKeySourceEmpty` | No key set exists, or entries only under `binaryData` | Write a key set with entries under `data` |
@@ -30,7 +30,7 @@ The operator emits routes that attach to the listener named `http`. Name your li
 
 **For a new Agent:** An API-key Agent reports `Ready=False`, reason `AuthEnforcementPending`, immediately. An `auth: none` Agent reports `Ready=True` for about four minutes, then `PolicyApplyIncomplete/AuthEnforcementUnverified`.
 
-**For a served Agent (since chart 0.5.0):** `Ready=False`, phase `Degraded`, `PolicyApplyIncomplete/ServingRouteNotAccepted`, naming the Gateway's condition. `GovernanceSkipped` reads `AuthPolicyNotAttached` at the same time because renaming the listener also detaches `<agent>-auth`. No traffic is withdrawn. Restore the listener and it clears.
+**For a served Agent (since chart 0.5.0):** `Ready=False`, phase `Degraded`, `PolicyApplyIncomplete/ServingRouteNotAccepted`, naming the Gateway's condition at the route's current generation. `GovernanceSkipped` reads `AuthPolicyNotAttached` at the same time because renaming the listener also detaches `<agent>-auth`. No traffic is withdrawn. Restore the listener and it clears.
 
 ### Wrong listener selector
 
@@ -44,9 +44,9 @@ The listener's `allowedRoutes` must admit namespaces labelled `assayd.dev/run-na
 
 ### `gateway.servingUrl` reaches the wrong target
 
-The operator sends its anonymous `401` probe to `gateway.servingUrl` with the Agent's `Host` header. A URL that reaches no listener, or one that independently answers `401` (a proxy, another auth policy, or the wrong Gateway), leaves new Agents unpublished with `PolicyApplyIncomplete/AuthEnforcementUnverified` about four minutes after creation.
+The operator sends its anonymous `401` probe to `gateway.servingUrl` with the Agent's `Host` header. The probe cannot distinguish which component returned the `401`. A URL that reaches something that answers `401` on its own (a proxy, another auth policy, or the wrong Gateway) can be credited as if the Agent's policy answered (`authtxn.go` ~1359–1375).
 
-**Limitation:** A URL that reaches something that answers `401` on its own can be credited as if the Agent's policy answered. The operator checks the Gateway's status but cannot distinguish which component returned the `401` (`authtxn.go` ~1359–1375). If in doubt, check the operator logs and the Gateway's status directly.
+A URL that reaches no listener leaves new Agents unpublished with `PolicyApplyIncomplete/AuthEnforcementUnverified` about four minutes after creation. If in doubt, check the operator logs and the Gateway's status directly.
 
 ## API key issues
 
@@ -124,7 +124,7 @@ Or restart the operator to refresh immediately.
 
 ### Path validation after upgrade
 
-`spec.card.path` gains validation: it must start with `/`, use only unreserned characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused on re-apply. Existing Agents keep working (CRD validation ratcheting preserves stored values that no longer pass) until their spec is edited.
+`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused on re-apply. Existing Agents keep working (CRD validation ratcheting preserves stored values that no longer pass) until their spec is edited.
 
 ### Legacy CRD defaults and pruning
 
@@ -147,7 +147,16 @@ The MCP Service's port lacks `appProtocol: agentgateway.dev/mcp`. Without it, th
 
 ### `ASSAYD_GATEWAY_URL is not set` in an agent
 
-`gateway.url` is unset, or the serving revision's Pods were rendered before it was set. The operator injects the URL only into the revision the current spec names, in a reconcile that reaches the render. Check which revision serves and what it carries:
+`gateway.url` is unset, or the serving revision's Pods were rendered before it was set.
+
+**How the injection works:** on a reconcile that reaches the render, and only while `spec.release.targetRevisionDigest` is unset, the operator renders `ASSAYD_GATEWAY_URL` from its `--gateway-url` flag into the Deployment of the revision the Agent's current spec names. A changed URL rewrites that Deployment in place and its Pods roll. The variable is not revision material, so no new revision is minted and no gate runs.
+
+**When it does NOT reach the Pods taking traffic:**
+- The serving revision is not the current spec's (a rollout in flight, or a promotion held)
+- A pin is set (`spec.release.targetRevisionDigest`)
+- The reconcile stops before the render (the Agent reports `Ready=False` with the reason)
+
+Check which revision serves and what it carries:
 
 ```bash
 RUN_NS=$(kubectl get ns -l assayd.dev/agent-namespace=<namespace> -o jsonpath='{.items[0].metadata.name}')
@@ -165,9 +174,9 @@ Helm never updates `crds/`. Apply them before every upgrade (install.md §6).
 
 ## Served route status
 
-### Route status is read only during transactions
+### Route status is read only during transactions and at current generation
 
-The operator reads a route's `Accepted` and `ResolvedRefs` status only while a Create or Lock transaction is in flight. A served Agent with no transaction in the slot re-derives route status on each pass, but reads only what agentgateway's default controller name writes. If you run agentgateway's controller under another name, served-route status is not read (#175).
+The operator reads a route's `Accepted` and `ResolvedRefs` status only while a Create or Lock transaction is in flight, or when re-deriving status for a served Agent with no transaction in the slot. It reads only status written by agentgateway's default controller name at the route's current generation. If you run agentgateway's controller under another name, served-route status is not read (#175).
 
 ## Appendix: Gateway requirements
 
@@ -192,10 +201,10 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 | `PolicyApplyIncomplete` | `AuthEnforcementUnverified` | The anonymous probe has not yet returned `401` |
 | `PolicyApplyIncomplete` | `GatewayAuthPolicy` | Gateway admits ListenerSets or has a Gateway-level policy (applies to API-key Agents during verification) |
 | `PolicyApplyIncomplete` | `AuthRecordNotKept` | The Agent CRD predates `status.auth` |
-| `PolicyApplyIncomplete` | `ServingRouteNotAccepted` | The Gateway reports `Accepted=False` or `ResolvedRefs=False` on the route |
-| `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | The Gateway reports the `-auth` policy is not attached, OR attached but only partly valid (`authserved.go` ~146–160) |
+| `PolicyApplyIncomplete` | `ServingRouteNotAccepted` | The Gateway reports `Accepted=False` or `ResolvedRefs=False` on the route at current generation |
+| `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid (`authserved.go` ~146–160) |
 | `GovernanceSkipped` | `AuthVerifiedOnOneReplica` | One probe proves one gateway replica |
-| `GovernanceSkipped` | `AuthPolicyNotAttached` | The `-auth` policy is not attached |
+| `GovernanceSkipped` | `AuthPolicyNotAttached` | Read the condition message for the specific cause |
 | `GatesSkipped` | `NoGatesDeclared` | The Agent has no `spec.gates` |
 | `GatesSkipped` | `EvalSuiteCRDAbsent` | The EvalSuite CRD is not installed |
 | `GatesPassed=False` | `EvalRunning` | The eval run is in progress |
@@ -213,9 +222,58 @@ The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlis
 - Nothing makes the gateway the agent's only way out. `ASSAYD_GATEWAY_URL` is an address, not a restriction.
 - Nothing checks where a tool route sends traffic. An `AgentgatewayBackend` can name any address.
 
-### Add a `tools` listener
+This appendix follows `TestAnAgentCallsAnMCPToolThroughTheGateway` and `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` (`test/e2e/mcp_test.go`).
 
-Add a second listener to the Gateway with its own port and namespace selector:
+### Build the MCP server fixture
+
+Build and push `test/mcpserver`, the e2e's two-tool MCP server. It serves Streamable HTTP on port `8080` with two tools, `echo_text` and `delete_everything`.
+
+```bash
+docker build -t your-registry/assayd-mcpserver:latest -f test/mcpserver/Dockerfile .
+docker push your-registry/assayd-mcpserver:latest
+MCP_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' your-registry/assayd-mcpserver:latest)
+echo "MCP_DIGEST=${MCP_DIGEST}"
+```
+
+### Create the tool namespace and RBAC
+
+Create the namespace first, then the RBAC:
+
+```bash
+kubectl create namespace demo-tools
+```
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tool-publisher
+  namespace: demo-tools
+rules:
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [httproutes]
+  verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tool-publisher
+  namespace: demo-tools
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tool-publisher
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: User
+  name: tool-publisher
+EOF
+```
+
+**Never grant route RBAC in a run namespace.** A tool route writer with route RBAC there can create a route whose `backendRefs` name an Agent's Service—reaching it without `-auth`.
+
+### Add a `tools` listener to the Gateway
 
 ```bash
 kubectl apply -f - <<'EOF'
@@ -253,56 +311,37 @@ EOF
 - Never let a tool listener's selector admit a run namespace—a route there can reach an Agent's Service with no `-auth` in front.
 - Do not set `spec.allowedListeners`; leave it `from: None`.
 
-### Set `gateway.url` and `admission.toolRouteWriters`
+### Upgrade the chart with `gateway.url` and `admission.toolRouteWriters`
 
-Upgrade the chart:
+Discover the Gateway Service and upgrade:
 
 ```bash
-helm upgrade assayd charts/assayd \
+GW_SVC=$(kubectl -n assayd-gateway get svc \
+  -l gateway.networking.k8s.io/gateway-name=assayd \
+  -o jsonpath='{.items[0].metadata.name}')
+
+helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
   --set gateway.servingUrl="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080" \
   --set gateway.url="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8081" \
+  --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
   --set 'admission.toolRouteWriters.users={tool-publisher}' \
-  ... # other values
+  --timeout 5m
+
+until kubectl -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+    | grep -qx True; do
+  sleep 2
+done
 ```
 
-`admission.toolRouteWriters` lifts the admission refusal; it grants no RBAC. Grant each identity routes in its namespace:
+`admission.toolRouteWriters` lifts the admission refusal; it grants no RBAC.
+
+### Deploy the MCP server with `appProtocol`
 
 ```bash
-kubectl apply -f - <<'EOF'
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: tool-publisher
-  namespace: demo-tools
-rules:
-- apiGroups: [gateway.networking.k8s.io]
-  resources: [httproutes]
-  verbs: [get, list, watch, create, update, patch, delete]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: tool-publisher
-  namespace: demo-tools
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: tool-publisher
-subjects:
-- apiGroup: rbac.authorization.k8s.io
-  kind: User
-  name: tool-publisher
-EOF
-```
-
-**Never grant route RBAC in a run namespace.** A tool route writer with route RBAC there can create a route whose `backendRefs` name an Agent's Service—reaching it without `-auth`.
-
-### Create the MCP server with `appProtocol`
-
-```bash
-kubectl create namespace demo-tools
 kubectl apply -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
@@ -321,26 +360,39 @@ spec:
     spec:
       containers:
       - name: mcpserver
-        image: <your-mcp-server-image>
+        image: ${MCP_DIGEST}
         ports:
         - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: mcpserver
   namespace: demo-tools
+  labels:
+    app: mcpserver
 spec:
   selector:
     app: mcpserver
   ports:
   - port: 8080
     targetPort: 8080
+    protocol: TCP
     appProtocol: agentgateway.dev/mcp
 EOF
 ```
 
 **`appProtocol: agentgateway.dev/mcp` is required.** Without it, every request gets `503 mcp: no backends configured`.
+
+Wait for the MCP server:
+
+```bash
+kubectl -n demo-tools rollout status deploy/mcpserver --timeout=120s
+```
 
 ### Create the backend and route
 
@@ -388,6 +440,29 @@ EOF
 - Must list `hostnames` that are not an Agent's serving host
 - Refusals name `assayd-gateway-routes` with the specific rule
 
+### Test MCP initialize
+
+```bash
+TOOLS_URL="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8081/mcp"
+kubectl run mcp-init --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
+  curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
+```
+
+Expect SSE with `serverInfo.name` `assayd-e2e-mcpserver`. A `503 mcp: no backends configured` means missing `appProtocol` or backend not yet resolved (retry up to two minutes).
+
+### Test tools/list (before allowlist)
+
+```bash
+kubectl run mcp-list --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
+  curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+```
+
+Expect both tools: `echo_text` and `delete_everything`.
+
 ### Add an allowlist
 
 ```bash
@@ -412,19 +487,39 @@ spec:
 EOF
 ```
 
-**Behaviour:**
-- A tool the allowlist does not admit is removed from `tools/list`—the agent never learns it exists.
-- A call to it fails with `Unknown tool: <name>`, not "forbidden".
-- `Accepted=True` on the policy is not enforcement; wait until the refused call is refused (up to two minutes).
+Wait up to two minutes for the allowlist to take effect (`Accepted=True` on the policy is not enforcement).
 
-### Test the path
+### Test tools/list (after allowlist)
 
 ```bash
-TOOLS_URL="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8081/mcp"
-kubectl run mcp-test --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
+kubectl run mcp-list2 --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}'
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}'
 ```
 
-Expect SSE with `serverInfo`. A `503 mcp: no backends configured` means missing `appProtocol` or backend not yet resolved.
+Expect only `echo_text`. The disallowed `delete_everything` is removed from the listing.
+
+### Test tools/call
+
+Allowed tool:
+
+```bash
+kubectl run mcp-call-allowed --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
+  curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo_text","arguments":{"text":"hello"}}}'
+```
+
+Expect a result with the echoed text.
+
+Disallowed tool:
+
+```bash
+kubectl run mcp-call-refused --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
+  curl -sS -X POST "${TOOLS_URL}" -H 'Host: mcp.demo-tools.example' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}'
+```
+
+Expect JSON-RPC error: `Unknown tool: delete_everything`. The gateway says "unknown", not "forbidden"—when an agent cannot call a tool the server offers, check the allowlist first.

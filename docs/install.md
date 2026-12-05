@@ -76,37 +76,32 @@ kubectl -n assayd-gateway wait --for=condition=Programmed gateway/assayd --timeo
 kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
 
-**Find the Gateway's Service:**
-
-```bash
-GW_SVC=$(kubectl -n assayd-gateway get svc \
-  -l gateway.networking.k8s.io/gateway-name=assayd \
-  -o jsonpath='{.items[0].metadata.name}')
-echo "Gateway service: $GW_SVC"
-```
-
 **Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`:
 
 ```bash
 helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
-  --set gateway.servingUrl="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080" \
+  --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
   --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
   --timeout 5m
 ```
 
-**Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. `kubectl rollout status` times out because it expects all replicas to be Ready. Wait for one Ready pod instead:
+**`gateway.namespace` is load-bearing.** An admission policy reserves route authorship by comparing a route's `parentRef` namespace to this value. Point it at the wrong namespace and the reservation matches nothing.
+
+**Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. Wait until at least one pod is Ready:
 
 ```bash
-kubectl -n assayd-system wait pod \
-  -l app.kubernetes.io/component=agent-operator \
-  --for=condition=Ready --timeout=120s 2>/dev/null || \
-  kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
-    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -qx True
+until kubectl -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+    | grep -qx True; do
+  sleep 2
+done
+echo "Operator ready"
 ```
 
-If neither succeeds, check pod events:
+If it hangs, check pod events:
 
 ```bash
 kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator
@@ -114,32 +109,33 @@ kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-oper
 
 ### Path B: From a checkout (managed Gateway)
 
-The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image locally.
+The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image and pushing it to a registry your cluster can pull from.
 
-**Build and load the operator image:**
+**On kind:** use `hack/quickstart.sh` (issue #193), which builds the image, loads it into kind, and installs the chart with quickstart values. See `hack/quickstart.sh --help`.
 
-```bash
-IMAGE_TAG="local-$(date +%s)"
-docker build -t "assayd-operator:${IMAGE_TAG}" -f Dockerfile .
-kind load docker-image "assayd-operator:${IMAGE_TAG}" --name <your-cluster>
-```
+**On any cluster:**
 
-**Apply CRDs and install:**
+1. Build and push the operator image to a registry your cluster can pull:
+   ```bash
+   IMAGE_TAG="local-$(date +%s)"
+   docker build -t "your-registry/assayd-operator:${IMAGE_TAG}" -f Dockerfile .
+   docker push "your-registry/assayd-operator:${IMAGE_TAG}"
+   ```
 
-```bash
-kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
-helm install assayd charts/assayd \
-  -f charts/assayd/values-quickstart.yaml \
-  --set operator.image.repository=assayd-operator \
-  --set "operator.image.tag=${IMAGE_TAG}" \
-  --set operator.image.pullPolicy=Never \
-  --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
-  --timeout 5m
-```
+2. Apply CRDs and install:
+   ```bash
+   kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
+   helm install assayd charts/assayd \
+     -f charts/assayd/values-quickstart.yaml \
+     --set operator.image.repository=your-registry/assayd-operator \
+     --set "operator.image.tag=${IMAGE_TAG}" \
+     --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
+     --timeout 5m
+   ```
 
 `values-quickstart.yaml` sets `profile: local` (one replica), `gateway.managed: true`, `gateway.enabled: true`, and `gateway.servingUrl`.
 
-**Wait for the operator** (profile local runs one replica, so this succeeds):
+**Wait for the operator** (profile local runs one replica):
 
 ```bash
 kubectl -n assayd-system wait pod \
@@ -221,32 +217,37 @@ EOF
 kubectl -n demo wait agent/echo --for=condition=Ready --timeout=2m
 ```
 
-**Run the auth smoke test.** Find the Gateway URL and test three cases:
+**Run the auth smoke test.** Find the Gateway Service and test three cases:
 
 ```bash
+GW_SVC=$(kubectl -n assayd-gateway get svc \
+  -l gateway.networking.k8s.io/gateway-name=assayd \
+  -o jsonpath='{.items[0].metadata.name}')
 GW_URL="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080"
 BODY='{"message":{"messageId":"test-1","role":"ROLE_USER","parts":[{"text":"hello"}]}}'
 
 # No key: expect 401
-kubectl run test-nokey --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
+kubectl run test-nokey --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -w '\n%{http_code}\n' -X POST "${GW_URL}/message:send" \
   -H 'Host: echo.demo.assayd.internal' -H 'Content-Type: application/json' \
   -H 'A2A-Version: 1.0' -d "$BODY"
 
 # Permitted key: expect 200
-kubectl run test-permitted --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
+kubectl run test-permitted --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -w '\n%{http_code}\n' -X POST "${GW_URL}/message:send" \
   -H 'Host: echo.demo.assayd.internal' -H 'Content-Type: application/json' \
   -H 'A2A-Version: 1.0' -H "Authorization: Bearer ${PERMITTED}" -d "$BODY"
 
 # Wrong group: expect 403
-kubectl run test-wronggroup --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
+kubectl run test-wronggroup --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
   curl -sS -w '\n%{http_code}\n' -X POST "${GW_URL}/message:send" \
   -H 'Host: echo.demo.assayd.internal' -H 'Content-Type: application/json' \
   -H 'A2A-Version: 1.0' -H "Authorization: Bearer ${OTHER}" -d "$BODY"
 ```
 
 Expected: `401` (no key), `200` with task completed (permitted key), `403` (valid key, wrong group).
+
+**Security note:** this shortcut passes keys on the `kubectl run` command line, so they appear in the Pod spec readable by anyone who can read Pods in `default`. Do not do this with keys you intend to keep.
 
 ## 6. Upgrading
 
@@ -258,10 +259,20 @@ kubectl apply --server-side --force-conflicts -f assayd-chart/assayd/crds/
 helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
-  --set gateway.servingUrl="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080" \
+  --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
   --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
   --timeout 5m
-kubectl -n assayd-system rollout status deploy/assayd-agent-operator --timeout=120s
+```
+
+**Wait for the operator** (same check as install—`rollout status` times out at 1/2 available, which is the healthy prod state):
+
+```bash
+until kubectl -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+    | grep -qx True; do
+  sleep 2
+done
 ```
 
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
@@ -300,7 +311,7 @@ Deleting the CRDs deletes all stored Agents and EvalSuites. Run namespaces (`ass
 The published chart and operator image are signed. See [docs/supply-chain.md](supply-chain.md) for verification commands:
 
 ```bash
-cosign verify oci://ghcr.io/quinyte/charts/assayd:0.5.0 \
+cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
   --certificate-identity-regexp '^https://github.com/Quinyte/assayd/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -310,7 +321,7 @@ cosign verify oci://ghcr.io/quinyte/charts/assayd:0.5.0 \
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
 - Budget, rate limiting and tool allowlisting at the gateway (operator-compiled; manual publication works today—see [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually))
-- NetworkPolicy (agents can be reached directly)
+- NetworkPolicy (not shipped today; WS-2c is in v0.6 scope)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions
 - SPIRE integration
