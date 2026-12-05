@@ -106,67 +106,70 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Delete the cluster, image, and state directory.
+# Delete the cluster, image, and state directory -- only for a cluster this
+# script created, as recorded in its (non-symlinked) state directory.
 delete_cluster() {
-  local del_error=0
+  local state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
+  if [[ -L "${state_dir}" ]]; then
+    echo "error: ${state_dir} is a symlink; refusing to use it" >&2
+    exit 1
+  fi
+  if [[ ! -d "${state_dir}" || -L "${state_dir}/owner" || ! -f "${state_dir}/owner" ]] \
+      || [[ "$(head -1 "${state_dir}/owner")" != "${CLUSTER}" ]]; then
+    echo "error: no quickstart record for cluster '${CLUSTER}' in ${state_dir}." >&2
+    echo "       This script deletes only clusters it created. If you are sure, delete it yourself:" >&2
+    echo "         kind delete cluster --name ${CLUSTER} --kubeconfig \"\$(mktemp)\"" >&2
+    exit 1
+  fi
 
+  local del_error=0 clusters del_kcfg
   echo "==> deleting kind cluster ${CLUSTER}"
-  if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
-    # Find the kubeconfig: it may be in the state dir, or we need to create a
-    # temporary one to talk to kind.
-    local del_kcfg="${KCFG}"
-    if [[ -z "${del_kcfg}" || ! -f "${del_kcfg}" ]]; then
-      # Try the standard state dir location.
-      local std_state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
-      if [[ -f "${std_state_dir}/kubeconfig" ]]; then
-        del_kcfg="${std_state_dir}/kubeconfig"
-      else
-        # Create a temporary kubeconfig to delete.
-        del_kcfg="$(mktemp)"
-        kind export kubeconfig --name "${CLUSTER}" --kubeconfig "${del_kcfg}" 2>/dev/null || true
-      fi
-    fi
-
-    if ! kind delete cluster --name "${CLUSTER}" --kubeconfig "${del_kcfg}" 2>&1; then
+  if ! clusters="$(kind get clusters 2>&1)"; then
+    echo "ERROR: could not list kind clusters: ${clusters}" >&2
+    del_error=1
+  elif grep -qx "${CLUSTER}" <<<"${clusters}"; then
+    # A fresh private file: kind edits only this, never a kubeconfig we did not create.
+    del_kcfg="$(mktemp)"
+    if kind delete cluster --name "${CLUSTER}" --kubeconfig "${del_kcfg}"; then
+      echo "    cluster deleted"
+    else
       echo "ERROR: failed to delete cluster ${CLUSTER}" >&2
       del_error=1
-    else
-      echo "    cluster deleted"
     fi
+    rm -f "${del_kcfg}"
   else
     echo "    cluster ${CLUSTER} does not exist"
   fi
 
   # Remove the operator image the run built, as recorded in its state dir.
   local run_image=""
-  local img_state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
-  if [[ -f "${img_state_dir}/image" ]]; then
-    run_image="$(head -1 "${img_state_dir}/image")"
+  if [[ -f "${state_dir}/image" && ! -L "${state_dir}/image" ]]; then
+    run_image="$(head -1 "${state_dir}/image")"
   fi
-  if [[ "${run_image}" != assayd-operator:quickstart-* ]]; then
+  if [[ "${run_image}" == assayd-operator:quickstart-* ]]; then
+    echo "==> removing operator image ${run_image}"
+    if ! docker info >/dev/null 2>&1; then
+      echo "ERROR: docker is not reachable; image ${run_image} not removed" >&2
+      del_error=1
+    elif ! docker image inspect "${run_image}" >/dev/null 2>&1; then
+      echo "    image not present"
+    elif docker rmi "${run_image}" >/dev/null; then
+      echo "    image removed"
+    else
+      echo "ERROR: failed to remove image ${run_image}" >&2
+      del_error=1
+    fi
+  else
     echo "==> no recorded operator image for ${CLUSTER}; leaving images alone"
-  else
-  echo "==> removing operator image ${run_image}"
-  if docker rmi "${run_image}" 2>/dev/null; then
-    echo "    image removed"
-  else
-    echo "    image not found or already removed"
-  fi
-  fi
-
-  # Remove the state directory.
-  local std_state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
-  if [[ -d "${std_state_dir}" ]]; then
-    echo "==> removing state directory ${std_state_dir}"
-    rm -rf "${std_state_dir}"
-    echo "    state directory removed"
   fi
 
   if [[ $del_error -ne 0 ]]; then
-    echo ""
-    echo "ERROR: deletion encountered errors. Manual cleanup may be needed." >&2
+    echo "" >&2
+    echo "ERROR: cleanup incomplete. State kept in ${state_dir}; re-run --delete once fixed." >&2
     exit 1
   fi
+  rm -rf "${state_dir}"
+  echo "==> removed state directory ${state_dir}"
 
   # Disable the EXIT trap so we don't print failure instructions.
   trap - EXIT
@@ -203,6 +206,8 @@ KCFG="${STATE_DIR}/kubeconfig"
 # Record this run's image so --delete removes the image this run built, not
 # one named for the moment --delete runs.
 printf '%s\n' "${IMAGE}" > "${STATE_DIR}/image"
+# The ownership record --delete requires before it deletes anything.
+printf '%s\n' "${CLUSTER}" > "${STATE_DIR}/owner"
 export KUBECONFIG="${KCFG}"
 
 echo "==> assayd quickstart"
@@ -276,11 +281,17 @@ CONTEXT=$(kubectl config current-context)
 echo ""
 echo "==> creating an API key"
 # Run the api-key script and capture the key.
+# The helper's own curl example assumes a port-forward this script has not
+# started yet, so print only the key; the verified commands come at the end.
 API_KEY_OUTPUT=$(examples/api-key.sh --context "${CONTEXT}" --namespace "${NAMESPACE}" --agent echo)
-echo "${API_KEY_OUTPUT}"
 
 # Extract the API key from the output.
 API_KEY=$(echo "${API_KEY_OUTPUT}" | grep -A1 "API Key" | tail -1 | tr -d ' ')
+if [[ ! "${API_KEY}" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "    ERROR: could not read the API key from examples/api-key.sh output" >&2
+  exit 1
+fi
+echo "    API key created; its hash is in the run namespace's key set"
 
 # Wait for the Agent to become Ready.
 echo ""
