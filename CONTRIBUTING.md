@@ -2,6 +2,52 @@
 
 Thank you for considering it. This document is short on ceremony and specific about the two or three things this project is genuinely strict about, because those are the ones that will get a pull request sent back.
 
+## Your first PR in 30 minutes
+
+### Prerequisites
+
+| Tool | Version | Check |
+|------|---------|-------|
+| Go | 1.26.0+ | `go version` |
+| make | any | `make --version` |
+
+That is all `make unit` needs. The full `make test` also needs Helm (for `make chart`) and downloads envtest binaries on first run.
+
+### Clone and verify
+
+```bash
+git clone https://github.com/Quinyte/assayd.git
+cd assayd
+make unit
+```
+
+This runs unit tests only — no cluster, no Docker. Expect about 20–30 seconds on a recent laptop.
+
+### Pick an issue
+
+Look for [`good first issue`](https://github.com/Quinyte/assayd/labels/good%20first%20issue). Each points at the document that owns the work; read that first.
+
+### Branch, commit, push
+
+```bash
+git checkout -b fix/short-description
+# ... make your change ...
+git commit -s -m "fix(component): short description"
+git push origin fix/short-description
+```
+
+**Sign every commit** (`-s`). Use [Conventional Commits](https://www.conventionalcommits.org/): `fix`, `feat`, `docs`, `test`, `refactor`. The body explains *why* and states what is *not* done.
+
+### Open the PR
+
+Push to your fork, open a PR against `main`, and put `Closes #N` in the description (where N is the issue number). That links the issue.
+
+### What happens next
+
+CI runs `make test` (unit, envtest, chart, docs, conformance) and `make verify` (generated files match). A reviewer will check the diff against `AGENTS.md` rule 1: **if you add a test, mutate the thing it tests and show the test fails** — a test that passes both ways measures nothing.
+
+---
+
 ## Sign your commits (DCO)
 
 assayd uses the [Developer Certificate of Origin](https://developercertificate.org/), not a CLA. Signing off certifies that you wrote the patch or otherwise have the right to submit it under the project's licence; it transfers nothing and takes one flag:
@@ -38,12 +84,15 @@ Designs are not documentation of the code; the code is downstream of them. If yo
 
 ## Testing
 
-```
-make test          # unit, envtest, chart, docs, conformance
-make e2e           # k3d: a real cluster, a real gateway, real agents
-```
+| Command | What it runs |
+|---------|--------------|
+| `make unit` | unit tests only — no cluster, no Docker |
+| `make test` | unit, envtest, chart, docs, conformance — the pre-commit gate |
+| `make e2e` | k3d: a real cluster, a real gateway, real agents |
 
 `make e2e` builds and pushes the fixtures, installs Gateway API and agentgateway, and runs the suite. It needs Docker and k3d. Some tests **skip and report an axis unverified** rather than pass — NetworkPolicy enforcement is the CNI's, and on a CNI that does not implement it a policy is accepted and does nothing. A skip that says "unverified" is the honest result and is not a failure to fix by making it pass.
+
+**On Colima, raise `fs.inotify.max_user_instances` before running clusters** — see `docs/supply-chain.md`. The default starves k3s and kind, and the failure presents as something else.
 
 ## Pull requests
 
