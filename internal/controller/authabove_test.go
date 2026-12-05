@@ -31,16 +31,34 @@ import (
 )
 
 // The agentgateway CRD charts A75's classification is pinned against:
-// 1.4.1, the release design 03 is written to, and 1.5.0, the release §8.1's
-// measurements were first taken on. Both are vendored in
-// test/conformance/testdata and pinned by digest, so replacing one is a
-// decision and not a refresh. The e2e and conformance-cluster run against
-// 1.8.1, whose CRD adds fields design 03's table does not classify; those
-// default to "counts" at runtime until design 03 unfreezes.
+// 1.4.1, the release design 03 is written to; 1.5.0, the release §8.1's
+// measurements were first taken on; and 1.8.1, the release the e2e and
+// conformance-cluster now run. All are vendored in test/conformance/testdata
+// and pinned by digest, so replacing one is a decision and not a refresh.
 var vendoredCRDCharts = map[string]string{
 	"1.4.1": "16a6f36c51ec82832dd3684ea6d45e7c48ca642a6297116878fc02ce3ba8da3a",
 	"1.5.0": "a6e554e344e4d57e426fd04a9f54e57ea605bc58511d2f65a5626d741e7a73fa",
+	"1.8.1": "99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f",
 }
+
+// conservativelyCountsFields are CRD fields that exist in a vendored release
+// but have no row in design 03's frozen field table. At runtime, classifyPolicy
+// treats them as "counts" (the most conservative classification: they hold
+// -auth transactions). This list tracks them explicitly so the test can verify
+// they are NOT in harmlessPolicyFields or authenticationFields, which would be
+// incorrect. A one-page design per ADR-0036 is needed to classify them otherwise.
+// See docs/research/agentgateway-1.8-bump-2026-12.md.
+var conservativelyCountsFields = map[string]string{
+	"backend.authorization":   "1.8.1", // new in 1.8.x, not in design 03
+	"backend.sessionAffinity": "1.8.1", // new in 1.8.x, not in design 03
+	"traffic.compression":     "1.8.1", // new in 1.8.x, not in design 03
+}
+
+// design03Versions are the agentgateway releases design 03's field table was
+// written against. Its "in" column lists which of these have each field. The
+// column is not updated for later releases because design 03 is frozen; the
+// test only checks it against these versions.
+var design03Versions = map[string]bool{"1.4.1": true, "1.5.0": true}
 
 func chartVersions() []string {
 	out := make([]string, 0, len(vendoredCRDCharts))
@@ -208,17 +226,36 @@ func TestTheFieldClassificationIsDesign03sTable(t *testing.T) {
 					}
 					seen[field][version] = true
 					if _, ok := table[field]; !ok {
-						t.Errorf("%s %s: %s has no row in design 03's field table (A75). Decide it there, "+
-							"then in harmlessPolicyFields if it cannot answer the probe", version, v.Name, field)
+						// Not in design 03's table. Check if it's a known conservatively-counted field.
+						if since, known := conservativelyCountsFields[field]; known {
+							// Verify it's truly conservative: NOT in harmless or authentication.
+							if harmlessPolicyFields[field] {
+								t.Errorf("%s is in conservativelyCountsFields (since %s) but ALSO in "+
+									"harmlessPolicyFields: remove it from harmless or add a table row", field, since)
+							}
+							if authenticationFields[field] {
+								t.Errorf("%s is in conservativelyCountsFields (since %s) but ALSO in "+
+									"authenticationFields: remove it from authentication or add a table row", field, since)
+							}
+							// Otherwise it defaults to "counts" at runtime, which is correct.
+						} else {
+							t.Errorf("%s %s: %s has no row in design 03's field table (A75) and is not in "+
+								"conservativelyCountsFields. Add it to conservativelyCountsFields with the "+
+								"version that introduced it, or write a one-page design per ADR-0036 to classify it",
+								version, v.Name, field)
+						}
 					}
 				}
 			}
 		}
 	}
+	// Check design 03's "in" column against only the versions design 03 was
+	// written for. Design 03 is frozen and its "in" column cannot be updated,
+	// so checking against later versions (like 1.8.1) would always fail.
 	for field, r := range table {
 		var want []string
 		for _, version := range chartVersions() {
-			if seen[field][version] {
+			if design03Versions[version] && seen[field][version] {
 				want = append(want, version)
 			}
 		}

@@ -1212,10 +1212,13 @@ func TestSliceAnExplicitStrictBehavesAsTheDefault(t *testing.T) {
 				"-o", "jsonpath={.spec.traffic.apiKeyAuthentication.mode}")
 			// agentgateway 1.6.0 removed server-side CRD defaults: the controller
 			// applies them at runtime instead. 1.5.0 stored "Strict"; 1.6.0+
-			// stores empty. The authentication behavior is identical (responses
-			// above are the same either way).
-			t.Logf("a policy written with no mode is stored with mode %q; §3.4.4 says the "+
-				"CRD defaults it to Strict", stored)
+			// stores empty. Assert the 1.6.0+ behavior: empty stored, but the
+			// authentication works (responses above are the same as explicit Strict).
+			if stored != "" {
+				t.Errorf("a policy written with no mode is stored with mode %q; on agentgateway "+
+					"1.6.0+ the CRD no longer defaults it and the controller applies Strict at "+
+					"runtime, so expect empty", stored)
+			}
 		}
 	}
 	want := [4]int{401, 401, 200, 403}

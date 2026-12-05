@@ -114,6 +114,22 @@ stale but cannot be edited:
 4. **Design 03 A88/A89**: References to "agentgateway 1.5.0 does not read
    binaryData" — still true of 1.8.1, but version reference is now outdated.
 
+## New CRD fields: conservatively classified
+
+agentgateway 1.8.1 adds three fields not in design 03's frozen field table:
+- `backend.authorization`
+- `backend.sessionAffinity`
+- `traffic.compression`
+
+These are tracked in `conservativelyCountsFields` (internal/controller/authabove_test.go).
+At runtime, any field not in `harmlessPolicyFields` or `authenticationFields` defaults
+to "counts" — the most conservative classification, which holds -auth transactions
+when the field is set on a Gateway-level policy. A one-page design per ADR-0036 is
+needed to classify them as harmless or as authentication-only.
+
+The vendored CRD chart `agentgateway-crds-1.8.1.tgz` is added to `test/conformance/testdata`
+with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
+
 ## Changes made
 
 | File | Change |
@@ -127,9 +143,11 @@ stale but cannot be edited:
 | `charts/assayd/crds/assayd.dev_agents.yaml` | Copied from config/crd |
 | `docs/reference/conditions.md` | Regenerated |
 | `docs/reference/crd-agent.md` | Regenerated |
-| `internal/controller/authabove_test.go` | Comment updated; 1.8.1 NOT added to vendored CRDs (design 03 frozen) |
-| `test/conformance/slice_cluster_test.go` | Comment updated; CRD default assertion changed to log |
-| `test/e2e/mcp_test.go` | Error message assertion changed to log (diagnosability note) |
+| `internal/controller/authabove_test.go` | 1.8.1 vendored; `conservativelyCountsFields` added for new fields |
+| `test/conformance/testdata/` | Added `agentgateway-crds-1.8.1.tgz` |
+| `test/conformance/slice_cluster_test.go` | CRD default assertion: now asserts empty stored value on 1.6.0+ |
+| `test/e2e/mcp_test.go` | Asserts exact 1.8.1 error message (`unknown resource`) |
+| `AGENTS.md`, `CLAUDE.md` | Updated MCP refusal message wording |
 
 ## Conclusion
 
