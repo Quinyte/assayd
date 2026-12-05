@@ -51,9 +51,9 @@ Both charts, into the `agentgateway` namespace. The CRDs alone are not enough: t
 
 ```bash
 helm upgrade --install agentgateway-crds oci://ghcr.io/agentgateway/charts/agentgateway-crds \
-  --version 1.5.0 -n agentgateway --create-namespace
+  --version 1.8.1 -n agentgateway --create-namespace
 helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgateway \
-  --version 1.5.0 -n agentgateway --wait --timeout 5m
+  --version 1.8.1 -n agentgateway --wait --timeout 5m
 ```
 
 ### 1.3 The Gateway's namespace, at PodSecurity `baseline`
