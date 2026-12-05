@@ -72,7 +72,7 @@ func defaultBindingProfile(name string, args []string) bindingProfile {
 	return p
 }
 
-// bindingProfiles are renderMatrix's four rows, every value set the
+// bindingProfiles are renderMatrix's rows, every value set the
 // EvalSuite-writer tests render the chart under, and the identity values set
 // with the gateway on, off, in the operator's namespace and in another. The
 // last of those also moves gateway.name off its default, which
@@ -82,8 +82,39 @@ func defaultBindingProfile(name string, args []string) bindingProfile {
 func bindingProfiles() []bindingProfile {
 	gatewayOn := []string{"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://gw.example:8080"}
 	local := []string{"-f", filepath.Join(chartPath, "values-local.yaml")}
+	quickstartFile := filepath.Join(chartPath, "values-quickstart.yaml")
 	var ps []bindingProfile
 	for _, row := range renderMatrix {
+		// The quickstart values file enables the gateway in a separate namespace,
+		// which defaultBindingProfile doesn't detect from the args alone.
+		if row.name == "quickstart" {
+			ps = append(ps, bindingProfile{
+				name:             "renderMatrix " + row.name,
+				args:             row.args,
+				namespace:        "assayd-system",
+				gateway:          true,
+				gatewayNamespace: "assayd-gateway",
+			})
+			continue
+		}
+		// Also handle any args that mention the quickstart file.
+		isQuickstart := false
+		for i, arg := range row.args {
+			if arg == "-f" && i+1 < len(row.args) && row.args[i+1] == quickstartFile {
+				isQuickstart = true
+				break
+			}
+		}
+		if isQuickstart {
+			ps = append(ps, bindingProfile{
+				name:             "renderMatrix " + row.name,
+				args:             row.args,
+				namespace:        "assayd-system",
+				gateway:          true,
+				gatewayNamespace: "assayd-gateway",
+			})
+			continue
+		}
 		ps = append(ps, defaultBindingProfile("renderMatrix "+row.name, row.args))
 	}
 	for i, args := range evalSuiteWriterValueSets() {

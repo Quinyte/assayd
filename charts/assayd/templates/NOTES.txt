@@ -118,6 +118,13 @@ or bypasses the route's own authentication; `PreRouting` authentication counts
 as more than authentication alone. The operator reads the Gateway by name,
 which this chart's `-gateway-labels` Role grants.
 
+{{- if .Values.gateway.managed }}
+This chart rendered the Gateway object in {{ .Values.gateway.namespace }} with
+the required listener shape (gatewayClassName agentgateway, listener `http` on
+port 8080 selecting assayd.dev/run-namespace=true, listener `tools` on port
+8081). The agentgateway subchart is not bundled; Gateway API CRDs and
+agentgateway must already be installed.
+{{- else }}
 The Gateway object itself is yours to create — this chart ships no agentgateway
 subchart. Its listener must admit the run namespaces, or every route is rejected
 and every request 404s with no other signal:
@@ -128,6 +135,7 @@ and every request 404s with no other signal:
 The Gateway's namespace must exist before this chart is installed: the
 operator's read of the gateway's NACK Events is a Role rendered into it, and
 `helm install` fails if the namespace is missing.
+{{- end }}
 
 Upgrading an install that already runs with `gateway.enabled: true` on a
 cluster that does not serve the agentgateway CRDs: the operator now REFUSES TO

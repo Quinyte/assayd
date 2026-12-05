@@ -31,7 +31,7 @@ Measured on a real cluster (k3d) by `make e2e`, not asserted:
 Stated plainly, because a promise nothing enforces is worse than an absent feature:
 
 - **The policy compiler is one slice deep.** With `gateway.enabled`, the operator emits one policy per API-key Agent: API-key authentication and one rule admitting the group named for the Agent's namespace. That is all it compiles. No `AgentgatewayBackend` is emitted, so **no budget, rate limit or tool filter is enforced for any agent.** The MCP allowlist above is authored **by hand**. API keys are shared bearer secrets that an administrator writes and rotates by hand; nothing in assayd issues or expires one.
-- **The chart ships no gateway.** `gateway.enabled` defaults to `false`, and on install the chart tells you your agents are ungoverned.
+- **The chart ships no gateway by default** (`gateway.managed` renders one optionally). `gateway.enabled` defaults to `false`, and on install the chart tells you your agents are ungoverned.
 - **No NetworkPolicy is materialized**, so an agent Pod is directly reachable and gateway controls are bypassable by default.
 - **Card signatures are not verified**, skills are not cross-checked against grants, and the registration deadline is not counted.
 - **The eval gate is built only as design 16 §1.1's narrow slice**: blue/green, one suite per Agent, each case matched by substring or equality, sent to the candidate's own Service — not through the gateway, and with no credential. No runner, judge, dataset, canary or session replay exists. `AGENTS.md` lists what the slice does not do.

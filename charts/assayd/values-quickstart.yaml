@@ -1,0 +1,48 @@
+# Quickstart values: get a working install on a laptop cluster.
+#
+# Prerequisites:
+#   1. Gateway API CRDs and agentgateway 1.5.0+ must already be installed.
+#   2. The operator image must be built and loaded into the cluster (it is not
+#      published). hack/e2e.sh does this; hack/quickstart.sh (#193) will too.
+#
+# Usage (after building and loading the image):
+#   helm install assayd charts/assayd \
+#     -f charts/assayd/values-quickstart.yaml \
+#     --set operator.image.repository=<your-image> \
+#     --set operator.image.tag=<your-tag> \
+#     --set operator.image.pullPolicy=Never \
+#     --wait
+#
+# Why --wait completes with these values:
+#   - profile: local forces operator.replicas to 1 (templates/operator.yaml).
+#     With the default replicas: 2, the standby is never Ready — readiness is
+#     gated on leader election (cmd/operator's "reconciling" readyz check waits
+#     for mgr.Elected), so one pod waits for the lease the other holds. The
+#     Deployment then stays at 1/2 available and --wait times out.
+#   - gateway.managed: true renders a Gateway the operator can emit routes to.
+#     Without it, the operator has nothing to route through (unless a Gateway is
+#     created separately, as hack/e2e.sh does today).
+#   - gateway.servingUrl names the Gateway's Service inside the cluster, which
+#     is what the operator's anonymous 401 probe reaches.
+
+# Single replica, no PDB — the laptop profile.
+profile: local
+
+# The chart creates the Gateway and its namespace.
+gateway:
+  # The operator knows the Gateway exists and emits routes to it.
+  enabled: true
+  # The chart renders the Gateway and its namespace (PSA baseline).
+  managed: true
+  # The namespace for the Gateway. REQUIRED when managed=true, and must differ
+  # from the operator's namespace (assayd-system by default) because the two
+  # have incompatible PodSecurity labels (baseline vs restricted).
+  namespace: assayd-gateway
+  # Where the operator's anonymous probe reaches the Gateway's serving listener
+  # (port 8080). The Service name is the Gateway's name — measured on
+  # agentgateway 1.5.0 (hack/e2e.sh discovers it by label
+  # gateway.networking.k8s.io/gateway-name=assayd).
+  servingUrl: http://assayd.assayd-gateway.svc.cluster.local:8080
+  # Where agents send their egress (tool calls). This is the tools listener
+  # (port 8081).
+  url: http://assayd.assayd-gateway.svc.cluster.local:8081

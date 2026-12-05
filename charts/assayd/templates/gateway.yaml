@@ -1,0 +1,126 @@
+{{- /*
+An optional chart-managed Gateway, rendered when gateway.managed is true.
+
+The shape is design 03's: gatewayClassName agentgateway, two listeners.
+The `http` listener (port 8080) serves Agent routes; it admits only
+namespaces labelled assayd.dev/run-namespace: "true", which the operator
+stamps on each run namespace (design 02 A42). The `tools` listener
+(port 8081) is for MCP tool routes, which design 07 A6.15's
+admission.toolRouteWriters may write.
+
+The namespace runs PodSecurity `baseline`, not `restricted`, because
+agentgateway v1.5.0's proxy sets no seccompProfile and the chart cannot
+supply one through AgentgatewayParameters (design 07 A6.3). The operator's
+namespace stays `restricted`.
+
+Rendering this needs gateway.enabled: true, because the operator must know
+the Gateway exists. The namespace for tools routes is set to whatever
+listens for them; hack/e2e.sh creates its own TOOLS_NS separately.
+*/ -}}
+{{- if .Values.gateway.managed -}}
+{{- if not .Values.gateway.enabled -}}
+{{- fail "gateway.managed is true but gateway.enabled is false. The operator must know the Gateway exists: set gateway.enabled: true as well." -}}
+{{- end -}}
+{{- /*
+  Type checks: require all three identifiers to be strings. --set passes booleans/numbers,
+  which would break CEL expressions (p.name == true) and other templates that don't quote.
+  Suggest --set-string for values that look like YAML keywords.
+*/ -}}
+{{- if not (kindIs "string" .Values.gateway.namespace) -}}
+{{- fail (printf "gateway.namespace is %T, not a string. Use --set-string gateway.namespace=... instead of --set." .Values.gateway.namespace) -}}
+{{- end -}}
+{{- if not (kindIs "string" .Values.gateway.name) -}}
+{{- fail (printf "gateway.name is %T, not a string. Use --set-string gateway.name=... instead of --set." .Values.gateway.name) -}}
+{{- end -}}
+{{- if not (kindIs "string" .Values.namespace) -}}
+{{- fail (printf "namespace is %T, not a string. Use --set-string namespace=... instead of --set." .Values.namespace) -}}
+{{- end -}}
+{{- /*
+  YAML 1.1 coercion refusal: y/n/yes/no/on/off/true/false/null are valid DNS labels
+  but YAML 1.1 reads them as booleans or null. Numeric forms (123, 0x10, 0o77, 1e3)
+  are refused below by requiring a leading letter. Other templates render these
+  values unquoted (#218), so refuse them outright.
+*/ -}}
+{{- $yamlCoerced := "^(y|n|yes|no|on|off|true|false|null)$" -}}
+{{- $gwNS := .Values.gateway.namespace -}}
+{{- $gwName := .Values.gateway.name -}}
+{{- $opNS := .Values.namespace -}}
+{{- if regexMatch $yamlCoerced $gwNS -}}
+{{- fail (printf "gateway.namespace %q is a boolean, null or number in YAML 1.1; choose another name to avoid coercion issues in other templates." $gwNS) -}}
+{{- end -}}
+{{- if regexMatch $yamlCoerced $gwName -}}
+{{- fail (printf "gateway.name %q is a boolean, null or number in YAML 1.1; choose another name to avoid coercion issues in other templates." $gwName) -}}
+{{- end -}}
+{{- if regexMatch $yamlCoerced $opNS -}}
+{{- fail (printf "namespace %q (the operator's namespace) is a boolean, null or number in YAML 1.1; choose another name to avoid coercion issues in other templates." $opNS) -}}
+{{- end -}}
+{{- /* A DNS-1123 label that starts with a letter: a leading letter rules out every
+       YAML numeric form (123, 0x10, 0o77, 1e3), which other templates render unquoted. */ -}}
+{{- $dns1123 := "^[a-z]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- /* Validate gateway.namespace */ -}}
+{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123 $gwNS)) -}}
+{{- fail (printf "gateway.namespace %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars, matching %s)." $gwNS $dns1123) -}}
+{{- end -}}
+{{- /* Validate gateway.name */ -}}
+{{- if or (eq $gwName "") (gt (len $gwName) 63) (not (regexMatch $dns1123 $gwName)) -}}
+{{- fail (printf "gateway.name %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars, matching %s)." $gwName $dns1123) -}}
+{{- end -}}
+{{- /* Validate operator namespace before comparing — a trailing-space operator namespace
+       would compare unequal to gateway.namespace but render as the same Namespace name */ -}}
+{{- if or (eq $opNS "") (gt (len $opNS) 63) (not (regexMatch $dns1123 $opNS)) -}}
+{{- fail (printf "namespace %q (the operator's namespace) is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars, matching %s). With gateway.managed=true, both namespaces must be valid and distinct." $opNS $dns1123) -}}
+{{- end -}}
+{{- /* Ensure gateway namespace is distinct from operator's */ -}}
+{{- if eq $gwNS $opNS -}}
+{{- fail (printf "gateway.namespace (%s) equals the operator's namespace (%s). The Gateway's namespace must be distinct because the two have incompatible PodSecurity labels: the Gateway's namespace runs baseline (agentgateway's proxy cannot run under restricted), while the operator's runs restricted. Set gateway.namespace to a different namespace (e.g., assayd-gateway)." $gwNS $opNS) -}}
+{{- end -}}
+---
+# The Gateway's namespace, with PodSecurity baseline — required because
+# agentgateway's proxy cannot run under the restricted standard (A6.3).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $gwNS | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+    # baseline, not restricted: agentgateway v1.5.0's proxy sets no seccompProfile
+    # and AgentgatewayParameters v1alpha1 cannot supply one (design 07 A6.3).
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $gwName | quote }}
+  namespace: {{ $gwNS | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+    # The serving listener for Agent routes. Each Agent's <agent>-serving route
+    # attaches here, and admission.toolRouteWriters cannot write to it
+    # (design 07 A6.15).
+    - name: http
+      port: 8080
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              assayd.dev/run-namespace: "true"
+    # The listener for MCP tool routes, which admission.toolRouteWriters may
+    # write to. Its allowedRoutes must NOT select assayd.dev/run-namespace,
+    # because a tool route in a run namespace could reach an Agent's revision
+    # Service directly, bypassing <agent>-auth (design 07 A6.15).
+    - name: tools
+      port: 8081
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          # The same namespace as the Gateway itself — a reasonable default for
+          # tool routes that an administrator writes. Override with a custom
+          # Gateway if tools come from elsewhere.
+          from: Same
+{{- end -}}

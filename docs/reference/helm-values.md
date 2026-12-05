@@ -54,6 +54,7 @@ The file opens by saying:
 | [`operator.affinity`](#operatoraffinity) | `{}` |
 | [`namespace`](#namespace) | `assayd-system` |
 | [`gateway.enabled`](#gatewayenabled) | `false` |
+| [`gateway.managed`](#gatewaymanaged) | `false` |
 | [`gateway.name`](#gatewayname) | `assayd` |
 | [`gateway.url`](#gatewayurl) | `""` |
 | [`gateway.servingUrl`](#gatewayservingurl) | `""` |
@@ -223,7 +224,7 @@ The namespace the operator runs in. CRs may live anywhere. Agent WORKLOADS and r
 
 ## `gateway`
 
-A group of 6 key(s).
+A group of 7 key(s).
 
 The agentgateway subchart is not shipped yet (design 07 A1): P1 is the declared-ungoverned tier. The Gateway's name is fixed here because the route-authoring admission policy (design 07 A5.9) must know it before the Gateway exists, so that the first route anyone authors against it is already governed.
 
@@ -235,7 +236,15 @@ false -- what P1 ships -- means the operator emits NOTHING at the gateway and pu
 
 true runs design 03's first slice. The operator emits each Agent's serving HTTPRoute, into the run namespace, attached to the Gateway named below, and for a NEW Agent whose spec.expose.a2a.auth is apikey or absent, its `<agent>-auth` AgentgatewayPolicy: API keys from the ConfigMaps labelled assayd.dev/api-keys: "true" in the run namespace, admitting the group named for the Agent's namespace. That route is published only after an anonymous request through it gets 401, so `servingUrl` below is required. auth: none is published at once, unauthenticated, and says so. No AgentgatewayBackend is emitted and no budget, rate limit or tool allowlist is enforced. The operator writes no key: until an administrator does, every served API-key Agent reads Ready=False, phase Degraded, reason ApiKeySourceEmpty (design 03 A86/A87).
 
-The Gateway API CRDs must be installed: with this true and them absent the operator refuses to start rather than reporting everything is fine. The chart does not install them and neither does it ship a Gateway (A1).
+The Gateway API CRDs must be installed: with this true and them absent the operator refuses to start rather than reporting everything is fine.
+
+### `gateway.managed`
+
+**Default:** `false`
+
+Whether this chart creates the Gateway and its namespace. With this true the chart renders a Gateway named gateway.name in gateway.namespace, with gatewayClassName agentgateway, two listeners (http on 8080, tools on 8081), and the namespace itself with PodSecurity baseline. The Gateway API CRDs and agentgateway must be installed before the chart; this does not install them.
+
+Requires gateway.enabled: true — the operator must know the Gateway exists. The default is false so the default install renders exactly as before.
 
 ### `gateway.name`
 
@@ -243,7 +252,7 @@ The Gateway API CRDs must be installed: with this true and them absent the opera
 
 The Gateway an emitted route's parentRef names. Fixed here because the route-authoring admission policy must know it before the Gateway exists.
 
-The LISTENER is not configurable: an emitted route always attaches to the listener named `http` (design 07 A5.3), because nothing in this chart renders a Gateway and there is no value to read one from. Name your listener something else and every route reports `NoMatchingParent`, and anonymous requests 404. The operator reads route status (Accepted, ResolvedRefs) only while a Create or Lock is in flight, so a NEW Agent says so: an API-key Agent at once, Ready=False with reason AuthEnforcementPending, and an auth: none Agent after about four minutes of Ready=True. Both then report PolicyApplyIncomplete, reason AuthEnforcementUnverified, naming NoMatchingParent. An Agent ALREADY SERVED is reported too, since design 03 A80: it reads Ready=False, phase Degraded and PolicyApplyIncomplete, reason ServingRouteNotAccepted, naming the Gateway's own condition, with status.auth.routeRefused recording the claim; restore the listener and it clears and returns to Ready. Renaming the listener also leaves <agent>-auth attached to nothing, so GovernanceSkipped reads AuthPolicyNotAttached at the same time; the route is the cause the other three name, because nothing reaches the agent at all. Measured on agentgateway 1.5.0, by walking it through on k3d against this operator (docs/research/a80-served-route-walkthrough-2026-09.md).
+The LISTENER is not configurable: an emitted route always attaches to the listener named `http` (design 07 A5.3). With gateway.managed: true, this chart renders a Gateway with that listener; without it, the Gateway must have a listener named `http` on whatever port you choose. Name your listener something else and every route reports `NoMatchingParent`, and anonymous requests 404. The operator reads route status (Accepted, ResolvedRefs) only while a Create or Lock is in flight, so a NEW Agent says so: an API-key Agent at once, Ready=False with reason AuthEnforcementPending, and an auth: none Agent after about four minutes of Ready=True. Both then report PolicyApplyIncomplete, reason AuthEnforcementUnverified, naming NoMatchingParent. An Agent ALREADY SERVED is reported too, since design 03 A80: it reads Ready=False, phase Degraded and PolicyApplyIncomplete, reason ServingRouteNotAccepted, naming the Gateway's own condition, with status.auth.routeRefused recording the claim; restore the listener and it clears and returns to Ready. Renaming the listener also leaves <agent>-auth attached to nothing, so GovernanceSkipped reads AuthPolicyNotAttached at the same time; the route is the cause the other three name, because nothing reaches the agent at all. Measured on agentgateway 1.5.0, by walking it through on k3d against this operator (docs/research/a80-served-route-walkthrough-2026-09.md).
 
 `http` is also the listener assayd-gateway-routes keeps for the operator alone: admission.toolRouteWriters, below, may attach routes to any other listener of this Gateway, and never to it (design 07 A6.15).
 
@@ -269,9 +278,9 @@ The namespace the Gateway object lives in, which is NOT the namespace the operat
 
 This is load-bearing, not cosmetic. assayd-gateway-routes reserves route authorship by comparing the parentRef's namespace to THIS value; point it at the wrong namespace and the reservation matches nothing and silently permits any identity to attach a route. Measured: moving the Gateway out of assayd-system while this read `.Values.namespace` let an ordinary test identity attach one.
 
-Empty means `.Values.namespace` above -- the namespace the OPERATOR runs in, which is where a single-namespace install puts everything. It is NOT the Helm release namespace: hack/e2e.sh installs the release into `default` while the operator runs in `assayd-system`, so this default must not be read as "wherever you helm-installed to".
+With gateway.managed=false (the default): empty falls back to `.Values.namespace` above -- the namespace the OPERATOR runs in. It is NOT the Helm release namespace: hack/e2e.sh installs the release into `default` while the operator runs in `assayd-system`. Only a namespace the chart does NOT create must pre-exist: with gateway.enabled=true the chart renders a Role/RoleBinding in this namespace for the operator's NACK Event read (design 03 §3.3), so it must exist before `helm install`; with gateway.enabled=false no Gateway-specific resources are rendered there.
 
-With gateway.enabled, the chart also renders a Role and RoleBinding IN this namespace (the operator's read of the gateway's NACK Events, design 03 3.3), so it must exist before `helm install`, or the install fails.
+With gateway.managed=true: the chart renders the Gateway and its namespace, so it need not pre-exist. gateway.namespace must be set explicitly and must differ from the operator's namespace, because the two have incompatible PodSecurity labels (the Gateway's runs baseline; the operator's restricted). With gateway.managed, the chart refuses at render an empty or equal namespace, a non-string, and any value that is not a DNS-1123 label starting with a letter, or is one of y n yes no on off true false null (YAML would not read it as a string).
 
 ### `gateway.hostnameSuffix`
 
