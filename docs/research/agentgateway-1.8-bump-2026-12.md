@@ -7,12 +7,12 @@ latest stable 1.8.x release), for issue #197.
 
 ## Upstream releases checked
 
-| Release | Key changes relevant to assayd |
-|---------|--------------------------------|
-| **v1.6.0** | binaryData support for A2A/MCP target configs (not API keys); per-key local rate limits; server-side CRD defaults removed (controller applies at runtime); stable ListenerSet ordering |
-| **v1.7.0** | CEL header lookups breaking change (returns list when header appears >1); `mcpGuardrails` CEL processor; fix for policies on unmanaged Gateways being reported as attached |
-| **v1.8.0** | Default user identity change (`agentgateway.user` resolution); `recurse()` CEL function; Gateway API moved to v1.7.0; MCP authorization rules; security fix for cross-namespace backends |
-| **v1.8.1** | Helm CRD chart fix for Flux deployments |
+| Release | Key changes relevant to assayd | PR |
+|---------|--------------------------------|----|
+| **v1.6.0** | JWT validation options (`validation.requiredClaims`); runtime `Allow` default; ListenerSet status decoupling; server-side CRD defaults removed (controller applies at runtime); API-key source sorting for xDS stability | #3381, #3457, #3516, #3652 |
+| **v1.7.0** | CEL header lookups breaking change (returns list when header appears >1); `mcpGuardrails` CEL processor; AgentgatewayModel/AgentgatewayBackend ancestor matching and order fix; conflicted-listener exclusion from xDS; invalid OAuth configuration reports `Accepted=False` (fail-closed); MCP error redaction (no internal details in responses) | #3990, #4046, #3762 |
+| **v1.8.0** | Default user identity change (`agentgateway.user` resolution); `recurse()` CEL function; Gateway API moved to v1.7.0; MCP authorization rules (`mcpAuthorization.rules`); path normalization (`frontendPolicies.http.normalize`); security fix for stateful MCP sessions retaining backend credentials across routes (CVSS 4.2) | #4253 |
+| **v1.8.1** | Helm CRD chart fix for Flux deployments | — |
 
 ## What was measured
 
@@ -21,14 +21,15 @@ All tests PASSED. The dependency contract (which design 03 is pinned to) remains
 intact. This confirms backward compatibility with the original design assumptions.
 
 ### Phase 2: slice cases on agentgateway 1.8.1
-17 of 18 TestSlice* tests passed. All API-key authentication semantics are
+All 18 TestSlice* tests passed. All API-key authentication semantics are
 preserved — the same responses (401/200/403) in all tested shapes.
 
 **One behavioral difference documented:**
 - `TestSliceAnExplicitStrictBehavesAsTheDefault`: In 1.5.0, the CRD stored a
   default `mode: Strict` on write. In 1.6.0+, the controller applies defaults at
   runtime and stores an empty string. The authentication behavior is identical.
-  Changed from assertion to log.
+  The test now asserts that 1.6.0+ stores empty (not changed to log — the
+  assertion was updated to expect the new behavior).
 
 ### E2E tests on agentgateway 1.8.1
 
@@ -44,9 +45,9 @@ All gateway-related tests pass with the same semantics:
 - `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn`: Updated hardcoded
   version references from 1.5.0 to 1.8.1 in condition messages.
 - `TestAnAgentCallsAnMCPToolThroughTheGateway`: The refusal error message
-  changed from "Unknown tool" (1.5.0) to "unknown resource" (1.8.1). Neither
-  names the tool. Changed from error to log since this is a diagnosability
-  observation, not a semantic change — the tool is still refused.
+  changed from "Unknown tool: delete_everything" (1.5.0) to "unknown resource"
+  (1.8.1). The error no longer names the tool — this is 1.7.0's error redaction
+  change. The test now asserts the exact 1.8.1 behavior.
 
 ## A82 and A88 findings re-measured
 
@@ -73,6 +74,30 @@ All bypass and fail-closed behaviors measured in A82 are preserved.
 The `ApiKeySourceEmpty` report remains valid: agentgateway 1.8.1 builds its key
 set from `data` only, same as 1.5.0.
 
+## Duplicate-hash delta: 1.5.0 nondeterministic, 1.8.1 deterministic
+
+**Measured with `TestSliceDuplicateHashBehavior` on k3d.**
+
+When the same API-key hash appears in multiple ConfigMaps with different groups,
+§3.4.4 says "one of the two groups" wins. The measured behavior:
+
+| Release | Outcome | Stability |
+|---------|---------|-----------|
+| **1.5.0** | Nondeterministic: across 25 writes, ConfigMap "a" won 3 times (~12%), "b" won 22 times (~88%). | Per-request; order depends on internal iteration order |
+| **1.8.1** | Deterministic: across 28 writes, ConfigMap "b" won all 28. | Stable; upstream PR #3885 sorts sources for xDS stability |
+
+**Upstream PR #3885** (`xds: sort policies for stability`, merged in v1.6.0 cycle)
+adds deterministic ordering to prevent spurious xDS reconnects. The
+`traffic_plugin.go` change specifically stabilizes API-key source and entry
+ordering. This makes duplicate-hash resolution deterministic — the hash in a
+ConfigMap whose name sorts last wins.
+
+**Design impact**: §3.4.4's "one of the two groups" claim is now testable on
+1.8.1 but cannot be deterministically tested on 1.5.0. The test measures
+stability, not which group wins (which is implementation-defined). No assertion
+is made about which winner is correct — the owner must decide how to treat this
+in #197.
+
 ## WS-2b dependency: native tool allowlist and rate limit
 
 agentgateway 1.8.x provides native support for:
@@ -95,7 +120,8 @@ were not in 1.5.0:
 
 Since design 03's field table is frozen, these are not classified. At runtime,
 unclassified fields default to "counts" (conservative — holds auth transactions
-when present in Gateway-level policies).
+when present in Gateway-level policies, and probe attribution CANNOT BE
+ESTABLISHED for a 401 while such a policy exists).
 
 ## Stale sentences in frozen designs
 
@@ -124,8 +150,9 @@ agentgateway 1.8.1 adds three fields not in design 03's frozen field table:
 These are tracked in `conservativelyCountsFields` (internal/controller/authabove_test.go).
 At runtime, any field not in `harmlessPolicyFields` or `authenticationFields` defaults
 to "counts" — the most conservative classification, which holds -auth transactions
-when the field is set on a Gateway-level policy. A one-page design per ADR-0036 is
-needed to classify them as harmless or as authentication-only.
+when the field is set on a Gateway-level policy, and probe attribution CANNOT BE
+ESTABLISHED. A one-page design per ADR-0036 is needed to classify them as harmless
+or as authentication-only.
 
 The vendored CRD chart `agentgateway-crds-1.8.1.tgz` is added to `test/conformance/testdata`
 with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
@@ -143,9 +170,9 @@ with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
 | `charts/assayd/crds/assayd.dev_agents.yaml` | Copied from config/crd |
 | `docs/reference/conditions.md` | Regenerated |
 | `docs/reference/crd-agent.md` | Regenerated |
-| `internal/controller/authabove_test.go` | 1.8.1 vendored; `conservativelyCountsFields` added for new fields |
+| `internal/controller/authabove_test.go` | 1.8.1 vendored; `conservativelyCountsFields` added for new fields; error message updated to state probe attribution cannot be established |
 | `test/conformance/testdata/` | Added `agentgateway-crds-1.8.1.tgz` |
-| `test/conformance/slice_cluster_test.go` | CRD default assertion: now asserts empty stored value on 1.6.0+ |
+| `test/conformance/slice_cluster_test.go` | CRD default assertion: now asserts empty stored value on 1.6.0+; added error check before reading stdout |
 | `test/e2e/mcp_test.go` | Asserts exact 1.8.1 error message (`unknown resource`) |
 | `AGENTS.md`, `CLAUDE.md` | Updated MCP refusal message wording |
 
@@ -157,7 +184,17 @@ The bump is safe to merge.
 
 Changes in 1.6.0–1.8.1 that this measurement covers:
 - Server-side CRD defaults removed (cosmetic)
-- Error message wording changed (cosmetic)
+- Error message wording changed (1.7.0 error redaction)
 - Three new policy fields added (not classified; default to conservative)
 - binaryData NOT read for API keys (unchanged)
+- Duplicate-hash resolution now deterministic (upstream #3885)
 - All A82/A88 conformance shapes preserved
+
+## TODO (pending owner decision)
+
+The duplicate-hash delta (1.5.0 nondeterministic → 1.8.1 deterministic) is
+measured above. The test does not assert which winner is correct. The owner
+must decide in #197 whether to:
+- (a) Assert the 1.8.1 deterministic behavior (ConfigMap "b" always wins)
+- (b) Leave the test as a stability check only
+- (c) Document the behavior without asserting it

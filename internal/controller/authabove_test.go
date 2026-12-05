@@ -240,8 +240,10 @@ func TestTheFieldClassificationIsDesign03sTable(t *testing.T) {
 							// Otherwise it defaults to "counts" at runtime, which is correct.
 						} else {
 							t.Errorf("%s %s: %s has no row in design 03's field table (A75) and is not in "+
-								"conservativelyCountsFields. Add it to conservativelyCountsFields with the "+
-								"version that introduced it, or write a one-page design per ADR-0036 to classify it",
+								"conservativelyCountsFields. At runtime this field COUNTS, so a Gateway-level policy "+
+								"that sets it holds every -auth Create and Lock, and probe attribution CANNOT BE "+
+								"ESTABLISHED. Add it to conservativelyCountsFields with the version that introduced it, "+
+								"or write a one-page design per ADR-0036 to classify it",
 								version, v.Name, field)
 						}
 					}

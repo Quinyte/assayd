@@ -1208,8 +1208,11 @@ func TestSliceAnExplicitStrictBehavesAsTheDefault(t *testing.T) {
 			send(t, gw, servingPort, host, cardPath, keyRogue).code,
 		}
 		if variant == "defaulted" {
-			stored, _ := kubectl(t, "get", "agentgatewaypolicy", p.GetName(), "-n", sliceNS,
+			stored, err := kubectl(t, "get", "agentgatewaypolicy", p.GetName(), "-n", sliceNS,
 				"-o", "jsonpath={.spec.traffic.apiKeyAuthentication.mode}")
+			if err != nil {
+				t.Fatalf("read the stored mode from policy %s: %v", p.GetName(), err)
+			}
 			// agentgateway 1.6.0 removed server-side CRD defaults: the controller
 			// applies them at runtime instead. 1.5.0 stored "Strict"; 1.6.0+
 			// stores empty. Assert the 1.6.0+ behavior: empty stored, but the
