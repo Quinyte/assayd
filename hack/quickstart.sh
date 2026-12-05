@@ -137,12 +137,21 @@ delete_cluster() {
     echo "    cluster ${CLUSTER} does not exist"
   fi
 
-  # Remove the operator image we built.
-  echo "==> removing operator image ${IMAGE}"
-  if docker rmi "${IMAGE}" 2>/dev/null; then
+  # Remove the operator image the run built, as recorded in its state dir.
+  local run_image=""
+  local img_state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
+  if [[ -f "${img_state_dir}/image" ]]; then
+    run_image="$(head -1 "${img_state_dir}/image")"
+  fi
+  if [[ "${run_image}" != assayd-operator:quickstart-* ]]; then
+    echo "==> no recorded operator image for ${CLUSTER}; leaving images alone"
+  else
+  echo "==> removing operator image ${run_image}"
+  if docker rmi "${run_image}" 2>/dev/null; then
     echo "    image removed"
   else
     echo "    image not found or already removed"
+  fi
   fi
 
   # Remove the state directory.
@@ -187,8 +196,13 @@ if [[ -e "${STATE_DIR}" || -L "${STATE_DIR}" ]]; then
   echo "       Remove it first: rm -rf \"${STATE_DIR}\"" >&2
   exit 1
 fi
-mkdir -p "${STATE_DIR}"
+# mkdir without -p fails if the path exists (a symlink included), so the
+# check above and this create cannot be raced into following a link.
+mkdir -m 700 "${STATE_DIR}"
 KCFG="${STATE_DIR}/kubeconfig"
+# Record this run's image so --delete removes the image this run built, not
+# one named for the moment --delete runs.
+printf '%s\n' "${IMAGE}" > "${STATE_DIR}/image"
 export KUBECONFIG="${KCFG}"
 
 echo "==> assayd quickstart"
