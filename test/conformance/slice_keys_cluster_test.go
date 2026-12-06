@@ -142,16 +142,7 @@ metadata: {name: %s}
 // reverses the order the two ConfigMaps are written in, so a winner chosen by
 // name and one chosen by write order give different answers.
 //
-// The case asserts that the key is admitted at least once and refused at
-// least once, and that is probabilistic. In the three runs the research note
-// quotes, the rarer outcome came up in 2, 4 and 2 of 8 writes, so take its
-// rate as at least 1 in 4. Treating the writes as independent, which is
-// assumed and not measured, a gateway behaving as measured fails the case by
-// chance with probability 0.75^N + 0.25^N. At the earlier N = 8 that is about
-// 10%. At N = 28 it is 0.75^28 ≈ 3.2 × 10⁻⁴ (ln 0.75 ≈ −0.2877, × 28 ≈
-// −8.06), plus 0.25^28, which is negligible: about 0.03%, under the 0.1% an
-// independent review of this change asked for. 28 keeps the four-write
-// pattern whole. 24 would be just over 0.1%.
+// 28 keeps the four-write pattern whole: seven of each (group, order) pair.
 const dupWrites = 28
 
 // dupAnswers is how many answers are taken once a write has landed. All must
@@ -173,10 +164,10 @@ const dupAnswers = 30
 // write has landed, every one of dupAnswers answers is the same, admitted as
 // one group or refused as the other; and across the writes the key is
 // admitted at least once and refused at least once, so a duplicate does move a
-// credential into and out of the admitted group. The last is probabilistic
-// (dupWrites).
+// credential into and out of the admitted group.
 //
-// WHICH ConfigMap wins: on agentgateway 1.8.1+, the source that sorts last by
+// WHICH ConfigMap wins, as measured on agentgateway 1.8.1 (the release this
+// case runs; no later release is claimed): the source that sorts last by
 // namespace/name wins (upstream #3885, shipped in 1.7.0). Both ConfigMaps are
 // in sliceNS, so the name alone decides: "conf-dup-b" > "conf-dup-a", and
 // conf-dup-b wins every write. This is asserted: if the winner differs, the
@@ -250,16 +241,15 @@ func TestSliceADuplicateKeyHashIsNotRefused(t *testing.T) {
 	t.Logf("DUPLICATE-KEY winners by name %v, by write order %v", byName, byOrder)
 
 	// Assert the deterministic winner (owner decision #197, 2026-12-06, option a).
-	// On agentgateway 1.8.1+, sources are sorted by namespace/name and the last one
-	// wins (upstream #3885). Both ConfigMaps are in sliceNS, so "conf-dup-b" wins
+	// Measured on agentgateway 1.8.1: the source that sorts last by namespace/name
+	// wins (upstream #3885). This pins the measured release; it is not a contract
+	// assayd offers, because a duplicate hash is an administrator error. Both ConfigMaps are in sliceNS, so "conf-dup-b" wins
 	// every write. The key is admitted when conf-dup-b gives it the admitted group,
 	// refused when conf-dup-b gives it the rogue group.
 	const expectedWinner = "conf-dup-b"
 	if byName[expectedWinner] != dupWrites {
-		t.Errorf("%s won %d of %d writes; want %d. "+
-			"agentgateway 1.8.1+ sorts sources by namespace/name and the last one wins (upstream #3885). "+
-			"If this fails, the upstream sorting rule changed",
-			expectedWinner, byName[expectedWinner], dupWrites, dupWrites)
+		t.Errorf("%s won %d of %d writes (winners by name %v); on agentgateway 1.8.1 it won every write",
+			expectedWinner, byName[expectedWinner], dupWrites, byName)
 	}
 
 	// Each missing side still means something different. Never admitted: conf-dup-b

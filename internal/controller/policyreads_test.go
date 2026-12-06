@@ -122,7 +122,7 @@ func TestUnclassifiedWideningPopulatedThroughReader(t *testing.T) {
 		t.Errorf("widening=%v, want [gw/compression-only]", out.widening)
 	}
 
-	// MUTATION TEST: unclassifiedWidening must be populated.
+	// unclassifiedWidening must be populated.
 	// Deleting the assignment at ~authabove.go:387 makes this fail.
 	if out.unclassifiedWidening == nil {
 		t.Fatalf("unclassifiedWidening is nil; deleting the assignment in gatewayAuthPolicies " +
@@ -163,7 +163,7 @@ func TestUnclassifiedWideningPopulatedThroughReader(t *testing.T) {
 // but classifiedWidening is NOT (auth doesn't widen). The served-Agent hedge
 // must remain because compression's effect cannot be established.
 //
-// MUTATION TEST: restricting the unclassifiedWidening assignment to
+// restricting the unclassifiedWidening assignment to
 // !hasClassified must fail this test, because even with auth (hasClassified=true),
 // compression still contributes to unclassifiedWidening.
 func TestCompressionPlusAuthThroughReader(t *testing.T) {
@@ -203,7 +203,7 @@ func TestCompressionPlusAuthThroughReader(t *testing.T) {
 		t.Errorf("widening=%v, want [gw/auth-plus-compression]", out.widening)
 	}
 
-	// MUTATION TEST: unclassifiedWidening must be populated even though
+	// unclassifiedWidening must be populated even though
 	// hasClassified is true (auth is classified). Restricting the assignment
 	// to !hasClassified would break this.
 	if out.unclassifiedWidening == nil {
@@ -242,7 +242,7 @@ func TestCompressionPlusAuthThroughReader(t *testing.T) {
 // (classified widening) plus compression (unclassified widening) correctly
 // reports BOTH causes in the widening message.
 //
-// MUTATION TEST: Deleting the classifiedWidening assignment (or the combined
+// Deleting the classifiedWidening assignment (or the combined
 // case in wideningMessage) must fail this test.
 func TestOverridePlusCompressionThroughReader(t *testing.T) {
 	gw := &gatewayv1.Gateway{
@@ -281,7 +281,7 @@ func TestOverridePlusCompressionThroughReader(t *testing.T) {
 		t.Errorf("widening=%v, want [gw/override-plus-compression]", out.widening)
 	}
 
-	// MUTATION TEST: Both widening maps must be populated.
+	// Both widening maps must be populated.
 	if out.classifiedWidening == nil {
 		t.Fatalf("classifiedWidening is nil")
 	}
@@ -298,7 +298,7 @@ func TestOverridePlusCompressionThroughReader(t *testing.T) {
 		t.Errorf("unclassifiedWidening=%v, want [traffic.compression]", ufields)
 	}
 
-	// MUTATION TEST: The widening message must name BOTH causes.
+	// The widening message must name BOTH causes.
 	gwConfig := GatewayConfig{Namespace: "gw", Name: "assayd"}
 	wMsg := out.wideningMessage(gwConfig)
 	// Must name Override (the known cause)
@@ -320,7 +320,7 @@ func TestOverridePlusCompressionThroughReader(t *testing.T) {
 // changes WHEN a policy runs; it only widens when authentication runs at that
 // phase. Without authentication, PreRouting is NOT a widening cause by itself.
 //
-// MUTATION TEST: Removing the hasAuth check from the PreRouting condition must
+// Removing the hasAuth check from the PreRouting condition must
 // fail this test (it would falsely claim PreRouting widens).
 func TestPreRoutingCorsPlusSessionAffinityThroughReader(t *testing.T) {
 	gw := &gatewayv1.Gateway{
@@ -363,7 +363,7 @@ func TestPreRoutingCorsPlusSessionAffinityThroughReader(t *testing.T) {
 		t.Errorf("widening=%v, want [gw/prerouting-cors-sessionaffinity]", out.widening)
 	}
 
-	// MUTATION TEST: classifiedWidening must NOT contain PreRouting.
+	// classifiedWidening must NOT contain PreRouting.
 	// Without authentication, PreRouting is not a classified widening cause.
 	if len(out.classifiedWidening["gw/prerouting-cors-sessionaffinity"]) > 0 {
 		t.Errorf("classifiedWidening should be empty (no auth at PreRouting); got %v",

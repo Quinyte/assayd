@@ -696,3 +696,32 @@ func TestBackendAIAndMCPMayNotTargetAService(t *testing.T) {
 		}
 	}
 }
+
+// TestAMixedPolicyHedgesItsClassifiedFields pins the combined widening message
+// for a policy that sets a classified counting field beside an unclassified
+// one. Design 03 A75 does not establish that traffic.rateLimit widens a route,
+// so the message must not assert it does: it names the field and keeps the
+// hedge, and it still tells the reader how to clear the hold.
+func TestAMixedPolicyHedgesItsClassifiedFields(t *testing.T) {
+	gw := GatewayConfig{Namespace: "assayd", Name: "agw"}
+	g := gatewayAuth{
+		policies:             []string{"assayd/mixed"},
+		widening:             []string{"assayd/mixed"},
+		classifiedWidening:   map[string][]string{"assayd/mixed": {"traffic.rateLimit"}},
+		unclassifiedWidening: map[string][]string{"assayd/mixed": {"traffic.compression"}},
+	}
+	msg := g.wideningMessage(gw)
+	for _, want := range []string{
+		"traffic.rateLimit, so it cannot be ruled out that it widens or bypasses",
+		"traffic.compression, which this release has not classified",
+		"CANNOT BE ESTABLISHED",
+		"remove the policy, or rescope it off the Gateway or off its serving listener",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q; got %q", want, msg)
+		}
+	}
+	if strings.Contains(msg, "which can widen this route") {
+		t.Errorf("message asserts the classified field widens the route; got %q", msg)
+	}
+}

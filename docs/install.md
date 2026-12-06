@@ -9,8 +9,8 @@ This guide takes a fresh cluster to a working assayd install with the gateway en
 | Component | Version | Source |
 |-----------|---------|--------|
 | Kubernetes | `>=1.30.0` | `charts/assayd/Chart.yaml` |
-| Gateway API CRDs | `v1.6.0`, standard channel | `hack/e2e.sh` |
-| agentgateway | `1.8.1` | `hack/e2e.sh` |
+| Gateway API CRDs | `v1.6.0`, standard channel | `hack/lib.sh` |
+| agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
 The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The gateway e2e tests run on k3d; on kind they skip because kind's default CNI does not enforce NetworkPolicy. The responder tests skip on kind for lack of a wired registry.

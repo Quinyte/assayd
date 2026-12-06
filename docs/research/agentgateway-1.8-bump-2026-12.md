@@ -107,11 +107,11 @@ adds deterministic ordering to prevent spurious xDS reconnects. The
 ordering. This makes duplicate-hash resolution deterministic — the hash in a
 ConfigMap whose name sorts last wins.
 
-**Design impact**: §3.4.4's "one of the two groups" claim is now testable on
-1.8.1 but cannot be deterministically tested on 1.5.0. The test measures
-stability, not which group wins (which is implementation-defined). No assertion
-is made about which winner is correct. The owner decided in #197 (2026-12-06,
-option a) to accept the bump; a duplicate hash is an administrator error.
+**Design impact**: §3.4.4's "one of the two groups" claim is deterministic on
+1.8.1, and `TestSliceADuplicateKeyHashIsNotRefused` pins the measured winner
+(`conf-dup-b`, 28 of 28 writes) for that release only. The owner decided in
+#197 (2026-12-06, option a) to accept the bump: a duplicate hash is an
+administrator error, and the winner is not a contract assayd offers.
 
 ## WS-2b dependency: native tool allowlist and rate limit
 

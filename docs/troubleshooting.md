@@ -65,9 +65,12 @@ Possible causes:
 - Keys under `binaryData` instead of `data`
 - Wrong label (`assayd.dev/api-keys: "true"` is required)
 - Wrong hash (hash the key's bytes with no trailing newline)
-- Duplicate key across multiple `ConfigMap`s (agentgateway 1.8.1 resolves to one source’s group by namespace/name sort; assayd reports nothing)
 
 A key set with the wrong label is not listed; if it's the only one, the Agent reads `ApiKeySourceEmpty`. The wrong hash is reported by nothing.
+
+### A valid key gets `403`, or flips between `200` and `403`
+
+The key's hash is probably in more than one selected `ConfigMap` under different groups. Keep each hash in exactly one `ConfigMap`. On agentgateway 1.8.1 the `ConfigMap` that sorts last by namespace/name wins; assayd reports nothing, and that order is not a contract.
 
 ### Keys under `binaryData` beside `data` entries
 

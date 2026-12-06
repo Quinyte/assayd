@@ -247,8 +247,9 @@ func (g gatewayAuth) wideningMessage(gw GatewayConfig) string {
 		switch {
 		case hasClassified && hasUnclassified:
 			// Combined: preserve the known cause AND hedge the unclassified fields.
-			both = append(both, fmt.Sprintf("%s sets %s, which can widen this route; it also sets %s, which "+
-				"this release has not classified, so its effect CANNOT BE ESTABLISHED",
+			both = append(both, fmt.Sprintf("%s sets %s, so it cannot be ruled out that it widens or bypasses "+
+				"this route's <agent>-auth; it also sets %s, which this release has not classified, so its effect "+
+				"CANNOT BE ESTABLISHED",
 				p, strings.Join(g.classifiedWidening[p], ", "), strings.Join(unclassifiedFields, ", ")))
 		case hasClassified:
 			classifiedOnly = append(classifiedOnly, p)
@@ -269,8 +270,9 @@ func (g gatewayAuth) wideningMessage(gw GatewayConfig) string {
 			strings.Join(classifiedOnly, ", "), gw.Namespace, gw.Name, where, GatewayListenerName))
 	}
 	if len(both) > 0 {
-		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s",
-			strings.Join(both, "; "), gw.Namespace, gw.Name, where))
+		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s. The hold is "+
+			"conservative: remove the policy, or rescope it off the Gateway or off its serving listener %q",
+			strings.Join(both, "; "), gw.Namespace, gw.Name, where, GatewayListenerName))
 	}
 	if len(unclassifiedOnly) > 0 {
 		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s, and sets "+
