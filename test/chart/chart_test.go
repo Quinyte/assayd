@@ -63,7 +63,7 @@ func renderSourced(t *testing.T, extraArgs ...string) []sourcedDoc {
 //
 // By default, it sets operator.image.tag=test to allow rendering. The chart
 // refuses to render when the default tag matches appVersion and no digest is
-// set (B2 #237), because that image is not published. To test the refusal,
+// set, because that image is not published. To test the refusal,
 // use helmTemplateRaw.
 func helmTemplate(t *testing.T, extraArgs ...string) (string, error) {
 	t.Helper()
@@ -1431,21 +1431,6 @@ func TestChartSupportsDigestPinning(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-// The default values must not render when the image tag matches appVersion and
-// no digest is set, because that image is not published. This is B2 (#237):
-// a checkout install must override the tag or use a released chart with a digest.
-func TestDefaultImageIsRefusedWhenNotPublished(t *testing.T) {
-	_, err := helmTemplateRaw(t) // Raw, not helmTemplate which adds a test tag
-	if err == nil {
-		t.Error("the default install should fail because the default image tag (matching " +
-			"appVersion) is not published; the chart should point at the build steps")
-		return
-	}
-	if !strings.Contains(err.Error(), "not published") {
-		t.Errorf("expected error about unpublished image, got: %v", err)
 	}
 }
 

@@ -282,7 +282,7 @@ var rbacTemplateValues = map[string]bool{
 	// by the operator-moved profile.
 	"operator.image.tag": true,
 	// assayd.validate checks digest to allow rendering when tag matches
-	// appVersion (B2 #237). Set by the test helper's default tag.
+	// appVersion. Set by the test helper's default tag.
 	"operator.image.digest": true,
 	// assayd.validate and assayd.labels read it. prod and local across
 	// renderMatrix, the only values assayd.validate accepts.

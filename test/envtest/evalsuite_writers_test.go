@@ -62,7 +62,7 @@ const (
 func installEvalSuiteWriters(t *testing.T, scope string) string {
 	t.Helper()
 	ctx := context.Background()
-	out, err := exec.Command("helm", "template", "assayd", filepath.Join("..", "..", "charts", "assayd")).Output()
+	out, err := exec.Command("helm", "template", "assayd", filepath.Join("..", "..", "charts", "assayd"), "--set", "operator.image.tag=envtest").Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
 	}
@@ -164,7 +164,7 @@ func evalSuiteWritersDocs(rendered string) string {
 // `agents`, as rendered: what the real operator brings to the policy's check.
 func renderedOperatorAgentRules(t *testing.T) []rbacv1.PolicyRule {
 	t.Helper()
-	out, err := exec.Command("helm", "template", "assayd", filepath.Join("..", "..", "charts", "assayd")).Output()
+	out, err := exec.Command("helm", "template", "assayd", filepath.Join("..", "..", "charts", "assayd"), "--set", "operator.image.tag=envtest").Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
 	}

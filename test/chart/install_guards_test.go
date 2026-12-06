@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// B1 (#237): Gateway identifier validation and consistency. The operator's
+// Gateway identifier validation and consistency. The operator's
 // --gateway-namespace, the RBAC Role/RoleBinding namespaces, and the admission
 // CEL's gatewayRef must all use the same resolved namespace.
 
@@ -153,7 +153,7 @@ func TestGatewayIdentifierRefusal(t *testing.T) {
 	}
 }
 
-// B2 (#237): The default image tag matches appVersion and is not published.
+// The default image tag matches appVersion and is not published.
 // A checkout install must override the tag or set a digest.
 func TestDefaultImageTagIsRefusedForCheckoutInstall(t *testing.T) {
 	// The default values have operator.image.tag equal to appVersion and no digest
@@ -187,7 +187,7 @@ func TestImageDigestAllowsRender(t *testing.T) {
 	}
 }
 
-// B3 (#237): createNamespace=false must NOT render the Namespace.
+// createNamespace=false must NOT render the Namespace.
 func TestCreateNamespaceFalseDoesNotRenderNamespace(t *testing.T) {
 	docs := render(t, "--set", "operator.image.tag=test", "--set", "createNamespace=false")
 	for _, d := range kindsOf(docs, "Namespace") {

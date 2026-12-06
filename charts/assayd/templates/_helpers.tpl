@@ -48,7 +48,7 @@ operator's default otherwise, so it never repeats a value that would be refused.
 {{- fail (printf "gateway.hostnameSuffix %q is not a lowercase DNS name. Every emitted route's hostname ends in it, and the HTTPRoute CRD refuses one that is not lowercase; with gateway.enabled, the operator also refuses it at startup. Use lowercase letters, digits, '-' and '.', such as %q" $suffix $hint) -}}
 {{- end -}}
 {{- /*
-B1 (#237): validate gateway identifiers on BOTH paths (managed and unmanaged).
+Validate gateway identifiers on BOTH paths (managed and unmanaged).
 A DNS-1123 label that starts with a letter rules out every YAML numeric form
 (123, 0x10, 0o77, 1e3), and the YAML 1.1 coerced values (y/n/yes/no/on/off/
 true/false/null) are refused because they would not reach here as strings.
