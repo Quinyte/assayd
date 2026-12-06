@@ -94,8 +94,8 @@ kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 **Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`. The chart renders the operator namespace (`assayd-system` by default), so no `--create-namespace` is needed; the `-n` flag sets where Helm stores the **release record**:
 
 ```bash
-RELEASE_NS=assayd-system  # where Helm stores the release record
-OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
+RELEASE_NS=default        # where Helm stores the release record; must already exist
+OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
 
 helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   -n "${RELEASE_NS:?set RELEASE_NS}" \
@@ -151,8 +151,8 @@ The chart in this repository adds `gateway.managed: true`, which renders the Gat
 
 2. Apply CRDs and install. The chart renders the operator namespace, so no `--create-namespace` is needed:
    ```bash
-   RELEASE_NS=assayd-system  # where Helm stores the release record
-   OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
+   RELEASE_NS=default        # where Helm stores the release record; must already exist
+   OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
 
    kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
    helm install assayd charts/assayd \
@@ -292,8 +292,8 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 
 ```bash
 CONTEXT=my-cluster       # your kube context
-RELEASE_NS=assayd-system # namespace where Helm stores the release record
-OPERATOR_NS=assayd-system # namespace where the operator runs (.Values.namespace)
+RELEASE_NS=   # the NAMESPACE column for assayd in `helm list -A` below
+OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
 ```
 
 **Find your existing release namespace** if you are unsure where it was installed:
@@ -438,8 +438,8 @@ kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-
 
 ```bash
 CONTEXT=my-cluster       # your kube context
-RELEASE_NS=assayd-system # namespace where Helm stores the release record
-OPERATOR_NS=assayd-system # namespace where the operator runs
+RELEASE_NS=   # the NAMESPACE column for assayd in `helm list -A` below
+OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
 ```
 
 **Find your existing release namespace** if you are unsure:
@@ -509,8 +509,9 @@ This removes the operator and admission policies, and every rendered Namespace n
 To delete retained namespaces intentionally:
 
 ```bash
-kubectl --context "${CONTEXT:?}" delete namespace assayd-system   # operator namespace
-kubectl --context "${CONTEXT:?}" delete namespace assayd-gateway  # only if gateway.managed was true
+kubectl --context "${CONTEXT:?}" delete namespace "${OPERATOR_NS:?set OPERATOR_NS to the retained operator namespace}"
+# only if gateway.managed was true; set GATEWAY_NS to gateway.namespace (default assayd-gateway)
+kubectl --context "${CONTEXT:?}" delete namespace "${GATEWAY_NS:?set GATEWAY_NS to the retained Gateway namespace}"
 ```
 
 **`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace. On an existing release, follow [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release) first.
