@@ -158,14 +158,10 @@ spec:
                     maxLength: 1024
                     type: string
                     x-kubernetes-validations:
-                    - message: 'spec.card.path is a path on the agent''s own Service,
-                        not a URL: start it with ''/'' and use only letters, digits,
-                        ''-._~'', the sub-delimiters !$&''()*+,;=, '':'' and ''@''.
-                        A ''?'', a ''#'' or a ''%'' is refused because this field
-                        is one already-decoded path: a ''?'' or a ''#'' would never
-                        be read as a query or a fragment, and /card%20.json would
-                        ask the agent for a path whose name contains ''%20''. Drop
-                        it, or take the default /.well-known/agent-card.json'
+                    - message: 'spec.card.path is not a URL: start with ''/'', use
+                        only letters, digits, ''-._~!$&''()*+,;=:@/''. ''?''/''#''
+                        would never be read as a query or a fragment; /card%20.json
+                        is a path whose name contains ''%20''.'
                       rule: self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")
                 type: object
               expose:
@@ -317,6 +313,11 @@ spec:
                       description: |-
                         LLMAllowEntry is an endpoint identity with `models` in place of `model`: the
                         permitted set, which requested providers must be a subset of.
+
+                        A models-narrowed entry on azureopenai requires azureopenai.deploymentName:
+                        at apiVersion v1 the model may be supplied by the request, so nothing in
+                        the emitted provider block constrains it without a pinned deployment
+                        (design 03 §3.4.1.1, A19).
                       properties:
                         arm:
                           description: |-
@@ -407,11 +408,9 @@ spec:
                         rule: (self.arm == 'bedrock') == has(self.bedrock)
                       - message: arm custom requires a custom instance block
                         rule: (self.arm == 'custom') == has(self.custom)
-                      - message: 'a models-narrowed entry is not enforceable on azureopenai
-                          unless azureopenai.deploymentName pins the identity: at
-                          apiVersion v1 the model may be supplied by the request,
-                          so nothing in the emitted provider block constrains it (design
-                          03 §3.4.1.1, A19)'
+                      - message: 'a models-narrowed azureopenai entry requires deploymentName:
+                          at apiVersion v1 the model may be request-supplied, so without
+                          a pinned deployment the allowlist cannot be enforced.'
                         rule: self.arm != 'azureopenai' || !has(self.models) || (has(self.azureopenai)
                           && has(self.azureopenai.deploymentName))
                     type: array
@@ -500,10 +499,10 @@ spec:
                     - arm
                     type: object
                     x-kubernetes-validations:
-                    - message: 'arm azureopenai requires spec.llm…azureopenai (endpoint,
-                        and deploymentName where the model is pinned), and no other
-                        arm may set it: two Azure resources share the arm and a model
-                        name while differing in endpoint, deployment and BAA posture'
+                    - message: arm azureopenai requires an azureopenai block (endpoint;
+                        deploymentName where the model is pinned); no other arm may
+                        set it. Two Azure resources share arm and model while differing
+                        in endpoint.
                       rule: (self.arm == 'azureopenai') == has(self.azureopenai)
                     - message: arm vertexai requires spec.llm…vertexai (projectId,
                         region), and no other arm may set it
@@ -527,7 +526,10 @@ spec:
 
                         The instance block must match the arm, or the identity is not an identity —
                         an azureopenai entry with no instance names every Azure resource in the
-                        tenant, which is the collapse this type exists to prevent.
+                        tenant, which is the collapse this type exists to prevent. Two Azure
+                        resources share the arm and a model name while differing in endpoint,
+                        deployment, region and BAA posture, so the instance block is what
+                        distinguishes them.
                       properties:
                         arm:
                           description: |-
@@ -607,11 +609,10 @@ spec:
                       - arm
                       type: object
                       x-kubernetes-validations:
-                      - message: 'arm azureopenai requires spec.llm…azureopenai (endpoint,
-                          and deploymentName where the model is pinned), and no other
-                          arm may set it: two Azure resources share the arm and a
-                          model name while differing in endpoint, deployment and BAA
-                          posture'
+                      - message: arm azureopenai requires an azureopenai block (endpoint;
+                          deploymentName where the model is pinned); no other arm
+                          may set it. Two Azure resources share arm and model while
+                          differing in endpoint.
                         rule: (self.arm == 'azureopenai') == has(self.azureopenai)
                       - message: arm vertexai requires spec.llm…vertexai (projectId,
                           region), and no other arm may set it
@@ -684,8 +685,15 @@ spec:
                 description: Runtime describes an in-cluster agent workload.
                 properties:
                   env:
-                    description: Env carries non-secret values only; secrets arrive
-                      via EnvFrom.
+                    description: |-
+                      Env carries non-secret values only; secrets arrive via EnvFrom.
+                      resourceFieldRef is not supported (ADR-0031): it reads a resource limit or
+                      request, and spec.runtime.resources is editable without minting a revision,
+                      so a capacity edit could change behaviour under an unchanged digest. The
+                      selector is hashed; the value it resolves to is not. Pass the value
+                      literally, or read from the downward API in a way that does not affect
+                      behaviour. Names beginning with ASSAYD_ are reserved for operator-injected
+                      variables; the operator appends its own values last.
                     items:
                       description: EnvVar represents an environment variable present
                         in a Container.
@@ -843,6 +851,10 @@ spec:
                       type: object
                     type: array
                   envFrom:
+                    description: |-
+                      EnvFrom maps whole ConfigMaps or Secrets into the environment. Prefixes
+                      beginning with ASSAYD_ are reserved for operator-injected variables; the
+                      operator appends its own values last (design 02 A65).
                     items:
                       description: EnvFromSource represents the source of a set of
                         ConfigMaps or Secrets
@@ -890,12 +902,15 @@ spec:
                     type: array
                   image:
                     description: |-
-                      Image is digest-pinned: exactly one "@sha256:" followed by 64 lowercase hex
-                      characters (A21). A tag can be repointed at other bytes after a revision is
-                      gated — retag while `agent:prod` is serving, let a node drain, and
-                      Kubernetes pulls the new image while the spec, the revision digest and the
-                      gate result all still name the old one. No Agent write is involved, so
-                      nothing in the revision machinery can see it.
+                      Image is digest-pinned: a lowercase registry and repository with exactly one "@sha256:"
+                      followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
+                      (A21). A tag can be repointed at other bytes after a revision is gated —
+                      retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
+                      the new image while the spec, the revision digest and the gate result all
+                      still name the old one. No Agent write is involved, so nothing in the
+                      revision machinery can see it. Resolve a tag to a digest with
+                      `docker buildx imagetools inspect`, or use the digest your CI already
+                      publishes.
 
                       The rule this comment used to make — "must be cosign-signed; admission
                       rejects unsigned images" — was FALSE and shipped verbatim in the generated
@@ -910,12 +925,9 @@ spec:
                     minLength: 1
                     type: string
                     x-kubernetes-validations:
-                    - message: 'spec.runtime.image must be a lowercase OCI reference
-                        pinned by a sha256 digest: <registry>[:port]/<repo>[:tag]@sha256:<64
-                        lowercase hex>. A tag can be repointed after the revision
-                        is gated, so the running code would no longer be the code
-                        that passed. Resolve the tag to a digest (docker buildx imagetools
-                        inspect, or the digest your CI already publishes).'
+                    - message: 'must be a lowercase registry and repository, then
+                        @sha256: and 64 lowercase hex. This sha256 digest pins the
+                        image. Use `docker buildx imagetools inspect`.'
                       rule: self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')
                   port:
                     default: 8080
@@ -1012,28 +1024,16 @@ spec:
                 - message: 'spec.runtime.sandbox is a stateful singleton: set replicas
                     to 1, or drop sandbox to scale out'
                   rule: '!(has(self.sandbox) && self.replicas > 1)'
-                - message: spec.runtime.env[].valueFrom.resourceFieldRef is not supported.
-                    It reads a resource limit or request into the container, and spec.runtime.resources
-                    is editable in place without minting a revision — so a CPU or
-                    memory edit could change what the program reads while the revision
-                    digest, and the evaluation that gated it, stayed the same. The
-                    selector is hashed; the value it resolves to is not. Pass the
-                    value literally, or set spec.runtime.resources and read it from
-                    the downward API in a way that does not affect behaviour. See
-                    ADR-0031.
+                - message: 'resourceFieldRef is not supported: it reads resources
+                    editable without minting a revision, so a capacity edit could
+                    change behaviour under an unchanged digest. Pass the value literally
+                    (ADR-0031).'
                   rule: '!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef))'
-                - message: spec.runtime.env may not set a name beginning with ASSAYD_.
-                    That prefix is the operator's injected contract (design 02 §11)
-                    — ASSAYD_GATEWAY_URL and its siblings — and a container keeps
-                    the LAST duplicate, so setting one here would redirect the agent
-                    away from the gateway every budget, tool grant and egress rule
-                    is enforced at. Choose another name. See ADR-0031 and design 02
-                    A65.
+                - message: 'env names may not begin with ASSAYD_: that prefix is reserved
+                    for operator-injected variables. Choose another name.'
                   rule: '!has(self.env) || self.env.all(e, !e.name.startsWith(''ASSAYD_''))'
-                - message: 'spec.runtime.envFrom may not use a prefix beginning with
-                    ASSAYD_: it is the operator''s injected contract, and a ConfigMap
-                    or Secret mapped under it could shadow ASSAYD_GATEWAY_URL. See
-                    design 02 A65.'
+                - message: 'envFrom prefixes may not begin with ASSAYD_: that prefix
+                    is reserved for operator-injected variables.'
                   rule: '!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix)
                     || !f.prefix.startsWith(''ASSAYD_''))'
               tools:

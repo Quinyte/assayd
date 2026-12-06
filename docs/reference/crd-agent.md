@@ -240,7 +240,7 @@ this spec computes to (ADR-0031 decision 2).<br/>
         <td>
           Runtime describes an in-cluster agent workload.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>!(has(self.sandbox) &amp;&amp; self.replicas &gt; 1): spec.runtime.sandbox is a stateful singleton: set replicas to 1, or drop sandbox to scale out</li><li>!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef)): spec.runtime.env[].valueFrom.resourceFieldRef is not supported. It reads a resource limit or request into the container, and spec.runtime.resources is editable in place without minting a revision — so a CPU or memory edit could change what the program reads while the revision digest, and the evaluation that gated it, stayed the same. The selector is hashed; the value it resolves to is not. Pass the value literally, or set spec.runtime.resources and read it from the downward API in a way that does not affect behaviour. See ADR-0031.</li><li>!has(self.env) || self.env.all(e, !e.name.startsWith(&#39;ASSAYD_&#39;)): spec.runtime.env may not set a name beginning with ASSAYD_. That prefix is the operator&#39;s injected contract (design 02 §11) — ASSAYD_GATEWAY_URL and its siblings — and a container keeps the LAST duplicate, so setting one here would redirect the agent away from the gateway every budget, tool grant and egress rule is enforced at. Choose another name. See ADR-0031 and design 02 A65.</li><li>!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith(&#39;ASSAYD_&#39;)): spec.runtime.envFrom may not use a prefix beginning with ASSAYD_: it is the operator&#39;s injected contract, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL. See design 02 A65.</li></ul>
+            <i>Validations</i>:<ul><li>!(has(self.sandbox) &amp;&amp; self.replicas &gt; 1): spec.runtime.sandbox is a stateful singleton: set replicas to 1, or drop sandbox to scale out</li><li>!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef)): resourceFieldRef is not supported: it reads resources editable without minting a revision, so a capacity edit could change behaviour under an unchanged digest. Pass the value literally (ADR-0031).</li><li>!has(self.env) || self.env.all(e, !e.name.startsWith(&#39;ASSAYD_&#39;)): env names may not begin with ASSAYD_: that prefix is reserved for operator-injected variables. Choose another name.</li><li>!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith(&#39;ASSAYD_&#39;)): envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables.</li></ul>
         </td>
         <td>false</td>
       </tr><tr>
@@ -394,7 +394,7 @@ its status is writable and an unrelated spec field can be edited, while a
 newly invalid path is still refused (TestAStoredCardPathStaysEditable,
 measured at Kubernetes 1.36.2).<br/>
           <br/>
-            <i>Validations</i>:<ul><li>self.matches(&#34;^/[A-Za-z0-9._~!$&amp;&#39;()*+,;=:@/-]*$&#34;): spec.card.path is a path on the agent&#39;s own Service, not a URL: start it with &#39;/&#39; and use only letters, digits, &#39;-._~&#39;, the sub-delimiters !$&amp;&#39;()*+,;=, &#39;:&#39; and &#39;@&#39;. A &#39;?&#39;, a &#39;#&#39; or a &#39;%&#39; is refused because this field is one already-decoded path: a &#39;?&#39; or a &#39;#&#39; would never be read as a query or a fragment, and /card%20.json would ask the agent for a path whose name contains &#39;%20&#39;. Drop it, or take the default /.well-known/agent-card.json</li></ul>
+            <i>Validations</i>:<ul><li>self.matches(&#34;^/[A-Za-z0-9._~!$&amp;&#39;()*+,;=:@/-]*$&#34;): spec.card.path is not a URL: start with &#39;/&#39;, use only letters, digits, &#39;-._~!$&amp;&#39;()*+,;=:@/&#39;. &#39;?&#39;/&#39;#&#39; would never be read as a query or a fragment; /card%20.json is a path whose name contains &#39;%20&#39;.</li></ul>
             <i>Default</i>: /.well-known/agent-card.json<br/>
         </td>
         <td>false</td>
@@ -696,7 +696,7 @@ endpoint identity because design 20 A2 keys drift on one: an arm plus a
 model name would let a canary against a healthy deployment clear drift on
 the one that was actually drifting.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>(self.arm == &#39;azureopenai&#39;) == has(self.azureopenai): arm azureopenai requires spec.llm…azureopenai (endpoint, and deploymentName where the model is pinned), and no other arm may set it: two Azure resources share the arm and a model name while differing in endpoint, deployment and BAA posture</li><li>(self.arm == &#39;vertexai&#39;) == has(self.vertexai): arm vertexai requires spec.llm…vertexai (projectId, region), and no other arm may set it</li><li>(self.arm == &#39;bedrock&#39;) == has(self.bedrock): arm bedrock requires spec.llm…bedrock (region), and no other arm may set it</li><li>(self.arm == &#39;custom&#39;) == has(self.custom): arm custom requires spec.llm…custom (host), and no other arm may set it</li><li>self.arm != &#39;azureopenai&#39; || !has(self.model): arm azureopenai carries no model field; the deployment is the identity (design 03 §3.4.1.1). Set azureopenai.deploymentName instead.</li></ul>
+            <i>Validations</i>:<ul><li>(self.arm == &#39;azureopenai&#39;) == has(self.azureopenai): arm azureopenai requires an azureopenai block (endpoint; deploymentName where the model is pinned); no other arm may set it. Two Azure resources share arm and model while differing in endpoint.</li><li>(self.arm == &#39;vertexai&#39;) == has(self.vertexai): arm vertexai requires spec.llm…vertexai (projectId, region), and no other arm may set it</li><li>(self.arm == &#39;bedrock&#39;) == has(self.bedrock): arm bedrock requires spec.llm…bedrock (region), and no other arm may set it</li><li>(self.arm == &#39;custom&#39;) == has(self.custom): arm custom requires spec.llm…custom (host), and no other arm may set it</li><li>self.arm != &#39;azureopenai&#39; || !has(self.model): arm azureopenai carries no model field; the deployment is the identity (design 03 §3.4.1.1). Set azureopenai.deploymentName instead.</li></ul>
         </td>
         <td>false</td>
       </tr><tr>
@@ -718,6 +718,11 @@ the one that was actually drifting.<br/>
 
 LLMAllowEntry is an endpoint identity with `models` in place of `model`: the
 permitted set, which requested providers must be a subset of.
+
+A models-narrowed entry on azureopenai requires azureopenai.deploymentName:
+at apiVersion v1 the model may be supplied by the request, so nothing in
+the emitted provider block constrains it without a pinned deployment
+(design 03 §3.4.1.1, A19).
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.llm.egressAllowlist[index]. Scroll or use the arrow keys to pan.">
 <table>
@@ -1202,7 +1207,10 @@ a model where the arm carries one.
 
 The instance block must match the arm, or the identity is not an identity —
 an azureopenai entry with no instance names every Azure resource in the
-tenant, which is the collapse this type exists to prevent.
+tenant, which is the collapse this type exists to prevent. Two Azure
+resources share the arm and a model name while differing in endpoint,
+deployment, region and BAA posture, so the instance block is what
+distinguishes them.
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.llm.providers[index]. Scroll or use the arrow keys to pan.">
 <table>
@@ -1549,12 +1557,15 @@ Runtime describes an in-cluster agent workload.
         <td><b>image</b></td>
         <td>string</td>
         <td>
-          Image is digest-pinned: exactly one "@sha256:" followed by 64 lowercase hex
-characters (A21). A tag can be repointed at other bytes after a revision is
-gated — retag while `agent:prod` is serving, let a node drain, and
-Kubernetes pulls the new image while the spec, the revision digest and the
-gate result all still name the old one. No Agent write is involved, so
-nothing in the revision machinery can see it.
+          Image is digest-pinned: a lowercase registry and repository with exactly one "@sha256:"
+followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
+(A21). A tag can be repointed at other bytes after a revision is gated —
+retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
+the new image while the spec, the revision digest and the gate result all
+still name the old one. No Agent write is involved, so nothing in the
+revision machinery can see it. Resolve a tag to a digest with
+`docker buildx imagetools inspect`, or use the digest your CI already
+publishes.
 
 The rule this comment used to make — "must be cosign-signed; admission
 rejects unsigned images" — was FALSE and shipped verbatim in the generated
@@ -1567,21 +1578,30 @@ Unconditional, with no local-profile relaxation: one schema applies
 cluster-wide and CEL has no profile in its evaluation context, so an
 alternative permitting `:dev` would permit a mutable tag in production.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>self.matches(&#39;^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$&#39;): spec.runtime.image must be a lowercase OCI reference pinned by a sha256 digest: &lt;registry&gt;[:port]/&lt;repo&gt;[:tag]@sha256:&lt;64 lowercase hex&gt;. A tag can be repointed after the revision is gated, so the running code would no longer be the code that passed. Resolve the tag to a digest (docker buildx imagetools inspect, or the digest your CI already publishes).</li></ul>
+            <i>Validations</i>:<ul><li>self.matches(&#39;^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$&#39;): must be a lowercase registry and repository, then @sha256: and 64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
         <td><b><a href="#agentspecruntimeenvindex">env</a></b></td>
         <td>[]object</td>
         <td>
-          Env carries non-secret values only; secrets arrive via EnvFrom.<br/>
+          Env carries non-secret values only; secrets arrive via EnvFrom.
+resourceFieldRef is not supported (ADR-0031): it reads a resource limit or
+request, and spec.runtime.resources is editable without minting a revision,
+so a capacity edit could change behaviour under an unchanged digest. The
+selector is hashed; the value it resolves to is not. Pass the value
+literally, or read from the downward API in a way that does not affect
+behaviour. Names beginning with ASSAYD_ are reserved for operator-injected
+variables; the operator appends its own values last.<br/>
         </td>
         <td>false</td>
       </tr><tr>
         <td><b><a href="#agentspecruntimeenvfromindex">envFrom</a></b></td>
         <td>[]object</td>
         <td>
-          <br/>
+          EnvFrom maps whole ConfigMaps or Secrets into the environment. Prefixes
+beginning with ASSAYD_ are reserved for operator-injected variables; the
+operator appends its own values last (design 02 A65).<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -3561,19 +3581,19 @@ oldSelf.hasValue()
 !has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef))
 ```
 
-> spec.runtime.env[].valueFrom.resourceFieldRef is not supported. It reads a resource limit or request into the container, and spec.runtime.resources is editable in place without minting a revision — so a CPU or memory edit could change what the program reads while the revision digest, and the evaluation that gated it, stayed the same. The selector is hashed; the value it resolves to is not. Pass the value literally, or set spec.runtime.resources and read it from the downward API in a way that does not affect behaviour. See ADR-0031.
+> resourceFieldRef is not supported: it reads resources editable without minting a revision, so a capacity edit could change behaviour under an unchanged digest. Pass the value literally (ADR-0031).
 
 ```cel
 !has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))
 ```
 
-> spec.runtime.env may not set a name beginning with ASSAYD_. That prefix is the operator's injected contract (design 02 §11) — ASSAYD_GATEWAY_URL and its siblings — and a container keeps the LAST duplicate, so setting one here would redirect the agent away from the gateway every budget, tool grant and egress rule is enforced at. Choose another name. See ADR-0031 and design 02 A65.
+> env names may not begin with ASSAYD_: that prefix is reserved for operator-injected variables. Choose another name.
 
 ```cel
 !has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))
 ```
 
-> spec.runtime.envFrom may not use a prefix beginning with ASSAYD_: it is the operator's injected contract, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL. See design 02 A65.
+> envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables.
 
 ### Rules on `Agent.spec.card.path`
 
@@ -3583,7 +3603,7 @@ oldSelf.hasValue()
 self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")
 ```
 
-> spec.card.path is a path on the agent's own Service, not a URL: start it with '/' and use only letters, digits, '-._~', the sub-delimiters !$&amp;'()*+,;=, ':' and '@'. A '?', a '#' or a '%' is refused because this field is one already-decoded path: a '?' or a '#' would never be read as a query or a fragment, and /card%20.json would ask the agent for a path whose name contains '%20'. Drop it, or take the default /.well-known/agent-card.json
+> spec.card.path is not a URL: start with '/', use only letters, digits, '-._~!$&amp;'()*+,;=:@/'. '?'/'#' would never be read as a query or a fragment; /card%20.json is a path whose name contains '%20'.
 
 ### Rules on `Agent.spec.expose.a2a`
 
@@ -3627,7 +3647,7 @@ has(self.auth)
 self.arm != 'azureopenai' || !has(self.models) || (has(self.azureopenai) && has(self.azureopenai.deploymentName))
 ```
 
-> a models-narrowed entry is not enforceable on azureopenai unless azureopenai.deploymentName pins the identity: at apiVersion v1 the model may be supplied by the request, so nothing in the emitted provider block constrains it (design 03 §3.4.1.1, A19)
+> a models-narrowed azureopenai entry requires deploymentName: at apiVersion v1 the model may be request-supplied, so without a pinned deployment the allowlist cannot be enforced.
 
 ### Rules on `Agent.spec.llm.fallback`
 
@@ -3637,7 +3657,7 @@ self.arm != 'azureopenai' || !has(self.models) || (has(self.azureopenai) && has(
 (self.arm == 'azureopenai') == has(self.azureopenai)
 ```
 
-> arm azureopenai requires spec.llm…azureopenai (endpoint, and deploymentName where the model is pinned), and no other arm may set it: two Azure resources share the arm and a model name while differing in endpoint, deployment and BAA posture
+> arm azureopenai requires an azureopenai block (endpoint; deploymentName where the model is pinned); no other arm may set it. Two Azure resources share arm and model while differing in endpoint.
 
 ```cel
 (self.arm == 'vertexai') == has(self.vertexai)
@@ -3671,7 +3691,7 @@ self.arm != 'azureopenai' || !has(self.model)
 (self.arm == 'azureopenai') == has(self.azureopenai)
 ```
 
-> arm azureopenai requires spec.llm…azureopenai (endpoint, and deploymentName where the model is pinned), and no other arm may set it: two Azure resources share the arm and a model name while differing in endpoint, deployment and BAA posture
+> arm azureopenai requires an azureopenai block (endpoint; deploymentName where the model is pinned); no other arm may set it. Two Azure resources share arm and model while differing in endpoint.
 
 ```cel
 (self.arm == 'vertexai') == has(self.vertexai)
@@ -3705,5 +3725,5 @@ self.arm != 'azureopenai' || !has(self.model)
 self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')
 ```
 
-> spec.runtime.image must be a lowercase OCI reference pinned by a sha256 digest: &lt;registry&gt;[:port]/&lt;repo&gt;[:tag]@sha256:&lt;64 lowercase hex&gt;. A tag can be repointed after the revision is gated, so the running code would no longer be the code that passed. Resolve the tag to a digest (docker buildx imagetools inspect, or the digest your CI already publishes).
+> must be a lowercase registry and repository, then @sha256: and 64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.
 

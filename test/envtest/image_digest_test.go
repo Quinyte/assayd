@@ -108,7 +108,7 @@ func TestTheDigestRejectionNamesTheFix(t *testing.T) {
 	if err == nil {
 		t.Fatal("a tagged image was admitted")
 	}
-	for _, want := range []string{"@sha256:", "64 lowercase hex", "imagetools"} {
+	for _, want := range []string{"@sha256:", "sha256 digest", "64 lowercase hex", "imagetools"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the rejection does not mention %q, so it names the violation without "+
 				"naming the fix:\n%s", want, err.Error())
