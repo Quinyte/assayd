@@ -293,23 +293,26 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 ```bash
 CONTEXT=my-cluster   # your kube context
 helm list -A --kube-context "${CONTEXT:?}" | grep assayd
-RELEASE_NS=          # the NAMESPACE column for assayd in the output above
+CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 ```
 
-**Confirm the release, and read the operator's namespace from it.** Run nothing below until this prints both values:
+**Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Every command below that changes the cluster refuses to run while either is unset.
 
 ```bash
-if helm status assayd -n "${RELEASE_NS:?set RELEASE_NS}" --kube-context "${CONTEXT:?}" >/dev/null; then
-  OPERATOR_NS=$(kubectl --context "${CONTEXT:?}" get deployment -A \
-    -l app.kubernetes.io/instance=assayd,app.kubernetes.io/name=assayd \
-    -o jsonpath='{.items[0].metadata.namespace}')
-  echo "release: ${RELEASE_NS}; operator namespace: ${OPERATOR_NS:-NOT FOUND}"
+unset RELEASE_NS OPERATOR_NS
+if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
+  found=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
+    -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace}{"\n"}{end}')
+  if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then
+    RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$found
+    echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+  else
+    echo "expected exactly one operator Deployment from this release, found: '${found}': stop" >&2
+  fi
 else
-  echo "no release 'assayd' in '${RELEASE_NS}': stop" >&2
+  echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
 fi
 ```
-
-If it prints `NOT FOUND` or `stop`, do not continue.
 
 ### Path A: Upgrading from the published chart
 
@@ -317,7 +320,7 @@ If you installed via Path A (published chart 0.5.0 with a bring-your-own Gateway
 
 ```bash
 helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 --untar --untardir assayd-chart
-kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/
 helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}" \
   --set gateway.enabled=true \
@@ -332,7 +335,7 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/a
 If you installed via Path B (from a checkout with `gateway.managed: true`), **do NOT switch to the published chart**—it does not render the managed Gateway, so the upgrade would remove it. Upgrade with your existing chart directory and values:
 
 ```bash
-kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" apply --server-side --force-conflicts -f charts/assayd/crds/
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f charts/assayd/crds/
 helm --kube-context "${CONTEXT:?}" upgrade assayd charts/assayd \
   -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}" \
   -f charts/assayd/values-quickstart.yaml \
@@ -370,7 +373,7 @@ Before you set `createNamespace=false`, change `namespace` or `gateway.namespace
 3. Mark every listed Namespace that your change stops rendering, directly on the cluster:
    ```bash
    NS=assayd-system  # each namespace from step 2
-   kubectl --context "${CONTEXT:?}" annotate namespace "${NS:?}" helm.sh/resource-policy=keep --overwrite
+   : "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate namespace "${NS:?}" helm.sh/resource-policy=keep --overwrite
    ```
    Helm checks the live object, so this is enough; no extra upgrade is needed. If you are unsure which Namespaces the change stops rendering, mark every listed one: `keep` only stops Helm deleting it.
 
@@ -446,23 +449,26 @@ kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-
 ```bash
 CONTEXT=my-cluster   # your kube context
 helm list -A --kube-context "${CONTEXT:?}" | grep assayd
-RELEASE_NS=          # the NAMESPACE column for assayd in the output above
+CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 ```
 
-**Confirm the release, and read the operator's namespace from it.** Run nothing below until this prints both values:
+**Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Every command below that changes the cluster refuses to run while either is unset.
 
 ```bash
-if helm status assayd -n "${RELEASE_NS:?set RELEASE_NS}" --kube-context "${CONTEXT:?}" >/dev/null; then
-  OPERATOR_NS=$(kubectl --context "${CONTEXT:?}" get deployment -A \
-    -l app.kubernetes.io/instance=assayd,app.kubernetes.io/name=assayd \
-    -o jsonpath='{.items[0].metadata.namespace}')
-  echo "release: ${RELEASE_NS}; operator namespace: ${OPERATOR_NS:-NOT FOUND}"
+unset RELEASE_NS OPERATOR_NS
+if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
+  found=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
+    -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace}{"\n"}{end}')
+  if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then
+    RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$found
+    echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+  else
+    echo "expected exactly one operator Deployment from this release, found: '${found}': stop" >&2
+  fi
 else
-  echo "no release 'assayd' in '${RELEASE_NS}': stop" >&2
+  echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
 fi
 ```
-
-If it prints `NOT FOUND` or `stop`, do not continue.
 
 **Take a cluster-wide inventory first** (this command must succeed):
 
@@ -482,8 +488,8 @@ Delete Agents and EvalSuites from chosen namespaces while the operator is runnin
 
 ```bash
 NS=demo  # namespace to delete from
-kubectl --context "${CONTEXT:?}" delete agents -n "${NS:?set NS to namespace}" --all
-kubectl --context "${CONTEXT:?}" delete evalsuites -n "${NS:?}" --all
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete agents -n "${NS:?set NS to namespace}" --all
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete evalsuites -n "${NS:?}" --all
 ```
 
 Repeat for each namespace. Wait until gone:
@@ -499,8 +505,8 @@ kubectl --context "${CONTEXT:?}" get agents,evalsuites -n "${NS:?}" 2>&1 | grep 
 **This deletes every Agent and EvalSuite in the cluster.** Run only if you intend to remove the operator entirely and have no other Agents to keep:
 
 ```bash
-kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" delete agents --all-namespaces --all
-kubectl --context "${CONTEXT:?}" delete evalsuites --all-namespaces --all
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete agents --all-namespaces --all
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete evalsuites --all-namespaces --all
 ```
 
 Wait until every resource is gone:
@@ -517,7 +523,7 @@ kubectl --context "${CONTEXT:?}" get agents,evalsuites -A
 Then uninstall:
 
 ```bash
-helm --kube-context "${CONTEXT:?}" uninstall assayd -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}"
+helm --kube-context "${CONTEXT:?}" uninstall assayd -n "${RELEASE_NS:?confirm the release first}"
 ```
 
 This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
@@ -525,9 +531,9 @@ This removes the operator and admission policies, and every rendered Namespace n
 To delete retained namespaces intentionally:
 
 ```bash
-kubectl --context "${CONTEXT:?}" delete namespace "${OPERATOR_NS:?set OPERATOR_NS to the retained operator namespace}"
+kubectl --context "${CONTEXT:?}" delete namespace "${OPERATOR_NS:?confirm the release first}"
 # only if gateway.managed was true; set GATEWAY_NS to gateway.namespace (default assayd-gateway)
-kubectl --context "${CONTEXT:?}" delete namespace "${GATEWAY_NS:?set GATEWAY_NS to the retained Gateway namespace}"
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete namespace "${GATEWAY_NS:?set GATEWAY_NS to the retained Gateway namespace}"
 ```
 
 **`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace. On an existing release, follow [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release) first.
@@ -537,7 +543,7 @@ kubectl --context "${CONTEXT:?}" delete namespace "${GATEWAY_NS:?set GATEWAY_NS 
 CRDs remain after `helm uninstall`. To remove them:
 
 ```bash
-kubectl --context "${CONTEXT:?}" delete crd agents.assayd.dev evalsuites.assayd.dev
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete crd agents.assayd.dev evalsuites.assayd.dev
 ```
 
 **This deletes all stored Agents and EvalSuites cluster-wide.** Leftover run namespaces (`assayd-run-*`) from incomplete deletions must be deleted manually; the operator normally deletes a run namespace when its last Agent is gone.
