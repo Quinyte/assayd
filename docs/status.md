@@ -4,18 +4,18 @@
 
 ## What is true today
 
-Evidence as of 2026-12-06 (`85bc470`). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted; the test column cites what proves the claim.
+Evidence as of 2026-12-06 (`85bc470`; agentgateway 1.8.1 since `3caaaa3`). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted; the test column cites what proves the claim.
 
 | Capability | Ships & measured | Limits |
 |---|---|---|
-| **An agent runs and answers** | `test/responder` deployed from registry digest, asked a question through its revision Service. `TestAnAgentAnswersThroughItsRevisionService`, `TestAnAgentAnswersThroughTheGateway` | — |
+| **An agent runs and answers** | `test/responder` deployed from registry digest, asked a question through its revision Service. `TestAnAgentAnswersARequestThroughItsRevisionService`, `TestAnAgentAnswersThroughTheGateway` | — |
 | **Traffic traverses a real gateway** | Gateway API + agentgateway 1.8.1; request reaches agent through Gateway's own Service via operator-emitted route. `TestAnAgentAnswersThroughTheGateway` | Chart ships no Gateway by default; e2e Gateway is harness-created |
 | **Policy emitted for API-key Agents** | `<agent>-auth` AgentgatewayPolicy written for eligible API-key Agents: `401` for no key, `403` for wrong group, `200` for permitted. `TestTheGatewayRefusesADisallowedPrincipal` | Only for gateway-enabled Agents with `auth: apikey`; not for `auth: none`; not for refused Adopt. Legacy routes (pre-compiler) are `GovernanceSkipped`. One probe proves one replica (`AuthVerifiedOnOneReplica`). |
 | **Gateway can be made the only way in** | Hand-authored NetworkPolicy: gateway reaches agent, ordinary namespace does not, operator card-fetch gets through. `TestTheGatewayIsTheOnlyWayIn` | Operator materializes no NetworkPolicy. The harness skips this test on kind (`ASSAYD_E2E_NETPOL_SKIP`); the test itself does not detect the CNI. |
 | **MCP tool call through gateway** | `tools/list` + `tools/call` via `AgentgatewayBackend`; allowlist removes disallowed tools from listing. `TestAnAgentCallsAnMCPToolThroughTheGateway`, `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` | Allowlist is hand-authored; operator does not emit it |
 | **Card fetched and digested** | Operator fetches A2A card from container, validates, digests. `TestTheOperatorRegistersTheCardItFetched` | Signature not verified; skills not cross-checked against grants; registration deadline not counted |
-| **Revision evaluated before traffic** | EvalSuite CRD; cases sent to candidate, promoted on pass, held on fail. `TestARevisionIsEvaluatedBeforeItTakesTraffic`, `TestAGatedCandidatePromotesOnlyOnAPassedVerdict` (envtest), `TestAFailingCaseHoldsTheCandidate` (envtest) | Gate controls *promotion*, not reachability: candidate's Service exists before the verdict. A first revision that fails has no predecessor serving, so reads `Ready=False`. Blue/green only; no runner Job, judge, dataset, canary, or eval through gateway. |
-| **Empty key source reported** | `ApiKeySourceEmpty` with `Ready=False`, phase `Degraded` when no `data` entries found. `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn` | Counts `data` entries, not key validity or group membership; `binaryData` is not read by agentgateway 1.8.1. A rejected entry or keys for another group read as present. |
+| **Eval gate controls promotion** | EvalSuite CRD; cases sent to candidate, promoted on pass, held on fail. `TestARevisionIsEvaluatedBeforeItTakesTraffic`, `TestAGatedCandidatePromotesOnlyOnAPassedVerdict` (envtest), `TestAFailingCaseHoldsTheCandidate` (envtest) | Gate controls *promotion*, not reachability: candidate's Service exists before the verdict. A first revision that fails has no predecessor serving, so reads `Ready=False`. Blue/green only; no runner Job, judge, dataset, canary, or eval through gateway. |
+| **Empty key source reported** | `ApiKeySourceEmpty` with `Ready=False`, phase `Degraded` when no `data` entries found. `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn` | Counts `data` entries in ConfigMaps in the Agent's run namespace (the namespace a served Agent's resources land in); `binaryData` is not read by agentgateway 1.8.1. A rejected entry or keys for another group read as present. |
 
 ### Gate exceptions
 
@@ -23,14 +23,14 @@ Not every promotion is gated:
 
 - **No gate declared** — `GatesSkipped=True/NoGatesDeclared`
 - **EvalSuite CRD absent** — `GatesSkipped=True/EvalSuiteCRDAbsent`
-- **Admitted rollback pin** — `GatesBypassed=True/PinnedRollback`, unless `status.eval` already records a `Passed` verdict for that revision. A pin needs no prior pass; it selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted.
+- **Admitted rollback pin** — `GatesBypassed=True/PinnedRollback`, unless `status.eval` already records a `Passed` verdict for that revision. A pin needs no prior pass; it selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted. A `PENDING` pin suppresses the bypass (`GatesBypassed` stays `False`) until the first revision promotes.
 - **Gate removed from Agent** — held candidate promotes without verdict
 
 ## What is NOT guaranteed
 
 Stated plainly, because a promise nothing enforces is worse than an absent feature:
 
-- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them.
+- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them. The effective auth mode — what the gateway enforces — is `auth: apikey` once an Agent's `-auth` policy is accepted and attached; `auth: none` Agents are published at once with no policy, so their route answers without credential required.
 - **Chart ships no Gateway by default.** `gateway.enabled` and `gateway.managed` both default to `false`. The managed Gateway also needs a `gateway.servingUrl`, a distinct `gateway.namespace`, and Gateway API CRDs + agentgateway controller installed externally. On install the chart tells you your agents are ungoverned.
 - **No NetworkPolicy is materialized.** Agents are directly reachable; gateway controls are bypassable by default.
 - **Card signatures not verified.** Skills not cross-checked against grants; registration deadline not counted.

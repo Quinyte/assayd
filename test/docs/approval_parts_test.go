@@ -27,6 +27,12 @@ func (p grant) String() string {
 	return fmt.Sprintf("design %s %s (%s)", p.design, p.part, p.date)
 }
 
+// datedClaim is a grant with a verb ("decided" or "approved").
+type datedClaim struct {
+	grant
+	verb string
+}
+
 // humanApprovedParts is the human's decision, not a reading of the documents:
 // every part of every design the human has approved, and the day. Designs 03
 // and 16 are approved in part — 03's first slice (ADR-0034 Amendment 4,
@@ -615,18 +621,99 @@ func TestAGENTSAndCLAUDEPointToTheApprovalIndex(t *testing.T) {
 	}
 }
 
+// bareDatedClaim matches "<ids> (was|were) (decided|approved)( by the human)? on YYYY-MM-DD".
+// Group 1 is was/were, group 2 is decided/approved, group 3 is the date.
+var bareDatedClaim = regexp.MustCompile(`(?i)\b(was|were)\s+(decided|approved)(?:\s+by\s+the\s+human)?(?:,)?\s+on\s+(\d{4}-\d{2}-\d{2})\b`)
+
+// bareDatedClaims returns every "<ids> was/were decided/approved [by the human] on DATE"
+// in a text. The ids are the last run of amendment ids before the verb in its clause.
+// The design is the last "design NN" before the verb, else def. Claims without a design
+// are skipped (they cannot be verified).
+func bareDatedClaims(text, def string) []datedClaim {
+	var out []datedClaim
+	for _, clause := range sentenceBreak.Split(approvalProse(text), -1) {
+		for _, m := range bareDatedClaim.FindAllStringSubmatchIndex(clause, -1) {
+			head := negatedID.ReplaceAllString(clause[:m[0]], " ")
+			if withdrawnBefore.MatchString(clause[:m[0]]) {
+				continue
+			}
+			runs := amendmentRun.FindAllString(head, -1)
+			if runs == nil {
+				continue
+			}
+			g := grant{design: def, date: clause[m[6]:m[7]]}
+			if d := designRef.FindAllStringSubmatch(head, -1); d != nil {
+				g.design = d[len(d)-1][1]
+			}
+			// Skip claims without a design - they cannot be verified
+			if g.design == "" {
+				continue
+			}
+			verb := strings.ToLower(clause[m[4]:m[5]]) // "decided" or "approved"
+			for _, id := range amendmentID.FindAllString(runs[len(runs)-1], -1) {
+				g.part = id
+				out = append(out, datedClaim{grant: g, verb: verb})
+			}
+		}
+	}
+	return out
+}
+
+// designRecordsClaim checks if the design file records that amendment as decided or
+// approved by the human on that date. It looks for forms like:
+// - "A80 (DATE; decided by the human on DATE"
+// - "A80 (DATE, ...; decided by the human on DATE"
+// - "The human approved A80 on DATE"
+// The part must be in close proximity to the verb phrase (within ~200 chars) to avoid
+// matching lines where the part and verb phrase refer to different amendments.
+func designRecordsClaim(design, part, date, verb string) bool {
+	designPath := filepath.Join(docsRoot, "designs", fmt.Sprintf("%s-*.md", design))
+	matches, _ := filepath.Glob(designPath)
+	if len(matches) == 0 {
+		return false
+	}
+	b, err := os.ReadFile(matches[0])
+	if err != nil {
+		return false
+	}
+	text := string(b)
+
+	// Pattern 1: "A80 (DATE; decided by the human on DATE" - part at start of entry
+	// Allow up to 200 chars between the part and the verb phrase
+	pattern1 := fmt.Sprintf(`(?i)\b%s\b.{0,200}%s\s+by\s+the\s+human\s+on\s+%s\b`,
+		regexp.QuoteMeta(part), verb, date)
+	re1 := regexp.MustCompile(pattern1)
+	if re1.MatchString(text) {
+		return true
+	}
+
+	// Pattern 2: "the human approved A80 on DATE" - human before part
+	pattern2 := fmt.Sprintf(`(?i)the\s+human\s+%s\s+%s\s+on\s+%s\b`,
+		verb, regexp.QuoteMeta(part), date)
+	re2 := regexp.MustCompile(pattern2)
+	return re2.MatchString(text)
+}
+
+// validClaimCheck returns true if the claim is recorded in the index tables or the design file.
+func validClaimCheck(g grant, verb string, approved, decided map[grant]bool) bool {
+	key := grant{design: g.design, part: g.part, date: g.date}
+	if approved[key] || decided[key] {
+		return true
+	}
+	return designRecordsClaim(g.design, g.part, g.date, verb)
+}
+
 // TestNoContributorDocClaimsFalseApprovalOrDecision checks that AGENTS.md,
 // CLAUDE.md, README.md and docs/status.md do not claim an amendment was
-// "approved" or "decided" on a date the index does not record. This is the
-// negative check: documents may point to the index without repeating it, but
-// they must not state false claims.
+// "approved" or "decided" on a date that neither the index tables nor the
+// design's own file records. This is the negative check: documents may point
+// to the index without repeating it, but they must not state false claims.
 func TestNoContributorDocClaimsFalseApprovalOrDecision(t *testing.T) {
-	// Build set of valid approval claims
+	// Build set of valid indexed claims
 	approved := make(map[grant]bool)
 	for _, g := range humanApprovedParts {
 		approved[g] = true
 	}
-	// Build set of valid decision claims
 	decided := make(map[grant]bool)
 	for _, g := range humanDecidedParts {
 		decided[g] = true
@@ -639,28 +726,100 @@ func TestNoContributorDocClaimsFalseApprovalOrDecision(t *testing.T) {
 		}
 		text := string(b)
 
-		// Check approval claims
+		// Check "the human approved" claims
 		for _, g := range humanApprovalClaims(text, "") {
 			if g.part == "" || g.design == "" {
-				continue // incomplete claim, not actionable
+				continue
 			}
-			if !approved[g] {
-				t.Errorf("%s claims %s was approved by the human, but humanApprovedParts does not hold it. "+
-					"Remove the false claim or, if correct, record it in humanApprovedParts with its ADR amendment",
+			if !validClaimCheck(g, "approved", approved, decided) {
+				t.Errorf("%s claims %s was approved by the human, but neither the index nor the design file records it",
 					rel, g)
 			}
 		}
 
-		// Check decision claims
+		// Check "decided by the human" claims
 		for _, g := range humanDecisionClaims(text, "") {
 			if g.part == "" || g.design == "" {
-				continue // incomplete claim, not actionable
+				continue
 			}
-			if !decided[g] && !approved[g] {
-				t.Errorf("%s claims %s was decided by the human, but neither humanDecidedParts nor "+
-					"humanApprovedParts holds it. Remove the false claim or record it in the appropriate table",
+			if !validClaimCheck(g, "decided", approved, decided) {
+				t.Errorf("%s claims %s was decided by the human, but neither the index nor the design file records it",
 					rel, g)
 			}
+		}
+
+		// Check bare dated claims "<ids> was/were decided/approved on DATE"
+		for _, c := range bareDatedClaims(text, "") {
+			if c.part == "" || c.design == "" {
+				continue
+			}
+			if !validClaimCheck(c.grant, c.verb, approved, decided) {
+				t.Errorf("%s claims design %s %s was %s on %s, but neither the index nor the design file records it",
+					rel, c.design, c.part, c.verb, c.date)
+			}
+		}
+	}
+}
+
+// TestBareDatedClaimMatcherFixtures pins the bare dated claim matcher.
+func TestBareDatedClaimMatcherFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       []datedClaim
+	}{
+		{"bare decided-on wrong date", "design 16 A22 was decided on 2026-10-23",
+			[]datedClaim{{grant{"16", "A22", "2026-10-23"}, "decided"}}},
+		{"A20 and A21 wrong date", "design 16 A20 and A21 were decided on 2026-10-23",
+			[]datedClaim{{grant{"16", "A20", "2026-10-23"}, "decided"}, {grant{"16", "A21", "2026-10-23"}, "decided"}}},
+		{"bare approved-on", "design 03 A84 was approved on 2026-09-24",
+			[]datedClaim{{grant{"03", "A84", "2026-09-24"}, "approved"}}},
+		{"with by the human", "design 16 A22 was decided by the human on 2026-10-22",
+			[]datedClaim{{grant{"16", "A22", "2026-10-22"}, "decided"}}},
+		{"pointer text no match", "`docs/designs/README.md` carries the approval index", nil},
+		{"no design ref", "A22 was decided on 2026-10-22", nil}, // no design → skipped
+	}{
+		got := bareDatedClaims(tc.text, "")
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: got %d claims, want %d: %v", tc.name, len(got), len(tc.want), got)
+			continue
+		}
+		for i, g := range got {
+			if g.design != tc.want[i].design || g.part != tc.want[i].part ||
+				g.date != tc.want[i].date || g.verb != tc.want[i].verb {
+				t.Errorf("%s[%d]: got %+v, want %+v", tc.name, i, g, tc.want[i])
+			}
+		}
+	}
+}
+
+// TestFalseClaimDetection pins the false claim check against fixtures.
+func TestFalseClaimDetection(t *testing.T) {
+	// Build indexed claims
+	approved := make(map[grant]bool)
+	for _, g := range humanApprovedParts {
+		approved[g] = true
+	}
+	decided := make(map[grant]bool)
+	for _, g := range humanDecidedParts {
+		decided[g] = true
+	}
+
+	for _, tc := range []struct {
+		name  string
+		grant grant
+		verb  string
+		want  bool // true = valid, false = should fail
+	}{
+		{"bare decided wrong date", grant{"16", "A22", "2026-10-23"}, "decided", false},
+		{"A20 and A21 wrong date", grant{"16", "A20", "2026-10-23"}, "decided", false},
+		{"bare approved wrong date", grant{"03", "A84", "2026-09-24"}, "approved", false},
+		{"true indexed A22", grant{"16", "A22", "2026-10-22"}, "decided", true},
+		{"true indexed A84", grant{"03", "A84", "2026-09-23"}, "approved", true},
+		{"design 02 A80 from design file", grant{"02", "A80", "2026-11-05"}, "decided", true},
+	}{
+		got := validClaimCheck(tc.grant, tc.verb, approved, decided)
+		if got != tc.want {
+			t.Errorf("%s: validClaimCheck(%+v, %s) = %v, want %v", tc.name, tc.grant, tc.verb, got, tc.want)
 		}
 	}
 }

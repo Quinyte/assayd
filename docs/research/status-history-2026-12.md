@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Status history (December 2026)
 
-This is the low-level record of what each test proves and what it does not, moved verbatim from `docs/status.md` on 2026-12-07 so the entry documents can be short and scannable. The [status page](../status.md) carries the condensed capability table.
+This is the low-level record of what each test proves and what it does not, adapted from `docs/status.md` on 2026-12-07 so the entry documents can be short and scannable. The [status page](../status.md) carries the condensed capability table.
 
 **Snapshot:** `main` `85bc470` (2026-12-06).
 
