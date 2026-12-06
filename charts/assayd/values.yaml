@@ -18,8 +18,9 @@ operator:
   image:
     repository: ghcr.io/quinyte/assayd-operator
     # Pinned, never floating: a rollout that cannot be reproduced is not a
-    # rollout. The default matches appVersion and is REFUSED unless overridden
-    # or a digest is set; see docs/install.md 'Path B: From a checkout'.
+    # rollout. The render is refused when the repository is this default, the
+    # tag equals appVersion and no digest is set: that image is not published.
+    # See docs/install.md 'Path B: From a checkout'.
     tag: "0.1.0"
     # A digest WINS over the tag when set, and the release workflow sets it to
     # the digest it published and cosign-signed. A tag can be repointed at other

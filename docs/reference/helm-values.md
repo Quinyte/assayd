@@ -111,7 +111,7 @@ A group of 4 key(s).
 
 **Default:** `0.1.0`
 
-Pinned, never floating: a rollout that cannot be reproduced is not a rollout. The default matches appVersion and is REFUSED unless overridden or a digest is set; see docs/install.md 'Path B: From a checkout'.
+Pinned, never floating: a rollout that cannot be reproduced is not a rollout. The render is refused when the repository is this default, the tag equals appVersion and no digest is set: that image is not published. See docs/install.md 'Path B: From a checkout'.
 
 #### `operator.image.digest`
 

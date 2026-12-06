@@ -142,8 +142,8 @@ which docs/supply-chain.md documents and bounds.
 {{/*
 The effective Gateway namespace: gateway.namespace if set, otherwise the
 operator's namespace. This helper is used by operator.yaml, rbac.yaml, and
-admission.yaml so all three resolve to the same value. Validation is in
-assayd.validate, which runs first in every template.
+admission.yaml so all three resolve to the same value. Those templates call
+assayd.validate, which validates it.
 */}}
 {{- define "assayd.gatewayNamespace" -}}
 {{- .Values.gateway.namespace | default .Values.namespace -}}
