@@ -14,13 +14,12 @@ operator:
     # tag equals appVersion and no digest is set: that image is not published.
     # See docs/install.md 'Path B: From a checkout'.
     tag: "0.1.0"
-    # Wins over tag when set. Verify before running: cosign verify ... (docs/install.md).
+    # Wins over tag when set. Verify before running: docs/supply-chain.md#verify-a-release
     digest: ""
     pullPolicy: IfNotPresent
-  # Prod: 2 (standby takes over on node failure). Local: forced to 1.
-  # With leader election and 2 replicas, `helm install --wait` never completes:
-  # the standby is not Ready until it holds the lease. A forbidden lease leaves
-  # /readyz failing. See docs/install.md for the one-Ready-Pod wait procedure.
+  # Prod: 2 (standby takes over on node failure). Local: forced to 1. The standby
+  # is not Ready until it holds the lease; a forbidden lease leaves /readyz failing.
+  # See docs/install.md#wait-for-the-operator
   replicas: 2
 
   # On by default. The chart grants leases permission; without it the operator
@@ -37,8 +36,8 @@ operator:
     limits:
       memory: 512Mi
 
-  # Metrics listener is off by default. When enabled, it binds :8443 with no
-  # authn/authz filters (templates/operator.yaml). Enable only in trusted nets.
+  # Off by default. When enabled, binds the default port (8443) with no authn/authz
+  # filters. Enable only in trusted nets.
   metrics:
     enabled: false
     port: 8443
@@ -51,21 +50,22 @@ operator:
 
   nodeSelector: {}
   tolerations: []
-  # Empty in prod profile: template renders soft anti-affinity so replicas prefer
-  # different nodes. Setting this replaces it. Local profile ignores affinity.
+  # Empty: in prod profile the template renders a default soft anti-affinity so
+  # replicas prefer different nodes. Setting this replaces that default. Local
+  # profile skips only the default; explicit affinity still renders.
   affinity: {}
 
 # Namespace the operator runs in. CRs may live anywhere; workloads and material
-# live in assayd-run-<agent-namespace> (hashed if name exceeds 63 chars).
+# live in assayd-run-<agent-ns>, truncated and hash-suffixed when longer than 63
+# characters (an Agent namespace of 53 or more characters).
 namespace: assayd-system
 
 # Whether the chart creates the operator's namespace. See docs/install.md §6.
 createNamespace: true
 
 gateway:
-  # false (default): no gateway resources, GovernanceSkipped=GatewayDisabled on all Agents.
-  # true: emits HTTPRoute and AgentgatewayPolicy per API-key Agent; requires Gateway API
-  # CRDs, agentgateway CRDs (startup refuses a missing AgentgatewayPolicy) and controller.
+  # When false, the operator makes no new gateway writes.
+  # See docs/status.md#what-is-true-today
   enabled: false
   # Whether this chart creates the Gateway and its namespace. Requires enabled=true.
   managed: false
@@ -89,14 +89,14 @@ admission:
   extraOperators: []
   # Identities permitted to write ConfigMaps labelled assayd.dev/api-keys.
   # Such ConfigMaps hold API-key hashes; writing one mints a principal.
-  # Never list broad groups (system:authenticated, system:serviceaccounts): see
-  # docs/install.md § admission identities.
+  # See docs/install.md#admission-identities
   apiKeyWriters:
     users: []
     groups: ["system:masters"]
   # Identities permitted to attach HTTPRoute/GRPCRoute to the assayd Gateway
-  # on any listener BUT the serving listener `http`. Grants no RBAC.
-  # Never list broad groups: see docs/install.md § admission identities.
+  # on any listener BUT the serving listener `http`. Grants no RBAC; the
+  # Gateway's allowedRoutes and the hostname checks still apply.
+  # See docs/install.md#admission-identities
   toolRouteWriters:
     users: []
     groups: []

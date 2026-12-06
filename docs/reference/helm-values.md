@@ -105,7 +105,7 @@ Pinned, never floating. Render is refused when this repository is the default, t
 
 **Default:** `""`
 
-Wins over tag when set. Verify before running: cosign verify ... (docs/install.md).
+Wins over tag when set. Verify before running: docs/supply-chain.md#verify-a-release
 
 #### `operator.image.pullPolicy`
 
@@ -115,7 +115,7 @@ Wins over tag when set. Verify before running: cosign verify ... (docs/install.m
 
 **Default:** `2`
 
-Prod: 2 (standby takes over on node failure). Local: forced to 1. With leader election and 2 replicas, `helm install --wait` never completes: the standby is not Ready until it holds the lease. A forbidden lease leaves /readyz failing. See docs/install.md for the one-Ready-Pod wait procedure.
+Prod: 2 (standby takes over on node failure). Local: forced to 1. The standby is not Ready until it holds the lease; a forbidden lease leaves /readyz failing. See docs/install.md#wait-for-the-operator
 
 ### `operator.leaderElection`
 
@@ -157,7 +157,7 @@ A group of 1 key(s).
 
 A group of 2 key(s).
 
-Metrics listener is off by default. When enabled, it binds :8443 with no authn/authz filters (templates/operator.yaml). Enable only in trusted nets.
+Off by default. When enabled, binds the default port (8443) with no authn/authz filters. Enable only in trusted nets.
 
 #### `operator.metrics.enabled`
 
@@ -193,13 +193,13 @@ PDB for prod profile. maxUnavailable, never minAvailable: minAvailable=N permits
 
 **Default:** `{}`
 
-Empty in prod profile: template renders soft anti-affinity so replicas prefer different nodes. Setting this replaces it. Local profile ignores affinity.
+Empty: in prod profile the template renders a default soft anti-affinity so replicas prefer different nodes. Setting this replaces that default. Local profile skips only the default; explicit affinity still renders.
 
 ## `namespace`
 
 **Default:** `assayd-system`
 
-Namespace the operator runs in. CRs may live anywhere; workloads and material live in assayd-run-<agent-namespace> (hashed if name exceeds 63 chars).
+Namespace the operator runs in. CRs may live anywhere; workloads and material live in assayd-run-<agent-ns>, truncated and hash-suffixed when longer than 63 characters (an Agent namespace of 53 or more characters).
 
 ## `createNamespace`
 
@@ -215,7 +215,7 @@ A group of 7 key(s).
 
 **Default:** `false`
 
-false (default): no gateway resources, GovernanceSkipped=GatewayDisabled on all Agents. true: emits HTTPRoute and AgentgatewayPolicy per API-key Agent; requires Gateway API CRDs, agentgateway CRDs (startup refuses a missing AgentgatewayPolicy) and controller.
+When false, the operator makes no new gateway writes. See docs/status.md#what-is-true-today
 
 ### `gateway.managed`
 
@@ -267,7 +267,7 @@ Additional identities permitted to write assayd.dev namespace labels AND that ge
 
 A group of 2 key(s).
 
-Identities permitted to write ConfigMaps labelled assayd.dev/api-keys. Such ConfigMaps hold API-key hashes; writing one mints a principal. Never list broad groups (system:authenticated, system:serviceaccounts): see docs/install.md § admission identities.
+Identities permitted to write ConfigMaps labelled assayd.dev/api-keys. Such ConfigMaps hold API-key hashes; writing one mints a principal. See docs/install.md#admission-identities
 
 #### `admission.apiKeyWriters.users`
 
@@ -281,7 +281,7 @@ Identities permitted to write ConfigMaps labelled assayd.dev/api-keys. Such Conf
 
 A group of 2 key(s).
 
-Identities permitted to attach HTTPRoute/GRPCRoute to the assayd Gateway on any listener BUT the serving listener `http`. Grants no RBAC. Never list broad groups: see docs/install.md § admission identities.
+Identities permitted to attach HTTPRoute/GRPCRoute to the assayd Gateway on any listener BUT the serving listener `http`. Grants no RBAC; the Gateway's allowedRoutes and the hostname checks still apply. See docs/install.md#admission-identities
 
 #### `admission.toolRouteWriters.users`
 
