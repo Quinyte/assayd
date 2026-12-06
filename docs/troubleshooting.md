@@ -127,7 +127,7 @@ Or restart the operator to refresh immediately.
 
 ### Path validation after upgrade
 
-`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused on re-apply. Existing Agents keep working (CRD validation ratcheting preserves stored values that no longer pass) until their spec is edited.
+`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused (`card_path_ratchet_test.go:139–168`).
 
 ### Legacy CRD defaults and pruning
 
@@ -216,9 +216,9 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 | `Registered=False` | `CardNameMismatch` | The card's `name` differs from the Agent's |
 | `Registered=False` | `CardUnreachable` | The card could not be fetched |
 
-## Appendix: Publishing MCP tools manually
+## Appendix: Publishing MCP tools manually (Path A only)
 
-**Prerequisite:** a working Gateway. This appendix assumes you have completed [install.md](install.md) Path A or Path B with `gateway.enabled: true`. If you installed from a checkout with `gateway.managed: true`, the Gateway already exists in `assayd-gateway`; otherwise, you must have created one yourself.
+**Prerequisite:** a working bring-your-own Gateway from Path A. This appendix follows the Path A install: the managed Gateway's `tools` listener admits only its own namespace, so the `demo-tools` namespace and the `tool-publisher` upgrade below work only on a bring-your-own Gateway.
 
 The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlists. WS-2b adds native tool allowlist and rate-limit objects emitted from `spec.tools` (see [roadmap/v0.6.md](roadmap/v0.6.md)); today you publish them manually.
 
