@@ -138,6 +138,15 @@ func handler() http.Handler {
 	// the owner releases ownership and clears /held; a non-owner never touches
 	// the state. After release, no future request blocks (ONE-SHOT).
 	holdEnabled := os.Getenv("RESPONDER_HOLD") == "true"
+	// The hold ends on its own after holdMax, so a slow test can never make
+	// the operator's case time out (its timeout is at most 10s). POST /release
+	// answers 200 only if it ended a hold that was still active.
+	holdMax := 7 * time.Second
+	if v := os.Getenv("RESPONDER_HOLD_MAX"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			holdMax = d
+		}
+	}
 	var ownerCounter uint64 // atomic counter for owner IDs
 	var (
 		holdMu       sync.Mutex
@@ -283,6 +292,11 @@ func handler() http.Handler {
 				select {
 				case <-releaseCh:
 					log.Printf("SendMessage released (owner=%d)", myID)
+				case <-time.After(holdMax):
+					log.Printf("SendMessage hold expired after %s (owner=%d)", holdMax, myID)
+					holdMu.Lock()
+					holdReleased = true
+					holdMu.Unlock()
 				case <-r.Context().Done():
 					log.Printf("SendMessage cancelled while held (owner=%d)", myID)
 					// Only the owner clears ownership.
@@ -389,6 +403,7 @@ func handler() http.Handler {
 				return
 			}
 			holdMu.Lock()
+			active := holdOwnerID != 0 && !holdReleased
 			if holdRelease != nil {
 				select {
 				case <-holdRelease:
@@ -401,6 +416,12 @@ func handler() http.Handler {
 			holdReleased = true
 			holdOwnerID = 0
 			holdMu.Unlock()
+			if !active {
+				// Nothing was held: the hold had expired, was cancelled, or
+				// never started. The caller cannot claim it observed a hold.
+				http.Error(w, "no active hold", http.StatusConflict)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprintln(w, "released")
 		})

@@ -158,9 +158,16 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	})
 	probe := startProbePod(t, ctx, probeName)
 
+	// Resolve the HTTPRoute mapping now, before the eval can start, so the
+	// read under the hold does not pay cold API discovery. NotFound is expected.
+	if _, err := getEmittedRoute(ctx, t, name); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("warm the HTTPRoute mapping: %v", err)
+	}
+
 	applyGateSuite(t, ctx, name+"-suite")
 	// Start with a passing answer and RESPONDER_HOLD=true: the responder
-	// will block at the first SendMessage until we POST /release. This holds
+	// will block at the first SendMessage until we POST /release, or until its
+	// own 7s hold limit, which keeps the operator's 10s case timeout safe. This holds
 	// the eval case in flight so we can prove the route is not published yet.
 	a := gatedAgent(name, img, name+"-suite",
 		corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"},
@@ -202,8 +209,12 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	// Release the held request so the eval can complete. Main path: check
 	// exec success AND HTTP 200. Set released only on success so the cleanup
 	// retry still runs if this fails.
+	// /release answers 200 only if it ended a hold that was still active,
+	// which proves the route read above happened while the case was held. A
+	// 409 means the hold expired first, so that proof is missing.
 	if !releaseHeldChecked(heldCtx, probe, revisionSvcURL) {
-		t.Fatalf("release failed: exec error or non-200 response")
+		t.Fatalf("release did not end an active hold (exec error, or the hold expired before the " +
+			"route read finished), so the route was not proven unpublished while the case was in flight")
 	}
 	released = true
 

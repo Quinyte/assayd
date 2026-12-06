@@ -904,3 +904,31 @@ func TestHoldEndpointsAbsentWhenDisabled(t *testing.T) {
 		t.Errorf("/release with HOLD disabled: %d, want 404", resp.StatusCode)
 	}
 }
+
+// The hold ends on its own after RESPONDER_HOLD_MAX, so a slow test cannot
+// make the operator's case time out; a /release after that answers 409, so
+// the test cannot claim it observed a hold that had already ended.
+func TestTheHoldExpiresAndALateReleaseIsRefused(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD_MAX", "300ms")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	start := time.Now()
+	resp := sendV1(t, srv.URL, `{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SendMessage after the hold expired: %d, want 200", resp.StatusCode)
+	}
+	if took := time.Since(start); took < 250*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("the held SendMessage returned after %s; want about RESPONDER_HOLD_MAX (300ms)", took)
+	}
+	r, err := http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("/release after the hold expired: %d, want 409", r.StatusCode)
+	}
+}
