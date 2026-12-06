@@ -245,7 +245,7 @@ Base URL of the serving listener (the 401 probe destination). Required when enab
 
 **Default:** `""`
 
-Gateway namespace. With managed=false, empty falls back to .Values.namespace. It must exist before install unless the chart creates it (fallback with createNamespace=true), because the chart renders Roles into it. With managed=true, must be set explicitly and differ from operator namespace.
+Gateway namespace. With managed=false, empty falls back to .Values.namespace. It must exist before install unless the chart creates it, which it does only when the effective namespace is .Values.namespace and createNamespace=true, because the chart renders Roles into it. With managed=true, must be set explicitly and differ from operator namespace.
 
 ### `gateway.hostnameSuffix`
 

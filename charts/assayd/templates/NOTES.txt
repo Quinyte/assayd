@@ -40,9 +40,9 @@ https://github.com/Quinyte/assayd/blob/main/docs/status.md#what-is-true-today
 This chart rendered the Gateway in {{ .Values.gateway.namespace }} with
 listener `http` on port 8080 and `tools` on port 8081.
 {{- else }}
-The Gateway namespace must exist before install unless this chart creates it
-(it does only when it falls back to {{ .Values.namespace }} and createNamespace
-is true): the chart renders Roles into it. Create a Gateway with a listener named `http`:
+The Gateway namespace must exist before install unless this chart creates it,
+which it does only when that namespace is {{ .Values.namespace }} and
+createNamespace is true: the chart renders Roles into it. Create a Gateway with a listener named `http`:
 
   allowedRoutes: {namespaces: {from: Selector,
     selector: {matchLabels: {assayd.dev/run-namespace: "true"}}}}
