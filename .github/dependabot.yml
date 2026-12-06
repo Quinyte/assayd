@@ -21,6 +21,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # gateway-api Go types must match the CRDs installed by hack/lib.sh
+    # (GWAPI_VERSION). Update both together, with the e2e and quickstart.
+    ignore:
+      - dependency-name: "sigs.k8s.io/gateway-api"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     commit-message:
       prefix: "build(deps)"
 

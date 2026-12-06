@@ -187,7 +187,7 @@ func TestACardOverOneMiBIsRefused(t *testing.T) {
 //
 // Mutation: check overflow before status (the original bug).
 func TestHTTPStatusTakesPrecedenceOverOversize(t *testing.T) {
-	const oversize = 1 << 20 + 1 // 1 MiB + 1 byte (independent of MaxCardBytes)
+	const oversize = 1<<20 + 1 // 1 MiB + 1 byte (independent of MaxCardBytes)
 	t.Run("302 with oversize body", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Location", "http://elsewhere/card")

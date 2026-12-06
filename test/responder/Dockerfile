@@ -10,7 +10,7 @@
 # ghcr.io/quinyte/assayd-echo by .github/workflows/echo-image.yml, and it is built the way a
 # real agent image must be: the chart's admission rejects a tagged image, so a
 # fixture built any other way could not be deployed by the thing it tests.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 # Respect go.mod's toolchain directive; a cached image with GOTOOLCHAIN=local
 # would ignore the directive and build with the base image's Go version.
 ENV GOTOOLCHAIN=auto

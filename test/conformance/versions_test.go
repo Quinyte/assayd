@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"golang.org/x/mod/modfile"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -95,5 +96,47 @@ func TestTheGatewayVersionsArePinnedOnlyInLib(t *testing.T) {
 				t.Errorf("hack/%s assigns %s (%q); pin it only in hack/lib.sh", script, name, lines)
 			}
 		}
+	}
+}
+
+// TestGoModGatewayAPIMatchesLib ensures the sigs.k8s.io/gateway-api Go types
+// in go.mod match the Gateway API CRDs installed by hack/lib.sh (GWAPI_VERSION).
+// The operator must talk to the CRDs the e2e and quickstart install; a mismatch
+// causes drift between compiled types and runtime schema.
+func TestGoModGatewayAPIMatchesLib(t *testing.T) {
+	// Read GWAPI_VERSION from lib.sh (e.g. "v1.6.0").
+	gwapiVersion := libPin(t, "GWAPI_VERSION")
+
+	// Parse go.mod properly: a regexp truncated prerelease versions and
+	// could match a comment.
+	path := filepath.Join("..", "..", "go.mod")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	f, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		t.Fatalf("parse go.mod: %v", err)
+	}
+	gomodVersion := ""
+	for _, r := range f.Require {
+		if r.Mod.Path == "sigs.k8s.io/gateway-api" {
+			gomodVersion = r.Mod.Version
+		}
+	}
+	for _, r := range f.Replace {
+		if r.Old.Path == "sigs.k8s.io/gateway-api" {
+			t.Fatalf("go.mod replaces sigs.k8s.io/gateway-api (with %s); this check reads the require line and does not model replacements", r.New)
+		}
+	}
+	if gomodVersion == "" {
+		t.Fatal("go.mod does not require sigs.k8s.io/gateway-api")
+	}
+
+	if gomodVersion != gwapiVersion {
+		t.Errorf("go.mod declares sigs.k8s.io/gateway-api %s but hack/lib.sh pins GWAPI_VERSION=%s; "+
+			"the Go types must match the CRDs the e2e and quickstart install. Update both together, "+
+			"and check .github/dependabot.yml ignores gateway-api minor/major bumps",
+			gomodVersion, gwapiVersion)
 	}
 }

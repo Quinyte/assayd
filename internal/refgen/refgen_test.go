@@ -109,7 +109,7 @@ func createOrderingFixture(t *testing.T) string {
 	// Create minimal go.mod.
 	gomod := `module github.com/Quinyte/assayd
 
-go 1.26.0
+go 1.27.0
 `
 	if err := os.WriteFile(filepath.Join(fixture, "go.mod"), []byte(gomod), 0644); err != nil {
 		t.Fatalf("write go.mod: %v", err)

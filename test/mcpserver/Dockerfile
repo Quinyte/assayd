@@ -7,7 +7,7 @@
 #
 # Same shape and same reasons as test/responder/Dockerfile — read that one for
 # the rationale behind --platform, CGO_ENABLED=0 and the digest-pinned base.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 # Respect go.mod's toolchain directive; a cached image with GOTOOLCHAIN=local
 # would ignore the directive and build with the base image's Go version.
 ENV GOTOOLCHAIN=auto

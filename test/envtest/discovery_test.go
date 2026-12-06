@@ -150,7 +150,7 @@ func TestEvalSuiteDetectorColdFailureRespectsBackoff(t *testing.T) {
 	}
 	// The stub now returns no EvalSuite CRD, so Installed() should return false.
 	if got {
-		t.Error("after the stub started succeeding with no CRD, Installed() still returns true; "+
+		t.Error("after the stub started succeeding with no CRD, Installed() still returns true; " +
 			"the new answer is not being used")
 	}
 }
