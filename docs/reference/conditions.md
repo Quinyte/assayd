@@ -1603,7 +1603,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **State:** An error while managing an `<agent>-auth` policy (reading, creating, updating or deleting it) during an abandonment, a `Create`, a `Lock`, or the re-assertion of a served policy.
 
-**What the operator does:** Returns the failure out of the gateway step, and the queue retries with backoff. On an error other than a lost race (a conflict or an already-exists), `PolicyApplyIncomplete` is raised with this reason, `Ready=False`, phase `Degraded` or `Pending`. A lost race does not raise this reason, though the transaction's own state may still withhold `Ready`.
+**What the operator does:** Returns the failure out of the gateway step, and the queue retries with backoff. On an error other than a lost race (a conflict or an already-exists), `PolicyApplyIncomplete=True` records it (as the reason, or in the message when another reason, such as `ServingRouteNotAccepted`, already leads), and `Ready=False` takes this reason, phase `Degraded` or `Pending`. A lost race does not raise this reason, though the transaction's own state may still withhold `Ready`.
 
 **Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
