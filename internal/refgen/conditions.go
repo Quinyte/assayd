@@ -526,7 +526,7 @@ func trafficText(t Traffic) string {
 		return "**not withdrawn** — this reason does not withdraw traffic already being served."
 	case TrafficDepends:
 		return "**depends on the arm** — this reason is raised from more than one state, and traffic " +
-			"stops in some of them. The note below says which."
+			"stops in some of them. See the note below."
 	}
 	return "**not established.** The code was read and the answer was not settled; this page will not guess."
 }

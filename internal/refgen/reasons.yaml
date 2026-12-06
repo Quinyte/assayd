@@ -291,7 +291,8 @@ reasons:
       queue retries.
     traffic: depends
     note: >-
-      The failed status write stops further gateway writes; route writes made
+      The retention check stops further gateway writes (the status write itself
+      succeeded, but its response lacked the auth record); route writes made
       earlier on the same pass stay in place. For example, `PreparingRoute`
       updates the route before it persists the move to `ApplyingPolicies`, so a
       published route re-prepared on this pass stays stripped, and a refused
@@ -1283,12 +1284,14 @@ reasons:
 
   - reason: PolicyWriteFailed
     state: >-
-      A create, update or delete of an `<agent>-auth` policy failed — during an
-      abandonment, a `Create`, a `Lock`, or the re-assertion of a served policy.
+      An error while managing an `<agent>-auth` policy (reading, creating,
+      updating or deleting it) during an abandonment, a `Create`, a `Lock`, or
+      the re-assertion of a served policy.
     operator: >-
-      Returns the failure out of the gateway step. `PolicyApplyIncomplete` is
-      raised, `Ready=False`, phase `Degraded` or `Pending`, and the error is
-      returned so the queue retries with backoff.
+      Returns the failure out of the gateway step, and the error is returned so
+      the queue retries with backoff. On a non-transient error
+      `PolicyApplyIncomplete` is raised, `Ready=False`, phase `Degraded` or
+      `Pending`; a write that lost a race (a conflict or an already-exists) skips those status changes.
     traffic: depends
     note: >-
       This reason writes no route itself, but a route stripped earlier on the
