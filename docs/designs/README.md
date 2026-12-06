@@ -33,6 +33,7 @@ Design-first: every component gets a design doc (per `TEMPLATE.md`) approved **b
 | 25 | model-operator + ModelHub | P5 | L | **HYPOTHESIS (ADR-0030)** · r2 — critique **PASS** (`25-…`, `reviews/25-review.md`; awaiting user approval, ADR-0026) |
 | 26 | Tenant CR fan-out | ent | L | **HYPOTHESIS (ADR-0030)** · r3 — critique **PASS** (`26-…`, `reviews/26-review.md`; **R3-a required pre-ADR-0026**: cross-cluster ownerRef lifecycle); **A1 (2026-09-03) uncritiqued** — run namespace ownership per mode |
 | 27 | Compliance profile packs | ent | M | **HYPOTHESIS (ADR-0030)** · r2 — critique **PASS** (`27-…`, `reviews/27-review.md`; **R2-a required pre-ADR-0026**: chainer runtime home); **A1 (2026-09-03) uncritiqued** — hard-mode gate integrity is an attested exception |
+| 28 | Condition and CEL message cap | P1 | S | **not approved** — proposed for the lightweight design track (ADR-0036 §2), critique pending (`28-…`). Caps condition and CEL validation messages at ~200 characters plus a docs anchor; long explanations move to `docs/reference/conditions.md`. WS-4b (#202) |
 
 Update this table when a design starts / lands. Decisions made during design → new ADR.
 
