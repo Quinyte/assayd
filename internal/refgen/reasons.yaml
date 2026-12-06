@@ -397,17 +397,6 @@ reasons:
       reason `Available` and phase `Ready`, and does not promote.
     traffic: not-withdrawn
 
-  - reason: CandidateMaterialUnavailable
-    state: >-
-      The candidate revision's material is unavailable (e.g. terminating or
-      content mismatch), while the active revision is verified available and
-      holding traffic.
-    operator: >-
-      Records the candidate, sets `Progressing=True` naming the blocked
-      revision, keeps `Ready=True` with reason `Available` and phase `Held`,
-      and does not create the candidate's workload.
-    traffic: not-withdrawn
-
   - reason: CardDrifted
     state: >-
       The revision serves an Agent Card whose digest differs from the one
@@ -1064,6 +1053,9 @@ reasons:
     operator: >-
       Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`,
       phase `Degraded`, and returns with no error — terminal until a human acts.
+      A candidate-only failure — material for a new revision unavailable while
+      an earlier revision is healthy — also degrades the Agent; a hold that keeps
+      `Ready=True` is tracked in #245.
     traffic: not-withdrawn
     disagreement: >-
       Design 02 (§ on revision material, and amendments A41 and A72) specifies
@@ -1075,10 +1067,13 @@ reasons:
     state: >-
       Writing or verifying a revision's immutable copies failed for a reason that
       is not a typed material error — an RBAC refusal, an unavailable API server,
-      cache lag.
+      cache lag, or a terminating copy blocking recreation.
     operator: >-
       Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`,
       phase `Degraded`, and RETURNS THE ERROR so the queue retries with backoff.
+      A candidate-only failure — material for a new revision unavailable while
+      an earlier revision is healthy — also degrades the Agent; a hold that keeps
+      `Ready=True` is tracked in #245.
     traffic: not-withdrawn
     disagreement: >-
       The same design-versus-code conflict as `MaterialInvalid`: design 02 says
