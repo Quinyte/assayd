@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 
 This is the low-level record of what each test proves and what it does not, adapted from `docs/status.md` on 2026-12-07 so the entry documents can be short and scannable. The [status page](../status.md) carries the condensed capability table.
 
-**Snapshot:** `main` `85bc470` (2026-12-06).
+**Snapshot:** `main` `85bc470` (2026-12-06). agentgateway 1.8.1 measurements from `3caaaa3`.
 
 **Approval status:** No design is approved whole. `docs/designs/README.md` carries the approval index and the table of every design; it summarises the Status lines and does not override them (ADR-0030 Amendment 1). Check the Status line of the design you are about to touch.
 

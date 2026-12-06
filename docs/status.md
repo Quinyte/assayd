@@ -15,7 +15,7 @@ Evidence as of 2026-12-06 (`85bc470`; agentgateway 1.8.1 since `3caaaa3`). Each 
 | **MCP tool call through gateway** | `tools/list` + `tools/call` via `AgentgatewayBackend`; allowlist removes disallowed tools from listing. `TestAnAgentCallsAnMCPToolThroughTheGateway`, `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` | Allowlist is hand-authored; operator does not emit it |
 | **Card fetched and digested** | Operator fetches A2A card from container, validates, digests. `TestTheOperatorRegistersTheCardItFetched` | Signature not verified; skills not cross-checked against grants; registration deadline not counted |
 | **Eval gate controls promotion** | EvalSuite CRD; cases sent to candidate, promoted on pass, held on fail. `TestARevisionIsEvaluatedBeforeItTakesTraffic`, `TestAGatedCandidatePromotesOnlyOnAPassedVerdict` (envtest), `TestAFailingCaseHoldsTheCandidate` (envtest) | Gate controls *promotion*, not reachability: candidate's Service exists before the verdict. A first revision that fails has no predecessor serving, so reads `Ready=False`. Blue/green only; no runner Job, judge, dataset, canary, or eval through gateway. |
-| **Empty key source reported** | `ApiKeySourceEmpty` with `Ready=False`, phase `Degraded` when no `data` entries found. `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn` | Counts `data` entries in ConfigMaps in the Agent's run namespace (the namespace a served Agent's resources land in); `binaryData` is not read by agentgateway 1.8.1. A rejected entry or keys for another group read as present. |
+| **Empty key source reported** | `ApiKeySourceEmpty` with `Ready=False`, phase `Degraded` when no `data` entries found. `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn` | Raised only for a served API-key Agent, with no in-flight auth transaction at the end of the pass, after a successful live list using its policy's selector. A failed list preserves a prior report. Counts `data` entries only; `binaryData` is not read by agentgateway 1.8.1. A rejected entry or keys for another group read as present. |
 
 ### Gate exceptions
 
@@ -23,14 +23,15 @@ Not every promotion is gated:
 
 - **No gate declared** — `GatesSkipped=True/NoGatesDeclared`
 - **EvalSuite CRD absent** — `GatesSkipped=True/EvalSuiteCRDAbsent`
-- **Admitted rollback pin** — `GatesBypassed=True/PinnedRollback`, unless `status.eval` already records a `Passed` verdict for that revision. A pin needs no prior pass; it selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted. A `PENDING` pin suppresses the bypass (`GatesBypassed` stays `False`) until the first revision promotes.
+- **Admitted rollback pin not yet serving** — `GatesBypassed=True/PinnedRollback` once admitted, even when `status.eval` records a `Passed` verdict for that revision, because the pin selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted.
+- **Admitted rollback pin that is serving** — `GatesBypassed` is suppressed (`False`) when the current `status.eval` pair records a `Passed` verdict for that revision; otherwise `GatesBypassed=True/PinnedRollback`.
 - **Gate removed from Agent** — held candidate promotes without verdict
 
 ## What is NOT guaranteed
 
 Stated plainly, because a promise nothing enforces is worse than an absent feature:
 
-- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them. The effective auth mode — what the gateway enforces — is `auth: apikey` once an Agent's `-auth` policy is accepted and attached; `auth: none` Agents are published at once with no policy, so their route answers without credential required.
+- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them. **What the operator verifies:** API-key publication requires the Gateway to accept the route AND an attributable anonymous `401` probe (one replica, `AuthVerifiedOnOneReplica`); a new `auth: none` route skips the operator's policy and probe; a foreign policy can still block publication.
 - **Chart ships no Gateway by default.** `gateway.enabled` and `gateway.managed` both default to `false`. The managed Gateway also needs a `gateway.servingUrl`, a distinct `gateway.namespace`, and Gateway API CRDs + agentgateway controller installed externally. On install the chart tells you your agents are ungoverned.
 - **No NetworkPolicy is materialized.** Agents are directly reachable; gateway controls are bypassable by default.
 - **Card signatures not verified.** Skills not cross-checked against grants; registration deadline not counted.
