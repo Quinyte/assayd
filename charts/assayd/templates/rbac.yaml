@@ -26,9 +26,9 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "assayd.operator.name" . }}
-    namespace: {{ .Values.namespace }}
+    namespace: {{ .Values.namespace | quote }}
 {{- if .Values.gateway.enabled }}
-{{- $gwNS := .Values.gateway.namespace | default .Values.namespace }}
+{{- $gwNS := include "assayd.gatewayNamespace" . }}
 ---
 # Design 03 §3.3: a dataplane NACK is a Warning Event on the Gateway, reason
 # AgentGatewayNackError, and it is the ONLY observable of a rejected config
@@ -45,7 +45,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ include "assayd.operator.name" . }}-gateway-events
-  namespace: {{ $gwNS }}
+  namespace: {{ $gwNS | quote }}
   labels:
     {{- include "assayd.labels" . | nindent 4 }}
 rules:
@@ -57,7 +57,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ include "assayd.operator.name" . }}-gateway-events
-  namespace: {{ $gwNS }}
+  namespace: {{ $gwNS | quote }}
   labels:
     {{- include "assayd.labels" . | nindent 4 }}
 roleRef:
@@ -67,7 +67,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "assayd.operator.name" . }}
-    namespace: {{ .Values.namespace }}
+    namespace: {{ .Values.namespace | quote }}
 ---
 # Design 03 A75: before it credits a 401, the operator reads the assayd
 # Gateway: its labels, for a policy that selects it; its listeners, to know
@@ -79,7 +79,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ include "assayd.operator.name" . }}-gateway-labels
-  namespace: {{ $gwNS }}
+  namespace: {{ $gwNS | quote }}
   labels:
     {{- include "assayd.labels" . | nindent 4 }}
 rules:
@@ -92,7 +92,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ include "assayd.operator.name" . }}-gateway-labels
-  namespace: {{ $gwNS }}
+  namespace: {{ $gwNS | quote }}
   labels:
     {{- include "assayd.labels" . | nindent 4 }}
 roleRef:
@@ -102,5 +102,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ include "assayd.operator.name" . }}
-    namespace: {{ .Values.namespace }}
+    namespace: {{ .Values.namespace | quote }}
 {{- end }}

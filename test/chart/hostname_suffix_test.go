@@ -34,6 +34,7 @@ func TestANonLowercaseHostnameSuffixDoesNotRender(t *testing.T) {
 		{"Agents_Example", controller.DefaultGatewayHostnameSuffix},
 	} {
 		out, err := exec.Command("helm", "template", "assayd", chartPath,
+			"--set", "operator.image.tag=test",
 			"--set", "gateway.hostnameSuffix="+c.suffix).CombinedOutput()
 		if err == nil {
 			t.Errorf("the chart rendered with gateway.hostnameSuffix=%q; every route's hostname would fail "+
@@ -49,6 +50,7 @@ func TestANonLowercaseHostnameSuffixDoesNotRender(t *testing.T) {
 	}
 	// CONTROL: a lowercase suffix renders, so the refusals are about its form.
 	if out, err := exec.Command("helm", "template", "assayd", chartPath,
+		"--set", "operator.image.tag=test",
 		"--set", "gateway.hostnameSuffix=agents.example").CombinedOutput(); err != nil {
 		t.Errorf("a lowercase gateway.hostnameSuffix no longer renders: %v\n%s", err, out)
 	}

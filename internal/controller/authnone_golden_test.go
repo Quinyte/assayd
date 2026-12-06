@@ -27,12 +27,15 @@ import (
 //	go test ./internal/controller -run Golden -update
 var update = flag.Bool("update", false, "rewrite the golden files under testdata/")
 
+// REUSE-IgnoreStart
 const goldenHeader = "# SPDX-FileCopyrightText: 2026 Quinyte\n" +
 	"# SPDX-License-Identifier: Apache-2.0\n" +
 	"#\n" +
 	"# GOLDEN FILE, rendered by the code under test. Regenerate with\n" +
 	"#   go test ./internal/controller -run Golden -update\n" +
 	"# and read the diff.\n"
+
+// REUSE-IgnoreEnd
 
 func authTestAgent(auth string) *assaydv1alpha1.Agent {
 	return &assaydv1alpha1.Agent{

@@ -1,8 +1,15 @@
-{{- if .Values.createNamespace | default true }}
+{{- /*
+Render the operator's Namespace when createNamespace is true OR the key is
+missing (which happens on `helm upgrade --reuse-values` from a pre-keep chart).
+Treating a missing key as true preserves the existing behavior: the chart has
+always created the namespace by default, and an upgrade should not silently
+drop it because the old values lack the key.
+*/ -}}
+{{- if or (not (hasKey .Values "createNamespace")) .Values.createNamespace }}
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: {{ .Values.namespace }}
+  name: {{ .Values.namespace | quote }}
   labels:
     {{- include "assayd.labels" . | nindent 4 }}
     # The operator's own namespace runs under the restricted Pod Security
@@ -11,4 +18,9 @@ metadata:
     # than discovered later.
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
+  annotations:
+    # Helm does not delete a kept object on uninstall, or when a later revision
+    # stops rendering it. A Namespace rendered by an earlier chart lacks this
+    # until an upgrade that renders it adds it (docs/install.md §6).
+    helm.sh/resource-policy: keep
 {{- end }}

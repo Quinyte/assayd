@@ -48,7 +48,8 @@ const (
 
 func renderedAdmission(t *testing.T, helmArgs ...string) map[string]*unstructured.Unstructured {
 	t.Helper()
-	args := append([]string{"template", "assayd", filepath.Join("..", "..", "charts", "assayd")}, helmArgs...)
+	// The image is irrelevant to the policies; the chart refuses to render without one.
+	args := append([]string{"template", "assayd", filepath.Join("..", "..", "charts", "assayd"), "--set", "operator.image.tag=envtest"}, helmArgs...)
 	out, err := exec.Command("helm", args...).Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)

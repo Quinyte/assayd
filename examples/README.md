@@ -5,22 +5,14 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
 ## Prerequisites
 
 - A Kubernetes cluster with:
-  - The assayd chart installed (`helm install assayd charts/assayd`)
+  - The assayd chart installed (see [docs/install.md](../docs/install.md) "Path B: From a checkout")
   - Gateway API v1.0+ CRDs installed
   - agentgateway 1.5.0+ running
   - A Gateway in the assayd-gateway namespace (the chart can ship one with `gateway.enabled=true` and the quickstart values)
 - `kubectl` configured with an explicit context (this example never uses the ambient context)
 - `jq` (the api-key.sh script uses it to JSON-encode the key entry)
 
-**Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The install must list the writer:
-
-```bash
-helm install assayd charts/assayd \
-  --set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}' \
-  # ... other quickstart values
-```
-
-The quickstart (`hack/quickstart.sh`, issue #193) will set this automatically.
+**Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The Path B command in `docs/install.md` lists both `system:masters` and `kubeadm:cluster-admins`; the quickstart lists `kubeadm:cluster-admins`. For a custom install, pass the full list you intend, because the flag replaces it: `--set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}'`.
 
 ## Files
 

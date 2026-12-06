@@ -53,6 +53,7 @@ The file opens by saying:
 | [`operator.tolerations`](#operatortolerations) | `[]` |
 | [`operator.affinity`](#operatoraffinity) | `{}` |
 | [`namespace`](#namespace) | `assayd-system` |
+| [`createNamespace`](#createnamespace) | `true` |
 | [`gateway.enabled`](#gatewayenabled) | `false` |
 | [`gateway.managed`](#gatewaymanaged) | `false` |
 | [`gateway.name`](#gatewayname) | `assayd` |
@@ -110,7 +111,7 @@ A group of 4 key(s).
 
 **Default:** `0.1.0`
 
-Pinned, never floating: a rollout that cannot be reproduced is not a rollout.
+Pinned, never floating: a rollout that cannot be reproduced is not a rollout. The render is refused when the repository is this default, the tag equals appVersion and no digest is set: that image is not published. See docs/install.md 'Path B: From a checkout'.
 
 #### `operator.image.digest`
 
@@ -221,6 +222,12 @@ Left empty on purpose: the template renders a soft anti-affinity by default so b
 **Default:** `assayd-system`
 
 The namespace the operator runs in. CRs may live anywhere. Agent WORKLOADS and revision material do not live where the Agent does: the operator creates one `assayd-run-<agent-namespace>` per namespace that holds an Agent (design 02 A42), and keeps its binding records here.
+
+## `createNamespace`
+
+**Default:** `true`
+
+Whether the chart creates the operator's namespace. Set to false when the namespace already exists and this release did not create it. Not checked by the chart: on an existing release whose manifest renders the namespace, switching to false (or changing `namespace`) deletes it unless the live namespace carries helm.sh/resource-policy: keep. See docs/install.md §6.
 
 ## `gateway`
 

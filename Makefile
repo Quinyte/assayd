@@ -146,10 +146,19 @@ release-workflow: ## a dispatch publishes only the tag it was started from; noth
 	go test ./test/release/... -count=1
 
 chart-conform: ## validate rendered manifests against the k8s schemas we support
-	@for v in 1.34.0 1.35.0 1.36.0; do \
+	@set -euo pipefail; \
+	tmpfile=$$(mktemp); \
+	trap 'rm -f "$$tmpfile"' EXIT; \
+	if ! helm template assayd charts/assayd --set operator.image.tag=conform > "$$tmpfile"; then \
+		echo "ERROR: helm template failed" >&2; \
+		exit 1; \
+	fi; \
+	n=$$(grep -c '^kind:' "$$tmpfile" || true); \
+	if [ "$$n" -eq 0 ]; then echo "ERROR: the render produced no objects to validate" >&2; exit 1; fi; \
+	echo "==> $$n rendered objects"; \
+	for v in 1.34.0 1.35.0 1.36.0; do \
 		echo "==> kubeconform $$v"; \
-		helm template assayd charts/assayd | kubeconform -strict -summary \
-			-kubernetes-version $$v -ignore-missing-schemas || exit 1; \
+		kubeconform -strict -summary -kubernetes-version $$v -ignore-missing-schemas < "$$tmpfile" || exit 1; \
 	done
 
 test: fmt vet unit docs conformance envtest chart release-workflow ## the pre-commit gate

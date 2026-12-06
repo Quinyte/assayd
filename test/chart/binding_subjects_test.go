@@ -131,7 +131,7 @@ func bindingProfiles() []bindingProfile {
 				"--set", "gateway.namespace=agentgateway-system", "--set", "namespace=assayd-elsewhere",
 				"--set", "gateway.name=gw", "--set", "gateway.url=http://gw.example:8081",
 				"--set", "gateway.hostnameSuffix=example.test", "--set", "operator.metrics.enabled=true",
-				"--set", "operator.image.tag=0.0.0-moved"),
+				"--set", "operator.image.tag=0.0.0-moved", "--set", "operator.image.repository=my.registry/assayd-operator"),
 			namespace: "assayd-elsewhere", gatewayNamespace: "agentgateway-system", gateway: true,
 		},
 	)
@@ -281,6 +281,13 @@ var rbacTemplateValues = map[string]bool{
 	// assayd.validate refuses an empty tag and `latest`. A free string; moved
 	// by the operator-moved profile.
 	"operator.image.tag": true,
+	// assayd.validate checks repository to allow rendering when tag matches
+	// appVersion but repo is not the default. A free string; moved by the
+	// operator-moved profile.
+	"operator.image.repository": true,
+	// assayd.validate checks digest to allow rendering when tag matches
+	// appVersion. Set by the test helper's default tag.
+	"operator.image.digest": true,
 	// assayd.validate and assayd.labels read it. prod and local across
 	// renderMatrix, the only values assayd.validate accepts.
 	"profile": true,

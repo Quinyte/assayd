@@ -38,12 +38,16 @@ var update = flag.Bool("update", false, "rewrite the golden files under testdata
 // goldenHeader is written above every golden file, because every tracked file
 // carries an SPDX identifier (test/docs/licensing_test.go) and REUSE.toml does
 // not cover testdata.
+//
+// REUSE-IgnoreStart
 const goldenHeader = "# SPDX-FileCopyrightText: 2026 Quinyte\n" +
 	"# SPDX-License-Identifier: Apache-2.0\n" +
 	"#\n" +
 	"# GOLDEN FILE, rendered by the code under test. Regenerate with\n" +
 	"#   go test ./internal/compiler -run Golden -update\n" +
 	"# and read the diff: this is the exact object the gateway would be handed once the compiler is wired.\n"
+
+// REUSE-IgnoreEnd
 
 // assertGolden compares a rendered object with its committed golden file. The
 // comparison is of the whole file, byte for byte, so a field added, removed or

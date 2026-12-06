@@ -18,6 +18,7 @@ func TestAnEnabledGatewayWithNoServingURLDoesNotRender(t *testing.T) {
 		t.Fatal("helm is required to test the chart")
 	}
 	out, err := exec.Command("helm", "template", "assayd", chartPath,
+		"--set", "operator.image.tag=test",
 		"--set", "gateway.enabled=true").CombinedOutput()
 	if err == nil {
 		t.Fatal("the chart rendered with gateway.enabled=true and no gateway.servingUrl; the " +
@@ -26,8 +27,9 @@ func TestAnEnabledGatewayWithNoServingURLDoesNotRender(t *testing.T) {
 	if !strings.Contains(string(out), "gateway.servingUrl") {
 		t.Errorf("the render failed without naming gateway.servingUrl: %s", out)
 	}
-	// The default, gateway off, still renders with no URL.
-	if out, err := exec.Command("helm", "template", "assayd", chartPath).CombinedOutput(); err != nil {
+	// The default, gateway off, still renders with no URL (but needs an explicit tag).
+	if out, err := exec.Command("helm", "template", "assayd", chartPath,
+		"--set", "operator.image.tag=test").CombinedOutput(); err != nil {
 		t.Errorf("the default install no longer renders: %v\n%s", err, out)
 	}
 }

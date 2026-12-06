@@ -84,7 +84,7 @@ operator.yaml and NOTES.txt fall back to it. assayd.validate refuses a suffix
 that is not a lowercase DNS name, as the operator does, so it is used as given,
 read as its string when `--set` typed it as a number or a boolean.
 */ -}}
-{{- $gwNS := .Values.gateway.namespace | default .Values.namespace -}}
+{{- $gwNS := include "assayd.gatewayNamespace" . -}}
 {{- $serving := "http" -}}
 {{- $suffix := .Values.gateway.hostnameSuffix | default "assayd.internal" | toString -}}
 {{- $toolWriters := .Values.admission.toolRouteWriters | default dict -}}

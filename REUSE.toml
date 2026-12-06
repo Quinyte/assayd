@@ -41,8 +41,9 @@ SPDX-FileCopyrightText = "2026 Quinyte"
 SPDX-License-Identifier = "Apache-2.0"
 
 # Repository metadata, CI, module files, and the agent/skill definitions.
+# LICENSES/ holds the canonical license texts for REUSE compliance.
 [[annotations]]
-path = [".github/**", ".claude/**", "go.mod", "go.sum", ".gitignore", "LICENSE", "NOTICE"]
+path = [".github/**", ".claude/**", "go.mod", "go.sum", ".gitignore", "LICENSE", "NOTICE", "LICENSES/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Quinyte"
 SPDX-License-Identifier = "Apache-2.0"

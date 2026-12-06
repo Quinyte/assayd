@@ -19,6 +19,17 @@ Guard rails, evaluated at render time rather than discovered at runtime.
 {{- fail "operator.image.tag: latest is refused. Pin a version, or a digest where it matters." -}}
 {{- end -}}
 {{- /*
+The default image tag matches appVersion, which is NOT published to the default
+registry. A released chart sets operator.image.digest, so it pulls by digest.
+A checkout install must override the tag (--set operator.image.tag=...) or build
+locally. A private registry with the same tag is allowed (e.g. mirrored image).
+This fails early instead of letting helm install pull an image that does not exist.
+*/ -}}
+{{- $defaultRepo := "ghcr.io/quinyte/assayd-operator" -}}
+{{- if and (not .Values.operator.image.digest) (eq .Values.operator.image.repository $defaultRepo) (eq .Values.operator.image.tag .Chart.AppVersion) -}}
+{{- fail (printf "operator.image.tag %q (the chart's appVersion) is not published to %s. This chart was checked out from source, not installed from a release. Either:\n  - Build the operator locally: see docs/install.md 'Path B: From a checkout'\n  - Set an explicit tag: --set operator.image.tag=<your-tag>\n  - Install a released chart: helm install assayd oci://ghcr.io/quinyte/charts/assayd" .Values.operator.image.tag $defaultRepo) -}}
+{{- end -}}
+{{- /*
 Every emitted route's hostname ends in gateway.hostnameSuffix, and the HTTPRoute
 CRD refuses a hostname that is not a lowercase DNS name. With gateway.enabled the
 operator refuses such a suffix at startup; refused here, the install fails with
@@ -37,6 +48,49 @@ operator's default otherwise, so it never repeats a value that would be refused.
 {{- $hint = "assayd.internal" -}}
 {{- end -}}
 {{- fail (printf "gateway.hostnameSuffix %q is not a lowercase DNS name. Every emitted route's hostname ends in it, and the HTTPRoute CRD refuses one that is not lowercase; with gateway.enabled, the operator also refuses it at startup. Use lowercase letters, digits, '-' and '.', such as %q" $suffix $hint) -}}
+{{- end -}}
+{{- /*
+Validate gateway identifiers on BOTH paths (managed and unmanaged).
+The unmanaged (bring-your-own Gateway) path uses standard DNS-1123 rules:
+  - Namespaces: label (≤63 chars, no dots)
+  - Gateway names: subdomain (≤253 chars, dots allowed, e.g. edge.prod)
+The managed path uses stricter letter-first rules to avoid YAML coercion.
+*/ -}}
+{{- if .Values.gateway.enabled -}}
+{{- /* DNS-1123 label: Kubernetes namespace grammar (allows digit-first) */ -}}
+{{- $dns1123Label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- /* DNS-1123 subdomain: Gateway name grammar (allows dots, e.g. edge.prod) */ -}}
+{{- $dns1123Subdomain := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" -}}
+{{- /* Type checks BEFORE defaulting: refuse non-strings explicitly set */ -}}
+{{- $gwNSRaw := .Values.gateway.namespace -}}
+{{- $opNS := .Values.namespace -}}
+{{- $gwName := .Values.gateway.name -}}
+{{- /* Validate gateway.namespace if explicitly set and not a string.
+       ne $gwNSRaw nil catches booleans and numbers; kindIs "string" must follow. */ -}}
+{{- if and (ne $gwNSRaw nil) (not (kindIs "string" $gwNSRaw)) -}}
+{{- fail (printf "gateway.namespace is %T, not a string. Use --set-string gateway.namespace=... instead of --set." $gwNSRaw) -}}
+{{- end -}}
+{{- if not (kindIs "string" $gwName) -}}
+{{- fail (printf "gateway.name is %T, not a string. Use --set-string gateway.name=... instead of --set." $gwName) -}}
+{{- end -}}
+{{- if not (kindIs "string" $opNS) -}}
+{{- fail (printf "namespace is %T, not a string. Use --set-string namespace=... instead of --set." $opNS) -}}
+{{- end -}}
+{{- /* Resolve gateway namespace: explicit string or fallback to operator's */ -}}
+{{- $gwNS := "" -}}
+{{- if and (kindIs "string" $gwNSRaw) (ne $gwNSRaw "") -}}
+{{- $gwNS = $gwNSRaw -}}
+{{- else -}}
+{{- $gwNS = $opNS -}}
+{{- end -}}
+{{- /* Validate gateway.namespace (or the fallback) with DNS-1123 label */ -}}
+{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123Label $gwNS)) -}}
+{{- fail (printf "gateway.namespace %q is not a valid DNS-1123 label (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwNS) -}}
+{{- end -}}
+{{- /* Validate gateway.name with DNS-1123 subdomain (dots allowed for BYO names like edge.prod) */ -}}
+{{- if or (eq $gwName "") (gt (len $gwName) 253) (not (regexMatch $dns1123Subdomain $gwName)) -}}
+{{- fail (printf "gateway.name %q is not a valid DNS-1123 subdomain (lowercase alphanumeric, hyphens and dots, 1-253 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -83,4 +137,16 @@ which docs/supply-chain.md documents and bounds.
 {{- else -}}
 {{ $img.repository }}:{{ $img.tag }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The effective Gateway namespace: gateway.namespace if set, otherwise the
+operator's namespace. This helper is used by operator.yaml, rbac.yaml, and
+admission.yaml so all three resolve to the same value. assayd.validate checks
+it only when gateway.enabled is true; with the gateway off it is still rendered,
+unvalidated, into the operator's --gateway-namespace flag and the admission
+policies.
+*/}}
+{{- define "assayd.gatewayNamespace" -}}
+{{- .Values.gateway.namespace | default .Values.namespace -}}
 {{- end -}}

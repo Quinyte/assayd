@@ -292,6 +292,24 @@ helm upgrade assayd charts/assayd \
 
 Keep the same `operator.image.*` overrides you used at install. If you built a new image, set `IMAGE_TAG` to its tag.
 
+### Changing namespace settings on an existing release
+
+On an upgrade, Helm deletes every object the previous release revision rendered and the new revision does not, unless the **live** object carries `helm.sh/resource-policy: keep`. That includes Namespaces. (On uninstall, Helm reads `keep` from the stored manifest instead.) This chart now renders the operator Namespace, and the managed Gateway Namespace, with `keep`. A Namespace rendered by an earlier chart revision does not have it yet, and **the chart does not check**.
+
+Before you set `createNamespace=false`, change `namespace` or `gateway.namespace`, or turn `gateway.managed` off on an existing release:
+
+1. Find the revision Helm compares against. `helm history assayd -n <release-namespace>` lists revisions; the upgrade baseline is the latest one whose status is `deployed`. If none is `deployed`, stop: the baseline is not clear, and this procedure does not cover it.
+2. List the Namespaces that revision rendered:
+   `helm get manifest assayd -n <release-namespace> --revision <N> | grep -A2 '^kind: Namespace'`.
+   A Namespace that is not listed is not at risk.
+3. Mark every listed Namespace that your change stops rendering, directly on the cluster:
+   `kubectl annotate namespace <ns> helm.sh/resource-policy=keep --overwrite`.
+   Helm checks the live object, so this is enough; no extra upgrade is needed. If you are unsure which Namespaces the change stops rendering, mark every listed one: `keep` only stops Helm deleting it.
+4. Check each one: `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep`.
+5. Then upgrade with the change.
+
+A listed Namespace without a live `keep` is deleted, with everything in it, by the upgrade that stops rendering it.
+
 ### Wait for the operator
 
 Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck. Wait for a Ready pod from the NEW ReplicaSet:
@@ -358,13 +376,26 @@ kubectl delete agents --all-namespaces --all
 kubectl delete evalsuites --all-namespaces --all
 ```
 
+**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
+
 Then uninstall:
 
 ```bash
-helm uninstall assayd
+helm uninstall assayd -n <release-namespace>
 ```
 
-This removes the operator, admission policies, and (with `gateway.managed: true`) the Gateway namespace. CRDs remain:
+Use the same `-n <release-namespace>` as the manifest check. This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
+
+To delete retained namespaces intentionally:
+
+```bash
+kubectl delete namespace assayd-system   # operator namespace
+kubectl delete namespace assayd-gateway  # only if gateway.managed was true
+```
+
+**`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace. On an existing release, follow [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release) first.
+
+CRDs remain:
 
 ```bash
 kubectl delete crd agents.assayd.dev evalsuites.assayd.dev
