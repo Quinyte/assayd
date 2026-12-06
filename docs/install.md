@@ -303,8 +303,9 @@ unset RELEASE_NS OPERATOR_NS
 if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
   # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
   if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
-      -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace} {.metadata.annotations.meta\.helm\.sh/release-name} {.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{end}'); then
-    owned=$(printf '%s\n' "$rows" | awk -v ns="$CANDIDATE_NS" '$2 == "assayd" && $3 == ns {print $1}')
+      -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace}{"\t"}{.metadata.annotations.meta\.helm\.sh/release-name}{"\t"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{end}'); then
+    # Tab-separated, exactly three fields, compared as strings (never numbers).
+    owned=$(printf '%s\n' "$rows" | awk -F'\t' -v ns="$CANDIDATE_NS" 'NF == 3 && ($2 "") == "assayd" && ($3 "") == (ns "") {print $1}')
     if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
       RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
       echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
@@ -464,8 +465,9 @@ unset RELEASE_NS OPERATOR_NS
 if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
   # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
   if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
-      -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace} {.metadata.annotations.meta\.helm\.sh/release-name} {.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{end}'); then
-    owned=$(printf '%s\n' "$rows" | awk -v ns="$CANDIDATE_NS" '$2 == "assayd" && $3 == ns {print $1}')
+      -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace}{"\t"}{.metadata.annotations.meta\.helm\.sh/release-name}{"\t"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{end}'); then
+    # Tab-separated, exactly three fields, compared as strings (never numbers).
+    owned=$(printf '%s\n' "$rows" | awk -F'\t' -v ns="$CANDIDATE_NS" 'NF == 3 && ($2 "") == "assayd" && ($3 "") == (ns "") {print $1}')
     if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
       RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
       echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
