@@ -301,13 +301,18 @@ CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 ```bash
 unset RELEASE_NS OPERATOR_NS
 if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
-  found=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
-    -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace}{"\n"}{end}')
-  if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then
-    RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$found
-    echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+  # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
+  if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
+      -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace} {.metadata.annotations.meta\.helm\.sh/release-name} {.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{end}'); then
+    owned=$(printf '%s\n' "$rows" | awk -v ns="$CANDIDATE_NS" '$2 == "assayd" && $3 == ns {print $1}')
+    if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
+      RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
+      echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+    else
+      echo "expected exactly one operator Deployment owned by release assayd in ${CANDIDATE_NS}; got: '${rows}': stop" >&2
+    fi
   else
-    echo "expected exactly one operator Deployment from this release, found: '${found}': stop" >&2
+    echo "could not read the release's objects: stop" >&2
   fi
 else
   echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
@@ -439,7 +444,7 @@ See #229 for details.
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 
 ```bash
-kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite
 ```
 
 **CRD validation after upgrade:** `spec.card.path` gains validation—paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
@@ -457,13 +462,18 @@ CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 ```bash
 unset RELEASE_NS OPERATOR_NS
 if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
-  found=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
-    -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace}{"\n"}{end}')
-  if [ "$(printf '%s\n' "$found" | grep -c .)" = 1 ]; then
-    RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$found
-    echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+  # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
+  if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
+      -o jsonpath='{range .items[?(@.kind=="Deployment")]}{.metadata.namespace} {.metadata.annotations.meta\.helm\.sh/release-name} {.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{end}'); then
+    owned=$(printf '%s\n' "$rows" | awk -v ns="$CANDIDATE_NS" '$2 == "assayd" && $3 == ns {print $1}')
+    if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
+      RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
+      echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+    else
+      echo "expected exactly one operator Deployment owned by release assayd in ${CANDIDATE_NS}; got: '${rows}': stop" >&2
+    fi
   else
-    echo "expected exactly one operator Deployment from this release, found: '${found}': stop" >&2
+    echo "could not read the release's objects: stop" >&2
   fi
 else
   echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
