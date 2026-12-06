@@ -11,4 +11,8 @@ metadata:
     # than discovered later.
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
+  annotations:
+    # Prevent Helm from deleting this namespace on uninstall or when
+    # createNamespace is set to false on an existing release.
+    helm.sh/resource-policy: keep
 {{- end }}

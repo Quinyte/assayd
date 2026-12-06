@@ -111,7 +111,7 @@ A group of 4 key(s).
 
 **Default:** `0.1.0`
 
-Pinned, never floating: a rollout that cannot be reproduced is not a rollout.
+Pinned, never floating: a rollout that cannot be reproduced is not a rollout. The default matches appVersion and is REFUSED unless overridden or a digest is set; see docs/install.md 'Path B: From a checkout'.
 
 #### `operator.image.digest`
 
@@ -227,7 +227,7 @@ The namespace the operator runs in. CRs may live anywhere. Agent WORKLOADS and r
 
 **Default:** `true`
 
-Whether the chart creates the operator's namespace. Set to false when the namespace already exists or is managed separately.
+Whether the chart creates the operator's namespace. Set to false when the namespace already exists and was not created by this release. On an existing release the Namespace is kept (helm.sh/resource-policy: keep), not deleted, but stops being managed by Helm.
 
 ## `gateway`
 

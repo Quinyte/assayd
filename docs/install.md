@@ -364,7 +364,7 @@ Then uninstall:
 helm uninstall assayd
 ```
 
-This removes the operator, admission policies, and (with `gateway.managed: true`) the Gateway namespace. CRDs remain:
+This removes the operator and admission policies. The operator namespace (`assayd-system` by default) is **kept** (`helm.sh/resource-policy: keep`) to avoid accidental data loss; delete it manually if needed. With `gateway.managed: true`, the Gateway namespace is also kept. CRDs remain:
 
 ```bash
 kubectl delete crd agents.assayd.dev evalsuites.assayd.dev

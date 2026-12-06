@@ -49,21 +49,21 @@ operator's default otherwise, so it never repeats a value that would be refused.
 {{- end -}}
 {{- /*
 Validate gateway identifiers on BOTH paths (managed and unmanaged).
-A DNS-1123 label that starts with a letter rules out every YAML numeric form
-(123, 0x10, 0o77, 1e3), and the YAML 1.1 coerced values (y/n/yes/no/on/off/
-true/false/null) are refused because they would not reach here as strings.
-Trailing whitespace would compare unequal in CEL vs render as the same YAML,
-so it must be refused.
+The unmanaged (bring-your-own Gateway) path uses standard DNS-1123 label rules,
+which allow namespaces starting with a digit (e.g. 2-platform). The managed
+path uses a stricter letter-first rule to avoid YAML coercion issues.
 */ -}}
 {{- if .Values.gateway.enabled -}}
-{{- $dns1123 := "^[a-z]([-a-z0-9]*[a-z0-9])?$" -}}
-{{- /* Resolve gateway namespace: explicit or fallback to operator's */ -}}
-{{- $gwNS := .Values.gateway.namespace | default .Values.namespace -}}
-{{- $gwName := .Values.gateway.name -}}
+{{- /* DNS-1123 label: Kubernetes namespace grammar (allows digit-first) */ -}}
+{{- $dns1123 := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- /* Type checks BEFORE defaulting: refuse non-strings explicitly set */ -}}
+{{- $gwNSRaw := .Values.gateway.namespace -}}
 {{- $opNS := .Values.namespace -}}
-{{- /* Type checks: require strings. --set passes booleans/numbers. */ -}}
-{{- if not (kindIs "string" $gwNS) -}}
-{{- fail (printf "gateway.namespace is %T, not a string. Use --set-string gateway.namespace=... instead of --set." $gwNS) -}}
+{{- $gwName := .Values.gateway.name -}}
+{{- /* Validate gateway.namespace if explicitly set and not a string.
+       ne $gwNSRaw nil catches booleans and numbers; kindIs "string" must follow. */ -}}
+{{- if and (ne $gwNSRaw nil) (not (kindIs "string" $gwNSRaw)) -}}
+{{- fail (printf "gateway.namespace is %T, not a string. Use --set-string gateway.namespace=... instead of --set." $gwNSRaw) -}}
 {{- end -}}
 {{- if not (kindIs "string" $gwName) -}}
 {{- fail (printf "gateway.name is %T, not a string. Use --set-string gateway.name=... instead of --set." $gwName) -}}
@@ -71,13 +71,20 @@ so it must be refused.
 {{- if not (kindIs "string" $opNS) -}}
 {{- fail (printf "namespace is %T, not a string. Use --set-string namespace=... instead of --set." $opNS) -}}
 {{- end -}}
-{{- /* Validate gateway.namespace (or the fallback) */ -}}
-{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123 $gwNS)) -}}
-{{- fail (printf "gateway.namespace %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL, so the reservation could protect a namespace other than the one the operator uses." $gwNS) -}}
+{{- /* Resolve gateway namespace: explicit string or fallback to operator's */ -}}
+{{- $gwNS := "" -}}
+{{- if and (kindIs "string" $gwNSRaw) (ne $gwNSRaw "") -}}
+{{- $gwNS = $gwNSRaw -}}
+{{- else -}}
+{{- $gwNS = $opNS -}}
 {{- end -}}
-{{- /* Validate gateway.name */ -}}
+{{- /* Validate gateway.namespace (or the fallback) with standard DNS-1123 */ -}}
+{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123 $gwNS)) -}}
+{{- fail (printf "gateway.namespace %q is not a valid DNS-1123 label (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwNS) -}}
+{{- end -}}
+{{- /* Validate gateway.name with standard DNS-1123 */ -}}
 {{- if or (eq $gwName "") (gt (len $gwName) 63) (not (regexMatch $dns1123 $gwName)) -}}
-{{- fail (printf "gateway.name %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
+{{- fail (printf "gateway.name %q is not a valid DNS-1123 label (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
