@@ -4,7 +4,7 @@ What a container must do to run as an assayd Agent, and what the operator gives 
 
 The reference implementation is `test/responder`, the e2e's agent. It is a test fixture, not design 09's SDK template. It is the only agent any test here runs, so it is the only one this contract has been measured against.
 
-How an agent calls an MCP tool through the gateway is below, in *Calling an MCP tool*. How the tool is published behind the gateway is `docs/install.md` section 6.
+How an agent calls an MCP tool through the gateway is below, in *Calling an MCP tool*. How the tool is published behind the gateway is `docs/troubleshooting.md`, appendix *Publishing MCP tools manually*.
 
 ## The container
 
@@ -61,7 +61,7 @@ The responder implements one method of A2A 1.0's HTTP+JSON binding, `SendMessage
 
 The e2e sends requests with `Content-Type: application/json`, and the responder does not check the request's media type. It implements no other method: no `GetTask`, no streaming, no push notifications.
 
-Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. The agent can still receive an unauthenticated request directly: no NetworkPolicy is created, so anything that can reach the agent's Service bypasses the gateway. `docs/install.md` walks through a request.
+Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. The agent can still receive an unauthenticated request directly: no NetworkPolicy is created, so anything that can reach the agent's Service bypasses the gateway. `docs/install.md` walks through the auth smoke test.
 
 ## What the operator injects
 

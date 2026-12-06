@@ -36,6 +36,7 @@ An agent framework or LLM runtime, a sandbox, an identity system, or an agent re
 |---|---|
 | [docs/status.md](docs/status.md) | What assayd does and does not do today, pending work |
 | [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes; publishing an MCP tool behind the gateway |
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
 | [docs/roadmap/v0.6.md](docs/roadmap/v0.6.md) | The active roadmap |
