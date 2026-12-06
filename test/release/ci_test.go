@@ -733,16 +733,23 @@ func fixtureGitEnv() []string {
 // fixture's commits and identity landed in whatever GIT_DIR named.
 func TestTheClassifierFixtureLeavesAnInheritedGitDirAlone(t *testing.T) {
 	target := t.TempDir()
-	if out, err := exec.Command("git", "init", "-q", target).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = fixtureGitEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
 	}
+	git("init", "-q", target)
 	snapshot := func() string {
 		cfg, err := os.ReadFile(filepath.Join(target, ".git", "config"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		refs, _ := exec.Command("git", "-C", target, "for-each-ref").Output()
-		return string(cfg) + "\n--\n" + string(refs)
+		return string(cfg) + "\n--\n" + git("-C", target, "for-each-ref")
 	}
 	before := snapshot()
 	t.Setenv("GIT_DIR", filepath.Join(target, ".git"))
