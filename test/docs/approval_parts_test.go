@@ -27,6 +27,12 @@ func (p grant) String() string {
 	return fmt.Sprintf("design %s %s (%s)", p.design, p.part, p.date)
 }
 
+// datedClaim is a grant with a verb ("decided" or "approved").
+type datedClaim struct {
+	grant
+	verb string
+}
+
 // humanApprovedParts is the human's decision, not a reading of the documents:
 // every part of every design the human has approved, and the day. Designs 03
 // and 16 are approved in part — 03's first slice (ADR-0034 Amendment 4,
@@ -121,11 +127,15 @@ var humanApprovals = func() map[string]approval {
 // pointer cannot go stale: the list it names is held to humanApprovedParts.
 const approvalPointer = "The human's approvals, by design and part, are listed in `docs/designs/README.md`."
 
-// approvalListAnchor is the phrase the three canonical lists of approvals —
-// docs/designs/README.md's, and the paragraph AGENTS.md and CLAUDE.md share —
-// are written under. TestTheListsOfApprovalsNameEveryApprovedPart finds them by
-// it; every other list is found by its structure.
+// approvalListAnchor is the phrase docs/designs/README.md's list of approvals
+// is written under. TestTheListsOfApprovalsNameEveryApprovedPart finds it by
+// this phrase; every other list is found by its structure.
 const approvalListAnchor = "approvals the human has given"
+
+// approvalIndexPointer is the sentence AGENTS.md and CLAUDE.md carry to point
+// readers to the approval index instead of repeating the list. The test checks
+// that the pointer text exists and that it names docs/designs/README.md.
+const approvalIndexPointer = "`docs/designs/README.md` carries the approval index"
 
 // supersededApprovalLists are lists of approvals kept out of date on purpose,
 // because the document is an ADR and an ADR is amended, never edited. Each
@@ -567,26 +577,239 @@ func TestAPartlyApprovedDesignNamesTheApprovedParts(t *testing.T) {
 	}
 }
 
-// TestTheListsOfApprovalsNameEveryApprovedPart holds the three canonical lists
-// of every approval — docs/designs/README.md's, and the "Do not read approved
-// as settled" paragraph AGENTS.md and CLAUDE.md share — to humanApprovedParts.
-// Each is found by approvalListAnchor and read by listedGrants. A list that
-// drops an approval, adds one, or gives one the wrong day fails; so does a
-// list the phrase no longer finds, rather than passing on nothing.
+// TestTheListsOfApprovalsNameEveryApprovedPart holds docs/designs/README.md's
+// list of approvals — the approval index — to humanApprovedParts. It is found
+// by approvalListAnchor and read by listedGrants. A list that drops an
+// approval, adds one, or gives one the wrong day fails; so does a list the
+// phrase no longer finds, rather than passing on nothing.
 func TestTheListsOfApprovalsNameEveryApprovedPart(t *testing.T) {
-	for _, rel := range []string{"docs/designs/README.md", "AGENTS.md", "CLAUDE.md"} {
+	rel := "docs/designs/README.md"
+	b, err := os.ReadFile(filepath.Join(repoRoot, rel))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	found := approvalLists(string(b))
+	if len(found) != 1 {
+		t.Errorf("%s: %d paragraphs say %q; this test reads the one list of the human's approvals, so "+
+			"there must be exactly one", rel, len(found), approvalListAnchor)
+		return
+	}
+	for _, d := range grantDiff(rel+"'s list of approvals", listedGrants(found[0]), humanApprovedParts) {
+		t.Error(d)
+	}
+}
+
+// TestAGENTSAndCLAUDEPointToTheApprovalIndex checks that AGENTS.md and
+// CLAUDE.md contain the pointer to the approval index (docs/designs/README.md)
+// rather than repeating the list of approvals. This avoids the triplicate
+// list that went stale when new approvals were added.
+func TestAGENTSAndCLAUDEPointToTheApprovalIndex(t *testing.T) {
+	for _, rel := range []string{"AGENTS.md", "CLAUDE.md"} {
 		b, err := os.ReadFile(filepath.Join(repoRoot, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		found := approvalLists(string(b))
-		if len(found) != 1 {
-			t.Errorf("%s: %d paragraphs say %q; this test reads the one list of the human's approvals, so "+
-				"there must be exactly one", rel, len(found), approvalListAnchor)
+		if !strings.Contains(string(b), approvalIndexPointer) {
+			t.Errorf("%s does not contain the pointer to the approval index. Add a sentence containing: %s",
+				rel, approvalIndexPointer)
+		}
+		// The file should NOT contain the full list (found by approvalListAnchor)
+		if found := approvalLists(string(b)); len(found) > 0 {
+			t.Errorf("%s contains a full list of approvals (found %q). It should point to the index instead.",
+				rel, approvalListAnchor)
+		}
+	}
+}
+
+// bareDatedClaim matches "<ids> (was|were) (decided|approved)( by the human)? on YYYY-MM-DD".
+// Group 1 is was/were, group 2 is decided/approved, group 3 is the date.
+var bareDatedClaim = regexp.MustCompile(`(?i)\b(was|were)\s+(decided|approved)(?:\s+by\s+the\s+human)?(?:,)?\s+on\s+(\d{4}-\d{2}-\d{2})\b`)
+
+// bareDatedClaims returns every "<ids> was/were decided/approved [by the human] on DATE"
+// in a text. The ids are the last run of amendment ids before the verb in its clause.
+// The design is the last "design NN" before the verb, else def. Claims without a design
+// are skipped (they cannot be verified).
+func bareDatedClaims(text, def string) []datedClaim {
+	var out []datedClaim
+	for _, clause := range sentenceBreak.Split(approvalProse(text), -1) {
+		for _, m := range bareDatedClaim.FindAllStringSubmatchIndex(clause, -1) {
+			head := negatedID.ReplaceAllString(clause[:m[0]], " ")
+			if withdrawnBefore.MatchString(clause[:m[0]]) {
+				continue
+			}
+			runs := amendmentRun.FindAllString(head, -1)
+			if runs == nil {
+				continue
+			}
+			g := grant{design: def, date: clause[m[6]:m[7]]}
+			if d := designRef.FindAllStringSubmatch(head, -1); d != nil {
+				g.design = d[len(d)-1][1]
+			}
+			// Skip claims without a design - they cannot be verified
+			if g.design == "" {
+				continue
+			}
+			verb := strings.ToLower(clause[m[4]:m[5]]) // "decided" or "approved"
+			for _, id := range amendmentID.FindAllString(runs[len(runs)-1], -1) {
+				g.part = id
+				out = append(out, datedClaim{grant: g, verb: verb})
+			}
+		}
+	}
+	return out
+}
+
+// extraDecided lists decisions recorded in design files but not in humanDecidedParts.
+// Each entry cites the file:line that records the decision. A claim is true only if
+// the VERB-SPECIFIC table has the exact (design, amendment, date).
+var extraDecided = []grant{
+	// docs/designs/02-agent-crd-operator.md:1190 — A80 decided by the human on 2026-11-05
+	{"02", "A80", "2026-11-05"},
+}
+
+// validClaimCheck returns true if the claim is recorded in the verb-specific table.
+// "approved" claims check humanApprovedParts only; "decided" claims check
+// humanDecidedParts plus extraDecided.
+func validClaimCheck(g grant, verb string, approved, decided, extra map[grant]bool) bool {
+	key := grant{design: g.design, part: g.part, date: g.date}
+	switch verb {
+	case "approved":
+		return approved[key]
+	case "decided":
+		return decided[key] || extra[key]
+	default:
+		return false
+	}
+}
+
+// TestNoContributorDocClaimsFalseApprovalOrDecision checks that AGENTS.md,
+// CLAUDE.md, README.md and docs/status.md do not claim an amendment was
+// "approved" or "decided" on a date the verb-specific tables do not record.
+// This is the negative check: documents may point to the index without
+// repeating it, but they must not state false claims.
+func TestNoContributorDocClaimsFalseApprovalOrDecision(t *testing.T) {
+	// Build sets of valid claims by verb
+	approved := make(map[grant]bool)
+	for _, g := range humanApprovedParts {
+		approved[g] = true
+	}
+	decided := make(map[grant]bool)
+	for _, g := range humanDecidedParts {
+		decided[g] = true
+	}
+	extra := make(map[grant]bool)
+	for _, g := range extraDecided {
+		extra[g] = true
+	}
+
+	for _, rel := range []string{"AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md"} {
+		b, err := os.ReadFile(filepath.Join(repoRoot, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		text := string(b)
+
+		// Check "the human approved" claims
+		for _, g := range humanApprovalClaims(text, "") {
+			if g.part == "" || g.design == "" {
+				continue
+			}
+			if !validClaimCheck(g, "approved", approved, decided, extra) {
+				t.Errorf("%s claims %s was approved by the human, but humanApprovedParts does not record it",
+					rel, g)
+			}
+		}
+
+		// Check "decided by the human" claims
+		for _, g := range humanDecisionClaims(text, "") {
+			if g.part == "" || g.design == "" {
+				continue
+			}
+			if !validClaimCheck(g, "decided", approved, decided, extra) {
+				t.Errorf("%s claims %s was decided by the human, but humanDecidedParts does not record it",
+					rel, g)
+			}
+		}
+
+		// Check bare dated claims "<ids> was/were decided/approved on DATE"
+		for _, c := range bareDatedClaims(text, "") {
+			if c.part == "" || c.design == "" {
+				continue
+			}
+			if !validClaimCheck(c.grant, c.verb, approved, decided, extra) {
+				t.Errorf("%s claims design %s %s was %s on %s, but the verb-specific table does not record it",
+					rel, c.design, c.part, c.verb, c.date)
+			}
+		}
+	}
+}
+
+// TestBareDatedClaimMatcherFixtures pins the bare dated claim matcher.
+func TestBareDatedClaimMatcherFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       []datedClaim
+	}{
+		{"bare decided-on wrong date", "design 16 A22 was decided on 2026-10-23",
+			[]datedClaim{{grant{"16", "A22", "2026-10-23"}, "decided"}}},
+		{"A20 and A21 wrong date", "design 16 A20 and A21 were decided on 2026-10-23",
+			[]datedClaim{{grant{"16", "A20", "2026-10-23"}, "decided"}, {grant{"16", "A21", "2026-10-23"}, "decided"}}},
+		{"bare approved-on", "design 03 A84 was approved on 2026-09-24",
+			[]datedClaim{{grant{"03", "A84", "2026-09-24"}, "approved"}}},
+		{"with by the human", "design 16 A22 was decided by the human on 2026-10-22",
+			[]datedClaim{{grant{"16", "A22", "2026-10-22"}, "decided"}}},
+		{"pointer text no match", "`docs/designs/README.md` carries the approval index", nil},
+		{"no design ref", "A22 was decided on 2026-10-22", nil}, // no design → skipped
+	}{
+		got := bareDatedClaims(tc.text, "")
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: got %d claims, want %d: %v", tc.name, len(got), len(tc.want), got)
 			continue
 		}
-		for _, d := range grantDiff(rel+"'s list of approvals", listedGrants(found[0]), humanApprovedParts) {
-			t.Error(d)
+		for i, g := range got {
+			if g.design != tc.want[i].design || g.part != tc.want[i].part ||
+				g.date != tc.want[i].date || g.verb != tc.want[i].verb {
+				t.Errorf("%s[%d]: got %+v, want %+v", tc.name, i, g, tc.want[i])
+			}
+		}
+	}
+}
+
+// TestFalseClaimDetection pins the false claim check against fixtures.
+func TestFalseClaimDetection(t *testing.T) {
+	// Build indexed claims by verb
+	approved := make(map[grant]bool)
+	for _, g := range humanApprovedParts {
+		approved[g] = true
+	}
+	decided := make(map[grant]bool)
+	for _, g := range humanDecidedParts {
+		decided[g] = true
+	}
+	extra := make(map[grant]bool)
+	for _, g := range extraDecided {
+		extra[g] = true
+	}
+
+	for _, tc := range []struct {
+		name  string
+		grant grant
+		verb  string
+		want  bool // true = valid, false = should fail
+	}{
+		// Wrong date claims (should fail)
+		{"A22 wrong date", grant{"16", "A22", "2026-11-01"}, "decided", false},
+		{"A22 approved not decided", grant{"16", "A22", "2026-10-22"}, "approved", false}, // A22 was decided, not approved
+		{"A20 wrong date", grant{"16", "A20", "2026-10-23"}, "decided", false},
+		{"A84 wrong date", grant{"03", "A84", "2026-09-24"}, "approved", false},
+		// True claims (should pass)
+		{"A22 true decided date", grant{"16", "A22", "2026-10-22"}, "decided", true},
+		{"A84 true approved date", grant{"03", "A84", "2026-09-23"}, "approved", true},
+		{"A80 extraDecided", grant{"02", "A80", "2026-11-05"}, "decided", true},
+	}{
+		got := validClaimCheck(tc.grant, tc.verb, approved, decided, extra)
+		if got != tc.want {
+			t.Errorf("%s: validClaimCheck(%+v, %s) = %v, want %v", tc.name, tc.grant, tc.verb, got, tc.want)
 		}
 	}
 }
@@ -1116,15 +1339,9 @@ func TestADecidedAmendmentIsRecordedAsDecided(t *testing.T) {
 			t.Error(d)
 		}
 	}
-	for _, rel := range []string{"AGENTS.md", "CLAUDE.md"} {
-		b, err := os.ReadFile(filepath.Join(repoRoot, rel))
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		for _, d := range decisionDiff(rel, humanDecisionClaims(string(b), ""), humanDecidedParts) {
-			t.Error(d)
-		}
-	}
+	// AGENTS.md and CLAUDE.md no longer carry the full list of decided
+	// amendments; they point to docs/designs/README.md instead.
+	// TestAGENTSAndCLAUDEPointToTheApprovalIndex checks the pointer.
 }
 
 // TestTheDecisionReaderFindsTheSubject pins humanDecisionClaims on the shapes
