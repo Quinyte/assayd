@@ -159,9 +159,7 @@ RESPONDER_REPO="assayd-responder"
 MCPSERVER_REPO="assayd-mcpserver"
 # Pinned, not floated. agentgateway is the component every governance claim in
 # this project rests on, and design 03 is written against a specific release.
-# These override lib.sh's defaults.
-GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
-AGW_VERSION="${AGW_VERSION:-1.8.1}"
+# The versions themselves live in lib.sh (GWAPI_VERSION, AGW_VERSION).
 GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
 TOOLS_NS="${TOOLS_NS:-assayd-e2e-tools}"
 # The identity the chart is given as admission.toolRouteWriters (design 07
