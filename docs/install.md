@@ -299,9 +299,11 @@ Under the `prod` profile, the upgrade can stall with the OLD leader still runnin
 # Deployment has observed the upgrade, then match its revision. (The newest
 # ReplicaSet by creation time is wrong when Kubernetes reuses an older one.)
 DEPLOY=assayd-agent-operator
+observed=""
 for _ in $(seq 1 30); do
-  [ "$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')" = \
-    "$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')" ] && break
+  gen=$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
+  obs=$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
+  if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then observed=1; break; fi
   sleep 2
 done
 REV=$(kubectl -n assayd-system get deploy "$DEPLOY" \
@@ -310,6 +312,9 @@ NEW_HASH=$(kubectl -n assayd-system get rs -l app.kubernetes.io/component=agent-
   -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
 
 ready=""
+if [ -z "$observed" ]; then
+  echo "The Deployment did not observe the upgrade within 60 seconds; not checking readiness."
+else
 for _ in $(seq 1 150); do   # up to 5 minutes
   if kubectl -n assayd-system get pods \
       -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
@@ -319,6 +324,7 @@ for _ in $(seq 1 150); do   # up to 5 minutes
 done
 if [ -n "$ready" ]; then echo "Operator ready"; else
   echo "No new operator pod became Ready within 5 minutes."
+fi
 fi
 ```
 
