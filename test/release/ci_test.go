@@ -762,34 +762,61 @@ func TestTheClassifierFixtureLeavesAnInheritedGitDirAlone(t *testing.T) {
 	}
 }
 
-// TestEveryActionIsPinnedToACommitSHA requires every `uses:` in every workflow
-// to name a full 40-hex commit SHA (a local `./` action excepted), so a tag
-// that is later repointed cannot change what CI runs.
+// TestEveryActionIsPinnedToACommitSHA requires every `uses:` in every workflow,
+// at job level (a reusable workflow) and step level, to name a full 40-hex
+// commit SHA (a local `./` action excepted), so a tag that is later repointed
+// cannot change what CI runs. The workflows are decoded as YAML, so quoting
+// and flow style do not matter.
 func TestEveryActionIsPinnedToACommitSHA(t *testing.T) {
-	files, err := filepath.Glob(filepath.Join(filepath.Dir(ciWorkflowPath), "*.yml"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no workflows found: %v", err)
+	dir := filepath.Dir(ciWorkflowPath)
+	var files []string
+	for _, ext := range []string{"*.yml", "*.yaml"} {
+		m, err := filepath.Glob(filepath.Join(dir, ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
 	}
-	uses := regexp.MustCompile(`(?m)^\s*-?\s*uses:\s*([^\s#]+)`)
+	if len(files) == 0 {
+		t.Fatal("no workflows found")
+	}
 	pinned := regexp.MustCompile(`@[0-9a-f]{40}$`)
 	n := 0
+	check := func(file, where string, v any) {
+		ref, ok := v.(string)
+		if !ok {
+			return
+		}
+		n++
+		if strings.HasPrefix(ref, "./") {
+			return
+		}
+		if !pinned.MatchString(ref) {
+			t.Errorf("%s %s: `uses: %s` is not pinned to a full commit SHA", filepath.Base(file), where, ref)
+		}
+	}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range uses.FindAllStringSubmatch(string(b), -1) {
-			n++
-			ref := m[1]
-			if strings.HasPrefix(ref, "./") {
-				continue
-			}
-			if !pinned.MatchString(ref) {
-				t.Errorf("%s: `uses: %s` is not pinned to a full commit SHA", filepath.Base(f), ref)
+		var wf struct {
+			Jobs map[string]map[string]any `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(b, &wf); err != nil {
+			t.Fatalf("parse %s: %v", f, err)
+		}
+		for name, job := range wf.Jobs {
+			check(f, "job "+name, job["uses"])
+			steps, _ := job["steps"].([]any)
+			for i, st := range steps {
+				if m, ok := st.(map[string]any); ok {
+					check(f, fmt.Sprintf("job %s step %d", name, i), m["uses"])
+				}
 			}
 		}
 	}
 	if n == 0 {
-		t.Fatal("found no `uses:` lines; the pattern no longer matches the workflows")
+		t.Fatal("found no `uses:` in any workflow; the decoder no longer matches them")
 	}
 }
