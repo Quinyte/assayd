@@ -354,11 +354,19 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 **Wait for the operator.** Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). Wait for a Ready pod from the NEW ReplicaSet:
 
 ```bash
-# Get the newest ReplicaSet's pod-template-hash
-NEW_HASH=$(kubectl -n assayd-system get rs \
-  -l app.kubernetes.io/component=agent-operator \
-  --sort-by=.metadata.creationTimestamp \
-  -o jsonpath='{.items[-1:].metadata.labels.pod-template-hash}')
+# The ReplicaSet for the Deployment's CURRENT template: wait until the
+# Deployment has observed the upgrade, then match its revision. (The newest
+# ReplicaSet by creation time is wrong when Kubernetes reuses an older one.)
+DEPLOY=assayd-agent-operator
+for _ in $(seq 1 30); do
+  [ "$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')" = \
+    "$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')" ] && break
+  sleep 2
+done
+REV=$(kubectl -n assayd-system get deploy "$DEPLOY" \
+  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+NEW_HASH=$(kubectl -n assayd-system get rs -l app.kubernetes.io/component=agent-operator \
+  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
 
 ready=""
 for _ in $(seq 1 150); do   # up to 5 minutes
