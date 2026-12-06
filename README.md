@@ -1,6 +1,6 @@
 # assayd
 
-**assayd is a Kubernetes-native gate and policy layer for A2A agents.** For each new candidate revision of an Agent under an enforced gate, it runs the revision's EvalSuite and promotes only on a passing verdict — see [docs/status.md](docs/status.md) for the exceptions. When the gateway is enabled, it compiles the Agent's declared intent — today, API-key authentication and group authorization — into gateway policy; it reads Accepted/Attached status from the gateway, and separately, an attributable anonymous 401 shows only that unauthenticated access was refused by the replica that answered. The e2e measures group authorization with real keys.
+**assayd is a Kubernetes-native gate and policy layer for A2A agents.** For each new candidate revision of an Agent under an enforced gate, it runs the revision's EvalSuite and promotes only on a passing verdict — see [docs/status.md](docs/status.md) for the exceptions. When the gateway is enabled, it compiles the Agent's declared intent — today, API-key authentication and group authorization — into gateway policy; it reads Accepted/Attached status from the gateway, and separately, an attributable anonymous 401 shows only that unauthenticated access was refused by the replica that answered.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -28,7 +28,7 @@ For production installs, see [docs/install.md](docs/install.md).
 
 An agent framework or LLM runtime, a sandbox, an identity system, or an agent registry. Good open-source projects exist for each (kagent, Agent Sandbox, SPIFFE/SPIRE, agent registries), and assayd will integrate with them rather than rebuilding them.
 
-**What v0.6 defers:** canary rollouts, LLM-based judges, dataset-based evaluation, budget enforcement (`spec.budget` is refused at admission). Additional exclusions in [docs/roadmap/v0.6.md §5](docs/roadmap/v0.6.md).
+**What v0.6 defers:** canary rollouts, LLM-based judges, dataset-based evaluation, budget enforcement (`spec.budget` is refused at admission). Additional exclusions in [docs/roadmap/v0.6.md §5](docs/roadmap/v0.6.md#5-out-of-scope-for-v06).
 
 ## Links
 

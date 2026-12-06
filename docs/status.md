@@ -6,9 +6,9 @@ This page carries what assayd does and does not do today, moved from the README 
 
 ## The idea
 
-An *assay* is the test that establishes whether metal is what it claims before it may be hallmarked. That is the thesis: a revision is evaluated, and **what was evaluated is what runs**, provable by content rather than by convention.
+An *assay* is the test that establishes whether metal is what it claims before it may be hallmarked. That is the thesis for ordinary gated promotion: a candidate revision is evaluated, and **what was evaluated is what runs**, provable by content rather than by convention.
 
-An agent's identity is the **content** of its resolved spec, not a tag. Change a digest input — `spec.runtime.image`, `spec.runtime.env`, `spec.expose` and others listed in `docs/agent-contract.md` — and you get a new revision with a new digest; a change to labels, annotations or status does not. Roll back and you get the retained workload that was evaluated, not a re-render of today's inputs that happens to carry yesterday's label: an admitted pin selects that workload and checks its immutable material, which differs from re-applying old YAML. A pin outside the retained set is refused, not re-minted.
+An agent's identity is the **content** of its resolved spec, not a tag. Change a digest input — `spec.runtime.image`, `spec.runtime.env`, `spec.expose` and the other fields the revision projection reads (`internal/revision/revision.go`) — and you get a new revision with a new digest; a change to labels, annotations or status does not. Roll back with a pin and you get a retained workload, not a re-render of today's inputs that happens to carry yesterday's label: an admitted pin selects that workload and verifies its immutable material, without requiring a fresh or prior passing verdict (`GatesBypassed=True/PinnedRollback`), which differs from re-applying old YAML. A pin outside the retained set is refused, not re-minted.
 
 **Governance — budgets, authentication, which tools an agent may reach — is a design goal that belongs at the gateway**, so it would hold regardless of which SDK or language the agent was written in. Today the only governance the operator compiles is API-key authentication and group authorization, enforced on the gateway path; budgets and tool access are designed but not built.
 
