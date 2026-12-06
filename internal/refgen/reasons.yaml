@@ -1046,8 +1046,9 @@ reasons:
 
   - reason: MaterialInvalid
     state: >-
-      A revision-scoped immutable copy already exists under the expected name and
-      refuses the bytes or the provenance being written to it.
+      A revision-scoped copy (mutable or immutable) already exists under the
+      expected name and its bytes or provenance do not match. The copy is left
+      in place for the user to remove; the operator will not delete it.
     operator: >-
       Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`,
       phase `Degraded`, and returns with no error — terminal until a human acts.

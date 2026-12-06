@@ -1351,7 +1351,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
-**State:** A revision-scoped immutable copy already exists under the expected name and refuses the bytes or the provenance being written to it.
+**State:** A revision-scoped copy (mutable or immutable) already exists under the expected name and its bytes or provenance do not match. The copy is left in place for the user to remove; the operator will not delete it.
 
 **What the operator does:** Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`, phase `Degraded`, and returns with no error — terminal until a human acts.
 

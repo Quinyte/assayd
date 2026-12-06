@@ -126,6 +126,14 @@ func (r *AgentReconciler) ensureOneCopy(ctx context.Context, agent *assaydv1alph
 		case err != nil:
 			return fmt.Errorf("read revision material %s: %w", name, err)
 		}
+		// A TERMINATING copy must not be accepted: it will disappear, and a workload
+		// referencing it as non-optional material would fail to start. Wait for the
+		// deletion to complete, then recreate. This check covers both mutable and
+		// immutable copies — the old delete/recreate path never created a workload
+		// in this state because it deleted the copy first.
+		if existing.DeletionTimestamp != nil {
+			return fmt.Errorf("revision material %s is terminating; requeueing until it is gone", name)
+		}
 		// CONTENT FIRST (A57). `immutable: true` freezes data, not labels or
 		// annotations — so a principal with `update` can rewrite the metadata, and
 		// if that were an integrity check they could permanently Degrade the
@@ -149,6 +157,10 @@ func (r *AgentReconciler) ensureOneCopy(ctx context.Context, agent *assaydv1alph
 		return r.createMaterial(ctx, cm, name)
 	case err != nil:
 		return fmt.Errorf("read revision material %s: %w", name, err)
+	}
+	// A TERMINATING copy must not be accepted (same reasoning as for Secrets above).
+	if existing.DeletionTimestamp != nil {
+		return fmt.Errorf("revision material %s is terminating; requeueing until it is gone", name)
 	}
 	if revision.ContentDigest(existing.Data, existing.BinaryData) != buf.digest {
 		return &materialError{name: name, why: "contents differ from the source it was minted from"}
