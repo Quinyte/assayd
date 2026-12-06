@@ -2,6 +2,8 @@ module github.com/Quinyte/assayd
 
 go 1.27.0
 
+toolchain go1.27.4
+
 require (
 	cel.dev/cel-go v0.33.4
 	github.com/go-logr/logr v1.4.4
