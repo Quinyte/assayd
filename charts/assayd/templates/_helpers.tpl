@@ -19,6 +19,15 @@ Guard rails, evaluated at render time rather than discovered at runtime.
 {{- fail "operator.image.tag: latest is refused. Pin a version, or a digest where it matters." -}}
 {{- end -}}
 {{- /*
+The default image tag matches appVersion, which is NOT published to a registry.
+A released chart sets operator.image.digest, so it pulls by digest. A checkout
+install must override the tag (--set operator.image.tag=...) or build locally.
+This fails early instead of letting helm install pull an image that does not exist.
+*/ -}}
+{{- if and (not .Values.operator.image.digest) (eq .Values.operator.image.tag .Chart.AppVersion) -}}
+{{- fail (printf "operator.image.tag %q (the chart's appVersion) is not published. This chart was checked out from source, not installed from a release. Either:\n  - Build the operator locally: see docs/install.md 'Path B: From a checkout'\n  - Set an explicit tag: --set operator.image.tag=<your-tag>\n  - Install a released chart: helm install assayd oci://ghcr.io/quinyte/charts/assayd" .Values.operator.image.tag) -}}
+{{- end -}}
+{{- /*
 Every emitted route's hostname ends in gateway.hostnameSuffix, and the HTTPRoute
 CRD refuses a hostname that is not a lowercase DNS name. With gateway.enabled the
 operator refuses such a suffix at startup; refused here, the install fails with
@@ -37,6 +46,39 @@ operator's default otherwise, so it never repeats a value that would be refused.
 {{- $hint = "assayd.internal" -}}
 {{- end -}}
 {{- fail (printf "gateway.hostnameSuffix %q is not a lowercase DNS name. Every emitted route's hostname ends in it, and the HTTPRoute CRD refuses one that is not lowercase; with gateway.enabled, the operator also refuses it at startup. Use lowercase letters, digits, '-' and '.', such as %q" $suffix $hint) -}}
+{{- end -}}
+{{- /*
+B1 (#237): validate gateway identifiers on BOTH paths (managed and unmanaged).
+A DNS-1123 label that starts with a letter rules out every YAML numeric form
+(123, 0x10, 0o77, 1e3), and the YAML 1.1 coerced values (y/n/yes/no/on/off/
+true/false/null) are refused because they would not reach here as strings.
+Trailing whitespace would compare unequal in CEL vs render as the same YAML,
+so it must be refused.
+*/ -}}
+{{- if .Values.gateway.enabled -}}
+{{- $dns1123 := "^[a-z]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- /* Resolve gateway namespace: explicit or fallback to operator's */ -}}
+{{- $gwNS := .Values.gateway.namespace | default .Values.namespace -}}
+{{- $gwName := .Values.gateway.name -}}
+{{- $opNS := .Values.namespace -}}
+{{- /* Type checks: require strings. --set passes booleans/numbers. */ -}}
+{{- if not (kindIs "string" $gwNS) -}}
+{{- fail (printf "gateway.namespace is %T, not a string. Use --set-string gateway.namespace=... instead of --set." $gwNS) -}}
+{{- end -}}
+{{- if not (kindIs "string" $gwName) -}}
+{{- fail (printf "gateway.name is %T, not a string. Use --set-string gateway.name=... instead of --set." $gwName) -}}
+{{- end -}}
+{{- if not (kindIs "string" $opNS) -}}
+{{- fail (printf "namespace is %T, not a string. Use --set-string namespace=... instead of --set." $opNS) -}}
+{{- end -}}
+{{- /* Validate gateway.namespace (or the fallback) */ -}}
+{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123 $gwNS)) -}}
+{{- fail (printf "gateway.namespace %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL, so the reservation could protect a namespace other than the one the operator uses." $gwNS) -}}
+{{- end -}}
+{{- /* Validate gateway.name */ -}}
+{{- if or (eq $gwName "") (gt (len $gwName) 63) (not (regexMatch $dns1123 $gwName)) -}}
+{{- fail (printf "gateway.name %q is not a DNS-1123 label starting with a letter (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -83,4 +125,14 @@ which docs/supply-chain.md documents and bounds.
 {{- else -}}
 {{ $img.repository }}:{{ $img.tag }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The effective Gateway namespace: gateway.namespace if set, otherwise the
+operator's namespace. This helper is used by operator.yaml, rbac.yaml, and
+admission.yaml so all three resolve to the same value. Validation is in
+assayd.validate, which runs first in every template.
+*/}}
+{{- define "assayd.gatewayNamespace" -}}
+{{- .Values.gateway.namespace | default .Values.namespace -}}
 {{- end -}}

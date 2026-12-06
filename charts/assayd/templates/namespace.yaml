@@ -1,8 +1,8 @@
-{{- if .Values.createNamespace | default true }}
+{{- if .Values.createNamespace }}
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: {{ .Values.namespace }}
+  name: {{ .Values.namespace | quote }}
   labels:
     {{- include "assayd.labels" . | nindent 4 }}
     # The operator's own namespace runs under the restricted Pod Security

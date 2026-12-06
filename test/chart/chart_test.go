@@ -60,7 +60,30 @@ func renderSourced(t *testing.T, extraArgs ...string) []sourcedDoc {
 // helmTemplate runs `helm template` with release name assayd and returns its
 // standard output, which is the YAML and nothing else. Helm's standard error,
 // where a refusal is written, is carried in the error.
+//
+// By default, it sets operator.image.tag=test to allow rendering. The chart
+// refuses to render when the default tag matches appVersion and no digest is
+// set (B2 #237), because that image is not published. To test the refusal,
+// use helmTemplateRaw.
 func helmTemplate(t *testing.T, extraArgs ...string) (string, error) {
+	t.Helper()
+	// Check if any arg already sets the tag or digest
+	hasTag := false
+	for _, arg := range extraArgs {
+		if strings.Contains(arg, "operator.image.tag=") || strings.Contains(arg, "operator.image.digest=") {
+			hasTag = true
+			break
+		}
+	}
+	if !hasTag {
+		extraArgs = append([]string{"--set", "operator.image.tag=test"}, extraArgs...)
+	}
+	return helmTemplateRaw(t, extraArgs...)
+}
+
+// helmTemplateRaw runs `helm template` without adding a default image tag.
+// Use this to test refusal behavior when the default unpublished tag is set.
+func helmTemplateRaw(t *testing.T, extraArgs ...string) (string, error) {
 	t.Helper()
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatalf("helm is required to test the chart, and a skipped chart test is an " +
@@ -1411,11 +1434,24 @@ func TestChartSupportsDigestPinning(t *testing.T) {
 	}
 }
 
-// The default values must not point at an image that does not exist. An
-// aspirational default is a `helm install` that fails with ImagePullBackOff and
-// no explanation of why.
-func TestDefaultImageIsPublishable(t *testing.T) {
-	docs := render(t)
+// The default values must not render when the image tag matches appVersion and
+// no digest is set, because that image is not published. This is B2 (#237):
+// a checkout install must override the tag or use a released chart with a digest.
+func TestDefaultImageIsRefusedWhenNotPublished(t *testing.T) {
+	_, err := helmTemplateRaw(t) // Raw, not helmTemplate which adds a test tag
+	if err == nil {
+		t.Error("the default install should fail because the default image tag (matching " +
+			"appVersion) is not published; the chart should point at the build steps")
+		return
+	}
+	if !strings.Contains(err.Error(), "not published") {
+		t.Errorf("expected error about unpublished image, got: %v", err)
+	}
+}
+
+// With an explicit tag or a digest, the image must be from the release registry.
+func TestExplicitImageUsesReleaseRegistry(t *testing.T) {
+	docs := render(t, "--set", "operator.image.tag=v1.0.0")
 	for _, d := range kindsOf(docs, "Deployment") {
 		spec := dig(d, "spec", "template", "spec")
 		containers, _ := spec["containers"].([]any)

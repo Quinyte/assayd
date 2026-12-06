@@ -85,6 +85,10 @@ operator:
 # 02 A42), and keeps its binding records here.
 namespace: assayd-system
 
+# Whether the chart creates the operator's namespace. Set to false when the
+# namespace already exists or is managed separately.
+createNamespace: true
+
 # The agentgateway subchart is not shipped yet (design 07 A1): P1 is the
 # declared-ungoverned tier. The Gateway's name is fixed here because the
 # route-authoring admission policy (design 07 A5.9) must know it before the

@@ -53,6 +53,7 @@ The file opens by saying:
 | [`operator.tolerations`](#operatortolerations) | `[]` |
 | [`operator.affinity`](#operatoraffinity) | `{}` |
 | [`namespace`](#namespace) | `assayd-system` |
+| [`createNamespace`](#createnamespace) | `true` |
 | [`gateway.enabled`](#gatewayenabled) | `false` |
 | [`gateway.managed`](#gatewaymanaged) | `false` |
 | [`gateway.name`](#gatewayname) | `assayd` |
@@ -221,6 +222,12 @@ Left empty on purpose: the template renders a soft anti-affinity by default so b
 **Default:** `assayd-system`
 
 The namespace the operator runs in. CRs may live anywhere. Agent WORKLOADS and revision material do not live where the Agent does: the operator creates one `assayd-run-<agent-namespace>` per namespace that holds an Agent (design 02 A42), and keeps its binding records here.
+
+## `createNamespace`
+
+**Default:** `true`
+
+Whether the chart creates the operator's namespace. Set to false when the namespace already exists or is managed separately.
 
 ## `gateway`
 
