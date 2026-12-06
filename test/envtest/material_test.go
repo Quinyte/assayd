@@ -11,6 +11,8 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -310,89 +312,390 @@ func TestNonImmutableMaterialIsMadeImmutableInPlace(t *testing.T) {
 // disappear, and a workload referencing it as non-optional material would fail
 // to start. The old delete/recreate path never created a workload in this state.
 // The fix covers both mutable and immutable copies.
+// Table-driven over ConfigMap/Secret × mutable/already-immutable.
 func TestTerminatingMaterialIsNotAccepted(t *testing.T) {
+	yes := true
+	for _, tc := range []struct {
+		kind      string
+		immutable bool
+	}{
+		{"ConfigMap", false},
+		{"ConfigMap", true},
+		{"Secret", false},
+		{"Secret", true},
+	} {
+		name := tc.kind
+		if tc.immutable {
+			name += "-immutable"
+		} else {
+			name += "-mutable"
+		}
+		t.Run(name, func(t *testing.T) {
+			ns := newNamespace(t)
+			mustCreateSource(t, ns, tc.kind, "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
+			agentName := "term-" + strings.ToLower(tc.kind)
+			if tc.immutable {
+				agentName += "-imm"
+			}
+			a := mustCreateAgent(t, ns, agentName, func(a *assaydv1alpha1.Agent) {
+				if tc.kind == "ConfigMap" {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				} else {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				}
+			})
+			rev := revisionOf(t, ns, a.Spec)
+			rns := provisionRunNamespace(t, ns)
+			matName := controller.MaterialName(agentName, rev, 0)
+			depName := agentName + "-" + rev
+
+			// Plant a matching copy WITH A FINALIZER, then delete it so it enters
+			// terminating state.
+			var plantedUID types.UID
+			if tc.kind == "ConfigMap" {
+				planted := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:       matName,
+						Namespace:  rns,
+						Finalizers: []string{"test.assayd.dev/hold"},
+					},
+					Data: map[string]string{"SYSTEM_PROMPT": "you are helpful"},
+				}
+				if tc.immutable {
+					planted.Immutable = &yes
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+				if err := k8s.Delete(context.Background(), planted); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+			} else {
+				planted := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:       matName,
+						Namespace:  rns,
+						Finalizers: []string{"test.assayd.dev/hold"},
+					},
+					Data: map[string][]byte{"SYSTEM_PROMPT": []byte("you are helpful")},
+				}
+				if tc.immutable {
+					planted.Immutable = &yes
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+				if err := k8s.Delete(context.Background(), planted); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+			}
+
+			// Reconcile. The operator must return an error or requeue, NOT create
+			// a Deployment referencing the terminating material.
+			r := newReconciler(false)
+			result, err := r.Reconcile(context.Background(),
+				ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			// A terminating copy is a retriable error (not a typed materialError),
+			// so the reconcile should return an error or request requeue.
+			// Note: controller-runtime may convert the returned error into Requeue:true.
+			//nolint:staticcheck // Requeue is deprecated but controller-runtime still uses it internally
+			if err == nil && result.RequeueAfter == 0 && !result.Requeue {
+				t.Error("reconcile must return an error or request requeue for a terminating copy")
+			}
+
+			// A few more passes to ensure the Deployment is never created.
+			for i := 0; i < 3; i++ {
+				_, _ = r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// Assert: NO Deployment exists (use apierrors.IsNotFound specifically).
+			var dep appsv1.Deployment
+			err = k8s.Get(context.Background(),
+				types.NamespacedName{Namespace: rns, Name: depName}, &dep)
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("Deployment must not exist while the material is terminating; got err=%v", err)
+			}
+
+			// Recovery: remove the finalizer so the copy is deleted.
+			if tc.kind == "ConfigMap" {
+				var cm corev1.ConfigMap
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &cm); err != nil {
+					t.Fatalf("get terminating copy: %v", err)
+				}
+				cm.Finalizers = nil
+				if err := k8s.Update(context.Background(), &cm); err != nil {
+					t.Fatalf("remove finalizer: %v", err)
+				}
+			} else {
+				var sec corev1.Secret
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &sec); err != nil {
+					t.Fatalf("get terminating copy: %v", err)
+				}
+				sec.Finalizers = nil
+				if err := k8s.Update(context.Background(), &sec); err != nil {
+					t.Fatalf("remove finalizer: %v", err)
+				}
+			}
+
+			// Reconcile step by step to verify ordering: material BEFORE Deployment.
+			// First pass: material should be created, Deployment should NOT exist yet
+			// (the material must exist before the workload can reference it).
+			_, _ = r.Reconcile(context.Background(),
+				ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+			// Check material exists with new UID and immutable.
+			if tc.kind == "ConfigMap" {
+				var recreated corev1.ConfigMap
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &recreated); err != nil {
+					t.Fatalf("the operator must recreate the material: %v", err)
+				}
+				if recreated.UID == plantedUID {
+					t.Error("UID must differ: the operator should have created a new object")
+				}
+				if recreated.Immutable == nil || !*recreated.Immutable {
+					t.Error("recreated material must be immutable")
+				}
+			} else {
+				var recreated corev1.Secret
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &recreated); err != nil {
+					t.Fatalf("the operator must recreate the material: %v", err)
+				}
+				if recreated.UID == plantedUID {
+					t.Error("UID must differ: the operator should have created a new object")
+				}
+				if recreated.Immutable == nil || !*recreated.Immutable {
+					t.Error("recreated material must be immutable")
+				}
+			}
+
+			// A few more passes for the Deployment to appear.
+			for i := 0; i < 5; i++ {
+				_, _ = r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// The Deployment should now exist.
+			if err := k8s.Get(context.Background(),
+				types.NamespacedName{Namespace: rns, Name: depName}, &dep); err != nil {
+				t.Fatalf("Deployment must exist after the terminating copy is gone: %v", err)
+			}
+		})
+	}
+}
+
+// A SERVED Agent whose CANDIDATE's material is terminating must stay Ready:
+// the active revision is healthy and serving, so flipping Ready=False would
+// page the on-call for a blocked successor while traffic flows. Design 02 A13.
+func TestServedAgentWithTerminatingCandidateMaterialStaysReady(t *testing.T) {
 	ns := newNamespace(t)
-	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
-	a := mustCreateAgent(t, ns, "terminating", withPromptRef)
-	rev := revisionOf(t, ns, a.Spec)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "served", withPromptRef)
+	rev1 := revisionOf(t, ns, a.Spec)
 	rns := provisionRunNamespace(t, ns)
-	matName := controller.MaterialName("terminating", rev, 0)
-	depName := "terminating-" + rev
+	dep1Name := "served-" + rev1
 
-	// Plant a matching mutable copy WITH A FINALIZER, then delete it so it
-	// enters the terminating state (DeletionTimestamp set, but not yet gone).
-	planted := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       matName,
-			Namespace:  rns,
-			Finalizers: []string{"test.assayd.dev/hold"},
-		},
-		Data: map[string]string{"SYSTEM_PROMPT": "you are helpful"},
-	}
-	if err := k8s.Create(context.Background(), planted); err != nil {
-		t.Fatalf("plant: %v", err)
-	}
-	plantedUID := planted.UID
-
-	// Delete the copy. Because it has a finalizer, it enters terminating state.
-	if err := k8s.Delete(context.Background(), planted); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	// Verify it's terminating.
-	var terminating corev1.ConfigMap
-	if err := k8s.Get(context.Background(),
-		types.NamespacedName{Namespace: rns, Name: matName}, &terminating); err != nil {
-		t.Fatalf("the terminating copy must still exist: %v", err)
-	}
-	if terminating.DeletionTimestamp == nil {
-		t.Fatal("expected DeletionTimestamp to be set")
-	}
-
-	// Reconcile. The operator must NOT create a Deployment referencing the
-	// terminating material.
+	// Get the Agent to Ready with an active revision.
 	r := newReconciler(false)
+	for i := 0; i < 5; i++ {
+		_, _ = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+	// Mark the Deployment as available (envtest has no kubelet).
+	markAvailable(t, ns, dep1Name, 1)
 	for i := 0; i < 3; i++ {
 		_, _ = r.Reconcile(context.Background(),
 			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 	}
+	// Verify it's Ready.
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if live.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("Agent must be Ready before the test; got %s", live.Status.Phase)
+	}
+	if live.Status.ActiveRevision != rev1 {
+		t.Fatalf("ActiveRevision must be %s; got %s", rev1, live.Status.ActiveRevision)
+	}
 
-	// Assert: NO Deployment exists.
-	var dep appsv1.Deployment
+	// Change the source to trigger a new revision (candidate).
+	var src corev1.ConfigMap
 	if err := k8s.Get(context.Background(),
-		types.NamespacedName{Namespace: rns, Name: depName}, &dep); err == nil {
-		t.Fatal("Deployment must NOT exist while the material is terminating")
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("update source: %v", err)
 	}
 
-	// Recovery: remove the finalizer so the copy is deleted.
-	terminating.Finalizers = nil
-	if err := k8s.Update(context.Background(), &terminating); err != nil {
-		t.Fatalf("remove finalizer: %v", err)
+	// Compute the new revision digest BEFORE reconciling.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	if rev2 == rev1 {
+		t.Fatal("revision must change after source update")
+	}
+	mat2Name := controller.MaterialName("served", rev2, 0)
+	dep2Name := "served-" + rev2
+
+	// PLANT a terminating material for rev2 BEFORE the reconcile, so the
+	// reconciler sees an existing terminating copy and blocks.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       mat2Name,
+			Namespace:  rns,
+			Finalizers: []string{"test.assayd.dev/hold"},
+		},
+		Data: map[string]string{"SYSTEM_PROMPT": "v2"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant: %v", err)
+	}
+	if err := k8s.Delete(context.Background(), planted); err != nil {
+		t.Fatalf("delete: %v", err)
 	}
 
-	// Reconcile again. Now the operator should create fresh material and the
-	// Deployment.
+	// Reconcile. The Agent must stay Ready because the active revision is healthy.
 	for i := 0; i < 5; i++ {
 		_, _ = r.Reconcile(context.Background(),
 			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 	}
 
-	// The material should be recreated (new UID, immutable).
-	var recreated corev1.ConfigMap
-	if err := k8s.Get(context.Background(),
-		types.NamespacedName{Namespace: rns, Name: matName}, &recreated); err != nil {
-		t.Fatalf("the operator must recreate the material: %v", err)
+	// Assert: Ready stays True, RevisionMaterialUnavailable names the copy.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
 	}
-	if recreated.UID == plantedUID {
-		t.Error("UID must differ: the operator should have created a new object")
+	rc := condition(&live, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionTrue {
+		t.Errorf("Ready must stay True when active is healthy; got %v", rc)
 	}
-	if recreated.Immutable == nil || !*recreated.Immutable {
-		t.Error("recreated material must be immutable")
+	mc := condition(&live, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc == nil || mc.Status != metav1.ConditionTrue {
+		t.Fatal("RevisionMaterialUnavailable must be True naming the terminating copy")
+	}
+	if !strings.Contains(mc.Message, "terminating") {
+		t.Errorf("condition message must mention terminating; got %q", mc.Message)
 	}
 
-	// The Deployment should now exist.
+	// The candidate's Deployment must NOT exist.
+	var dep2 appsv1.Deployment
+	err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: dep2Name}, &dep2)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("candidate Deployment must not exist; got err=%v", err)
+	}
+
+	// Active revision's Deployment must still exist.
+	var dep1 appsv1.Deployment
 	if err := k8s.Get(context.Background(),
-		types.NamespacedName{Namespace: rns, Name: depName}, &dep); err != nil {
-		t.Fatalf("Deployment must exist after the terminating copy is gone: %v", err)
+		types.NamespacedName{Namespace: rns, Name: dep1Name}, &dep1); err != nil {
+		t.Fatalf("active Deployment must still exist: %v", err)
+	}
+}
+
+// The material error exit must call carryGatewayReport before merging conditions,
+// or a standing PolicyCompileFailed is silently retracted. This pins the fix.
+func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "carry", withPromptRef)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := provisionRunNamespace(t, ns)
+	dep1Name := "carry-" + rev1
+
+	// Use a gateway-enabled reconciler so carryGatewayReport has effect.
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+
+	// Get the Agent to Ready.
+	for i := 0; i < 5; i++ {
+		_, _ = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+	markAvailable(t, ns, dep1Name, 1)
+	for i := 0; i < 3; i++ {
+		_, _ = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+
+	// Change the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("update source: %v", err)
+	}
+
+	// Get the new revision.
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("carry", rev2, 0)
+
+	// Let the operator create the material for rev2.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	// Make the material terminating.
+	var mat2 corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Name}, &mat2); err != nil {
+		t.Fatalf("get material: %v", err)
+	}
+	mat2.Finalizers = []string{"test.assayd.dev/hold"}
+	if err := k8s.Update(context.Background(), &mat2); err != nil {
+		t.Fatalf("add finalizer: %v", err)
+	}
+	if err := k8s.Delete(context.Background(), &mat2); err != nil {
+		t.Fatalf("delete material: %v", err)
+	}
+
+	// NOW seed a standing PolicyCompileFailed in status. This simulates a
+	// condition from an earlier pass that the material error exit must carry.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	meta.SetStatusCondition(&live.Status.Conditions, metav1.Condition{
+		Type: string(assaydv1alpha1.CondPolicyCompileFailed), Status: metav1.ConditionTrue,
+		Reason: "AuthInputAbsent", Message: "spec.expose.a2a.auth is oauth but oauthClientRef is absent",
+		ObservedGeneration: live.Generation,
+	})
+	if err := k8s.Status().Update(context.Background(), &live); err != nil {
+		t.Fatalf("seed PolicyCompileFailed: %v", err)
+	}
+
+	// Reconcile. This triggers the material error exit.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	// Assert: PolicyCompileFailed must survive the exit.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	c := condition(&live, assaydv1alpha1.CondPolicyCompileFailed)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != "AuthInputAbsent" {
+		t.Errorf("PolicyCompileFailed must survive the material error exit; got %+v", c)
+	}
+
+	// Also verify RevisionMaterialUnavailable is set.
+	mc := condition(&live, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc == nil || mc.Status != metav1.ConditionTrue {
+		t.Fatal("RevisionMaterialUnavailable must be True")
 	}
 }
 
@@ -461,11 +764,12 @@ func TestMismatchingMaterialIsRefusedAndLeftInPlace(t *testing.T) {
 				t.Errorf("reason = %q, want MaterialInvalid", c.Reason)
 			}
 
-			// NO Deployment must exist while the material is refused.
+			// NO Deployment must exist while the material is refused (use IsNotFound specifically).
 			var dep appsv1.Deployment
-			if err := k8s.Get(context.Background(),
-				types.NamespacedName{Namespace: rns, Name: depName}, &dep); err == nil {
-				t.Fatal("Deployment must NOT exist while material content differs")
+			err := k8s.Get(context.Background(),
+				types.NamespacedName{Namespace: rns, Name: depName}, &dep)
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("Deployment must NOT exist while material content differs; got err=%v", err)
 			}
 
 			// The bad copy must still be there: same UID, same (wrong) bytes, still mutable.

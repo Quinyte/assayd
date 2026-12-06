@@ -668,9 +668,30 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		conds.set(assaydv1alpha1.CondRevisionMaterialUnavailable, metav1.ConditionTrue,
 			reason, merr.Error())
-		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
-			"RevisionMaterialUnavailable", merr.Error())
-		status.Phase = assaydv1alpha1.PhaseDegraded
+
+		// This exit is BEFORE the -auth step, so carry any standing gateway report.
+		r.carryGatewayReport(conds, &agent)
+
+		// A material error blocks ONLY the CANDIDATE/DESIRED revision. If the
+		// ACTIVE revision is healthy and serving, the Agent is still Ready —
+		// flipping Ready=False here would page the on-call for a blocked successor
+		// while traffic continues to flow. Design 02 A13 distinguishes a blocked
+		// candidate from an unavailable Agent.
+		if status.ActiveRevision != "" && status.ActiveRevisionDigest != desiredDigest &&
+			r.revisionAvailable(ctx, &agent, runNS, status.ActiveRevision, status.ActiveRevisionDigest) {
+			status.Phase = assaydv1alpha1.PhaseHeld
+			status.CandidateRevision, status.CandidateRevisionDigest = desired, desiredDigest
+			conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionTrue, "CandidateMaterialUnavailable",
+				fmt.Sprintf("revision %s is blocked: %s; %s continues to serve",
+					desired, merr.Error(), status.ActiveRevision))
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
+				fmt.Sprintf("revision %s is serving", status.ActiveRevision))
+		} else {
+			// Either nothing has ever served, or the active revision is gone/unhealthy.
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
+				"RevisionMaterialUnavailable", merr.Error())
+		}
 		status.Conditions = conds.merge(agent.Status.Conditions)
 		status.ObservedGeneration = agent.Generation
 		if err := r.writeStatus(ctx, &agent, status); err != nil {

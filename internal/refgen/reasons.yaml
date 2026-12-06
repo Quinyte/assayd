@@ -397,6 +397,17 @@ reasons:
       reason `Available` and phase `Ready`, and does not promote.
     traffic: not-withdrawn
 
+  - reason: CandidateMaterialUnavailable
+    state: >-
+      The candidate revision's material is unavailable (e.g. terminating or
+      content mismatch), while the active revision is verified available and
+      holding traffic.
+    operator: >-
+      Records the candidate, sets `Progressing=True` naming the blocked
+      revision, keeps `Ready=True` with reason `Available` and phase `Held`,
+      and does not create the candidate's workload.
+    traffic: not-withdrawn
+
   - reason: CardDrifted
     state: >-
       The revision serves an Agent Card whose digest differs from the one
@@ -1047,8 +1058,9 @@ reasons:
   - reason: MaterialInvalid
     state: >-
       A revision-scoped copy (mutable or immutable) already exists under the
-      expected name and its bytes or provenance do not match. The copy is left
-      in place for the user to remove; the operator will not delete it.
+      expected name and its bytes do not match. The copy is left in place for
+      the user to remove; the operator will not delete it. (Matching content
+      with wrong provenance is restamped, not refused.)
     operator: >-
       Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`,
       phase `Degraded`, and returns with no error — terminal until a human acts.
