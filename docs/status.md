@@ -24,14 +24,14 @@ Not every promotion is gated:
 - **No gate declared** — `GatesSkipped=True/NoGatesDeclared`
 - **EvalSuite CRD absent** — `GatesSkipped=True/EvalSuiteCRDAbsent`
 - **Admitted rollback pin not yet serving** — `GatesBypassed=True/PinnedRollback` once admitted, even when `status.eval` records a `Passed` verdict for that revision, because the pin selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted.
-- **Admitted rollback pin that is serving** — `GatesBypassed` is suppressed (`False`) when the current `status.eval` pair records a `Passed` verdict for that revision; otherwise `GatesBypassed=True/PinnedRollback`.
+- **Admitted rollback pin that is serving** — `GatesBypassed` is omitted (the condition is removed) when the current `status.eval` pair records a `Passed` verdict for that revision; otherwise `GatesBypassed=True/PinnedRollback`.
 - **Gate removed from Agent** — held candidate promotes without verdict
 
 ## What is NOT guaranteed
 
 Stated plainly, because a promise nothing enforces is worse than an absent feature:
 
-- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them. **What the operator verifies:** API-key publication requires the Gateway to accept the route AND an attributable anonymous `401` probe (one replica, `AuthVerifiedOnOneReplica`); a new `auth: none` route skips the operator's policy and probe; a foreign policy can still block publication.
+- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them. **What the operator verifies, in order, for a new API-key Agent:** it prepares the route with no backends and writes the policy; waits until the Gateway accepts the prepared route and the policy has converged on it; credits an anonymous `401` through the Gateway (one replica: `AuthVerifiedOnOneReplica`); then adds the backends and checks the published route is accepted again. Any step can hold publication, and a Gateway-level or foreign policy that could answer the probe holds it under `GatewayAuthPolicy`. A new `auth: none` route skips the policy and the probe.
 - **Chart ships no Gateway by default.** `gateway.enabled` and `gateway.managed` both default to `false`. The managed Gateway also needs a `gateway.servingUrl`, a distinct `gateway.namespace`, and Gateway API CRDs + agentgateway controller installed externally. On install the chart tells you your agents are ungoverned.
 - **No NetworkPolicy is materialized.** Agents are directly reachable; gateway controls are bypassable by default.
 - **Card signatures not verified.** Skills not cross-checked against grants; registration deadline not counted.
