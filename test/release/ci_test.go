@@ -222,7 +222,7 @@ func TestTheClassifierStep(t *testing.T) {
 			runGit := func(args ...string) {
 				cmd := exec.Command("git", args...)
 				cmd.Dir = repo
-				cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t.t",
+				cmd.Env = append(fixtureGitEnv(), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t.t",
 					"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=t@t.t")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -234,8 +234,6 @@ func TestTheClassifierStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			runGit("init", "-b", "main")
-			runGit("config", "user.email", "t@t.t")
-			runGit("config", "user.name", "test")
 
 			// Create base commit with a file
 			baseFile := filepath.Join(repo, "base.txt")
@@ -710,5 +708,53 @@ func TestChangesJobOutputsCode(t *testing.T) {
 	wantOutput := "${{ steps.classify.outputs.code }}"
 	if got := outputs["code"]; got != wantOutput {
 		t.Errorf("changes job output 'code' is %q, want %q", got, wantOutput)
+	}
+}
+
+// fixtureGitEnv is the environment for git commands run against a fixture
+// repository: the caller's, minus every GIT_* variable, with global and system
+// config disabled. Run under a hook or a tool that exports GIT_DIR or
+// GIT_WORK_TREE, an inherited variable points git at the enclosing repository,
+// so a fixture's `git init` and commits land there instead of in the temp dir.
+// A user's own config (commit signing, hooks) must not reach the fixture either.
+func fixtureGitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+}
+
+// TestTheClassifierFixtureLeavesAnInheritedGitDirAlone runs the classifier
+// cases with GIT_DIR pointing at a scratch repository and requires that
+// repository's refs and config to be unchanged. Without fixtureGitEnv the
+// fixture's commits and identity landed in whatever GIT_DIR named.
+func TestTheClassifierFixtureLeavesAnInheritedGitDirAlone(t *testing.T) {
+	target := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = fixtureGitEnv()
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("init", "-q", target)
+	snapshot := func() string {
+		cfg, err := os.ReadFile(filepath.Join(target, ".git", "config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(cfg) + "\n--\n" + git("-C", target, "for-each-ref")
+	}
+	before := snapshot()
+	t.Setenv("GIT_DIR", filepath.Join(target, ".git"))
+	TestTheClassifierStep(t)
+	if after := snapshot(); after != before {
+		t.Errorf("the classifier fixture changed the repository GIT_DIR named:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }
