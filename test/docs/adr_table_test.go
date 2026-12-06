@@ -91,7 +91,22 @@ func adrTableNumbers(t *testing.T, path string) map[string]bool {
 func parseADRTable(doc string) (map[string]bool, error) {
 	lines := strings.Split(doc, "\n")
 	isRow := func(l string) bool { return strings.HasPrefix(l, "|") && strings.HasSuffix(l, "|") }
-	cells := func(l string) int { return len(strings.Split(strings.Trim(l, "|"), "|")) }
+	// cells counts a row's cells as GFM does: one leading and one trailing pipe
+	// are dropped, and an escaped `\|` is not a separator.
+	cells := func(l string) int {
+		l = strings.TrimSuffix(strings.TrimPrefix(l, "|"), "|")
+		n := 1
+		for i := 0; i < len(l); i++ {
+			if l[i] == '\\' {
+				i++
+				continue
+			}
+			if l[i] == '|' {
+				n++
+			}
+		}
+		return n
+	}
 	delim := regexp.MustCompile(`^\|(\s*:?-+:?\s*\|)+$`)
 	rowNum := regexp.MustCompile(`^\|\s*(\d{4})\s*\|`)
 	fenceOpen := regexp.MustCompile("^(`{3,}|~{3,})")
@@ -101,8 +116,14 @@ func parseADRTable(doc string) (map[string]bool, error) {
 	var fenceChar byte
 	fenceLen := 0
 	seenHeading := false
+	// indent is the line's leading spaces; four or more makes it indented code,
+	// which can neither open nor close a fence.
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
 	for i := 0; i < len(lines); i++ {
 		l := strings.TrimSpace(lines[i])
+		if indent(lines[i]) >= 4 {
+			continue
+		}
 		if fenceLen > 0 {
 			if m := fenceOpen.FindString(l); m != "" && m[0] == fenceChar && len(m) >= fenceLen &&
 				strings.TrimLeft(l, string(fenceChar)) == "" {
@@ -169,6 +190,9 @@ func TestTheADRTableParser(t *testing.T) {
 		{name: "heading and table fenced together", doc: fenced("### ADRs\n\n"+table) + "\n" + table, wantErr: true},
 		{name: "short fence inside a longer one", doc: "### ADRs\n\n````\n```\n" + table + "````\n\n## Next\n", wantErr: true},
 		{name: "delimiter with fewer cells", doc: "### ADRs\n\n| # | D | S |\n|---|---|\n| 0001 | C | a |\n", wantErr: true},
+		{name: "header with an empty edge cell", doc: "### ADRs\n\n| # | D | S ||\n|---|---|---|\n| 0001 | C | a |\n", wantErr: true},
+		{name: "escaped pipe is not a separator", doc: "### ADRs\n\n| # | D \\| x | S |\n|---|---|---|\n| 0001 | C | a |\n", want: []string{"0001"}},
+		{name: "indented fence marker does not close", doc: "### ADRs\n\n```\n    ```\n" + table + "```\n\n## Next\n", wantErr: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
