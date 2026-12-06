@@ -1557,7 +1557,7 @@ Runtime describes an in-cluster agent workload.
         <td><b>image</b></td>
         <td>string</td>
         <td>
-          Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
+          Image is digest-pinned: a lowercase registry and repository with exactly one "@sha256:"
 followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
 (A21). A tag can be repointed at other bytes after a revision is gated —
 retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
@@ -1578,7 +1578,7 @@ Unconditional, with no local-profile relaxation: one schema applies
 cluster-wide and CEL has no profile in its evaluation context, so an
 alternative permitting `:dev` would permit a mutable tag in production.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>self.matches(&#39;^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$&#39;): must be a lowercase OCI ref ending @sha256:64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.</li></ul>
+            <i>Validations</i>:<ul><li>self.matches(&#39;^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$&#39;): must be a lowercase registry and repository, then @sha256: and 64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
@@ -3725,5 +3725,5 @@ self.arm != 'azureopenai' || !has(self.model)
 self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')
 ```
 
-> must be a lowercase OCI ref ending @sha256:64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.
+> must be a lowercase registry and repository, then @sha256: and 64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.
 

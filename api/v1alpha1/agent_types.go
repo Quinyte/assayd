@@ -112,7 +112,7 @@ type AgentSpec struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))",message="env names may not begin with ASSAYD_: that prefix is reserved for operator-injected variables. Choose another name."
 // +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))",message="envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables."
 type AgentRuntime struct {
-	// Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
+	// Image is digest-pinned: a lowercase registry and repository with exactly one "@sha256:"
 	// followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
 	// (A21). A tag can be repointed at other bytes after a revision is gated —
 	// retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
@@ -133,7 +133,7 @@ type AgentRuntime struct {
 	// cluster-wide and CEL has no profile in its evaluation context, so an
 	// alternative permitting `:dev` would permit a mutable tag in production.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')",message="must be a lowercase OCI ref ending @sha256:64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`."
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')",message="must be a lowercase registry and repository, then @sha256: and 64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`."
 	Image string `json:"image"`
 
 	// Replicas >1 requires the card to assert shared task state, else the

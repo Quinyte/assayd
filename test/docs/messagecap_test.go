@@ -6,6 +6,7 @@ package docs
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,12 +25,14 @@ const messageCapRunes = 200
 // cannot be shortened without amending a frozen design. The exception is keyed
 // on the Agent CRD's spec schema location, the CEL rule, and the exact message.
 var budgetException = struct {
-	pathContains string // must be in path
-	rule         string // CEL rule
-	message      string // exact message
+	crd     string         // CRD metadata.name
+	path    *regexp.Regexp // the Agent spec's own rules; only the rule index may vary
+	rule    string         // CEL rule
+	message string         // exact message
 }{
-	pathContains: "spec.versions[0].schema.openAPIV3Schema.properties.spec",
-	rule:         "!has(self.budget)",
+	crd:  "agents.assayd.dev",
+	path: regexp.MustCompile(`^spec\.versions\[0\]\.schema\.openAPIV3Schema\.properties\.spec\.x-kubernetes-validations\[[0-9]+\]$`),
+	rule: "!has(self.budget)",
 	message: "spec.budget is not enforced yet: no gateway rate limit and no spend backstop " +
 		"exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's " +
 		"-ratelimit and design 04's spend aggregation ship.",
@@ -68,13 +71,22 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 				t.Fatalf("parse %s: %v", path, err)
 			}
 
+			var meta struct {
+				Metadata struct {
+					Name string `yaml:"name"`
+				} `yaml:"metadata"`
+			}
+			if err := yaml.Unmarshal(data, &meta); err != nil {
+				t.Fatalf("parse metadata of %s: %v", path, err)
+			}
 			rules := extractValidationRules(&doc, "")
 			dirCounts[dir] += len(rules)
 			for _, r := range rules {
 				runeCount := utf8.RuneCountInString(r.message)
 				if runeCount > messageCapRunes {
 					// Check if this is the excepted budget rule: path, rule, AND message must match.
-					if strings.Contains(r.path, budgetException.pathContains) &&
+					if meta.Metadata.Name == budgetException.crd &&
+						budgetException.path.MatchString(r.path) &&
 						r.rule == budgetException.rule &&
 						r.message == budgetException.message {
 						exceptionMatchesPerDir[dir]++

@@ -902,7 +902,7 @@ spec:
                     type: array
                   image:
                     description: |-
-                      Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
+                      Image is digest-pinned: a lowercase registry and repository with exactly one "@sha256:"
                       followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
                       (A21). A tag can be repointed at other bytes after a revision is gated —
                       retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
@@ -925,9 +925,9 @@ spec:
                     minLength: 1
                     type: string
                     x-kubernetes-validations:
-                    - message: must be a lowercase OCI ref ending @sha256:64 lowercase
-                        hex. This sha256 digest pins the image. Use `docker buildx
-                        imagetools inspect`.
+                    - message: 'must be a lowercase registry and repository, then
+                        @sha256: and 64 lowercase hex. This sha256 digest pins the
+                        image. Use `docker buildx imagetools inspect`.'
                       rule: self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')
                   port:
                     default: 8080
