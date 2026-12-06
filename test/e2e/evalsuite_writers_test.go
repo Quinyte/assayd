@@ -105,7 +105,7 @@ func TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster(t *testing.T) {
 				{ID: "a", Message: "ping", Expect: assaydv1alpha1.EvalExpect{Contains: "pong"}}}}}}
 	}
 	_ = k8s.Delete(ctx, newSuite())
-	if !waitGone(t, ctx, client.ObjectKeyFromObject(newSuite()), time.Minute) {
+	if !waitGone(t, ctx, client.ObjectKeyFromObject(newSuite()), time.Minute, func() client.Object { return &assaydv1alpha1.EvalSuite{} }) {
 		t.Fatal("a previous run's EvalSuite is still being deleted")
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), newSuite()) })

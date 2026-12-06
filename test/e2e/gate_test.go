@@ -199,7 +199,7 @@ func applyGateSuite(t *testing.T, ctx context.Context, name string) {
 		Spec: assaydv1alpha1.EvalSuiteSpec{Dataset: assaydv1alpha1.EvalDataset{
 			Cases: []assaydv1alpha1.EvalCase{gateSuiteCase}}}}
 	_ = k8s.Delete(ctx, s.DeepCopy())
-	if !waitGone(t, ctx, client.ObjectKeyFromObject(s), time.Minute) {
+	if !waitGone(t, ctx, client.ObjectKeyFromObject(s), time.Minute, func() client.Object { return &assaydv1alpha1.EvalSuite{} }) {
 		t.Fatalf("a previous run's EvalSuite %s is still being deleted", name)
 	}
 	if err := k8s.Create(ctx, s.DeepCopy()); err != nil {
@@ -226,7 +226,7 @@ func gatedAgent(name, img, suite string, env ...corev1.EnvVar) *assaydv1alpha1.A
 func createAgent(t *testing.T, ctx context.Context, a *assaydv1alpha1.Agent) {
 	t.Helper()
 	_ = k8s.Delete(ctx, a.DeepCopy())
-	if !waitGone(t, ctx, client.ObjectKeyFromObject(a), 2*time.Minute) {
+	if !waitGone(t, ctx, client.ObjectKeyFromObject(a), 2*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }) {
 		t.Fatalf("a previous run's Agent %s is still being deleted", a.Name)
 	}
 	if err := k8s.Create(ctx, a); err != nil {

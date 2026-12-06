@@ -539,9 +539,21 @@ func TestTheDriftCheckIsWiredIntoVerify(t *testing.T) {
 	if len(recipe) == 0 {
 		t.Fatal("no recipe lines found under `verify:`; this test is reading the wrong block")
 	}
-	if !strings.Contains(body, "$(MAKE) reference") {
-		t.Error("no recipe line of `make verify` regenerates the reference, so a stale " +
-			"docs/reference/ would pass CI")
+	// The reference must be REGENERATED, not just mentioned. A recipe line that
+	// echoes `$(MAKE) reference` instead of running it passed the original test.
+	// Match `$(MAKE) reference` at the start of a command (after tab and optional
+	// `@`), and reject it inside echo/printf/a comment.
+	runsMakeRef := regexp.MustCompile(`(?m)^\t@?\$\(MAKE\) reference\b`)
+	if !runsMakeRef.MatchString(body) {
+		// Check if it's being echoed instead of run.
+		echoed := regexp.MustCompile(`(?m)^\t.*(?:echo|printf)[^\n]*\$\(MAKE\) reference`)
+		if echoed.MatchString(body) {
+			t.Error("`make verify` echoes '$(MAKE) reference' instead of running it, so a stale " +
+				"docs/reference/ would pass CI")
+		} else {
+			t.Error("no recipe line of `make verify` regenerates the reference (runs '$(MAKE) reference'), " +
+				"so a stale docs/reference/ would pass CI")
+		}
 	}
 	// The path must be in the argument list of the porcelain comparison, not
 	// merely somewhere in the block. crd-agent.md is covered by NOTHING else:

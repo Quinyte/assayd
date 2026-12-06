@@ -375,7 +375,7 @@ func TestAnAgentWithEnvSourcesDeploysAndCanBeDeleted(t *testing.T) {
 	}
 	key := client.ObjectKey{Namespace: "assayd-e2e", Name: "envsrc"}
 	_ = k8s.Delete(ctx, a)
-	if !waitGone(t, ctx, key, 2*time.Minute) {
+	if !waitGone(t, ctx, key, 2*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }) {
 		t.Fatal("a previous run's Agent is still being deleted after 2m; if its finalizer is " +
 			"stuck the operator cannot delete the material it created")
 	}
@@ -437,7 +437,7 @@ func TestAnAgentWithEnvSourcesDeploysAndCanBeDeleted(t *testing.T) {
 	if err := k8s.Delete(ctx, a); err != nil {
 		t.Fatalf("delete agent: %v", err)
 	}
-	if !waitGone(t, ctx, key, 3*time.Minute) {
+	if !waitGone(t, ctx, key, 3*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }) {
 		var live assaydv1alpha1.Agent
 		_ = k8s.Get(ctx, key, &live)
 		t.Fatalf("the Agent still exists 3m after deletion, finalizers=%v. Teardown cannot "+
@@ -453,19 +453,29 @@ func TestAnAgentWithEnvSourcesDeploysAndCanBeDeleted(t *testing.T) {
 	}
 }
 
-// waitGone polls into a SCRATCH object. Polling into the caller's object fills
-// it with a resourceVersion, and creating it afterwards then fails with
-// "resourceVersion should not be set on objects to be created" — which reads
-// like an operator bug and is a test bug.
-func waitGone(t *testing.T, ctx context.Context, key client.ObjectKey, d time.Duration) bool {
+// waitGone polls for the object to be deleted, using a fresh scratch object on
+// each poll. It succeeds ONLY on NotFound; any other error (timeout, network,
+// server error) leaves the object's deletion unproven and returns false with
+// the last error.
+//
+// newObject must return a fresh object of the type being watched — using the
+// wrong type gave false positives when the EvalSuite CRD was introduced and
+// callers waited for an EvalSuite while this function polled an Agent.
+func waitGone(t *testing.T, ctx context.Context, key client.ObjectKey, d time.Duration, newObject func() client.Object) bool {
 	t.Helper()
 	deadline := time.Now().Add(d)
+	var lastErr error
 	for time.Now().Before(deadline) {
-		var scratch assaydv1alpha1.Agent
-		if err := k8s.Get(ctx, key, &scratch); err != nil {
-			return true
+		if err := k8s.Get(ctx, key, newObject()); err != nil {
+			if apierrors.IsNotFound(err) {
+				return true
+			}
+			lastErr = err
 		}
 		time.Sleep(2 * time.Second)
+	}
+	if lastErr != nil {
+		t.Logf("waitGone %s/%s: last error was not NotFound: %v", key.Namespace, key.Name, lastErr)
 	}
 	return false
 }
@@ -584,7 +594,7 @@ func TestANamespaceEditorCannotReplaceTheRevisionsCopy(t *testing.T) {
 				LocalObjectReference: corev1.LocalObjectReference{Name: "editor-prompt"}}}}}}}
 	key := client.ObjectKeyFromObject(a)
 	_ = k8s.Delete(ctx, a)
-	if !waitGone(t, ctx, key, 2*time.Minute) {
+	if !waitGone(t, ctx, key, 2*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }) {
 		t.Fatal("a previous run's Agent is still being deleted")
 	}
 	if err := k8s.Create(ctx, a); err != nil {

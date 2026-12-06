@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -121,13 +122,17 @@ func TestGatewayAPIHasNoSessionPersistenceHere(t *testing.T) {
 	crd.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "httproutes.gateway.networking.k8s.io"}, &crd); err != nil {
-		// PASSES rather than skips. With no Gateway API installed there is no
-		// HTTPRoute CRD, so `sessionPersistence` cannot exist and the hazard is
-		// definitively unreachable — that is a verified property of the cluster,
-		// not an unverified axis. Skipping here left the guard checked on only one
-		// of the two e2e lanes while reading as though both were covered.
-		t.Logf("no Gateway API on this cluster (%v), so sessionPersistence cannot exist "+
-			"and GEP-1619's rule is unreachable here", err)
+		// PASSES rather than skips only if the CRD is verifiably absent. With no
+		// Gateway API installed there is no HTTPRoute CRD, so `sessionPersistence`
+		// cannot exist and the hazard is definitively unreachable — that is a
+		// verified property of the cluster, not an unverified axis. Any OTHER error
+		// (timeout, network, server error) is not proof of absence and must fail
+		// the test to avoid false passes.
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("could not read the HTTPRoute CRD (and cannot tell if Gateway API is installed): %v", err)
+		}
+		t.Logf("no Gateway API on this cluster (CRD not found), so sessionPersistence cannot exist " +
+			"and GEP-1619's rule is unreachable here")
 		return
 	}
 

@@ -663,10 +663,24 @@ func TestTheDeadlineIsKeptOnReentry(t *testing.T) {
 	ns := newNamespace(t)
 	a := mustCreateAgent(t, ns, "keptdeadline", nil)
 	r, _ := createReconciler()
+	// Bracket the promote call to bound when the deadline was set. The 1s slack
+	// handles whole-second serialization in the status timestamp.
+	before := time.Now()
 	promote(t, r, a)
+	after := time.Now()
 	first := txOf(t, a).Deadline
-	if first == nil || time.Until(first.Time) < 3*time.Minute || time.Until(first.Time) > 4*time.Minute+time.Second {
-		t.Fatalf("the deadline is %v; want about 4 minutes after the Create was entered", first)
+	if first == nil {
+		t.Fatal("the deadline is nil after Create was entered")
+	}
+	// Design 03 says the deadline is 4 minutes from entry. Assert it's in
+	// [before+4m-1s, after+4m+1s], not the loose [3m, 4m+1s] the original test
+	// accepted — that passed a 3m30s mutation.
+	minDeadline := before.Add(4*time.Minute - time.Second)
+	maxDeadline := after.Add(4*time.Minute + time.Second)
+	deadline := first.Time
+	if deadline.Before(minDeadline) || deadline.After(maxDeadline) {
+		t.Fatalf("the deadline is %v; want in [%v, %v] (4 minutes from the Create entry)",
+			deadline, minDeadline, maxDeadline)
 	}
 	name, _ := compiler.AuthPolicyName("keptdeadline")
 	if err := k8s.Delete(context.Background(), policyExists(t, runNS(ns), name)); err != nil {
