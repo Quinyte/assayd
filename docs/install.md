@@ -376,15 +376,15 @@ kubectl delete agents --all-namespaces --all
 kubectl delete evalsuites --all-namespaces --all
 ```
 
-**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop: upgrade the release to this chart first (with the same namespace settings), so the stored manifest carries `keep`, then check again.
+**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop. Mark it live with `kubectl annotate namespace <ns> helm.sh/resource-policy=keep --overwrite`, which protects it during the next upgrade. Then upgrade the release to this chart. Check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
 
 Then uninstall:
 
 ```bash
-helm uninstall assayd
+helm uninstall assayd -n <release-namespace>
 ```
 
-This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
+Use the same `-n <release-namespace>` as the manifest check. This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
 
 To delete retained namespaces intentionally:
 
