@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -639,5 +640,150 @@ func TestTheHoldMechanismBlocksUntilReleased(t *testing.T) {
 	defer sendResp.Body.Close()
 	if sendResp.StatusCode != http.StatusOK {
 		t.Errorf("SendMessage after release: %d, want 200", sendResp.StatusCode)
+	}
+}
+
+// The hold is ONE-SHOT: only the first SendMessage blocks. After release,
+// subsequent SendMessages proceed immediately without blocking.
+func TestHoldIsOneShot(t *testing.T) {
+	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// First SendMessage blocks
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"first"}]}}`)
+		_ = resp.Body.Close()
+	}()
+
+	// Wait for it to be held
+	for i := 0; i < 50; i++ {
+		time.Sleep(10 * time.Millisecond)
+		resp, _ := http.Get(srv.URL + "/held")
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+
+	// Release
+	resp, err := http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	resp.Body.Close()
+
+	// Wait for first to complete
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first SendMessage did not complete after release")
+	}
+
+	// Second SendMessage should complete immediately (ONE-SHOT: no blocking)
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"second"}]}}`)
+		_ = resp.Body.Close()
+	}()
+
+	select {
+	case <-done2:
+		// Good: completed immediately
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("second SendMessage blocked after release; hold should be one-shot")
+	}
+
+	// /held should return 204 (no one waiting) because the second didn't block
+	resp, err = http.Get(srv.URL + "/held")
+	if err != nil {
+		t.Fatalf("get /held: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("/held after one-shot release: %d, want 204", resp.StatusCode)
+	}
+}
+
+// If the held request is cancelled, /held must stop returning 200.
+func TestCancellationClearsHeldState(t *testing.T) {
+	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// Start a cancellable SendMessage
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		_, _ = http.DefaultClient.Do(req)
+	}()
+
+	// Wait for it to be held
+	for i := 0; i < 50; i++ {
+		time.Sleep(10 * time.Millisecond)
+		resp, _ := http.Get(srv.URL + "/held")
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+
+	// Confirm it is held
+	resp, _ := http.Get(srv.URL + "/held")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("request not held: %d", resp.StatusCode)
+	}
+
+	// Cancel the request
+	cancel()
+
+	// Wait for the goroutine to exit
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SendMessage did not exit after cancel")
+	}
+
+	// /held should now return 204 because the waiter was cleared
+	resp, _ = http.Get(srv.URL + "/held")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("/held after cancellation: %d, want 204", resp.StatusCode)
+	}
+}
+
+// /held and /release are registered only when ASSAYD_RESPONDER_HOLD=true.
+// With HOLD off, they return 404, so CARD_PATH=/held does not conflict.
+func TestHoldEndpointsAbsentWhenDisabled(t *testing.T) {
+	// ASSAYD_RESPONDER_HOLD is not set (or empty), so hold is disabled
+	t.Setenv("ASSAYD_RESPONDER_HOLD", "")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/held")
+	if err != nil {
+		t.Fatalf("get /held: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/held with HOLD disabled: %d, want 404", resp.StatusCode)
+	}
+
+	resp, err = http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/release with HOLD disabled: %d, want 404", resp.StatusCode)
 	}
 }

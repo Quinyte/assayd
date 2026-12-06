@@ -238,15 +238,27 @@ func TestOperatorDoesNotChurnAgainstRealAdmission(t *testing.T) {
 		t.Fatalf("the operator never created %s", name)
 	}
 
-	// Record the Agent's metadata.generation - the operator should maintain
-	// status.observedGeneration equal to it after each reconcile.
+	// Wait for the INITIAL reconcile to complete: status.observedGeneration must
+	// equal metadata.generation BEFORE we take the baseline. If we reset before
+	// the initial reconcile stamps status, the reset is a no-op on a pass that
+	// has not yet stamped status.
 	var wantGen int64
-	{
+	initDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(initDeadline) {
 		var live assaydv1alpha1.Agent
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
-			t.Fatalf("get agent: %v", err)
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err == nil {
+			if live.Status.ObservedGeneration == live.Generation {
+				wantGen = live.Generation
+				break
+			}
 		}
-		wantGen = live.Generation
+		time.Sleep(500 * time.Millisecond)
+	}
+	if wantGen == 0 {
+		var live assaydv1alpha1.Agent
+		_ = k8s.Get(ctx, client.ObjectKeyFromObject(a), &live)
+		t.Fatalf("initial reconcile never completed: observedGeneration=%d, generation=%d",
+			live.Status.ObservedGeneration, live.Generation)
 	}
 
 	// Patch the Agent's STATUS subresource to set status.observedGeneration to 0.

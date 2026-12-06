@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,11 +78,20 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	revisionSvcURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", wl, runNS)
 	waitHeld(t, ctx, name, revisionSvcURL, 30*time.Second)
 
+	// Best-effort cleanup: release the hold if the test fails before releaseHeld.
+	// This prevents a fatal assertion from leaving the case blocked indefinitely.
+	releaseOnce := sync.OnceFunc(func() {
+		releaseHeldBestEffort(ctx, "cleanup-"+name, revisionSvcURL)
+	})
+	t.Cleanup(releaseOnce)
+
 	// While the case is held, the route must not be published: either NotFound
 	// (operator creates no route until the first promotion) or no backendRefs.
 	assertRouteNotPublishedOrMissing(t, ctx, name)
 
-	// Release the held request so the eval can complete.
+	// Release the held request so the eval can complete. The cleanup is a no-op
+	// after this because sync.OnceFunc runs the function at most once.
+	releaseOnce()
 	releaseHeld(t, ctx, name, revisionSvcURL)
 
 	// Wait for the verdict to pass.
@@ -99,9 +109,18 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	waitForMarker(t, ctx, "gated-first", url, host, "first")
 
 	// The second revision changes only the prefix, so its answer to the case
-	// is `held: hello` and the suite fails it.
+	// is `held: hello` and the suite fails it. R2 must NOT have HOLD=true,
+	// because each container starts fresh: R2 would block its eval case
+	// indefinitely since we already released R1 and no one will release R2.
 	r2 := editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
-		s.Runtime.Env = append(s.Runtime.Env, corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
+		// Keep only AGENT_NAME, ANSWER_MARKER; add ANSWER_PREFIX; drop HOLD.
+		var kept []corev1.EnvVar
+		for _, e := range s.Runtime.Env {
+			if e.Name != "ASSAYD_RESPONDER_HOLD" {
+				kept = append(kept, e)
+			}
+		}
+		s.Runtime.Env = append(kept, corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
 	})
 	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r2)), 4*time.Minute)
 	held := waitForVerdict(t, ctx, name, r2, assaydv1alpha1.EvalVerdictFailed, 4*time.Minute)
@@ -440,34 +459,62 @@ func assertRouteNotPublishedOrMissing(t *testing.T, ctx context.Context, name st
 // waitHeld polls the responder's /held endpoint until it returns 200 (meaning
 // a SendMessage is blocked). This proves the eval case has reached the
 // responder and is held in flight.
+//
+// Uses a single probe pod with an internal polling loop (~100ms) rather than
+// creating a new pod per poll. The worst-case latency from held to released is
+// the poll interval (~100ms) plus the HTTP round-trip (~10ms in-cluster) plus
+// the time for the eval case's SendMessage to notice the release and proceed.
 func waitHeld(t *testing.T, ctx context.Context, tag, revisionSvcURL string, d time.Duration) {
 	t.Helper()
-	// Issue GET requests to /held via httpInCluster until it returns 200.
-	// The httpInCluster helper creates a throwaway pod per call; we retry
-	// every 2s to avoid pod churn.
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		// Use runProbe to get the HTTP status code for /held
-		cmd := fmt.Sprintf(
-			"curl -sS --max-time 5 -o /dev/null -w '%%{http_code}' %s/held",
-			revisionSvcURL)
-		code := runProbe(t, ctx, "held-"+tag, cmd)
-		if strings.TrimSpace(code) == "200" {
-			return
-		}
-		time.Sleep(2 * time.Second)
+	// Poll inside the pod to avoid per-request pod creation overhead.
+	// The case timeout is 10s (CRD default), so we poll fast and exit on 200.
+	cmd := fmt.Sprintf(
+		"for i in $(seq 1 %d); do "+
+			"code=$(curl -sS --max-time 2 -o /dev/null -w '%%{http_code}' %s/held); "+
+			"if [ \"$code\" = \"200\" ]; then echo 200 > /dev/termination-log; exit 0; fi; "+
+			"sleep 0.1; "+
+			"done; echo timeout > /dev/termination-log; exit 0",
+		int(d.Seconds()*10), // ~100ms per iteration
+		revisionSvcURL)
+	result := runProbe(t, ctx, "held-"+tag, cmd)
+	if strings.TrimSpace(result) != "200" {
+		t.Fatalf("%s's /held never returned 200 within %s (got %q)", tag, d, result)
 	}
-	t.Fatalf("%s's /held never returned 200 within %s", tag, d)
 }
 
 // releaseHeld POSTs to the responder's /release endpoint to unblock the held
-// SendMessage request.
+// SendMessage request. It fails the test if /release does not return 200.
 func releaseHeld(t *testing.T, ctx context.Context, tag, revisionSvcURL string) {
 	t.Helper()
 	cmd := fmt.Sprintf(
-		"curl -sS --max-time 5 -X POST -o /dev/termination-log %s/release",
+		"curl -sS --max-time 5 -X POST -o /dev/null -w '%%{http_code}' %s/release > /dev/termination-log; exit 0",
 		revisionSvcURL)
-	runProbe(t, ctx, "release-"+tag, cmd)
+	code := runProbe(t, ctx, "release-"+tag, cmd)
+	if strings.TrimSpace(code) != "200" {
+		t.Fatalf("release %s failed: got %q, want 200", tag, code)
+	}
+}
+
+// releaseHeldBestEffort is releaseHeld without the fatal assertion, for use in
+// t.Cleanup where we want to unblock a held request even if the test already
+// failed. It logs errors but does not fail the test.
+func releaseHeldBestEffort(ctx context.Context, tag, revisionSvcURL string) {
+	// Create a minimal probe pod that runs curl and exits.
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "probe-" + tag, Namespace: "assayd-e2e"},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:    "curl",
+				Image:   "curlimages/curl:8.11.1",
+				Command: []string{"sh", "-c", fmt.Sprintf("curl -sS --max-time 5 -X POST %s/release; exit 0", revisionSvcURL)},
+			}},
+		},
+	}
+	// Best-effort: ignore errors, just try to release.
+	_ = k8s.Delete(ctx, p)
+	_ = k8s.Create(ctx, p)
+	// Don't wait for completion - the release is sent, that's enough.
 }
 
 // gatewayAnswer is one answer through the gateway, reduced to what tells
