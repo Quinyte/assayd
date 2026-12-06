@@ -655,10 +655,18 @@ func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
 		t.Errorf("PolicyCompileFailed must survive the material error exit; got %+v", c)
 	}
 
-	// Also verify RevisionMaterialUnavailable is set.
+	// Also verify RevisionMaterialUnavailable is set, and that the exit degrades
+	// the Agent: a candidate-only hold that keeps Ready is #245, not this.
 	mc := condition(&live, assaydv1alpha1.CondRevisionMaterialUnavailable)
 	if mc == nil || mc.Status != metav1.ConditionTrue {
 		t.Fatal("RevisionMaterialUnavailable must be True")
+	}
+	rc := condition(&live, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse || rc.Reason != "RevisionMaterialUnavailable" {
+		t.Errorf("Ready must be False/RevisionMaterialUnavailable on the material exit; got %+v", rc)
+	}
+	if live.Status.Phase != assaydv1alpha1.PhaseDegraded {
+		t.Errorf("phase is %q, want Degraded on the material exit", live.Status.Phase)
 	}
 }
 

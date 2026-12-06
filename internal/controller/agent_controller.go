@@ -672,9 +672,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// This exit is BEFORE the -auth step, so carry any standing gateway report.
 		r.carryGatewayReport(conds, &agent)
 
-		// A material error degrades the Agent; a candidate-only hold is tracked in
-		// #245 and not built here. The simplest path: every material error sets
-		// Ready=False, which the main exit would have done anyway.
+		// A material error degrades the Agent. A candidate-only hold that keeps
+		// Ready from the active revision is #245, and needs the active Service and
+		// gateway checks this early exit skips.
 		status.Phase = assaydv1alpha1.PhaseDegraded
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
 			"RevisionMaterialUnavailable", merr.Error())
