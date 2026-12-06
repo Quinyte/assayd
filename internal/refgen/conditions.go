@@ -29,7 +29,7 @@ const (
 	// route, strips its backendRefs, or takes the revision's weight to zero, so
 	// requests stop reaching the agent.
 	TrafficWithdrawn Traffic = "withdrawn"
-	// TrafficKept — existing traffic is not withdrawn; a gated candidate is held.
+	// TrafficKept — this reason does not withdraw traffic already being served.
 	TrafficKept Traffic = "not-withdrawn"
 	// TrafficDepends — the answer was established and differs by arm: the same
 	// reason is raised from two states, and traffic stops in one and not the
@@ -523,7 +523,7 @@ func trafficText(t Traffic) string {
 	case TrafficWithdrawn:
 		return "**withdrawn** — requests stop reaching the agent."
 	case TrafficKept:
-		return "**not withdrawn** — existing traffic is not withdrawn; a gated candidate is held."
+		return "**not withdrawn** — this reason does not withdraw traffic already being served."
 	case TrafficDepends:
 		return "**depends on the arm** — this reason is raised from more than one state, and traffic " +
 			"stops in some of them. The note below says which."

@@ -430,8 +430,9 @@ reasons:
       a prefix and a digest.
     operator: >-
       Sets `Registered=False`, stamps the attempt, clears the card digest for
-      this revision (so a gated candidate holds without a card-vs-suite match),
-      and requeues on the card retry interval.
+      this revision, and requeues on the card retry interval. Where the eval
+      gate applies, a revision with no recorded card digest is not promoted,
+      even if its verdict has passed.
     traffic: not-withdrawn
 
   - reason: CardProtocolUnsupported
