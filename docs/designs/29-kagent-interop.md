@@ -1,48 +1,43 @@
 # Design 29: kagent interop — scope decision for v0.6
 
-- **Status**: proposed · awaiting the owner's decision · The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: proposed · scope cut after two critique rounds (ADR-0036) · awaiting the owner's decision on #84 · The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Author**: WS-5 agent · **Date**: 2026-12-05
 
 ## 1. Facts (pinned to kagent v1.0.1)
 
-**kagent's model** (sources: `docs/architecture/a2a-transports.md`, `docs/architecture/configuration-and-compilation.md` at tag v1.0.1):
+**kagent's model** (`docs/architecture/a2a-transports.md` lines 23–60, `configuration-and-compilation.md` at v1.0.1):
 
-- CRDs serve `api.kagent.dev/v1alpha3`. Agents are reached through the shared controller Service (`http://kagent-controller.kagent:8083`), not per-agent Services.
-- Cards and JSON-RPC are served under kagent's controller authentication at `/agents/{namespace}/{name}/.well-known/agent-card.json` and `/agents/{namespace}/{name}`.
-- The card advertises **JSON-RPC and gRPC** interfaces — not the HTTP+JSON binding assayd's eval controller uses (design 16 §1.1).
-- BYO agents require private A2A gRPC + kagent TaskStore contract, not assayd's card + HTTP+JSON.
+- Agents are reached through the shared controller Service (`http://kagent-controller.kagent:8083`), not per-agent Services.
+- kagent applies its own authentication and requires `A2A-Version: 1.0`.
+- The card advertises JSON-RPC and gRPC — not the HTTP+JSON binding assayd's eval controller uses.
 
-**assayd today:**
+**assayd today:** `spec.external` returns `Ready=False/ExternalRegistrationUnimplemented`. The eval controller skips Agents without `spec.runtime`. `HTTPRoute.backendRefs` renders a revision Service reference, not an external URL.
 
-- `spec.external` returns `Ready=False`, reason `ExternalRegistrationUnimplemented` (`internal/controller/agent_controller.go:1351`).
-- The eval controller skips Agents without `spec.runtime` (`internal/controller/evalcontroller.go:216`).
-- `HTTPRoute.backendRefs` renders a revision Service reference, not an HTTPS URL (`internal/controller/httproute.go:194–205`).
-
-**Therefore:** assayd cannot gate a kagent-managed agent in v0.6. kagent selects its latest successful revision for new sessions, so evaluating its live endpoint and flipping a route does not bind a verdict to the served revision. Running a BYO kagent image under `spec.runtime` would be a port, not interop — the contracts differ.
+**Therefore:** assayd cannot gate a kagent-managed agent in v0.6. kagent selects its latest successful revision for new sessions; evaluating the live endpoint does not bind a verdict to a served revision.
 
 ## 2. Options
 
 ### (A) Governance-only guide (recommended)
 
-Cut WS-5 to a guide using **existing** gateway configuration — no new assayd code:
+One manually configured, route-scoped JSON-RPC example — no new assayd code:
 
-- Put a kagent agent behind agentgateway with an administrator-authored `HTTPRoute` + API-key policy.
-- State plainly: nothing gates its revisions; direct access to kagent's controller is outside the policy.
-- Roadmap §2.7 and WS-5 text change to: "governance guide; gating kagent agents is out of v0.6 scope."
+- An administrator-authored `HTTPRoute` on the chart's existing `tools` listener (not `http`, which admission reserves for the operator per `charts/assayd/templates/admission.yaml:161–169`), written by an identity in `admission.toolRouteWriters`, with a non-serving hostname, matching only the named kagent agent's JSON-RPC path (`/agents/{namespace}/{name}`), targeting kagent's shared controller Service via a `ReferenceGrant` from the kagent namespace.
+- An administrator-authored `AgentgatewayPolicy` for API-key authentication + group authorization on that route.
+- The example holds a valid upstream identity fixed (kagent's own authentication is upstream of the gateway policy).
 
-**Test row:** on a cluster you create, a real pinned kagent agent reachable through the gateway with the configured policy. Assert: a completed task/result (JSON-RPC `result`, not just HTTP 200); `401` anonymous; `403` wrong group — each attributed to the policy. Mutation-checked.
+**Stated plainly:** nothing gates kagent revisions; direct access to kagent's controller is outside the policy.
 
-### (B) Defer WS-5 entirely
+**Test row** (on a cluster with real kagent v1.0.1): the allowed key returns a completed `SendMessage` task with the fixture's expected output; anonymous → `401`; wrong group → `403`. Mutation checks: (1) remove group authorization → wrong-group key succeeds, anonymous still `401`; (2) then remove API-key authentication → anonymous (still valid upstream) succeeds.
 
-Defer until revision gating of external agents is in scope. That requires a new design: authorized external backend, protected run-namespace lifecycle (ADR-0031 decision 3), policy verification before publication, an evaluator for kagent's JSON-RPC binding.
+### (B) Defer the kagent guide
 
-### (C) Build spec.external policy-layer routing in v0.6
+Defer WS-5's kagent guide until revision gating of external agents is in scope. The agentgateway guide (WS-5's second deliverable) stays in scope either way.
 
-Build authorized backend, run-namespace lifecycle, bounded card fetch, policy verification before publication. Larger than WS-5 assumed; needs explicit owner approval.
+## 3. Owner decision
 
-## 3. Recommendation
+**If (A):** roadmap §1's "It is also meant to gate agents that other runtimes run, such as kagent" is replaced with the governance-only scope, and §2.7 / WS-5 are updated accordingly.
 
-**(A).** It delivers the interop story v0.6 promised — a kagent agent behind assayd's gateway, with authentication — without new runtime code or scope expansion. The limitation (no gate) is stated, not hidden.
+**If (B):** the kagent guide is deferred; the agentgateway guide proceeds.
 
 ---
 
