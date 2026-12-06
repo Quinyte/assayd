@@ -5,11 +5,13 @@ SPDX-License-Identifier: Apache-2.0
 
 # test/docs — documentation consistency tests
 
-This package checks that every test directory is named in a Makefile or CI recipe, that links resolve, and that approval status is consistent across documents.
+This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, and that approval status is consistent across documents.
 
 ## Test-discovery grammar
 
-`whatruns_test.go` is a change detector over package lists, built on simple text rules, and not a shell or Make parser. Its rules:
+`whatruns_test.go` checks that every test directory is named in BOTH `make test`'s recipes (a `go test` line in a prerequisite of `test`) AND CI (a `go test` line in a target `.github/workflows/ci.yml` invokes, or in a hack/ script either recipe names). Only `test/e2e` is exempt from `make test` because it needs a cluster. It also checks that no directory's tests are all excluded from a linux/amd64 build with cgo on, as CI builds them (`test/docs/whatruns_test.go:~393-411`).
+
+It is a change detector over package lists, built on simple text rules, and not a shell or Make parser. Its rules:
 
 - A `#` after the line's start, whitespace or a shell metacharacter ends a recipe, script or ci.yml `run` line.
 - A recipe line that runs `go test` or a hack/ script with make's `-` prefix is refused.
@@ -30,4 +32,5 @@ The tests check:
 1. Each design's Status line agrees with its README row about approval.
 2. The approval index (`docs/designs/README.md`) names every approved part.
 3. AGENTS.md and CLAUDE.md point to the index (they do not carry duplicate lists).
-4. No document carries a stale list of approvals.
+4. No contributor doc (AGENTS.md, CLAUDE.md, README.md, docs/status.md) claims an amendment was approved or decided on a date the index does not record.
+5. No document carries a stale list of approvals.

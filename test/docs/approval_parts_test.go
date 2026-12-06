@@ -615,6 +615,56 @@ func TestAGENTSAndCLAUDEPointToTheApprovalIndex(t *testing.T) {
 	}
 }
 
+// TestNoContributorDocClaimsFalseApprovalOrDecision checks that AGENTS.md,
+// CLAUDE.md, README.md and docs/status.md do not claim an amendment was
+// "approved" or "decided" on a date the index does not record. This is the
+// negative check: documents may point to the index without repeating it, but
+// they must not state false claims.
+func TestNoContributorDocClaimsFalseApprovalOrDecision(t *testing.T) {
+	// Build set of valid approval claims
+	approved := make(map[grant]bool)
+	for _, g := range humanApprovedParts {
+		approved[g] = true
+	}
+	// Build set of valid decision claims
+	decided := make(map[grant]bool)
+	for _, g := range humanDecidedParts {
+		decided[g] = true
+	}
+
+	for _, rel := range []string{"AGENTS.md", "CLAUDE.md", "README.md", "docs/status.md"} {
+		b, err := os.ReadFile(filepath.Join(repoRoot, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		text := string(b)
+
+		// Check approval claims
+		for _, g := range humanApprovalClaims(text, "") {
+			if g.part == "" || g.design == "" {
+				continue // incomplete claim, not actionable
+			}
+			if !approved[g] {
+				t.Errorf("%s claims %s was approved by the human, but humanApprovedParts does not hold it. "+
+					"Remove the false claim or, if correct, record it in humanApprovedParts with its ADR amendment",
+					rel, g)
+			}
+		}
+
+		// Check decision claims
+		for _, g := range humanDecisionClaims(text, "") {
+			if g.part == "" || g.design == "" {
+				continue // incomplete claim, not actionable
+			}
+			if !decided[g] && !approved[g] {
+				t.Errorf("%s claims %s was decided by the human, but neither humanDecidedParts nor "+
+					"humanApprovedParts holds it. Remove the false claim or record it in the appropriate table",
+					rel, g)
+			}
+		}
+	}
+}
+
 // TestADesignThatIsNotApprovedPointsToTheList requires approvalPointer, byte
 // for byte, in the Status line of every design the human has approved no part
 // of and of docs/designs/TEMPLATE.md, so a design copied from it starts with

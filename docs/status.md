@@ -4,17 +4,18 @@
 
 ## What is true today
 
-Evidence as of 2026-12-06. Each capability is measured on a real cluster (k3d) by `make e2e`; the test column cites what proves the claim.
+Evidence as of 2026-12-06 (`85bc470`). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted; the test column cites what proves the claim.
 
-| Capability | Ships & measured | NOT guaranteed |
+| Capability | Ships & measured | Limits |
 |---|---|---|
-| **An agent runs and answers** | `test/responder` deployed from registry digest, asked a question through its revision Service. `TestAnAgentAnswersThroughTheGateway` | — |
+| **An agent runs and answers** | `test/responder` deployed from registry digest, asked a question through its revision Service. `TestAnAgentAnswersThroughItsRevisionService`, `TestAnAgentAnswersThroughTheGateway` | — |
 | **Traffic traverses a real gateway** | Gateway API + agentgateway 1.8.1; request reaches agent through Gateway's own Service via operator-emitted route. `TestAnAgentAnswersThroughTheGateway` | Chart ships no Gateway by default; e2e Gateway is harness-created |
-| **Disallowed principal refused** | `<agent>-auth` policy with API-key auth and group authz; `401` for no key, `403` for wrong group, `200` for permitted. `TestTheGatewayRefusesADisallowedPrincipal` | Only one `AgentgatewayPolicy` per Agent; no budget/rate-limit/tool-filter compiled |
-| **Gateway can be made the only way in** | Hand-authored NetworkPolicy: gateway reaches agent, ordinary namespace does not, operator card-fetch gets through. `TestTheGatewayIsTheOnlyWayIn` | Operator materializes no NetworkPolicy; skips on CNIs that do not enforce |
+| **Policy emitted for API-key Agents** | `<agent>-auth` AgentgatewayPolicy written for eligible API-key Agents: `401` for no key, `403` for wrong group, `200` for permitted. `TestTheGatewayRefusesADisallowedPrincipal` | Only for gateway-enabled Agents with `auth: apikey`; not for `auth: none`; not for refused Adopt. Legacy routes (pre-compiler) are `GovernanceSkipped`. One probe proves one replica (`AuthVerifiedOnOneReplica`). |
+| **Gateway can be made the only way in** | Hand-authored NetworkPolicy: gateway reaches agent, ordinary namespace does not, operator card-fetch gets through. `TestTheGatewayIsTheOnlyWayIn` | Operator materializes no NetworkPolicy. The harness skips this test on kind (`ASSAYD_E2E_NETPOL_SKIP`); the test itself does not detect the CNI. |
 | **MCP tool call through gateway** | `tools/list` + `tools/call` via `AgentgatewayBackend`; allowlist removes disallowed tools from listing. `TestAnAgentCallsAnMCPToolThroughTheGateway`, `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` | Allowlist is hand-authored; operator does not emit it |
-| **Card fetched and digested** | Operator fetches A2A card from container, validates, digests (A68) | Signature not verified; skills not cross-checked; registration deadline not counted |
-| **Revision evaluated before traffic** | EvalSuite CRD; cases sent to candidate, promoted on pass, held on fail. `TestARevisionIsEvaluatedBeforeItTakesTraffic`, `TestAGatedCandidatePromotesOnlyOnAPassedVerdict`, `TestAFailingCaseHoldsTheCandidate` | Blue/green only; no runner Job, judge, dataset, canary, or eval through gateway |
+| **Card fetched and digested** | Operator fetches A2A card from container, validates, digests. `TestTheOperatorRegistersTheCardItFetched` | Signature not verified; skills not cross-checked against grants; registration deadline not counted |
+| **Revision evaluated before traffic** | EvalSuite CRD; cases sent to candidate, promoted on pass, held on fail. `TestARevisionIsEvaluatedBeforeItTakesTraffic`, `TestAGatedCandidatePromotesOnlyOnAPassedVerdict` (envtest), `TestAFailingCaseHoldsTheCandidate` (envtest) | Gate controls *promotion*, not reachability: candidate's Service exists before the verdict. A first revision that fails has no predecessor serving, so reads `Ready=False`. Blue/green only; no runner Job, judge, dataset, canary, or eval through gateway. |
+| **Empty key source reported** | `ApiKeySourceEmpty` with `Ready=False`, phase `Degraded` when no `data` entries found. `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn` | Counts `data` entries, not key validity or group membership; `binaryData` is not read by agentgateway 1.8.1. A rejected entry or keys for another group read as present. |
 
 ### Gate exceptions
 
@@ -22,15 +23,15 @@ Not every promotion is gated:
 
 - **No gate declared** — `GatesSkipped=True/NoGatesDeclared`
 - **EvalSuite CRD absent** — `GatesSkipped=True/EvalSuiteCRDAbsent`
-- **Admitted rollback pin** — `GatesBypassed=True/PinnedRollback` (no fresh verdict required)
+- **Admitted rollback pin** — `GatesBypassed=True/PinnedRollback`, unless `status.eval` already records a `Passed` verdict for that revision. A pin needs no prior pass; it selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted.
 - **Gate removed from Agent** — held candidate promotes without verdict
 
 ## What is NOT guaranteed
 
 Stated plainly, because a promise nothing enforces is worse than an absent feature:
 
-- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per Agent for API-key auth and group authz. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are hand-managed bearer secrets.
-- **Chart ships no Gateway by default.** `gateway.enabled` and `gateway.managed` both default to `false`. On install the chart tells you your agents are ungoverned.
+- **Policy compiler is one slice deep.** One `AgentgatewayPolicy` per eligible API-key Agent. No `AgentgatewayBackend` is emitted — no budget, rate limit or tool filter is operator-compiled. API keys are shared bearer secrets; assayd neither issues nor expires them.
+- **Chart ships no Gateway by default.** `gateway.enabled` and `gateway.managed` both default to `false`. The managed Gateway also needs a `gateway.servingUrl`, a distinct `gateway.namespace`, and Gateway API CRDs + agentgateway controller installed externally. On install the chart tells you your agents are ungoverned.
 - **No NetworkPolicy is materialized.** Agents are directly reachable; gateway controls are bypassable by default.
 - **Card signatures not verified.** Skills not cross-checked against grants; registration deadline not counted.
 - **Eval gate is narrow.** Blue/green, one suite per Agent, substring/equality matching, candidate's own Service, no credential. No runner, judge, dataset, canary or session replay.
@@ -89,9 +90,11 @@ make e2e          # k3d: installs the gateway stack and runs test/e2e
 
 An *assay* is the test that establishes whether metal is what it claims before it may be hallmarked. That is the thesis for ordinary gated promotion: a candidate revision is evaluated, and **what was evaluated is what runs**, provable by content rather than by convention.
 
-An agent's identity is the **content** of its resolved spec, not a tag. Change a digest input — `spec.runtime.image`, `spec.runtime.env`, `spec.expose` and the other fields the revision projection reads (`internal/revision/revision.go`) — and you get a new revision with a new digest. Roll back with a pin and you get a retained workload, not a re-render of today's inputs that happens to carry yesterday's label.
+An agent's identity is the **content** of its resolved spec, not a tag. Change a digest input — `spec.runtime.image`, `spec.runtime.env`, `spec.expose` and the other fields the revision projection reads (`internal/revision/revision.go`) — and you get a new revision with a new digest; a change to labels, annotations or status does not. Roll back with a pin and you get a retained workload, not a re-render of today's inputs that happens to carry yesterday's label.
 
 **Governance — budgets, authentication, which tools an agent may reach — is a design goal that belongs at the gateway**, so it would hold regardless of which SDK or language the agent was written in. Today the only governance the operator compiles is API-key authentication and group authorization, enforced on the gateway path; budgets and tool access are designed but not built.
+
+Standards in use on `main`: A2A, MCP, Gateway API, OCI. Standards designed but not implemented: SPIFFE identity issuance and OTel export.
 
 ---
 
