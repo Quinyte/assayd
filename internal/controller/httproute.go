@@ -488,9 +488,11 @@ func equalMatches(a, b []gatewayv1.HTTPRouteMatch) bool {
 // equalParentRef compares every field of a ParentReference, Port included: a
 // `port` planted on the parentRef must match the listener as well as
 // `sectionName`, so a mismatch makes the route attach to no listener, taking
-// the agent off the air. Route status is read only while a `Create` or `Lock`
-// is in flight, so an already-served Agent whose route gains such a mismatch
-// keeps reporting Ready — this comparison is what stops that drift.
+// the agent off the air. This comparison stops drift: an already-served Agent
+// whose route gains such a mismatch would keep reporting Ready if the operator
+// did not detect the change. The route report (authserved.go) catches a Gateway
+// that refuses an existing route; this comparison catches edits that make the
+// route stop matching before the Gateway ever sees them.
 func equalParentRef(a, b gatewayv1.ParentReference) bool {
 	return a.Name == b.Name && eqPtr(a.Namespace, b.Namespace) &&
 		eqPtr(a.SectionName, b.SectionName) && eqPtr(a.Kind, b.Kind) && eqPtr(a.Group, b.Group) &&

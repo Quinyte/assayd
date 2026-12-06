@@ -529,7 +529,7 @@ Every file in `docs/decisions/` has a row; `test/docs` enforces that. Status is 
 | 0027 | CRD ergonomics: nesting must discriminate | accepted, r2 after an independent critique returned REVISE |
 | 0028 | The policy compiler binds agentgateway v1.4.1, proves convergence rather than enforcement, and publishes no budget bound | accepted 2026-08-27, **supersedes ADR-0020**; Amendment 1 the same day — decision 3 was written before the execution spike and the spike refuted it |
 | 0029 | An Agent's workload and revision material live in an operator-owned run namespace | accepted 2026-09-04 |
-| 0030 | Narrow delivery to one end-to-end slice; the other designs become hypotheses | accepted 2026-09-05. **This is the ADR that governs what may be claimed anywhere in this document**; **Amendment 1 (2026-09-23)** — a design's own Status line, not the README, is the source of truth for its status |
+| 0030 | Narrow delivery to one end-to-end slice; the other designs become hypotheses | accepted 2026-09-05. **This is the ADR that governs what may be claimed anywhere in this document**; **Amendment 1 (2026-09-23)** — a design's own Status line, not the README, is the source of truth for its status; **build steps (5) and (6) superseded by ADR-0036** |
 | 0031 | Gate surface — resources, rollback, and where external Agents' resources live | accepted 2026-09-05; two of its three are contracts design 02 still owes |
 | 0032 | A tool allowlist is required, not optional — the mistake is rejected at apply time | accepted 2026-09-10 |
 | 0033 | Slice auth: API keys per Agent, no live tightening | **superseded by ADR-0034** (2026-09-11). Content frozen |
