@@ -555,18 +555,19 @@ func TestQuickstartStubbedRun(t *testing.T) {
 				}
 			}
 
-			// chmod: real, except that for headerInterrupt it fails on the
-			// auth-header (which printf has just written), leaving the file on
-			// disk with the directory still writable. Cleanup must remove it.
-			realChmod, _ := exec.LookPath("chmod")
-			faultMarker := filepath.Join(tempDir, "chmod-fault-ran")
+			if realChmod, _ := exec.LookPath("chmod"); realChmod != "" {
+				_ = os.Symlink(realChmod, filepath.Join(tempDir, "chmod"))
+			}
+			// For headerInterrupt, a BASH_ENV file overrides printf: on the
+			// auth-header write it writes part of the header and fails, the
+			// directory still writable. Cleanup must remove the partial file.
+			faultMarker := filepath.Join(tempDir, "write-fault-ran")
+			bashEnv := filepath.Join(tempDir, "bash-env")
 			if tc.headerInterrupt {
-				wrapper := fmt.Sprintf("#!/bin/bash\nfor a in \"$@\"; do case \"$a\" in */auth-header) : > %q; exit 1;; esac; done\nexec %q \"$@\"\n", faultMarker, realChmod)
-				if err := os.WriteFile(filepath.Join(tempDir, "chmod"), []byte(wrapper), 0755); err != nil {
+				override := fmt.Sprintf("printf() { if [[ \"$1\" == 'Authorization: Bearer %%s' ]]; then : > %q; builtin printf 'Authorization: Bea'; return 1; fi; builtin printf \"$@\"; }\n", faultMarker)
+				if err := os.WriteFile(bashEnv, []byte(override), 0644); err != nil {
 					t.Fatal(err)
 				}
-			} else if realChmod != "" {
-				_ = os.Symlink(realChmod, filepath.Join(tempDir, "chmod"))
 			}
 
 			// printf: always real (redirections are handled by shell, not by the command)
@@ -610,7 +611,9 @@ echo "  kubectl patch ..."
 			if tc.curlFail {
 				env = append(env, "STUB_CURL_FAIL=1")
 			}
-			// Note: headerInterrupt is handled by the printf stub, not an env var
+			if tc.headerInterrupt {
+				env = append(env, "BASH_ENV="+bashEnv)
+			}
 
 			cmd := exec.Command(bashPath, scriptPath)
 			cmd.Dir = tempDir
@@ -645,7 +648,7 @@ echo "  kubectl patch ..."
 			// For headerInterrupt: even partial files must be removed (registration before write)
 			if tc.headerInterrupt {
 				if _, err := os.Stat(faultMarker); err != nil {
-					t.Fatal("the injected chmod fault did not run, so this case proves nothing")
+					t.Fatal("the injected write fault did not run, so this case proves nothing")
 				}
 			}
 			authHeader := filepath.Join(stateDir, "auth-header")
