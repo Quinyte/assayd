@@ -83,8 +83,11 @@ func ensureRunNamespace(t *testing.T, ctx context.Context) {
 	a := &assaydv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "reservation", Namespace: "assayd-e2e"},
 		Spec: assaydv1alpha1.AgentSpec{Runtime: &assaydv1alpha1.AgentRuntime{Image: pauseImage}}}
 	_ = k8s.Delete(ctx, a)
-	if !waitGone(t, ctx, client.ObjectKeyFromObject(a), 2*time.Minute) {
-		t.Fatal("a previous run's Agent is still being deleted")
+	if r := waitGone(t, ctx, client.ObjectKeyFromObject(a), 2*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }); !r.gone {
+		if r.lastErr != nil {
+			t.Fatalf("could not confirm a previous run's Agent deletion: %v", r.lastErr)
+		}
+		t.Fatalf("a previous run's Agent still exists after 2m, finalizers=%v", r.finalizers)
 	}
 	if err := k8s.Create(ctx, a); err != nil {
 		t.Fatalf("create agent: %v", err)

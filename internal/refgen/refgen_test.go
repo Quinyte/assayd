@@ -519,34 +519,61 @@ func TestTheDriftCheckIsWiredIntoVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	mk := string(b)
-	verify := mk[strings.Index(mk, "\nverify:"):]
-	if i := strings.Index(verify, "\n## "); i > 0 {
-		verify = verify[:i]
-	}
 
-	// RECIPE LINES ONLY. The first version of this test asked whether the
-	// verify block CONTAINED the string "docs/reference", and a comment inside
-	// that block says it — so deleting docs/reference from the real argument
-	// list left the test green, and the independent review ran exactly that
-	// mutation and got `ok`. A comment is not a check.
+	// SOURCE WIRING CHECK: Parse the verify target's recipe only.
+	// Find `verify:` and extract tab-indented lines. Non-tab lines that are
+	// comments (start with #) are skipped even inside the recipe; non-tab
+	// lines that are not comments end the recipe.
+	verifyIdx := strings.Index(mk, "\nverify:")
+	if verifyIdx < 0 {
+		t.Fatal("no verify: target in Makefile")
+	}
 	var recipe []string
-	for _, line := range strings.Split(verify, "\n") {
-		if strings.HasPrefix(line, "\t") && !strings.HasPrefix(strings.TrimSpace(line), "#") {
-			recipe = append(recipe, line)
+	lines := strings.Split(mk[verifyIdx+1:], "\n")
+	for i, line := range lines {
+		if i == 0 {
+			continue // skip the "verify:" line itself
+		}
+		if strings.HasPrefix(line, "\t") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				recipe = append(recipe, line)
+			}
+		} else if t := strings.TrimSpace(line); t == "" || strings.HasPrefix(t, "#") {
+			// non-tab comment line: allowed even inside recipe
+			continue
+		} else {
+			// The first non-tab, non-comment line ends the recipe, even before
+			// any recipe line: a prerequisite-only verify must not borrow the
+			// next target's recipe.
+			break
 		}
 	}
-	body := strings.Join(recipe, "\n")
 	if len(recipe) == 0 {
-		t.Fatal("no recipe lines found under `verify:`; this test is reading the wrong block")
+		t.Fatal("no recipe lines found under `verify:`")
 	}
-	if !strings.Contains(body, "$(MAKE) reference") {
-		t.Error("no recipe line of `make verify` regenerates the reference, so a stale " +
-			"docs/reference/ would pass CI")
+
+	// Find the exact `@?$(MAKE) reference` line, rejecting if the previous
+	// recipe line ends in `\` (would be a continuation, not a standalone command).
+	found := false
+	for i, line := range recipe {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "$(MAKE) reference" || trimmed == "@$(MAKE) reference" {
+			if i > 0 && strings.HasSuffix(strings.TrimSpace(recipe[i-1]), "\\") {
+				t.Error("`$(MAKE) reference` appears to be a continuation of the previous line")
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Error("`make verify` does not contain the exact recipe line `@$(MAKE) reference`; " +
+			"docs/reference/ would not regenerate")
 	}
 	// The path must be in the argument list of the porcelain comparison, not
 	// merely somewhere in the block. crd-agent.md is covered by NOTHING else:
 	// TestTheCommittedReferenceMatchesAFreshGeneration excludes it by design,
 	// so without this argument a hand-edited CRD reference reaches main.
+	body := strings.Join(recipe, "\n")
 	compare := regexp.MustCompile(`(?m)^\t.*--porcelain\b[^\n]*\bdocs/reference\b`)
 	if !compare.MatchString(body) {
 		t.Errorf("`make verify` does not pass docs/reference to its --porcelain comparison, so a "+

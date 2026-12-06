@@ -204,13 +204,8 @@ func run() error {
 	// candidate delays only other evals and never another Agent's reconcile.
 	// It shares the Agent reconciler's EvalSuite detector and Gateway, and
 	// reads the Agent live through the manager's uncached reader.
-	evals, err := controller.NewEvalReconciler(mgr.GetClient(), mgr.GetAPIReader(),
-		func() bool { return detector.Installed() }, gateway)
-	if err != nil {
-		return fmt.Errorf("build eval controller: %w", err)
-	}
-	if err := evals.SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("register eval controller: %w", err)
+	if err := registerEvalController(mgr, func() bool { return detector.Installed() }, gateway); err != nil {
+		return err
 	}
 
 	// Liveness is "the process is alive"; readiness must mean "this process is
@@ -240,6 +235,21 @@ func run() error {
 		"gatewayEnabled", gateway.Enabled, "gateway", gateway.Namespace+"/"+gateway.Name)
 	if err := mgr.Start(ctx); err != nil {
 		return fmt.Errorf("manager exited: %w", err)
+	}
+	return nil
+}
+
+// registerEvalController builds and registers the eval controller on the
+// manager (design 16 §1.1). A binary that built only the Agent reconciler
+// would hold every gated candidate at EvalRunning with nothing running.
+func registerEvalController(mgr ctrl.Manager, evalSuiteInstalled func() bool, gateway controller.GatewayConfig) error {
+	evals, err := controller.NewEvalReconciler(mgr.GetClient(), mgr.GetAPIReader(),
+		evalSuiteInstalled, gateway)
+	if err != nil {
+		return fmt.Errorf("build eval controller: %w", err)
+	}
+	if err := evals.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("register eval controller: %w", err)
 	}
 	return nil
 }
