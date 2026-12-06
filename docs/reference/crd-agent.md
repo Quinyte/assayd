@@ -35,8 +35,8 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 26 rules on 10 schema
-nodes the tables carry 7 nodes' worth. A field with no `Validations` row in a table is therefore
+never for an array item's schema, and never for the root — so of this CRD's 29 rules on 11 schema
+nodes the tables carry 8 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
 
@@ -98,9 +98,14 @@ Agent is any container that speaks A2A and serves an Agent Card.
           AgentSpec is the platform's front door: it turns a container that speaks A2A
 into a governed, discoverable, eval-gated workload.
 
-Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.<br/>
+Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
+
+WS-4a: refuse spec.knowledge and spec.llm while nothing enforces them.
+These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
+before the rule was added to continue working. The spec.loop rule is on the Loop
+field itself to avoid CEL's __loop__ escape issues with oldSelf.value().<br/>
           <br/>
-            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li></ul>
+            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().knowledge)): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().llm)): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
@@ -124,6 +129,11 @@ AgentSpec is the platform's front door: it turns a container that speaks A2A
 into a governed, discoverable, eval-gated workload.
 
 Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
+
+WS-4a: refuse spec.knowledge and spec.llm while nothing enforces them.
+These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
+before the rule was added to continue working. The spec.loop rule is on the Loop
+field itself to avoid CEL's __loop__ escape issues with oldSelf.value().
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec. Scroll or use the arrow keys to pan.">
 <table>
@@ -212,6 +222,8 @@ parses MCP bodies.<br/>
         <td>
           Loop bounds re-entry for this agent. Enforcement is stateless in-proxy CEL
 over a gateway-owned lineage header (design 22).<br/>
+          <br/>
+            <i>Validations</i>:<ul><li>oldSelf.hasValue(): spec.loop is not enforced yet: design 22&#39;s re-entry guard does not exist. Remove spec.loop.</li></ul>
         </td>
         <td>false</td>
       </tr><tr>
@@ -3468,7 +3480,7 @@ this operator's create, or as read from the object when it was adopted.<br/>
 
 ## Every validation rule
 
-All 26 `x-kubernetes-validations` rules in the CRD, on all 10 schema nodes that carry any.
+All 29 `x-kubernetes-validations` rules in the CRD, on all 11 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3503,6 +3515,18 @@ has(self.runtime) != has(self.external)
 
 > spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's -ratelimit and design 04's spend aggregation ship.
 
+```cel
+!has(self.knowledge) || (oldSelf.hasValue() && has(oldSelf.value().knowledge))
+```
+
+> spec.knowledge is not enforced yet: design 01's KnowledgeGraph binding does not exist. Remove spec.knowledge.
+
+```cel
+!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))
+```
+
+> spec.llm is not enforced yet: design 20's model routing and design 03's egress policy do not exist. Remove spec.llm.
+
 ### Rules on `Agent.spec.gates`
 
 [Fields of `Agent.spec`](#agentspec)
@@ -3512,6 +3536,16 @@ self.size() <= 1
 ```
 
 > spec.gates holds at most one gate in this release (design 16 §1.1): a candidate is evaluated against one EvalSuite. Keep one evalSuiteRef, and move the other suite's cases into it.
+
+### Rules on `Agent.spec.loop`
+
+[Fields of `Agent.spec.loop`](#agentspecloop)
+
+```cel
+oldSelf.hasValue()
+```
+
+> spec.loop is not enforced yet: design 22's re-entry guard does not exist. Remove spec.loop.
 
 ### Rules on `Agent.spec.runtime`
 

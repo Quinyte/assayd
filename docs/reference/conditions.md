@@ -1951,7 +1951,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:493` in `Reconcile()` — from `rerr.reason`, one of the 5 reasons that field can hold
 - `internal/controller/agent_controller.go:655` in `Reconcile()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/admission_reservation_test.go`, `test/envtest/admission_toolroutes_test.go`, `test/envtest/budget_ratchet_test.go`, `test/envtest/gatewaywiring_test.go`, `test/envtest/runnamespace_test.go`
+**Referenced by a test:** `test/envtest/admission_reservation_test.go`, `test/envtest/admission_toolroutes_test.go`, `test/envtest/budget_ratchet_test.go`, `test/envtest/gatewaywiring_test.go`, `test/envtest/runnamespace_test.go`, `test/envtest/unread_fields_ratchet_test.go`
 
 **State:** A run namespace, or its binding record, is on its way out. Eight distinct waits reach this reason, including a source namespace deleted and recreated, a binding in a terminating state, and a bound namespace deleted by someone with cluster rights.
 

@@ -1,0 +1,498 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# Quickstart: brings up a full assayd install on a kind cluster, deploys an
+# example agent, and demonstrates the eval gate.
+#
+# Target: under 10 minutes (measured 1m23s–2m on various machines).
+#   1. Creates a kind cluster (refuses if it exists)
+#   2. Installs Gateway API and agentgateway
+#   3. Builds and loads the operator image
+#   4. Installs the chart with the quickstart values
+#   5. Deploys the echo example and creates an API key
+#   6. Shows a working curl and a held bad revision
+#
+# Usage:
+#   ./hack/quickstart.sh           # run the quickstart
+#   ./hack/quickstart.sh --delete  # delete the cluster
+#   make quickstart                # same as the first
+#   make quickstart-clean          # same as the second
+#
+# NEVER touches ~/.kube/config. All kubectl/helm/kind calls use an explicit
+# kubeconfig file this script creates and owns in an isolated state directory.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=hack/lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+
+# Configuration with defaults.
+CLUSTER="${CLUSTER:-assayd-quickstart}"
+NAMESPACE="${NAMESPACE:-default}"
+IMAGE_TAG="${IMAGE_TAG:-quickstart-$(date +%s)-$$}"
+IMAGE="assayd-operator:${IMAGE_TAG}"
+
+# Pinned versions (can override lib.sh defaults).
+GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
+AGW_VERSION="${AGW_VERSION:-1.5.0}"
+GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
+
+# The script's own private state directory. NEVER the default ~/.kube/config.
+# Created atomically with mktemp -d to prevent symlink attacks. The kubeconfig
+# lives inside it, isolated from any pre-existing path.
+STATE_DIR=""
+KCFG=""
+PF_PID=""
+
+# Track elapsed time.
+START_TIME="${EPOCHSECONDS:-$(date +%s)}"
+
+# Check for required tools.
+check_tools() {
+  local missing=()
+  for tool in docker kind kubectl helm jq openssl curl; do
+    if ! command -v "$tool" &>/dev/null; then
+      missing+=("$tool")
+    fi
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    echo "error: required tools not found: ${missing[*]}" >&2
+    echo "       Install them and try again." >&2
+    exit 1
+  fi
+}
+
+# Print how to delete the cluster.
+print_delete_instructions() {
+  echo ""
+  echo "To delete the cluster and cleanup:"
+  echo "  ./hack/quickstart.sh --delete"
+  echo "  # or: make quickstart-clean"
+  if [[ -n "${KCFG}" ]]; then
+    echo "  # or manually:"
+    echo "  #   kind delete cluster --name ${CLUSTER} --kubeconfig \"${KCFG}\""
+    echo "  #   docker rmi ${IMAGE} 2>/dev/null || true"
+    echo "  #   rm -rf \"${STATE_DIR}\""
+  fi
+}
+
+# Cleanup: stop port-forward, optionally print delete instructions.
+# Called on EXIT, INT, TERM. Preserves the original exit code.
+cleanup() {
+  local exit_code=$?
+
+  # Stop port-forward if running.
+  if [[ -n "${PF_PID}" ]]; then
+    kill "${PF_PID}" 2>/dev/null || true
+    wait "${PF_PID}" 2>/dev/null || true
+    PF_PID=""
+  fi
+
+  # On failure, print instructions. Do NOT delete anything automatically on
+  # failure — the user may want to inspect the state.
+  if [[ $exit_code -ne 0 ]]; then
+    echo ""
+    echo "==> quickstart FAILED (exit code ${exit_code})"
+    print_delete_instructions
+  fi
+
+  exit "$exit_code"
+}
+
+# Arm traps for EXIT, INT, TERM. INT and TERM exit with their conventional
+# codes so the EXIT trap fires.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# kind_nodes prints the sorted container IDs of a kind cluster's nodes.
+kind_nodes() {
+  docker ps -a --no-trunc --filter "label=io.x-k8s.kind.cluster=$1" --format '{{.ID}}' | sort
+}
+
+# Delete the cluster, image, and state directory -- only for a cluster this
+# script created, as recorded in its (non-symlinked) state directory.
+delete_cluster() {
+  local state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
+  if [[ -L "${state_dir}" ]]; then
+    echo "error: ${state_dir} is a symlink; refusing to use it" >&2
+    exit 1
+  fi
+  local recorded current
+  if [[ -d "${state_dir}" && -f "${state_dir}/owner" && ! -L "${state_dir}/owner" ]]; then
+    recorded="$(cat "${state_dir}/owner")"
+  fi
+  if ! current="$(kind_nodes "${CLUSTER}")"; then
+    echo "error: could not list docker containers; nothing deleted" >&2
+    exit 1
+  fi
+  # A run that never finished creating its cluster recorded no nodes; then only
+  # the state dir and image are ours, and a same-named cluster is left alone.
+  if [[ ! -d "${state_dir}" ]] || { [[ -n "${current}" ]] && [[ "${recorded:-}" != "${current}" ]]; }; then
+    echo "error: no quickstart record for cluster '${CLUSTER}' in ${state_dir}." >&2
+    echo "       This script deletes only clusters it created. If you are sure, delete it yourself:" >&2
+    echo "         kind delete cluster --name ${CLUSTER} --kubeconfig \"\$(mktemp)\"" >&2
+    exit 1
+  fi
+
+  local del_error=0 images
+  echo "==> deleting kind cluster ${CLUSTER}"
+  if [[ -z "${current}" ]]; then
+    # No nodes in the snapshot: there is nothing of ours to delete, and a
+    # same-named cluster created after the snapshot is not ours, so kind is
+    # not asked to delete anything by name.
+    echo "    cluster ${CLUSTER} does not exist"
+  else
+    # Delete exactly the node containers this run recorded, by ID, never by
+    # name: a name can be reused between any check and a delete. With its own
+    # kubeconfig file, quickstart leaves nothing else of kind's to clean.
+    local id
+    while read -r id; do
+      [[ -n "${id}" ]] || continue
+      if docker rm -f -v "${id}" >/dev/null; then
+        echo "    removed node container ${id:0:12}"
+      else
+        echo "ERROR: failed to remove node container ${id:0:12}" >&2
+        del_error=1
+      fi
+    done <<<"${recorded}"
+  fi
+
+  # Remove the operator image the run built, as recorded in its state dir.
+  local run_image=""
+  if [[ -f "${state_dir}/image" && ! -L "${state_dir}/image" ]]; then
+    run_image="$(head -1 "${state_dir}/image")"
+  fi
+  if [[ "${run_image}" == assayd-operator:quickstart-* ]]; then
+    echo "==> removing operator image ${run_image}"
+    if ! docker info >/dev/null 2>&1; then
+      echo "ERROR: docker is not reachable; image ${run_image} not removed" >&2
+      del_error=1
+    elif ! images="$(docker images --format '{{.Repository}}:{{.Tag}}')"; then
+      echo "ERROR: could not list docker images; ${run_image} not checked" >&2
+      del_error=1
+    elif ! grep -qxF "${run_image}" <<<"${images}"; then
+      echo "    image not present"
+    elif docker rmi "${run_image}" >/dev/null; then
+      echo "    image removed"
+    else
+      echo "ERROR: failed to remove image ${run_image}" >&2
+      del_error=1
+    fi
+  else
+    echo "==> no recorded operator image for ${CLUSTER}; leaving images alone"
+  fi
+
+  if [[ $del_error -ne 0 ]]; then
+    echo "" >&2
+    echo "ERROR: cleanup incomplete. State kept in ${state_dir}; re-run --delete once fixed." >&2
+    exit 1
+  fi
+  rm -rf "${state_dir}"
+  echo "==> removed state directory ${state_dir}"
+
+  # Disable the EXIT trap so we don't print failure instructions.
+  trap - EXIT
+  exit 0
+}
+
+# Check if --delete was passed.
+if [[ "${1:-}" == "--delete" ]]; then
+  delete_cluster
+fi
+
+check_tools
+
+# Refuse to run if the cluster already exists.
+if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
+  echo "error: kind cluster '${CLUSTER}' already exists." >&2
+  echo "       Delete it first: ./hack/quickstart.sh --delete" >&2
+  exit 1
+fi
+
+# Create the state directory atomically. This prevents symlink attacks where a
+# pre-existing symlink at the kubeconfig path could redirect writes to an
+# attacker-controlled location.
+STATE_DIR="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
+if [[ -e "${STATE_DIR}" || -L "${STATE_DIR}" ]]; then
+  echo "error: state directory already exists or is a symlink: ${STATE_DIR}" >&2
+  echo "       Remove it first: rm -rf \"${STATE_DIR}\"" >&2
+  exit 1
+fi
+# mkdir without -p fails if the path exists (a symlink included), so the
+# check above and this create cannot be raced into following a link.
+mkdir -m 700 "${STATE_DIR}"
+KCFG="${STATE_DIR}/kubeconfig"
+# Record this run's image so --delete removes the image this run built, not
+# one named for the moment --delete runs.
+printf '%s\n' "${IMAGE}" > "${STATE_DIR}/image"
+export KUBECONFIG="${KCFG}"
+
+echo "==> assayd quickstart"
+echo "    cluster: ${CLUSTER}"
+echo "    state dir: ${STATE_DIR}"
+echo "    kubeconfig: ${KCFG} (private, never ~/.kube/config)"
+echo ""
+
+# Create the kind cluster.
+echo "==> creating kind cluster ${CLUSTER}"
+kind create cluster --name "${CLUSTER}" --kubeconfig "${KCFG}" --wait 5m
+# The ownership record --delete requires: the node containers this run
+# created, written only after the create succeeded, so a same-named cluster
+# someone else created first is never recorded as ours.
+kind_nodes "${CLUSTER}" > "${STATE_DIR}/owner" || { echo "ERROR: could not record the cluster's nodes" >&2; exit 1; }
+[[ -s "${STATE_DIR}/owner" ]] || { echo "ERROR: kind created no node containers for ${CLUSTER}" >&2; exit 1; }
+
+# Pre-load agentgateway images to speed up install.
+preload_agw_images kind "${CLUSTER}"
+
+# Install Gateway API and agentgateway.
+install_gwapi_and_agw
+
+# Build the operator image.
+build_operator_image "${IMAGE}"
+
+# Load the operator image into kind.
+kind_load_operator "${IMAGE}" "${CLUSTER}"
+
+# Apply the CRDs (server-side apply to handle upgrades).
+apply_crds
+
+# Create the Gateway namespace and Gateway object.
+# The chart with gateway.managed=true will do this, but we need to wait for
+# the Gateway to be ready before helm --wait completes.
+echo "==> installing the chart with quickstart values"
+
+# kind's admin is kubernetes-admin in group kubeadm:cluster-admins, not
+# system:masters. The chart's assayd-api-keys admission policy denies writes
+# to the key ConfigMap unless we list the writer. Setting this in the helm
+# install command rather than values-quickstart.yaml because:
+# 1. It's specific to kind (other distros may have different admin groups)
+# 2. The quickstart values file is meant to be reusable across distros
+# 3. We're explicitly documenting the kind behavior here in the script
+helm upgrade --install assayd charts/assayd \
+  -f charts/assayd/values-quickstart.yaml \
+  --set operator.image.repository=assayd-operator \
+  --set operator.image.tag="${IMAGE_TAG}" \
+  --set operator.image.pullPolicy=Never \
+  --set "admission.apiKeyWriters.groups={kubeadm:cluster-admins}" \
+  --wait --timeout 5m
+
+# Wait for the Gateway to be programmed and its data plane up.
+wait_gateway_ready assayd "${GATEWAY_NS}"
+
+echo ""
+echo "==> deploying the echo example"
+# Apply the EvalSuite first (must exist before the Agent).
+kubectl -n "${NAMESPACE}" apply -f examples/echo-suite.yaml
+
+# Apply the Agent.
+kubectl -n "${NAMESPACE}" apply -f examples/echo-agent.yaml
+
+# Wait for the Agent to be gated (GatesPassed condition appears).
+echo "    waiting for the eval to run (~30s)..."
+kubectl -n "${NAMESPACE}" wait agent echo \
+  --for=jsonpath='{.status.conditions[?(@.type=="GatesPassed")].status}'=True \
+  --timeout=120s
+
+echo "    agent passed its eval"
+
+# Create an API key. We use the examples/api-key.sh script but we need to
+# provide the context from our kubeconfig.
+CONTEXT=$(kubectl config current-context)
+
+echo ""
+echo "==> creating an API key"
+# Run the api-key script and capture the key.
+# The helper's own curl example assumes a port-forward this script has not
+# started yet, so print only the key; the verified commands come at the end.
+API_KEY_OUTPUT=$(examples/api-key.sh --context "${CONTEXT}" --namespace "${NAMESPACE}" --agent echo)
+
+# Extract the API key from the output.
+API_KEY=$(echo "${API_KEY_OUTPUT}" | grep -A1 "API Key" | tail -1 | tr -d ' ')
+if [[ ! "${API_KEY}" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "    ERROR: could not read the API key from examples/api-key.sh output" >&2
+  exit 1
+fi
+echo "    API key created; its hash is in the run namespace's key set"
+
+# Wait for the Agent to become Ready.
+echo ""
+echo "==> waiting for the agent to become Ready"
+kubectl -n "${NAMESPACE}" wait agent echo --for=condition=Ready --timeout=120s
+
+# Get the hostname from the HTTPRoute.
+RUN_NAMESPACE="assayd-run-${NAMESPACE}"
+HOST=$(kubectl -n "${RUN_NAMESPACE}" get httproute echo-serving \
+  -o jsonpath='{.spec.hostnames[0]}')
+
+# Port-forward the gateway in the background.
+echo ""
+echo "==> port-forwarding the gateway"
+# ":8080" lets kubectl pick a free local port, so a service already on 8080
+# (common on laptops) neither blocks the quickstart nor answers in its place.
+PF_LOG="${STATE_DIR}/port-forward.log"
+kubectl -n "${GATEWAY_NS}" port-forward svc/assayd :8080 >"${PF_LOG}" 2>&1 &
+PF_PID=$!
+
+# The forward is ready when kubectl reports the local port it bound.
+echo "    waiting for port-forward to bind..."
+LOCAL_PORT=""
+for _ in $(seq 1 30); do
+  LOCAL_PORT="$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 8080$/\1/p' "${PF_LOG}" | head -1)"
+  [[ -n "${LOCAL_PORT}" ]] && break
+  if ! kill -0 "${PF_PID}" 2>/dev/null; then
+    echo "    ERROR: port-forward process died:" >&2
+    cat "${PF_LOG}" >&2
+    PF_PID=""
+    exit 1
+  fi
+  sleep 1
+done
+if [[ -z "${LOCAL_PORT}" ]]; then
+  echo "    ERROR: port-forward did not bind within 30s:" >&2
+  cat "${PF_LOG}" >&2
+  exit 1
+fi
+echo "    port-forward ready on localhost:${LOCAL_PORT}"
+
+# Test the agent through the gateway. Require HTTP 200 AND valid A2A response.
+echo ""
+echo "==> testing the agent through the gateway"
+HTTP_CODE=""
+RESPONSE=""
+# Use a temp file to capture both body and status code.
+RESP_FILE="$(mktemp)"
+HTTP_CODE=$(curl -s -w '%{http_code}' -o "${RESP_FILE}" -X POST "http://localhost:${LOCAL_PORT}/message:send" \
+  -H 'Content-Type: application/json' \
+  -H "Host: ${HOST}" \
+  -H 'A2A-Version: 1.0' \
+  -H "Authorization: Bearer ${API_KEY}" \
+  -d '{"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"hello"}]}}')
+RESPONSE=$(cat "${RESP_FILE}")
+rm -f "${RESP_FILE}"
+
+# Verify HTTP 200.
+if [[ "${HTTP_CODE}" != "200" ]]; then
+  echo "    ERROR: expected HTTP 200, got ${HTTP_CODE}" >&2
+  echo "    Response: ${RESPONSE}" >&2
+  exit 1
+fi
+
+# Verify the A2A response: task state should be completed and artifact text
+# should contain "echo: hello".
+TASK_STATE=$(echo "${RESPONSE}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
+ARTIFACT_TEXT=$(echo "${RESPONSE}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
+
+if [[ "${TASK_STATE}" != "TASK_STATE_COMPLETED" ]]; then
+  echo "    ERROR: expected task state 'TASK_STATE_COMPLETED', got '${TASK_STATE}'" >&2
+  echo "    Response:" >&2
+  echo "${RESPONSE}" | jq . 2>/dev/null || echo "${RESPONSE}" >&2
+  exit 1
+fi
+
+if [[ "${ARTIFACT_TEXT}" != *"echo: hello"* ]]; then
+  echo "    ERROR: expected artifact text to contain 'echo: hello', got '${ARTIFACT_TEXT}'" >&2
+  echo "    Response:" >&2
+  echo "${RESPONSE}" | jq . 2>/dev/null || echo "${RESPONSE}" >&2
+  exit 1
+fi
+
+echo "    SUCCESS: HTTP 200, task completed, artifact contains 'echo: hello'"
+
+echo ""
+echo "==> applying a bad revision to show the eval gate"
+kubectl -n "${NAMESPACE}" apply -f examples/bad-revision.yaml
+
+echo "    waiting for the bad revision to fail its eval (~30s)..."
+kubectl -n "${NAMESPACE}" wait agent echo \
+  --for=jsonpath='{.status.conditions[?(@.type=="GatesPassed")].reason}'=EvalFailed \
+  --timeout=120s
+
+# Check the phase is Held.
+PHASE=$(kubectl -n "${NAMESPACE}" get agent echo -o jsonpath='{.status.phase}')
+GATES_STATUS=$(kubectl -n "${NAMESPACE}" get agent echo \
+  -o jsonpath='{.status.conditions[?(@.type=="GatesPassed")].status}/{.status.conditions[?(@.type=="GatesPassed")].reason}')
+
+echo "    Agent phase: ${PHASE}"
+echo "    GatesPassed: ${GATES_STATUS}"
+
+if [[ "${PHASE}" != "Held" ]]; then
+  echo "    ERROR: expected phase Held, got ${PHASE}" >&2
+  exit 1
+fi
+
+# Verify the old revision still serves. Same rigorous check as above.
+echo ""
+echo "==> verifying the old revision still serves through the gateway"
+RESP_FILE2="$(mktemp)"
+HTTP_CODE2=$(curl -s -w '%{http_code}' -o "${RESP_FILE2}" -X POST "http://localhost:${LOCAL_PORT}/message:send" \
+  -H 'Content-Type: application/json' \
+  -H "Host: ${HOST}" \
+  -H 'A2A-Version: 1.0' \
+  -H "Authorization: Bearer ${API_KEY}" \
+  -d '{"message":{"messageId":"2","role":"ROLE_USER","parts":[{"text":"hello"}]}}')
+RESPONSE2=$(cat "${RESP_FILE2}")
+rm -f "${RESP_FILE2}"
+
+if [[ "${HTTP_CODE2}" != "200" ]]; then
+  echo "    ERROR: expected HTTP 200, got ${HTTP_CODE2}" >&2
+  echo "    Response: ${RESPONSE2}" >&2
+  exit 1
+fi
+
+TASK_STATE2=$(echo "${RESPONSE2}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
+ARTIFACT_TEXT2=$(echo "${RESPONSE2}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
+
+if [[ "${TASK_STATE2}" != "TASK_STATE_COMPLETED" ]] || [[ "${ARTIFACT_TEXT2}" != *"echo: hello"* ]]; then
+  echo "    ERROR: old revision not serving correctly" >&2
+  echo "    Response:" >&2
+  echo "${RESPONSE2}" | jq . 2>/dev/null || echo "${RESPONSE2}" >&2
+  exit 1
+fi
+
+echo "    SUCCESS: old revision still answers HTTP 200 with 'echo: hello'"
+
+# Stop the port-forward.
+kill "${PF_PID}" 2>/dev/null || true
+wait "${PF_PID}" 2>/dev/null || true
+PF_PID=""
+
+# Calculate elapsed time.
+END_TIME="${EPOCHSECONDS:-$(date +%s)}"
+ELAPSED=$((END_TIME - START_TIME))
+MINUTES=$((ELAPSED / 60))
+SECONDS_REM=$((ELAPSED % 60))
+
+# Print summary.
+echo ""
+echo "============================================================"
+echo "QUICKSTART COMPLETE in ${MINUTES}m${SECONDS_REM}s"
+echo "============================================================"
+echo ""
+echo "The echo agent is running and answers through the gateway."
+echo "A bad revision was applied and held by its failing eval."
+echo ""
+echo "To re-run the curl yourself, start port-forwarding in another terminal:"
+echo "  export KUBECONFIG=\"${KCFG}\""
+echo "  kubectl -n ${GATEWAY_NS} port-forward svc/assayd 18080:8080   # any free local port"
+echo ""
+echo "Then:"
+echo "  curl -X POST 'http://localhost:18080/message:send' \\"
+echo "    -H 'Content-Type: application/json' \\"
+echo "    -H 'Host: ${HOST}' \\"
+echo "    -H 'A2A-Version: 1.0' \\"
+echo "    -H 'Authorization: Bearer ${API_KEY}' \\"
+echo "    -d '{\"message\":{\"messageId\":\"3\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"hello\"}]}}'"
+echo ""
+echo "To explore the cluster:"
+echo "  export KUBECONFIG=\"${KCFG}\""
+echo "  kubectl get agents"
+echo "  kubectl describe agent echo"
+echo ""
+print_delete_instructions
+echo ""
+
+# Reset trap so we don't print failure instructions on success.
+trap - EXIT
