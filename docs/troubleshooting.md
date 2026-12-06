@@ -351,25 +351,42 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --timeout 5m
 ```
 
-**Wait for the operator** (bounded, same check as install.md §3):
+**Wait for the operator.** Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). Wait for a Ready pod from the NEW ReplicaSet:
 
 ```bash
+# Get the newest ReplicaSet's pod-template-hash
+NEW_HASH=$(kubectl -n assayd-system get rs \
+  -l app.kubernetes.io/component=agent-operator \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{.items[-1:].metadata.labels.pod-template-hash}')
+
 ready=""
 for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+  if kubectl -n assayd-system get pods \
+      -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
       -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
       | grep -qx True; then ready=1; break; fi
   sleep 2
 done
 if [ -z "$ready" ]; then
-  echo "No operator pod became Ready within 5 minutes. STOP here and check:"
-  kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
+  echo "No new operator pod became Ready within 5 minutes. STOP here."
 else
   echo "Operator ready"
 fi
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
+
+**If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
+
+```bash
+REPLICAS=$(kubectl -n assayd-system get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
+kubectl -n assayd-system scale deploy assayd-agent-operator --replicas=0
+kubectl -n assayd-system scale deploy assayd-agent-operator --replicas="$REPLICAS"
+# Then re-run the wait loop above
+```
+
+See #229 for details.
 
 `admission.toolRouteWriters` lifts the admission refusal; it grants no RBAC.
 
@@ -575,9 +592,10 @@ Expect JSON-RPC error: `Unknown tool: delete_everything`. The gateway says "unkn
 
 An agent reaches the tool at `<ASSAYD_GATEWAY_URL>/mcp`, with the tool route's hostname as its `Host` header. The operator injects the URL and nothing else, so the agent must be told the hostname some other way. The responder reads it from `MCP_TOOL_HOST`, a name of the fixture's, not of assayd's. See `docs/agent-contract.md` for the request shapes.
 
-Create a second Agent. It needs `MCP_TOOL_HOST`, which `echo` (from install.md §5) does not set. This assumes you have set `IMAGE` from install.md §3 Path B, or from the responder build in a prior run:
+Create a second Agent. It needs `MCP_TOOL_HOST`, which `echo` (from install.md §5) does not set. Path A uses a public digest-pinned echo image; read it from the existing Agent:
 
 ```bash
+IMAGE=$(kubectl -n demo get agent echo -o jsonpath='{.spec.runtime.image}')
 kubectl apply -f - <<EOF
 apiVersion: assayd.dev/v1alpha1
 kind: Agent

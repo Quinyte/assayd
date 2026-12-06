@@ -89,7 +89,7 @@ helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 
 **`gateway.namespace` is load-bearing.** An admission policy reserves route authorship by comparing a route's `parentRef` namespace to this value. Point it at the wrong namespace and the reservation matches nothing.
 
-**Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. Wait until at least one pod is Ready:
+**Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. On a fresh install, wait until at least one pod is Ready:
 
 ```bash
 ready=""
@@ -104,6 +104,8 @@ if [ -n "$ready" ]; then echo "Operator ready"; else
   kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
 fi
 ```
+
+**If a previous operator exists** (reinstall after `helm uninstall`, or an upgrade—see §6), use the upgrade wait instead: it waits for a pod from the NEW ReplicaSet, not just any Ready pod.
 
 If it hangs, check pod events:
 
@@ -290,18 +292,38 @@ Keep the same `operator.image.*` overrides you used at install. If you built a n
 
 ### Wait for the operator
 
-Same check as install—`rollout status` times out at 1/2 available, which is the healthy prod state:
+Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck. Wait for a Ready pod from the NEW ReplicaSet:
 
 ```bash
+# Get the newest ReplicaSet's pod-template-hash
+NEW_HASH=$(kubectl -n assayd-system get rs \
+  -l app.kubernetes.io/component=agent-operator \
+  --sort-by=.metadata.creationTimestamp \
+  -o jsonpath='{.items[-1:].metadata.labels.pod-template-hash}')
+
 ready=""
 for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+  if kubectl -n assayd-system get pods \
+      -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
       -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
       | grep -qx True; then ready=1; break; fi
   sleep 2
 done
-[ -n "$ready" ] && echo "Operator ready" || echo "No operator pod became Ready within 5 minutes; see the events check in section 3."
+if [ -n "$ready" ]; then echo "Operator ready"; else
+  echo "No new operator pod became Ready within 5 minutes."
+fi
 ```
+
+**If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
+
+```bash
+REPLICAS=$(kubectl -n assayd-system get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
+kubectl -n assayd-system scale deploy assayd-agent-operator --replicas=0
+kubectl -n assayd-system scale deploy assayd-agent-operator --replicas="$REPLICAS"
+# Then re-run the wait loop above
+```
+
+See #229 for details.
 
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 
