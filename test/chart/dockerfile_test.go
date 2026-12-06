@@ -4,11 +4,13 @@
 package chart
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // The Dockerfile is supply chain too, and the rules it has to meet are the ones
@@ -79,12 +81,26 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 // effective USER of the final stage, or "" if none, or an error message if
 // any stage uses heredoc syntax (which this parser does not handle). It drops
 // comment and blank lines, as BuildKit does inside a continued instruction,
+// refuses a BOM, \r, control characters and non-ASCII whitespace,
 // joins a line ending in a single backslash to the next (as BuildKit does),
 // refuses a `# escape=` directive, and treats keywords case-insensitively.
 func finalStageUser(content string) (user string, errMsg string) {
 	// Drop comment and blank lines BEFORE joining continuations: a comment
 	// ending in \ is not continued, and BuildKit skips blank lines inside a
 	// continued instruction, so `USER \`, a blank line, then `0:0` is USER 0:0.
+	// This reader handles plain text with LF line endings. Characters that
+	// BuildKit's lexer treats specially (a BOM, \r, other control characters,
+	// Unicode whitespace beyond space and tab) are refused rather than
+	// emulated. Other non-ASCII, such as an em dash in a comment, is fine.
+	for i, r := range content {
+		if r == '\t' || r == '\n' || r == ' ' {
+			continue
+		}
+		if r == '\uFEFF' || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return "", fmt.Sprintf("character %U at byte %d: this check reads only plain text "+
+				"with LF line endings", r, i)
+		}
+	}
 	// A parser directive can change the escape character; refuse rather than
 	// guess what continues a line.
 	if regexp.MustCompile(`(?im)^\s*#\s*escape\s*=`).MatchString(content) {
@@ -100,7 +116,7 @@ func finalStageUser(content string) (user string, errMsg string) {
 		// As BuildKit reads it: a line continues when it ends in a backslash
 		// (ignoring trailing spaces, tabs and \r) that is NOT itself preceded
 		// by a backslash, whatever the count; `\\` and `\\\` end the line.
-		body := strings.TrimRight(line, " \t\r")
+		body := strings.TrimRight(line, " \t")
 		if strings.HasSuffix(body, "\\") && !strings.HasSuffix(body, "\\\\") {
 			pending += body[:len(body)-1]
 			continue
