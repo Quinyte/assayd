@@ -19,13 +19,15 @@ Guard rails, evaluated at render time rather than discovered at runtime.
 {{- fail "operator.image.tag: latest is refused. Pin a version, or a digest where it matters." -}}
 {{- end -}}
 {{- /*
-The default image tag matches appVersion, which is NOT published to a registry.
-A released chart sets operator.image.digest, so it pulls by digest. A checkout
-install must override the tag (--set operator.image.tag=...) or build locally.
+The default image tag matches appVersion, which is NOT published to the default
+registry. A released chart sets operator.image.digest, so it pulls by digest.
+A checkout install must override the tag (--set operator.image.tag=...) or build
+locally. A private registry with the same tag is allowed (e.g. mirrored image).
 This fails early instead of letting helm install pull an image that does not exist.
 */ -}}
-{{- if and (not .Values.operator.image.digest) (eq .Values.operator.image.tag .Chart.AppVersion) -}}
-{{- fail (printf "operator.image.tag %q (the chart's appVersion) is not published. This chart was checked out from source, not installed from a release. Either:\n  - Build the operator locally: see docs/install.md 'Path B: From a checkout'\n  - Set an explicit tag: --set operator.image.tag=<your-tag>\n  - Install a released chart: helm install assayd oci://ghcr.io/quinyte/charts/assayd" .Values.operator.image.tag) -}}
+{{- $defaultRepo := "ghcr.io/quinyte/assayd-operator" -}}
+{{- if and (not .Values.operator.image.digest) (eq .Values.operator.image.repository $defaultRepo) (eq .Values.operator.image.tag .Chart.AppVersion) -}}
+{{- fail (printf "operator.image.tag %q (the chart's appVersion) is not published to %s. This chart was checked out from source, not installed from a release. Either:\n  - Build the operator locally: see docs/install.md 'Path B: From a checkout'\n  - Set an explicit tag: --set operator.image.tag=<your-tag>\n  - Install a released chart: helm install assayd oci://ghcr.io/quinyte/charts/assayd" .Values.operator.image.tag $defaultRepo) -}}
 {{- end -}}
 {{- /*
 Every emitted route's hostname ends in gateway.hostnameSuffix, and the HTTPRoute

@@ -12,12 +12,12 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
 - `kubectl` configured with an explicit context (this example never uses the ambient context)
 - `jq` (the api-key.sh script uses it to JSON-encode the key entry)
 
-**Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The install must list the writer:
+**Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. Add the writer group to the Path B install command:
 
 ```bash
-helm install assayd charts/assayd \
-  --set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}' \
-  # ... other quickstart values
+# See docs/install.md "Path B: From a checkout" for the full command;
+# add this flag to allow the kind admin to write API keys:
+--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'
 ```
 
 The quickstart (`hack/quickstart.sh`, issue #193) will set this automatically.

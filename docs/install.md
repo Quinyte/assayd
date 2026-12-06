@@ -369,19 +369,22 @@ This removes the operator and admission policies. **Namespace retention depends 
 | Chart version | Operator namespace | Gateway namespace (managed) |
 |---------------|-------------------|----------------------------|
 | ≥0.6.0 (this branch) | **kept** | **kept** |
-| 0.5.0 (published) | deleted | deleted |
+| 0.5.0 (published) | deleted | n/a (0.5.0 did not render a Gateway namespace) |
 
-Retained namespaces must be deleted manually:
-
-```bash
-kubectl delete namespace assayd-system assayd-gateway
-```
-
-**Reusing a retained namespace under a different release name:** If you install a fresh release targeting a namespace kept from an earlier release, Helm rejects the install because the ownership annotations (`meta.helm.sh/release-name`) belong to the old release. Set `createNamespace=false` to adopt the existing namespace without overwriting its contents:
+To delete retained namespaces intentionally:
 
 ```bash
-helm install assayd-new charts/assayd --set createNamespace=false ...
+kubectl delete namespace assayd-system   # operator namespace
+kubectl delete namespace assayd-gateway  # only if gateway.managed was true
 ```
+
+**`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace.
+
+**Upgrading from 0.5.0 with `gateway.managed=true`:** The managed Gateway namespace gains `helm.sh/resource-policy: keep` only after the first upgrade to ≥0.6.0 that renders it. To migrate safely:
+
+1. Upgrade once with the existing `gateway.managed=true` and `gateway.namespace` values.
+2. Verify the annotation: `kubectl get namespace <gateway-ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` should print `keep`.
+3. Only then disable `gateway.managed` or change `gateway.namespace` in a later upgrade.
 
 CRDs remain:
 

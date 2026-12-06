@@ -87,9 +87,8 @@ operator:
 namespace: assayd-system
 
 # Whether the chart creates the operator's namespace. Set to false when the
-# namespace already exists and was not created by this release. On an existing
-# release the Namespace is kept (helm.sh/resource-policy: keep), not deleted,
-# but stops being managed by Helm.
+# namespace already exists. On upgrade with false, the namespace must have
+# helm.sh/resource-policy: keep or Helm may delete it.
 createNamespace: true
 
 # The agentgateway subchart is not shipped yet (design 07 A1): P1 is the

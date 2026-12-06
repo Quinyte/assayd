@@ -219,6 +219,15 @@ func TestImageDigestAllowsRender(t *testing.T) {
 	}
 }
 
+// A private registry with the appVersion tag is allowed (e.g. mirrored image).
+func TestPrivateRepoWithAppVersionTagAllowsRender(t *testing.T) {
+	// Use helmTemplateRaw to test without the test helper's auto-added tag
+	_, err := helmTemplateRaw(t, "--set", "operator.image.repository=my.registry/assayd-operator")
+	if err != nil {
+		t.Errorf("private repo with appVersion tag should allow render: %v", err)
+	}
+}
+
 // createNamespace=false must NOT render the Namespace.
 func TestCreateNamespaceFalseDoesNotRenderNamespace(t *testing.T) {
 	docs := render(t, "--set", "operator.image.tag=test", "--set", "createNamespace=false")
@@ -455,7 +464,29 @@ func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
 		t.Errorf("Namespace %q not found; got names: %v", wantOpNS, mapKeys(namespaces))
 	}
 
-	// 2. Gateway Roles must be in the gateway namespace
+	// 2. ALL namespaced objects in the operator namespace must have metadata.namespace
+	// as the exact string. This catches unquoted namespace fields that YAML would coerce.
+	opNSObjects := map[string][]string{
+		"ServiceAccount":      {"assayd-agent-operator"},
+		"Deployment":          {"assayd-agent-operator"},
+		"PodDisruptionBudget": {"assayd-agent-operator"},
+	}
+	for kind, names := range opNSObjects {
+		objects := byName(docs, kind)
+		for _, name := range names {
+			obj := objects[name]
+			if obj == nil {
+				t.Errorf("%s %s not found", kind, name)
+				continue
+			}
+			ns := toStr(dig(obj, "metadata")["namespace"])
+			if ns != wantOpNS {
+				t.Errorf("%s %s: metadata.namespace=%q, want %q", kind, name, ns, wantOpNS)
+			}
+		}
+	}
+
+	// 4. Gateway Roles must be in the gateway namespace
 	requiredRoles := []string{"assayd-agent-operator-gateway-events", "assayd-agent-operator-gateway-labels"}
 	roles := byName(docs, "Role")
 	for _, roleName := range requiredRoles {
@@ -470,7 +501,7 @@ func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
 		}
 	}
 
-	// 3. Gateway RoleBindings must be in the gateway namespace with correct subject
+	// 5. Gateway RoleBindings must be in the gateway namespace with correct subject
 	requiredBindings := []string{"assayd-agent-operator-gateway-events", "assayd-agent-operator-gateway-labels"}
 	bindings := byName(docs, "RoleBinding")
 	for _, bindingName := range requiredBindings {
@@ -502,7 +533,7 @@ func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
 		}
 	}
 
-	// 4. ClusterRoleBindings must have correct subject namespace
+	// 6. ClusterRoleBindings must have correct subject namespace
 	crbs := kindsOf(docs, "ClusterRoleBinding")
 	if len(crbs) == 0 {
 		t.Error("no ClusterRoleBindings found")
@@ -522,7 +553,7 @@ func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
 		}
 	}
 
-	// 5. Operator args must have gateway namespace as string
+	// 7. Operator args must have gateway namespace as string
 	deployments := byName(docs, "Deployment")
 	opDeploy := deployments["assayd-agent-operator"]
 	if opDeploy == nil {
@@ -547,7 +578,7 @@ func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
 		t.Error("operator --gateway-namespace arg not found")
 	}
 
-	// 6. CEL variables must contain the gateway namespace as a quoted string
+	// 8. CEL variables must contain the gateway namespace as a quoted string
 	policies := byName(docs, "ValidatingAdmissionPolicy")
 	routePolicy := policies["assayd-gateway-routes"]
 	if routePolicy == nil {

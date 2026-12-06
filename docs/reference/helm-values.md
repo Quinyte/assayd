@@ -227,7 +227,7 @@ The namespace the operator runs in. CRs may live anywhere. Agent WORKLOADS and r
 
 **Default:** `true`
 
-Whether the chart creates the operator's namespace. Set to false when the namespace already exists and was not created by this release. On an existing release the Namespace is kept (helm.sh/resource-policy: keep), not deleted, but stops being managed by Helm.
+Whether the chart creates the operator's namespace. Set to false when the namespace already exists. On upgrade with false, the namespace must have helm.sh/resource-policy: keep or Helm may delete it.
 
 ## `gateway`
 
