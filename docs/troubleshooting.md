@@ -68,9 +68,9 @@ Possible causes:
 
 A key set with the wrong label is not listed; if it's the only one, the Agent reads `ApiKeySourceEmpty`. The wrong hash is reported by nothing.
 
-### A valid key gets `403`, or flips between `200` and `403`
+### A valid key gets an unexpected `403`, or flips between `200` and `403`
 
-The key's hash is probably in more than one selected `ConfigMap` under different groups. Keep each hash in exactly one `ConfigMap`. On agentgateway 1.8.1 the `ConfigMap` that sorts last by namespace/name wins; assayd reports nothing, and that order is not a contract.
+First check the key's group: a key in a group other than the one named for the Agent's namespace gets `403` by design. If the group is right, the key's hash may be in more than one selected `ConfigMap` under different groups. Keep each hash in exactly one `ConfigMap`. On agentgateway 1.8.1 the `ConfigMap` that sorts last by namespace/name wins; assayd reports nothing, and that order is not a contract.
 
 ### Keys under `binaryData` beside `data` entries
 

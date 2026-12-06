@@ -190,7 +190,7 @@ with digest `99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f`.
 
 | File | Change |
 |------|--------|
-| `hack/e2e.sh` | `AGW_VERSION` 1.5.0 → 1.8.1 |
+| `hack/lib.sh` | `AGW_VERSION` 1.5.0 → 1.8.1; now the only default, read by `hack/e2e.sh` and `hack/quickstart.sh` |
 | `hack/conformance-cluster.sh` | `SLICE_AGW_VERSION` 1.5.0 → 1.8.1 |
 | `internal/controller/authkeysource.go` | Version references 1.5.0 → 1.8.1 |
 | `internal/controller/authkeysource_unit_test.go` | Version references 1.5.0 → 1.8.1 |
@@ -232,7 +232,7 @@ The owner decided option (a): accept the bump; a duplicate API-key hash across
 key sources is an administrator error, not a supported configuration.
 
 The conformance case `TestSliceADuplicateKeyHashIsNotRefused` now asserts the
-deterministic winner: on agentgateway 1.8.1+, the source that sorts last by
+winner measured on agentgateway 1.8.1: the source that sorts last by
 namespace/name wins (upstream #3885). Both `ConfigMap`s are in `sliceNS`, so
-`conf-dup-b` wins every write. The failure message names the rule so an
-upstream change fails loudly.
+`conf-dup-b` won every write (28 of 28). The assertion pins that release only;
+a later release is re-measured, not assumed.

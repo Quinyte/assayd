@@ -271,8 +271,8 @@ func (g gatewayAuth) wideningMessage(gw GatewayConfig) string {
 	}
 	if len(both) > 0 {
 		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s. The hold is "+
-			"conservative: remove the policy, or rescope it off the Gateway or off its serving listener %q",
-			strings.Join(both, "; "), gw.Namespace, gw.Name, where, GatewayListenerName))
+			"conservative: remove the policy, or scope it to routes or listeners that cannot take this Agent's traffic",
+			strings.Join(both, "; "), gw.Namespace, gw.Name, where))
 	}
 	if len(unclassifiedOnly) > 0 {
 		parts = append(parts, fmt.Sprintf("the AgentgatewayPolicy %s targets Gateway %s/%s %s, and sets "+

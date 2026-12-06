@@ -715,7 +715,7 @@ func TestAMixedPolicyHedgesItsClassifiedFields(t *testing.T) {
 		"traffic.rateLimit, so it cannot be ruled out that it widens or bypasses",
 		"traffic.compression, which this release has not classified",
 		"CANNOT BE ESTABLISHED",
-		"remove the policy, or rescope it off the Gateway or off its serving listener",
+		"remove the policy, or scope it to routes or listeners that cannot take this Agent's traffic",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q; got %q", want, msg)
