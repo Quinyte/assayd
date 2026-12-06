@@ -352,10 +352,13 @@ Before you set `createNamespace=false`, change `namespace` or `gateway.namespace
 2. List the Namespaces that revision rendered (the manifest read must succeed):
    ```bash
    REV=1  # the deployed revision from step 1
-   manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}" --revision "${REV:?}") || exit 1
-   echo "$manifest" | grep -A2 '^kind: Namespace'
+   if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}" --revision "${REV:?}"); then
+     echo "$manifest" | grep -A2 '^kind: Namespace'
+   else
+     echo "could not read the manifest: stop here" >&2
+   fi
    ```
-   A Namespace that is not listed is not at risk.
+   A Namespace that is not listed is not at risk. If the read failed, stop: an empty list is not proof that nothing is at risk.
 
 3. Mark every listed Namespace that your change stops rendering, directly on the cluster:
    ```bash
@@ -448,14 +451,16 @@ helm list -A --kube-context "${CONTEXT:?}" | grep assayd
 **Take a cluster-wide inventory first** (this command must succeed):
 
 ```bash
-kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" get agents,evalsuites -A -o wide || exit 1
+kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" get agents,evalsuites -A -o wide
 ```
+
+If this command fails, stop: you do not have an inventory.
 
 If any Agent or EvalSuite you are **not** deleting still needs this operator, stop: its workloads will lose reconciliation, its finalizer will block the CRD purge, and leftover run namespaces will stay orphaned. Uninstall only after every resource you intend to remove is deleted **and gone** (no finalizers pending).
 
-**Choose exactly ONE path below.** After a scoped deletion, skip to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).
+**Choose exactly ONE option below.** After a scoped deletion, skip to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).
 
-### Path A: Scoped deletion (specific namespaces, then skip to uninstall)
+### Option 1: Scoped deletion (specific namespaces, then skip to uninstall)
 
 Delete Agents and EvalSuites from chosen namespaces while the operator is running—it clears finalizers and collects cross-namespace workloads:
 
@@ -471,9 +476,9 @@ Repeat for each namespace. Wait until gone:
 kubectl --context "${CONTEXT:?}" get agents,evalsuites -n "${NS:?}" 2>&1 | grep -q 'No resources'
 ```
 
-**After scoped deletion, skip Path B and proceed to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).**
+**After scoped deletion, skip Option 2 and proceed to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).**
 
-### Path B: Whole-cluster deletion (all Agents and EvalSuites, then uninstall)
+### Option 2: Whole-cluster deletion (all Agents and EvalSuites, then uninstall)
 
 **This deletes every Agent and EvalSuite in the cluster.** Run only if you intend to remove the operator entirely and have no other Agents to keep:
 
