@@ -1605,9 +1605,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Returns the failure out of the gateway step. `PolicyApplyIncomplete` is raised, `Ready=False`, phase `Degraded` or `Pending`, and the error is returned so the queue retries with backoff.
 
-**Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. The note below says which.
 
-**Note:** No route write follows this reason on the same pass. One caveat: on the abandonment arm the pass had already stripped the route before the policy delete failed.
+**Note:** Withdrawn on the abandonment arm of a `Create` that had published: the pass strips the route's `backendRefs` before deleting the policy, so a failed delete leaves the route stripped. Not withdrawn on the other arms: no route write follows this reason on the same pass.
 
 ### `ProtocolHasNoDeclaration`
 
