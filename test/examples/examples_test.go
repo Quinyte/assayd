@@ -1684,8 +1684,9 @@ exit 0
 		t.Errorf("kubectl patch was called despite jq failure: %s", logData)
 	}
 
-	// No key should be printed
-	if strings.Contains(string(out), "API Key") {
+	// Neither the banner nor the key itself may appear anywhere in the output.
+	const stubKey = "deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678"
+	if strings.Contains(string(out), "API Key") || strings.Contains(string(out), stubKey) {
 		t.Errorf("key was printed despite jq failure; output:\n%s", out)
 	}
 }

@@ -289,11 +289,11 @@ func TestQuickstartArgParsing(t *testing.T) {
 	}
 
 	type testCase struct {
-		name        string
-		args        []string
-		wantSuccess bool
-		wantSubstr  string // expected substring in output
-		wantExitCode int   // 0 means don't check
+		name         string
+		args         []string
+		wantSuccess  bool
+		wantSubstr   string // expected substring in output
+		wantExitCode int    // 0 means don't check
 	}
 
 	testCases := []testCase{
@@ -357,8 +357,9 @@ func TestQuickstartArgParsing(t *testing.T) {
 // the quickstart script calls. It logs argv to a file and returns minimal output
 // each command expects.
 // Environment variables:
-//   STUB_CURL_FAIL=1: curl writes partial response then exits 28
-//   STUB_HEADER_INTERRUPT=1: simulate interrupted header write (triggers cleanup)
+//
+//	STUB_CURL_FAIL=1: curl writes partial response then exits 28
+//	STUB_HEADER_INTERRUPT=1: simulate interrupted header write (triggers cleanup)
 func quickstartStubScript(logFile, stateDir, pidFile string) string {
 	return fmt.Sprintf(`#!/bin/bash
 # Unified stub for quickstart.sh testing. Dispatches on basename and argv.
@@ -545,13 +546,27 @@ func TestQuickstartStubbedRun(t *testing.T) {
 
 			// Symlink real utilities the script needs (excluding printf for headerInterrupt case)
 			utils := []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
-				"mkdir", "chmod", "date", "seq", "sleep", "kill", "wait",
+				"mkdir", "date", "seq", "sleep", "kill", "wait",
 				"tr", "wc", "mktemp", "basename", "dirname", "touch", "tee", "cut"}
 			for _, util := range utils {
 				realPath, _ := exec.LookPath(util)
 				if realPath != "" {
 					_ = os.Symlink(realPath, filepath.Join(tempDir, util))
 				}
+			}
+
+			// chmod: real, except that for headerInterrupt it fails on the
+			// auth-header (which printf has just written), leaving the file on
+			// disk with the directory still writable. Cleanup must remove it.
+			realChmod, _ := exec.LookPath("chmod")
+			faultMarker := filepath.Join(tempDir, "chmod-fault-ran")
+			if tc.headerInterrupt {
+				wrapper := fmt.Sprintf("#!/bin/bash\nfor a in \"$@\"; do case \"$a\" in */auth-header) : > %q; exit 1;; esac; done\nexec %q \"$@\"\n", faultMarker, realChmod)
+				if err := os.WriteFile(filepath.Join(tempDir, "chmod"), []byte(wrapper), 0755); err != nil {
+					t.Fatal(err)
+				}
+			} else if realChmod != "" {
+				_ = os.Symlink(realChmod, filepath.Join(tempDir, "chmod"))
 			}
 
 			// printf: always real (redirections are handled by shell, not by the command)
@@ -563,33 +578,14 @@ func TestQuickstartStubbedRun(t *testing.T) {
 			// Create fake examples/api-key.sh that returns a key
 			examplesDir := filepath.Join(tempDir, "examples")
 			_ = os.MkdirAll(examplesDir, 0755)
-			if tc.headerInterrupt {
-				// For headerInterrupt, the api-key.sh stub makes state dir read-only
-				// AFTER running, to simulate an interrupted write to auth-header.
-				// Ensure we restore permissions for cleanup.
-				t.Cleanup(func() {
-					_ = os.Chmod(stateDir, 0755)
-				})
-				apiKeyScript := fmt.Sprintf(`#!/bin/bash
-echo "API Key (save this — it is not stored anywhere):"
-echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
-echo ""
-echo "To revoke this key:"
-echo "  kubectl patch ..."
-# Make the state dir read-only to simulate interrupted write
-chmod 555 %q
-`, stateDir)
-				_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
-			} else {
-				apiKeyScript := `#!/bin/bash
+			apiKeyScript := `#!/bin/bash
 echo "API Key (save this — it is not stored anywhere):"
 echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
 echo ""
 echo "To revoke this key:"
 echo "  kubectl patch ..."
 `
-				_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
-			}
+			_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
 
 			// Create fake examples/*.yaml
 			_ = os.WriteFile(filepath.Join(examplesDir, "echo-suite.yaml"), []byte("kind: EvalSuite"), 0644)
@@ -647,6 +643,11 @@ echo "  kubectl patch ..."
 			// Assert cleanup behavior (runs on both success and failure via trap)
 			// 1. Auth-header should be GONE (M11 mutation: trap removed)
 			// For headerInterrupt: even partial files must be removed (registration before write)
+			if tc.headerInterrupt {
+				if _, err := os.Stat(faultMarker); err != nil {
+					t.Fatal("the injected chmod fault did not run, so this case proves nothing")
+				}
+			}
 			authHeader := filepath.Join(stateDir, "auth-header")
 			if _, err := os.Stat(authHeader); !os.IsNotExist(err) {
 				if tc.headerInterrupt {
