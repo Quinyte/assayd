@@ -428,11 +428,12 @@ if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   echo "::add-mask::${API_KEY}"
 fi
 # Write the API key to a header file (mode 600) so curl reads it from there
-# instead of from argv, where `ps` would expose it. Register for cleanup.
+# instead of from argv, where `ps` would expose it. Register for cleanup
+# BEFORE writing so an interrupted write still triggers removal.
 API_KEY_FILE="${STATE_DIR}/auth-header"
+CLEANUP_FILES+=("${API_KEY_FILE}")
 printf 'Authorization: Bearer %s' "${API_KEY}" > "${API_KEY_FILE}"
 chmod 600 "${API_KEY_FILE}"
-CLEANUP_FILES+=("${API_KEY_FILE}")
 echo "    API key created; its hash is in the run namespace's key set"
 
 # Wait for the Agent to become Ready.
@@ -591,5 +592,5 @@ echo ""
 print_delete_instructions
 echo ""
 
-# Reset trap so we don't print failure instructions on success.
-trap - EXIT
+# The EXIT trap remains armed: it cleans up temp files (auth-header, response
+# files) while preserving kubeconfig/owner/image that --delete needs.

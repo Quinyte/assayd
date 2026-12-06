@@ -28,50 +28,51 @@
 # kubeconfig hash at start and fails if it changed at the end.
 set -euo pipefail
 
-# --- Configuration -----------------------------------------------------------
-RUN_ID="$(date +%s)-$$"
-CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
-CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
-CLUSTER_3="assayd-upgrade-${RUN_ID}-3"
+# --- Globals (declared here, initialized by init_config inside main) --------
+# When sourcing for tests, callers set these before calling helpers.
+RUN_ID=""
+CLUSTER_1="" CLUSTER_2="" CLUSTER_3=""
+KUBECONFIG_1="" KUBECONFIG_2="" KUBECONFIG_3=""
+TMPDIR_RUN=""
+CALLER_KUBECONFIG="" CALLER_KUBECONFIG_HASH=""
+ACTIVE_KUBECONFIG=""
+CLUSTER_1_CREATED=false CLUSTER_2_CREATED=false CLUSTER_3_CREATED=false
+CLUSTER_1_DELETED=false CLUSTER_2_DELETED=false CLUSTER_3_DELETED=false
+FAILED_DELETES=""
 
-# Chart versions. 0.4.1 has status.auth and status.eval, but lacks the newer
-# status.eval subfields (passed[], blocked, blockedFor, etc.). It has no
-# EvalSuite CRD. 0.5.0 has both CRDs with all current fields.
+# Constants (safe to set at source time).
 CHART_OLD="0.4.1"
 CHART_SMOKE="0.5.0"
 CHART_REPO="oci://ghcr.io/quinyte/charts/assayd"
-
-# TTL for the EvalSuite detector cache (matches DefaultEvalRecordCheckTTL).
-# The detector refreshes on a CALL after this TTL, not on a timer.
 EVAL_SUITE_TTL=30
 
-# B6c: Create the state directory atomically with mktemp -d to prevent symlink
-# attacks. The fixed path was racy: a symlink at the target could redirect
-# writes to an attacker-controlled location.
-TMPDIR_RUN=$(mktemp -d "${TMPDIR:-/tmp}/assayd-upgrade-${RUN_ID}-XXXXXX")
-KUBECONFIG_1="${TMPDIR_RUN}/kubeconfig-1"
-KUBECONFIG_2="${TMPDIR_RUN}/kubeconfig-2"
-KUBECONFIG_3="${TMPDIR_RUN}/kubeconfig-3"
+# init_config initializes run-specific state. Called by main(), not at source.
+init_config() {
+  RUN_ID="$(date +%s)-$$"
+  CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
+  CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
+  CLUSTER_3="assayd-upgrade-${RUN_ID}-3"
 
-# Record the caller's default kubeconfig hash/mtime for safety check.
-CALLER_KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}"
-CALLER_KUBECONFIG_HASH=""
-if [ -f "${CALLER_KUBECONFIG}" ]; then
-  CALLER_KUBECONFIG_HASH=$(shasum -a 256 "${CALLER_KUBECONFIG}" | awk '{print $1}')
-fi
+  # B6c: Create the state directory atomically with mktemp -d to prevent symlink
+  # attacks. The fixed path was racy: a symlink at the target could redirect
+  # writes to an attacker-controlled location.
+  TMPDIR_RUN=$(mktemp -d "${TMPDIR:-/tmp}/assayd-upgrade-${RUN_ID}-XXXXXX")
+  KUBECONFIG_1="${TMPDIR_RUN}/kubeconfig-1"
+  KUBECONFIG_2="${TMPDIR_RUN}/kubeconfig-2"
+  KUBECONFIG_3="${TMPDIR_RUN}/kubeconfig-3"
 
-# Active kubeconfig for kubectl/helm calls.
-ACTIVE_KUBECONFIG=""
+  # Record the caller's default kubeconfig hash/mtime for safety check.
+  CALLER_KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}"
+  CALLER_KUBECONFIG_HASH=""
+  if [ -f "${CALLER_KUBECONFIG}" ]; then
+    CALLER_KUBECONFIG_HASH=$(shasum -a 256 "${CALLER_KUBECONFIG}" | awk '{print $1}')
+  fi
 
-# Track which clusters were created and which were deleted.
-# Used by KEEP=1 to report only observed survivors.
-CLUSTER_1_CREATED=false
-CLUSTER_2_CREATED=false
-CLUSTER_3_CREATED=false
-CLUSTER_1_DELETED=false
-CLUSTER_2_DELETED=false
-CLUSTER_3_DELETED=false
-FAILED_DELETES=""
+  ACTIVE_KUBECONFIG=""
+  CLUSTER_1_CREATED=false CLUSTER_2_CREATED=false CLUSTER_3_CREATED=false
+  CLUSTER_1_DELETED=false CLUSTER_2_DELETED=false CLUSTER_3_DELETED=false
+  FAILED_DELETES=""
+}
 
 # --- Cleanup -----------------------------------------------------------------
 cleanup() {
@@ -128,9 +129,6 @@ cleanup() {
 
   exit "${exit_code}"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # --- Helpers -----------------------------------------------------------------
 log() { echo "==> $*"; }
@@ -359,11 +357,15 @@ wait_for_workload() {
 
 # create_kind_cluster creates a kind cluster with the given name and kubeconfig.
 # IMPORTANT: Passes --kubeconfig to kind create to avoid writing to caller's config.
+# Arguments: $1=cluster, $2=kubeconfig, $3=created_flag_var (name of variable to set)
 create_kind_cluster() {
-  local cluster="$1" kubeconfig="$2"
+  local cluster="$1" kubeconfig="$2" created_var="$3"
   log "creating kind cluster ${cluster}"
   # Pass --kubeconfig to kind create cluster to write directly to our private file.
   kind create cluster --name "${cluster}" --kubeconfig "${kubeconfig}" --wait 120s >/dev/null
+  # Mark creation immediately after kind create succeeds, before any check that
+  # might fail. This ensures KEEP=1 reports the cluster even if cluster-info fails.
+  printf -v "${created_var}" '%s' 'true'
   # Set the active kubeconfig for subsequent kubectl/helm calls.
   ACTIVE_KUBECONFIG="${kubeconfig}"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" cluster-info >/dev/null 2>&1 || die "cluster ${cluster} is not reachable"
@@ -383,6 +385,14 @@ load_head_image() {
 
 # --- Main --------------------------------------------------------------------
 main() {
+# Initialize configuration (creates state dir, records caller's kubeconfig).
+init_config
+
+# Arm cleanup trap. Done inside main() so sourcing for tests doesn't trigger it.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # --- Check prerequisites -----------------------------------------------------
 command -v kind >/dev/null || die "kind is not installed"
 command -v helm >/dev/null || die "helm is not installed"
@@ -399,8 +409,7 @@ helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
 # CLUSTER 1: TEST 1 (stale state) and TEST 2 (recovery)
 # =============================================================================
 
-create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}"
-CLUSTER_1_CREATED=true
+create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}" CLUSTER_1_CREATED
 
 IMAGE_TAG_1="upgrade-${RUN_ID}-1"
 load_head_image "${CLUSTER_1}" "${IMAGE_TAG_1}"
@@ -537,8 +546,7 @@ if kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/de
 else
   FAILED_DELETES+="      ${CLUSTER_1}\n"
 fi
-create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}"
-CLUSTER_2_CREATED=true
+create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}" CLUSTER_2_CREATED
 
 IMAGE_TAG_2="upgrade-${RUN_ID}-2"
 load_head_image "${CLUSTER_2}" "${IMAGE_TAG_2}"
@@ -657,8 +665,7 @@ if kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/de
 else
   FAILED_DELETES+="      ${CLUSTER_2}\n"
 fi
-create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}"
-CLUSTER_3_CREATED=true
+create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_CREATED
 
 IMAGE_TAG_3="upgrade-${RUN_ID}-3"
 load_head_image "${CLUSTER_3}" "${IMAGE_TAG_3}"

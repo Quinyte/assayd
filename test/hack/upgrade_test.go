@@ -60,6 +60,14 @@ exit 0
 		}
 	}
 
+	// Link system utilities
+	for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm"} {
+		realPath, _ := exec.LookPath(util)
+		if realPath != "" {
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+		}
+	}
+
 	// Helper to run crd_has_field via bash sourcing the script.
 	runCrdHasField := func(crd, fieldPath string) (bool, string) {
 		_ = os.WriteFile(logFile, nil, 0644)
@@ -149,21 +157,28 @@ func TestKEEP1SurvivorReporting(t *testing.T) {
 	t.Run("only created clusters reported", func(t *testing.T) {
 		tempDir := t.TempDir()
 
+		// Link system utilities
+		for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "shasum", "printf"} {
+			realPath, _ := exec.LookPath(util)
+			if realPath != "" {
+				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+			}
+		}
+
 		// Source the script and test the cleanup logic.
-		// Important: set variables AFTER sourcing because source re-initializes them.
+		// Since init is now inside main(), sourcing won't clobber variables.
 		cmd := exec.Command(bashPath, "-c", `
 set -euo pipefail
-# Set up minimal state for cleanup function - set before source
+# Set up minimal state for cleanup function
 export KEEP=1
 export ACTIVE_KUBECONFIG="/fake"
 export CALLER_KUBECONFIG_HASH=""
 export CALLER_KUBECONFIG="`+tempDir+`/.kube/config"
-export PF_PID=""
 
-# Source the script to get the cleanup function
+# Source the script to get the cleanup function (no init runs)
 source "`+scriptPath+`"
 
-# Override the variables that source initialized - must do AFTER source
+# Set test-specific variables
 TMPDIR_RUN="`+tempDir+`"
 CLUSTER_1="test-cluster-1"
 CLUSTER_2="test-cluster-2"
@@ -184,6 +199,10 @@ FAILED_DELETES=""
 # Call cleanup directly (it will return due to KEEP=1)
 cleanup
 `)
+		cmd.Env = []string{
+			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"HOME=" + tempDir,
+		}
 		out, err := cmd.CombinedOutput()
 		// cleanup calls exit, so this may "fail" but we check output
 		_ = err
@@ -205,13 +224,20 @@ cleanup
 	t.Run("failed deletes warned", func(t *testing.T) {
 		tempDir := t.TempDir()
 
+		// Link system utilities
+		for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "shasum", "printf"} {
+			realPath, _ := exec.LookPath(util)
+			if realPath != "" {
+				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+			}
+		}
+
 		cmd := exec.Command(bashPath, "-c", `
 set -euo pipefail
 export KEEP=1
 export ACTIVE_KUBECONFIG="/fake"
 export CALLER_KUBECONFIG_HASH=""
 export CALLER_KUBECONFIG="`+tempDir+`/.kube/config"
-export PF_PID=""
 
 source "`+scriptPath+`"
 
@@ -235,6 +261,10 @@ FAILED_DELETES="      test-cluster-1\n"
 
 cleanup
 `)
+		cmd.Env = []string{
+			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"HOME=" + tempDir,
+		}
 		out, _ := cmd.CombinedOutput()
 		output := string(out)
 
@@ -254,8 +284,139 @@ cleanup
 }
 
 // TestGatesSkippedAssertion verifies the ungated agent condition check in TEST 4.
-// Mutation check: restoring the old absent assertion for TEST 4 would KILL this test.
+// This is a stubbed run that verifies an ABSENT GatesSkipped fails the test.
 func TestGatesSkippedAssertion(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	tempDir := t.TempDir()
+
+	// Create stub kubectl that returns conditions.
+	// We'll test that an ABSENT GatesSkipped condition fails.
+	writeKubectl := func(gsStatus, gsReason string) {
+		stubScript := `#!/bin/bash
+# get_condition extracts conditions via jsonpath
+if [[ "$*" == *"GatesSkipped"*"status"* ]]; then
+  echo "` + gsStatus + `"
+  exit 0
+fi
+if [[ "$*" == *"GatesSkipped"*"reason"* ]]; then
+  echo "` + gsReason + `"
+  exit 0
+fi
+exit 0
+`
+		_ = os.WriteFile(filepath.Join(tempDir, "kubectl"), []byte(stubScript), 0755)
+	}
+
+	// Link system utilities
+	for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "seq"} {
+		realPath, _ := exec.LookPath(util)
+		if realPath != "" {
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+		}
+	}
+
+	t.Run("absent GatesSkipped fails", func(t *testing.T) {
+		// Return empty status and reason (condition absent)
+		writeKubectl("", "")
+
+		cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+export ACTIVE_KUBECONFIG="/fake"
+source "`+scriptPath+`"
+
+# Simulate the TEST 4 assertion for an ungated agent
+gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
+gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
+if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
+  echo "FAIL: ungated Agent should have GatesSkipped=True/NoGatesDeclared, got status=${gs_status}, reason=${gs_reason}"
+  exit 1
+fi
+echo "PASS"
+`)
+		cmd.Env = []string{
+			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"HOME=" + tempDir,
+		}
+		out, err := cmd.CombinedOutput()
+
+		// Should fail because GatesSkipped is absent
+		if err == nil {
+			t.Errorf("should fail when GatesSkipped is absent; got:\n%s", out)
+		}
+		if !strings.Contains(string(out), "FAIL") {
+			t.Errorf("should report failure; got:\n%s", out)
+		}
+	})
+
+	t.Run("wrong reason fails", func(t *testing.T) {
+		// Return True but wrong reason
+		writeKubectl("True", "WrongReason")
+
+		cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+export ACTIVE_KUBECONFIG="/fake"
+source "`+scriptPath+`"
+
+gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
+gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
+if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
+  echo "FAIL: got status=${gs_status}, reason=${gs_reason}"
+  exit 1
+fi
+echo "PASS"
+`)
+		cmd.Env = []string{
+			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"HOME=" + tempDir,
+		}
+		out, err := cmd.CombinedOutput()
+
+		if err == nil {
+			t.Errorf("should fail when reason is wrong; got:\n%s", out)
+		}
+	})
+
+	t.Run("correct condition passes", func(t *testing.T) {
+		// Return correct condition
+		writeKubectl("True", "NoGatesDeclared")
+
+		cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+export ACTIVE_KUBECONFIG="/fake"
+source "`+scriptPath+`"
+
+gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
+gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
+if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
+  echo "FAIL: got status=${gs_status}, reason=${gs_reason}"
+  exit 1
+fi
+echo "PASS"
+`)
+		cmd.Env = []string{
+			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"HOME=" + tempDir,
+		}
+		out, err := cmd.CombinedOutput()
+
+		if err != nil {
+			t.Errorf("should pass with correct condition; got:\n%s", out)
+		}
+		if !strings.Contains(string(out), "PASS") {
+			t.Errorf("should output PASS; got:\n%s", out)
+		}
+	})
+}
+
+// TestClusterCreatedTiming verifies CLUSTER_N_CREATED is set inside create_kind_cluster.
+func TestClusterCreatedTiming(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
 
@@ -263,15 +424,37 @@ func TestGatesSkippedAssertion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	content := string(data)
 
-	// The script must check for GatesSkipped=True/NoGatesDeclared for the
-	// ungated agent in TEST 4 (test-smoke). Look for the specific assertion.
-	if !strings.Contains(string(data), "NoGatesDeclared") {
-		t.Error("script must check for GatesSkipped=True/NoGatesDeclared for ungated agents")
+	// The create_kind_cluster function must set the flag via printf -v.
+	if !strings.Contains(content, `printf -v "${created_var}"`) {
+		t.Error("create_kind_cluster must set CLUSTER_N_CREATED via printf -v")
 	}
 
-	// TEST 4's summary must mention NoGatesDeclared.
-	if !strings.Contains(string(data), "GatesSkipped=True/NoGatesDeclared (ungated agent)") {
-		t.Error("TEST 4 summary must state GatesSkipped=True/NoGatesDeclared")
+	// The flag must be set BEFORE the kubectl cluster-info command.
+	// Look for the actual command, not comments that mention cluster-info.
+	funcStart := strings.Index(content, "create_kind_cluster()")
+	if funcStart == -1 {
+		t.Fatal("create_kind_cluster function not found")
+	}
+	funcEnd := strings.Index(content[funcStart:], "\n}")
+	if funcEnd == -1 {
+		t.Fatal("create_kind_cluster function end not found")
+	}
+	funcBody := content[funcStart : funcStart+funcEnd]
+
+	printfPos := strings.Index(funcBody, "printf -v")
+	// Look for the kubectl command with cluster-info, not just any mention.
+	clusterInfoPos := strings.Index(funcBody, "kubectl --kubeconfig")
+	if clusterInfoPos == -1 {
+		// Fallback: look for cluster-info command
+		clusterInfoPos = strings.Index(funcBody, "cluster-info >/dev/null")
+	}
+
+	if printfPos == -1 || clusterInfoPos == -1 {
+		t.Fatal("expected both printf -v and kubectl cluster-info in create_kind_cluster")
+	}
+	if printfPos > clusterInfoPos {
+		t.Error("CLUSTER_N_CREATED must be set BEFORE cluster-info check")
 	}
 }

@@ -103,14 +103,19 @@ fi
 #
 # This requires cluster-scoped namespace list permission. See docs/install.md
 # and examples/README.md for the required RBAC.
+# Capture stdout and stderr separately so a kubectl warning on stderr
+# does not corrupt the namespace list.
+RUN_NS_STDERR=$(mktemp)
 RUN_NS_OUTPUT=""
 if ! RUN_NS_OUTPUT=$(kubectl --context "$CONTEXT" get namespace \
   -l "assayd.dev/agent-namespace=$NAMESPACE" \
-  -o jsonpath='{.items[*].metadata.name}' 2>&1); then
+  -o jsonpath='{.items[*].metadata.name}' 2>"$RUN_NS_STDERR"); then
   echo "error: failed to list namespaces with label assayd.dev/agent-namespace=$NAMESPACE:" >&2
-  echo "       $RUN_NS_OUTPUT" >&2
+  cat "$RUN_NS_STDERR" >&2
+  rm -f "$RUN_NS_STDERR"
   exit 1
 fi
+rm -f "$RUN_NS_STDERR"
 RUN_NAMESPACES="$RUN_NS_OUTPUT"
 
 # Count matches (space-separated names become newline-separated for wc).
@@ -151,18 +156,22 @@ CONFIGMAP_NAME="assayd-api-keys"
 
 # Check if the ConfigMap exists in the RUN namespace. Distinguish NotFound
 # from other errors (e.g. Forbidden) so we don't silently create when we lack
-# read permission.
+# read permission. Capture stderr separately so warnings don't corrupt output.
+CM_STDERR=$(mktemp)
 CM_OUTPUT=""
 CM_EXISTS=false
-if CM_OUTPUT=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}' 2>&1); then
+if CM_OUTPUT=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}' 2>"$CM_STDERR"); then
   CM_EXISTS=true
   HAS_LABEL="$CM_OUTPUT"
-elif echo "$CM_OUTPUT" | grep -q "NotFound"; then
+  rm -f "$CM_STDERR"
+elif grep -q "NotFound" "$CM_STDERR"; then
   CM_EXISTS=false
+  rm -f "$CM_STDERR"
 else
   # Forbidden, network error, etc. — surface the real error.
   echo "error: failed to read ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE:" >&2
-  echo "       $CM_OUTPUT" >&2
+  cat "$CM_STDERR" >&2
+  rm -f "$CM_STDERR"
   exit 1
 fi
 
@@ -200,8 +209,15 @@ EOF
   elif echo "$CREATE_OUTPUT" | grep -q "AlreadyExists"; then
     # Race: another invocation created the map between our read and write.
     # Re-read to verify the label, then patch to append our key.
-    HAS_LABEL=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" \
-      -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}') || HAS_LABEL=""
+    REREAD_STDERR=$(mktemp)
+    if ! HAS_LABEL=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" \
+      -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}' 2>"$REREAD_STDERR"); then
+      echo "error: failed to re-read ConfigMap $CONFIGMAP_NAME after AlreadyExists:" >&2
+      cat "$REREAD_STDERR" >&2
+      rm -f "$REREAD_STDERR"
+      exit 1
+    fi
+    rm -f "$REREAD_STDERR"
     if [[ "$HAS_LABEL" != "true" ]]; then
       echo "error: ConfigMap $CONFIGMAP_NAME exists in $RUN_NAMESPACE but lacks the" >&2
       echo "       assayd.dev/api-keys=true label. Keys written to it will not be read" >&2
