@@ -35,7 +35,7 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 29 rules on 11 schema
+never for an array item's schema, and never for the root — so of this CRD's 30 rules on 11 schema
 nodes the tables carry 8 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
@@ -3500,7 +3500,7 @@ this operator's create, or as read from the object when it was adopted.<br/>
 
 ## Every validation rule
 
-All 29 `x-kubernetes-validations` rules in the CRD, on all 11 schema nodes that carry any.
+All 30 `x-kubernetes-validations` rules in the CRD, on all 11 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3518,6 +3518,12 @@ size(self.metadata.name) <= 52
 ```
 
 > an Agent name must be at most 52 characters: the operator appends a 10-character revision suffix to derive workload names, which must fit the 63-character Kubernetes label limit
+
+```cel
+oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')
+```
+
+> Agent name must be a DNS-1035 label (lowercase, starts with letter, ends alphanumeric)
 
 ### Rules on `Agent.spec`
 

@@ -1717,6 +1717,10 @@ spec:
             a 10-character revision suffix to derive workload names, which must fit
             the 63-character Kubernetes label limit'
           rule: size(self.metadata.name) <= 52
+        - message: Agent name must be a DNS-1035 label (lowercase, starts with letter,
+            ends alphanumeric)
+          optionalOldSelf: true
+          rule: oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')
     served: true
     storage: true
     subresources:

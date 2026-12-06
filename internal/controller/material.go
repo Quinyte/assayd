@@ -355,21 +355,14 @@ func (r *AgentReconciler) collectRevisionMaterial(ctx context.Context, agent *as
 // resolves the same-name-recreated-Agent case — a copy surviving a finalizer
 // that did not complete would otherwise wedge the new Agent permanently on a
 // UID label it cannot match and cannot collect.
+//
+// A4 (issue #237): Kubernetes allows setting immutable: true on update when the
+// field was previously nil or false. What it forbids is the reverse: once set
+// to true, it cannot be changed back. So mutable material with matching content
+// is made immutable in place, without delete/recreate. This avoids a window in
+// which a replacement Pod cannot read the copy.
 func (r *AgentReconciler) repairMetadata(ctx context.Context, obj client.Object,
 	labels, annotations map[string]string, name string) error {
-	// Immutability cannot be enabled after the fact — Kubernetes forbids changing
-	// the field — so material that is not immutable is deleted and recreated.
-	// That is safe here precisely because the content already matches.
-	switch o := obj.(type) {
-	case *corev1.ConfigMap:
-		if o.Immutable == nil || !*o.Immutable {
-			return r.recreateMaterial(ctx, obj, name)
-		}
-	case *corev1.Secret:
-		if o.Immutable == nil || !*o.Immutable {
-			return r.recreateMaterial(ctx, obj, name)
-		}
-	}
 	l, a, needs := obj.GetLabels(), obj.GetAnnotations(), false
 	if l == nil {
 		l = map[string]string{}
@@ -387,23 +380,26 @@ func (r *AgentReconciler) repairMetadata(ctx context.Context, obj client.Object,
 			a[k], needs = v, true
 		}
 	}
+	// Set immutable: true if not already set. Kubernetes allows mutable -> immutable
+	// on update; only immutable -> mutable is forbidden.
+	yes := true
+	switch o := obj.(type) {
+	case *corev1.ConfigMap:
+		if o.Immutable == nil || !*o.Immutable {
+			o.Immutable, needs = &yes, true
+		}
+	case *corev1.Secret:
+		if o.Immutable == nil || !*o.Immutable {
+			o.Immutable, needs = &yes, true
+		}
+	}
 	if !needs {
 		return nil
 	}
 	obj.SetLabels(l)
 	obj.SetAnnotations(a)
 	if err := r.Update(ctx, obj); err != nil {
-		return fmt.Errorf("restamp revision material %s: %w", name, err)
+		return fmt.Errorf("repair revision material %s: %w", name, err)
 	}
 	return nil
-}
-
-// recreateMaterial deletes material that cannot be repaired in place and returns
-// a retriable error, so the next pass creates it fresh from the buffer.
-func (r *AgentReconciler) recreateMaterial(ctx context.Context, obj client.Object, name string) error {
-	if err := r.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete unrepairable revision material %s: %w", name, err)
-	}
-	return fmt.Errorf("revision material %s was not immutable and could not be repaired in place; "+
-		"deleted, and the next pass recreates it from the source", name)
 }

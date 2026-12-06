@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Agent names must now be DNS-1035 labels** (lowercase, starts with letter, ends alphanumeric) in addition to the 52-character length cap. A dotted name like `example.agent` would make the derived Service name invalid. The rule is a transition rule (`optionalOldSelf=true`): an Agent stored before the rule can still be finalized and deleted, since `metadata.name` is immutable and only creates are checked. **Requires CRDValidationRatcheting on Kubernetes 1.30–1.32** (default on; GA from 1.33). ([#237](https://github.com/Quinyte/assayd/issues/237))
 - **`spec.knowledge`, `spec.llm` and `spec.loop` are now refused at admission.** Nothing enforces these fields — design 01's KnowledgeGraph binding, design 20's model routing, design 03's egress policy, and design 22's re-entry guard do not exist — so an admitted value is a declaration the developer believes in and nothing applies. `spec.runtime.sandbox` keeps its announced downgrade (`SandboxDowngraded`). **Upgrade note:** the rules take effect when the CRD is applied (`kubectl apply -f config/crd/` or manually applying the chart's `crds/` directory); `helm upgrade` does not update `crds/`. The rules are transition rules (`optionalOldSelf=true`): an existing Agent stored with these fields before the CRD update can still receive status writes, spec edits (including to the refused fields themselves), and finalization; adding a refused field to an existing Agent that never had it is refused. **Requires CRDValidationRatcheting:** this feature gate must be enabled on Kubernetes 1.30–1.32 (default on; GA from 1.33). With the gate disabled, the API server rejects the CRD itself. ([#201](https://github.com/Quinyte/assayd/issues/201))
+
+### Fixed
+
+- **Mutable revision material is made immutable in place, not deleted and recreated.** Kubernetes allows setting `immutable: true` on update; only the reverse is forbidden. The old code deleted the object and returned an error so the next pass would recreate it, opening a window in which a replacement Pod could not read the copy. ([#237](https://github.com/Quinyte/assayd/issues/237))
 
 <!-- WS-6 owns the v0.6.0 entry. -->
 
