@@ -2,9 +2,9 @@
 
 **This file is the model-neutral source of truth for how to work on assayd.** Codex, Cursor, Copilot, Gemini and anything else that reads `AGENTS.md` starts here. `CLAUDE.md` carries the Claude-specific skill mechanics and defers to this file for everything else — so a rule lives in exactly one place and no model gets a different version of it.
 
-assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, `docs/roadmap/v0.6.md` for the active plan, and [ADR-0036](docs/decisions/0036-v060-plan.md) when it merges for the decision behind it.
+assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.6.md`](docs/roadmap/v0.6.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
 
-**Phase: implementing P1, under the scope reset of ADR-0030.** The active plan is `docs/roadmap/v0.6.md`, v0.6.0, the first usable release. See `docs/status.md` for the detailed status narrative.
+**Phase: implementing P1, under the scope reset of ADR-0030.** The active plan is `docs/roadmap/v0.6.md`, v0.6.0, the first usable release, adopted by the owner on 2026-12-05; its tasks are the issues in milestone `v0.6.0`. See `docs/status.md` for the detailed status narrative.
 
 ## Rules this project learned the hard way
 
@@ -24,7 +24,7 @@ These are not style preferences. Each one is here because it was violated and so
 - **Lightweight doctrine** (architecture §01): bind don't build · Postgres+NATS the only substrate, OpenObserve the only sink, SPIRE's CA keys the only key material (ADR-0035) · library over server · the reconcile loop is the product · ≤8 core pods (CI-enforced) · tiered install.
 - **Pattern charter** (architecture §15): name the plane (slow=engine / fast=technique) and the socket. Five primitives only — Agent(A2A), Tool(MCP), Event(CloudEvents), Resource(CRD), Artifact(OCI). A sixth primitive or an engine change needs an RFC.
 - **`docs/architecture.md` is canonical**; `docs/decisions/` holds the ADRs. Do not relitigate an ADR casually — propose a superseding one.
-- **Code that diverges from an approved design is drift**, whatever it does. Amend the design first, as a numbered amendment, in the same change.
+- **Code that diverges from an approved design is drift**, whatever it does. Amend the design first, as a numbered amendment, in the same change. Check the design's Status line first: approved ≠ settled.
 
 ## Work ledger
 
@@ -60,7 +60,7 @@ DISTRO=kind make e2e
 
 You are most likely a second opinion, deliberately from a different model. That is the point: a fresh reviewer of the *same* model found three blockers in code that had passed five rounds with a previous one, including an authorization bypass. A different model should be more orthogonal still.
 
-Read `docs/architecture.md` (canonical), the design under review in `docs/designs/`, its ADRs, and prior reviews in `docs/designs/reviews/`. Then apply the rules below. Write findings as `BLOCKER` / `MAJOR` / `MINOR` with `file:line`, a concrete failure scenario, and a specific fix — then a verdict of `PASS` or `REVISE`.
+Read `docs/architecture.md` (canonical), the design under review in `docs/designs/`, its ADRs, and prior reviews in `docs/designs/reviews/`. Then apply the rules above. Write findings as `BLOCKER` / `MAJOR` / `MINOR` with `file:line`, a concrete failure scenario, and a specific fix — then a verdict of `PASS` or `REVISE`.
 
 **Disagreement with another model's review is signal, not noise.** Say so explicitly and argue it; do not defer.
 
