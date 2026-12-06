@@ -65,7 +65,7 @@ Possible causes:
 - Keys under `binaryData` instead of `data`
 - Wrong label (`assayd.dev/api-keys: "true"` is required)
 - Wrong hash (hash the key's bytes with no trailing newline)
-- Duplicate key across multiple `ConfigMap`s (agentgateway calls this undefined)
+- Duplicate key across multiple `ConfigMap`s (agentgateway 1.8.1 resolves to one source’s group by namespace/name sort; assayd reports nothing)
 
 A key set with the wrong label is not listed; if it's the only one, the Agent reads `ApiKeySourceEmpty`. The wrong hash is reported by nothing.
 

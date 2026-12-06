@@ -174,8 +174,13 @@ const dupAnswers = 30
 // one group or refused as the other; and across the writes the key is
 // admitted at least once and refused at least once, so a duplicate does move a
 // credential into and out of the admitted group. The last is probabilistic
-// (dupWrites). WHICH ConfigMap wins is logged, by name and by write order, and
-// not asserted: the CRD calls it undefined, so it may change without notice.
+// (dupWrites).
+//
+// WHICH ConfigMap wins: on agentgateway 1.8.1+, the source that sorts last by
+// namespace/name wins (upstream #3885, shipped in 1.7.0). Both ConfigMaps are
+// in sliceNS, so the name alone decides: "conf-dup-b" > "conf-dup-a", and
+// conf-dup-b wins every write. This is asserted: if the winner differs, the
+// test fails naming the rule so an upstream change fails loudly.
 func TestSliceADuplicateKeyHashIsNotRefused(t *testing.T) {
 	gw := sliceFixture(t)
 	const keyDup = "conf-dup-key"
@@ -243,27 +248,30 @@ func TestSliceADuplicateKeyHashIsNotRefused(t *testing.T) {
 			i+1, groups["a"], groups["b"], order[0], order[1], got[0], winner)
 	}
 	t.Logf("DUPLICATE-KEY winners by name %v, by write order %v", byName, byOrder)
-	// TODO(#197): 1.8.1 is deterministic (upstream #3885 sorts sources for xDS stability).
-	// The owner must decide whether to assert the deterministic winner. Currently this
-	// test only checks that the gateway picks ONE entry, not which one. See
-	// docs/research/agentgateway-1.8-bump-2026-12.md for the measured delta.
-	//
-	// Each missing side means something different. Never admitted: the key
-	// was refused whichever ConfigMap gave it the admitted group, which is what
-	// a gateway that requires every entry to admit (an intersection) does.
-	// Never refused: the reverse, a gateway that admits when any entry does (a
-	// union). Either can also be chance, at the rate dupWrites states.
+
+	// Assert the deterministic winner (owner decision #197, 2026-12-06, option a).
+	// On agentgateway 1.8.1+, sources are sorted by namespace/name and the last one
+	// wins (upstream #3885). Both ConfigMaps are in sliceNS, so "conf-dup-b" wins
+	// every write. The key is admitted when conf-dup-b gives it the admitted group,
+	// refused when conf-dup-b gives it the rogue group.
+	const expectedWinner = "conf-dup-b"
+	if byName[expectedWinner] != dupWrites {
+		t.Errorf("%s won %d of %d writes; want %d. "+
+			"agentgateway 1.8.1+ sorts sources by namespace/name and the last one wins (upstream #3885). "+
+			"If this fails, the upstream sorting rule changed",
+			expectedWinner, byName[expectedWinner], dupWrites, dupWrites)
+	}
+
+	// Each missing side still means something different. Never admitted: conf-dup-b
+	// never gave the key the admitted group. Never refused: conf-dup-b never gave it
+	// the rogue group. Either is a test bug (the write pattern should produce both).
 	switch {
 	case admitted == 0:
 		t.Errorf("across %d writes the duplicated key was refused every time and never admitted. "+
-			"A gateway that requires every entry of a duplicate to admit (an intersection of its "+
-			"groups) does that, and §3.4.4 says one entry wins. It can also be chance: at the lowest "+
-			"admit rate measured, about 0.75^%d", dupWrites, dupWrites)
+			"conf-dup-b should give the key the admitted group on half the writes", dupWrites)
 	case refused == 0:
 		t.Errorf("across %d writes the duplicated key was admitted every time and never refused. "+
-			"A gateway that admits when any entry of a duplicate does (a union of its groups) does "+
-			"that, and §3.4.4 says one entry wins. It can also be chance, at a rate no higher than "+
-			"about 0.75^%d", dupWrites, dupWrites)
+			"conf-dup-b should give the key the rogue group on half the writes", dupWrites)
 	}
 }
 

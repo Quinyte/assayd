@@ -110,8 +110,8 @@ ConfigMap whose name sorts last wins.
 **Design impact**: §3.4.4's "one of the two groups" claim is now testable on
 1.8.1 but cannot be deterministically tested on 1.5.0. The test measures
 stability, not which group wins (which is implementation-defined). No assertion
-is made about which winner is correct — the owner must decide how to treat this
-in #197.
+is made about which winner is correct. The owner decided in #197 (2026-12-06,
+option a) to accept the bump; a duplicate hash is an administrator error.
 
 ## WS-2b dependency: native tool allowlist and rate limit
 
@@ -214,9 +214,9 @@ ConfigMaps with different groups, 1.5.0's nondeterminism could change group assi
 between writes of the key sources, so the same key could move between 200 and 403 from one write to the next. Within one write the outcome was stable. 1.8.1 is
 deterministic: the same ConfigMap wins every time.
 
-**Pending owner decision on [#197](https://github.com/Quinyte/assayd/issues/197):**
-The duplicate-hash delta changes testable behavior. The owner must decide how to
-treat this before the bump merges.
+**Owner decision [#197](https://github.com/Quinyte/assayd/issues/197) (2026-12-06, option a):**
+A duplicate API-key hash across key sources is an administrator error, not a
+supported configuration. The conformance case now asserts the deterministic winner.
 
 Changes in 1.6.0–1.8.1 that this measurement covers:
 - Server-side CRD defaults removed (cosmetic)
@@ -226,11 +226,13 @@ Changes in 1.6.0–1.8.1 that this measurement covers:
 - Duplicate-hash resolution now deterministic ([#3885](https://github.com/agentgateway/agentgateway/pull/3885))
 - All A82/A88 conformance shapes preserved
 
-## TODO (pending owner decision)
+## Owner decision (#197, 2026-12-06): option (a)
 
-The duplicate-hash delta (1.5.0 nondeterministic → 1.8.1 deterministic) is
-measured above. The test does not assert which winner is correct. The owner
-must decide in #197 whether to:
-- (a) Assert the 1.8.1 deterministic behavior (ConfigMap "b" always wins)
-- (b) Leave the test as a stability check only
-- (c) Document the behavior without asserting it
+The owner decided option (a): accept the bump; a duplicate API-key hash across
+key sources is an administrator error, not a supported configuration.
+
+The conformance case `TestSliceADuplicateKeyHashIsNotRefused` now asserts the
+deterministic winner: on agentgateway 1.8.1+, the source that sorts last by
+namespace/name wins (upstream #3885). Both `ConfigMap`s are in `sliceNS`, so
+`conf-dup-b` wins every write. The failure message names the rule so an
+upstream change fails loudly.
