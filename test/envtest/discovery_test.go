@@ -84,17 +84,25 @@ func TestEvalSuiteDetectorHoldsWhenDiscoveryFails(t *testing.T) {
 // cold start repeats the failed discovery call while holding the mutex, turning
 // the promised 5 s cooldown into a lie.
 //
-// Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{}.
+// Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{};
+// change cold-backoff return to false.
 func TestEvalSuiteDetectorColdFailureRespectsBackoff(t *testing.T) {
-	// Count requests to a stub server that always fails.
+	// Count requests to a stub server that fails initially, then succeeds.
 	var calls atomic.Int32
+	var succeed atomic.Bool
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if succeed.Load() {
+			// Return a valid discovery response with NO EvalSuite CRD.
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"kind":"APIGroupList","apiVersion":"v1","groups":[]}`))
+			return
+		}
 		http.Error(w, "injected failure", http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
-	broken := rest.Config{
+	cfgCopy := rest.Config{
 		Host: srv.URL,
 		TLSClientConfig: rest.TLSClientConfig{
 			Insecure: true, // accept the test server's self-signed cert
@@ -102,12 +110,14 @@ func TestEvalSuiteDetectorColdFailureRespectsBackoff(t *testing.T) {
 		Timeout: time.Second,
 	}
 
-	d, err := controller.NewEvalSuiteDetector(&broken, time.Millisecond)
+	d, err := controller.NewEvalSuiteDetector(&cfgCopy, time.Millisecond)
 	if err != nil {
 		t.Fatalf("build detector: %v", err)
 	}
+	// Use a tiny backoff so the test can wait past it.
+	d.FailureBackoff = 20 * time.Millisecond
 
-	// First call: hits the stub server.
+	// First call: hits the stub server, fails.
 	got := d.Installed()
 	// On a cold failure the fallback is "installed" (true) so agents hold.
 	if !got {
@@ -118,13 +128,30 @@ func TestEvalSuiteDetectorColdFailureRespectsBackoff(t *testing.T) {
 		t.Fatal("first call did not reach the server")
 	}
 
-	// Second through sixth calls: should NOT hit the server (within the backoff).
+	// Second through sixth calls: should NOT hit the server (within the backoff),
+	// and must all return true (the cold-failure fallback).
 	for i := 0; i < 5; i++ {
-		_ = d.Installed()
+		if got := d.Installed(); !got {
+			t.Errorf("call %d during backoff returned false; cold-backoff must return true", i+2)
+		}
 	}
 	if c := calls.Load(); c != callsAfterFirst {
 		t.Errorf("5 calls after the first made %d extra requests; the backoff is not respected "+
 			"on a cold failure. Every reconcile would retry the discovery call", c-callsAfterFirst)
+	}
+
+	// Wait past the backoff, make the stub succeed, and verify a new query happens.
+	time.Sleep(25 * time.Millisecond)
+	succeed.Store(true)
+	callsBeforeRetry := calls.Load()
+	got = d.Installed()
+	if calls.Load() == callsBeforeRetry {
+		t.Error("after the backoff expired, no new query was made")
+	}
+	// The stub now returns no EvalSuite CRD, so Installed() should return false.
+	if got {
+		t.Error("after the stub started succeeding with no CRD, Installed() still returns true; "+
+			"the new answer is not being used")
 	}
 }
 

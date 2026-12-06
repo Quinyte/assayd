@@ -166,7 +166,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the promotion branch and changes nothing else: the revision keeps serving, phase `Ready`. The message says what `status.eval`'s pair records instead, and that `status.eval.passed[]` holds no entry for it. With `spec.release.targetRevisionDigest` unset, it says that the revision serving is not re-evaluated, because `gates` is policy surface, and that the next revision the spec mints is held for its gate; with it set, it says instead that the revision serves by pin and that nothing is evaluated in its place while the pin stands, and names no cause.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `ActiveRevisionServiceUnaddressable`
 
@@ -187,7 +187,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Reads the active revision's Service live and writes nothing to it: sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, then carries on to the gateway step. It checks the ClusterIP and nothing else — a wrong selector, ports, `internalTrafficPolicy: Local` or any other shape on that Service is reported by nothing. It does not repair or re-create the object, because it converges only the desired revision. A missing Service, or one it cannot read, raises nothing. A non-transient error from the gateway step later in the same pass replaces this reason on `Ready`, and on `Degraded` for a served Agent. The message's remedy is to revert the spec edit or to wait for the new revision to promote; it never says to delete the Service, which leaves the route naming nothing.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Code and design disagree:** Design 03 A81 describes `Ready` and `Degraded` reading `ServingRouteNotAccepted` on a pass where the Gateway refuses a served Agent's route. This report sets `Ready=False` before the gateway step and `withholdReady` never overrides a `Ready` that is already False, so on a pass where both fire `Ready` and `Degraded` read this reason while `PolicyApplyIncomplete` reads `ServingRouteNotAccepted` — measured by `TestAnUnaddressableActiveServiceAndARefusedRouteOnOnePass`. `Ready=False` and phase `Degraded` agree with design 03; only the reason differs.
 
@@ -214,7 +214,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyApplyIncomplete=True`, `Ready=False` and `Degraded=True`, phase `Degraded` (the human's K1, ADR-0034 Amendment 7), and records the claim on `status.auth.keySourceEmpty` so it is held, under its own marker, across a pass whose list fails, whose policy GET fails, whose selector is not `matchLabels` alone, or that finds no policy of this Agent's. A list that finds an entry in `data` clears it. It ranks last in `PolicyApplyIncomplete`'s order, and writes nothing to `GovernanceSkipped`. A labelled-ConfigMap watch, metadata only and filtered to run namespaces, enqueues every Agent whose run namespace it is, read from the manager's Agent cache.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Entries are counted, never parsed: an entry agentgateway rejects is the policy half's `PartiallyValid` report, and a key set holding keys but none in this Agent's group is not detected. A list that fails on every pass leaves a real outage unreported; it is logged and written to no condition. On an Agent CRD that predates the field the claim is re-derived every pass and the pruning is logged, never refused (design 03 A86). An agentgateway release that began reading `binaryData` would make the report false for a `binaryData`-only key set. CI's `make e2e` would catch it on the release `hack/e2e.sh` installs, whose key-source row requires a key held only under `binaryData` to get `401` through the gateway (design 03 A89).
 
@@ -330,7 +330,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Records the candidate revision, holds the promotion, sets phase `Held`, and leaves `Ready=True` with reason `Available` because the agent is still serving. `PolicyCompileFailed` carries what to change.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** `status.activeRevision` is untouched, so the route keeps the `-auth` it was last served with and the backend it already names (design 03 §3.3.1, I1).
 
@@ -351,7 +351,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GovernanceSkipped=True`. The `Lock` re-asserts the route published on `status.activeRevision`, writes `<agent>-auth` onto it, and probes.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The route keeps its `backendRefs` throughout the lock. This is the whole design of J2: the Agent goes on answering while its authentication is put in place underneath it.
 
@@ -374,7 +374,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyApplyIncomplete=True`, `Ready=False` and phase `Degraded`. The `Lock` keeps working.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The route keeps serving, OPEN, exactly as before the edit. The Agent is degraded because its declared authentication is not proved, not because it stopped answering.
 
@@ -398,7 +398,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GovernanceSkipped=True`. The route carries the marker label `assayd.dev/auth: "none"` so that the choice is visible on the object.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `AuthPolicyMissing`
 
@@ -421,7 +421,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Enters or runs the missing-policy `Lock` from `ApplyingPolicies`, rewrites the policy, and may re-point the route at `status.activeRevision`. Sets `GovernanceSkipped=True` and `PolicyApplyIncomplete=True`, withholds `Ready`, phase `Degraded`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The route goes on serving WITHOUT AUTHENTICATION while this stands. The condition says so; nothing closes the hole by withdrawing traffic.
 
@@ -445,7 +445,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyApplyIncomplete=True` and `GovernanceSkipped=True`, `Ready=False`, phase `Degraded`, and records the claim on `status.auth.policyUnattached` so it is re-asserted on passes that learn nothing new.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Code and design disagree:** The REASON still names non-attachment for a clause where the Gateway says the opposite, and only the message says otherwise — as does the `status.auth.policyUnattached` field name. And a policy carrying the synthetic ancestor beside a real one reporting `Attached=True` still takes the non-attachment lead, which design 03 records as owed.
 
@@ -470,7 +470,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses to write to the gateway at all. Sets `PolicyApplyIncomplete=True`, `Ready=False`, phase `Degraded` or `Pending`, and returns the error so the queue retries.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The status write always precedes the gateway write it authorizes, so no route write happens on the pass that raises this. The check is reached only from the persist path, which a served Agent in steady state never calls.
 
@@ -493,7 +493,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses the transaction before any route or policy write. Sets `PolicyApplyIncomplete=True`, `Ready=False` and `Degraded`, and returns the error to requeue.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `AuthTransitionNotBuilt`
 
@@ -514,7 +514,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyCompileFailed=True` and withholds `Ready`. The served `-auth` policy stays and no transaction is entered.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** To serve an Agent unauthenticated after it has been locked, delete it and create it again with `auth: none`.
 
@@ -538,7 +538,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GovernanceSkipped=False` with this reason and a message saying what the probe did and did not prove. It writes no object and withholds nothing.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** This is the ordinary steady state of a governed API-key Agent in this build, not a fault. It is the record that enforcement was verified once, on one replica.
 
@@ -561,7 +561,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Ready=True` and the phase — `Ready` for the rollout and the completed promotion, `Held` for the two holds — then goes on to converge the serving route on `status.activeRevision`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `AwaitingGates`
 
@@ -581,7 +581,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Records the candidate, holds the promotion at zero traffic and sets phase `Held` and `Progressing=True` with this reason. `Ready` stays `True` where an earlier revision is active and goes `False` where none is, with this reason unless `GatesPassed`'s reason names a cause of its own: `EvalRecordNotKept`, `EvalRecordUnverifiable`, or `EvalFailed` for a failed or already-failed pair.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, `status.activeRevision` is empty and no route is published at all, so there is no traffic to withdraw.
 
@@ -601,7 +601,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Terminal. Sets `RunNamespaceUnavailable=True`, `Ready=False`, `Degraded=True`, phase `Degraded`, and requeues at `CardDriftInterval`, so a repair is found within that interval with no Agent event. Recovery is a human correcting the record.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The pass returns before the gateway step, so a route already published stays published even though the namespace record it depends on cannot be read.
 
@@ -621,7 +621,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Records the candidate, sets `Progressing=True`, keeps `Ready=True` with reason `Available` and phase `Ready`, and does not promote.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardDrifted`
 
@@ -639,7 +639,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=True` naming both digests and upserts the new card. It logs the change and nothing gates it.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** No Event is emitted, because no EventRecorder is wired. Nothing refuses a revision whose card changed under it.
 
@@ -659,7 +659,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False`, stamps the attempt on status, and requeues on the card retry interval. It is retried indefinitely rather than treated as terminal.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardNoInterfaces`
 
@@ -677,7 +677,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False`, stamps the attempt, and requeues on the card retry interval.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardOversized`
 
@@ -695,7 +695,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False`, stamps the attempt, clears the card digest for this revision (so a gated candidate holds without a card-vs-suite match), and requeues on the card retry interval.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardProtocolUnsupported`
 
@@ -713,7 +713,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False` naming the declared versions, stamps the attempt, and requeues on the card retry interval.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardRedirected`
 
@@ -731,7 +731,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False`, stamps the attempt, and requeues. The `Location` header is deliberately not echoed into status.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardUnparseable`
 
@@ -749,7 +749,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False`, stamps the attempt, and requeues on the card retry interval.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CardUnreachable`
 
@@ -767,7 +767,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=False`, stamps the attempt, and requeues on the card retry interval. Retries live between reconciles, never inside one.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Registration failure is never a serving failure here: the operator's own message says the agent keeps serving.
 
@@ -787,7 +787,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Registered=True`, upserts `status.cards[]`, and schedules the next drift check.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `CompilerUpgradeUnsupported`
 
@@ -805,7 +805,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Records a refused `Adopt`, keeps the route published following promotion, collects the Agent's other routes, and sets `GovernanceSkipped=True`. NO POLICY IS EVER WRITTEN for it.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The route stays UNAUTHENTICATED and is re-asserted published on every pass. It leaves this state only when the Agent is deleted and created again, or when K2 locks it.
 
@@ -828,7 +828,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyCompileFailed=True` and withholds `Ready`. No transaction is entered until the field is removed.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** A route already served keeps the `-auth` it was served with. An Agent that never served publishes nothing.
 
@@ -848,7 +848,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Terminal. Sets `RevisionHashCollision=True` with this reason, plus `Ready=False` and `Degraded=True` under `RevisionHashCollision`, phase `Degraded`, and returns. It will not adopt or rewrite the workload, because doing so is the gate bypass the collision buys.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** This is the reason on the `RevisionHashCollision` condition; the same pass puts `RevisionHashCollision` on `Ready` and `Degraded`.
 
@@ -868,7 +868,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Ready=False` naming each unresolved reference and phase `Pending`. No revision is minted and no workload is created. When a referenced source is unresolved, the pass requeues at `CardDriftInterval`, because nothing watches env sources; a hash or digest error with every source resolved, reported under the same reasons, does not requeue.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** This is the reason on `Ready`; the same pass puts `Unresolved` on the `EnvSourceUnresolved` condition.
 
@@ -888,7 +888,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False/AwaitingGates` where none does. A gated candidate is not promoted without its card recorded (design 16 Q10), which is new enforcement: an ungated candidate is promoted whatever its card. The message says whether the candidate had already passed.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -908,7 +908,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False/AwaitingGates` where none does. The message carries `blocked.message`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -928,7 +928,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Fetches, claims and sends nothing, records no outcome, and returns the error, so controller-runtime's per-item backoff (5 ms growing to 1000 s) governs the retry. The Agent reconciler sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. `Ready` stays `True` where an earlier revision serves, and goes `False/AwaitingGates` where none does. The message carries `blocked.message`, which says the Agent reconciler re-creates a missing Service, and replaces a headless one it recorded, on a pass that reaches its Service step.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Neither controller watches Services. The operator's own repair of a Service writes Agent status, which brings the next eval pass at once; a repair that writes none, or a pass that reads the cache before the re-created Service reaches it, leaves the reason standing until the backoff's next retry, up to about 1000 s. Sends stay fail-closed meanwhile, because the address is derived before every claim. Not withdrawn where an earlier revision is active; where the Agent has never served, no route is published at all.
 
@@ -949,7 +949,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False/EvalFailed` where none does. The message names each failed case and its reason, the score against the threshold, and both digests. The candidate is held, not deleted, until a new spec supersedes it or the suite's digest changes (design 16 Q2). Removing the gate promotes it (Q9).
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -969,7 +969,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the I1 branch, beside that branch's own `Progressing=True/AuthInputUncompilable`, phase `Held` and `Ready=True/Available`. It is not promoted while the hold stands. The edit that fixes `-auth` mints a new revision, which is held for its own gate instead.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** I1 applies only to a served Agent, so an earlier revision always serves here.
 
@@ -989,7 +989,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False/EvalFailed` where none does. A pair in `failed[]` is not evaluated again; the message says an edit to the suite gives a new pair, which the record does not hold.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -1010,7 +1010,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=True` with this reason in the promotion branch, and promotes as `RolloutComplete` does. From the pair it names both digests and the score; from a `passed[]` entry it names the entry's suite digest and says `passed[]` keeps no score. It is set only when that record exists, never merely because the promotion branch ran.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `EvalPaused`
 
@@ -1030,7 +1030,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the not-ready branches, which leave phase, `Progressing` and `Ready` as they set them, and hold the candidate at zero traffic. The message names how many of the suite's cases have an outcome, k of N, or says no run has started, and when a clause-5 hold is recorded for the current `Lock`, that it must clear too; beside a matched run-start refusal, names the refusal and says no run starts until it is answered; and beside a matched `EvalCandidateUnaddressable`, names the fault and says a run starts or resumes only once the address can be derived.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -1051,7 +1051,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False` with this reason where none does. Checked before any of `status.eval` is read. The message names the missing fields and the remedy: apply this release's `charts/assayd/crds/` with `kubectl`. Where only `passed` is missing it says instead that a `Passed` record a later run start replaces is lost, that the candidate holds until this release's CRDs are applied, and that `ActiveRevisionPassUnrecorded` beside it may name an active revision that passed.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -1072,7 +1072,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False` with this reason where none does. The message names the error's class, as `readErrorClass` gives it; the error is logged.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -1094,7 +1094,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. `Ready` stays `True` where an earlier revision serves, and goes `False/AwaitingGates` where none does. The message names the pair and the suite's number of cases and says progress is in `status.eval.cases[]`; it never says how many are done, so a case's record leaves the Agent reconciler's status write a no-op, and it does not say a case is being sent.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** A candidate whose address the eval controller cannot derive reads `EvalCandidateUnaddressable` once the eval controller has written it to `status.eval.blocked`. Neither controller watches Services, so between the candidate's Service going and the next eval pass this reason can be shown while nothing can be sent.
 
@@ -1114,7 +1114,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesSkipped=True` and treats gates as satisfied, so the candidate revision is PROMOTED UNGATED.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The promotion proceeds. This reason is the record that a gate an operator declared did not run.
 
@@ -1134,7 +1134,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False/AwaitingGates` where none does. The message names the suite.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -1154,7 +1154,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves, and goes `False/AwaitingGates` where none does. The message names the error's class, as `readErrorClass` gives it, or says the suite was read and cannot be digested; the error is logged.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where the Agent has never served, no route is published at all, so there is no traffic to withdraw.
 
@@ -1174,7 +1174,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False` with this reason in the gate branch, holds the candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`. For a candidate not available yet, or no longer, the not-ready branches before the gate set the same reason and leave phase, `Progressing` and `Ready` as they set them. `Ready` stays `True` where an earlier revision serves. For a transaction that is not exempt the message names its kind and stage, why it holds the eval, and when its deadline passed if it has; for the missing-policy `Lock` at `ProbingAfter` where nothing can attribute a 401, it names the revision the route's single backendRef names and the exits. From `blocked`, it carries `blocked.message`, which the eval controller builds from the hold's policy names and error classes, never an API error's text. A hold stops new claims only: a case in flight finishes, and a `Passed` verdict already written still promotes.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The eval controller reads clause 5 — the assayd Gateway, the policies in its namespace and those in the run namespace — uncached, on every pass of an exempt `Lock` that meets the other send predicates, about once per `AuthProbeInterval` while a hold stands. No pass whose pair has a final verdict, or is in `failed[]`, reads it: such a pass writes `blocked` empty, only when that changes it, and comes round once per `CardDriftInterval`. The Agent reconciler makes no such read; it reads the result from `status.eval.blocked`.
 
@@ -1194,7 +1194,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Ready=False` and phase `Pending`, assesses governance, writes status and returns. No run namespace, workload, Service or route is created.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** An Agent that reaches this reason has never had a route to withdraw.
 
@@ -1214,7 +1214,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses it and never rewrites or deletes it. Sets `RevisionHashCollision=True` with this reason, `Ready=False` and `Degraded=True` under `RevisionHashCollision`, phase `Degraded`, and returns before the gateway step. On the Service path it re-checks after `RefusedServiceRecheck` (one minute). On the workload path the pass requests no requeue; an event on a Deployment the watch maps to this Agent can still enqueue it, but a refused object usually carries none of the labels that mapping reads.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Before A77 this ground reported `DigestMismatch`.
 
@@ -1238,7 +1238,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyApplyIncomplete=True`, and `GovernanceSkipped=True` unless a refused `Adopt` is in the slot, and withholds `Ready`. A transaction takes no probe answer and publishes nothing while it stands.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** A published route is NOT withdrawn, and the operator never deletes the foreign policy.
 
@@ -1258,7 +1258,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesPassed=False`. Detection defaults to "installed", so gates are treated as unsatisfied and the promotion is held under `AwaitingGates`, phase `Held`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `GatewayAuthPolicy`
 
@@ -1306,7 +1306,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GovernanceSkipped=True` on every Agent and returns from the gateway step immediately, emitting nothing.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** It also SWEEPS nothing. Teardown on disable is not implemented, so a route left behind by a previously-enabled install goes on serving.
 
@@ -1335,7 +1335,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GovernanceSkipped=False`. It writes no object and never withholds `Ready`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The non-vacuous arm is UNREACHABLE in this build: no flag declares a gateway replica count, so a served API-key Agent reads `AuthVerifiedOnOneReplica` instead.
 
@@ -1355,7 +1355,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Terminal, and checked before any namespace is read. Sets `RunNamespaceUnavailable=True`, `Ready=False`, `Degraded=True`, phase `Degraded`, and requeues at `CardDriftInterval`, so the policies' installation is found within that interval with no Agent event. NO RUN NAMESPACE IS CREATED.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Presence is checked by policy NAME only. A policy of that name that validates nothing satisfies this check.
 
@@ -1375,7 +1375,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`, phase `Degraded`, and returns with no error — terminal until a human acts.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Code and design disagree:** Design 02 (§ on revision material, and amendments A41 and A72) specifies that a revision whose material cannot be vouched for goes to WEIGHT 0. The code sets the conditions and the phase and returns before the gateway step, so no weight is changed and no route is stripped. Reported, not settled.
 
@@ -1395,7 +1395,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`, phase `Degraded`, and RETURNS THE ERROR so the queue retries with backoff.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Code and design disagree:** The same design-versus-code conflict as `MaterialInvalid`: design 02 says weight 0; the code changes no weight.
 
@@ -1415,7 +1415,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Terminal. Sets `RunNamespaceUnavailable=True`, `Ready=False`, `Degraded=True`, phase `Degraded`, and requeues at `CardDriftInterval`, so a repair is found within that interval with no Agent event. Nothing belonging to the first tenant is touched; recovery is renaming a namespace.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Only the SECOND tenant's Agents are affected.
 
@@ -1437,7 +1437,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesSkipped=True`; gates count as satisfied and the candidate promotes normally.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** On an Agent that had `GatesPassed`, because its gate was removed, it also sets `GatesPassed=False` with this reason, so a sticky `EvalFailed` does not stay beside a revision it no longer describes. Its message names the active revision as the pass found it, or says there is none yet, and a pass that promotes names the revision it promotes. Where `status.eval` records a `Failed` or `Running` verdict for the revision the pass converges, both messages name the verdict and its digests (design 16 Q9), and end by saying that revision is the active revision, or takes no traffic while `spec.release.targetRevisionDigest` names another revision, or takes traffic once it is available; the pin is read from the spec and not resolved (A27.1).
 
@@ -1460,7 +1460,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `ActiveRevisionPassUnrecorded=True` with this reason, in `assessGates`, from status as the pass found it, so a pass that returns early, a refused pin's included, still carries it; and again after the rollout switch, from the status the pass leaves. It moves no `Ready`, `Progressing`, `Degraded` or phase, holds nothing and requeues nothing, and the gate never reads it. The message names the active revision and its digest and no `status.eval` pair, so a run start, a claim and a case record leave it unchanged, and closes with a sentence on whether `spec.release.targetRevisionDigest` is set. It is owned and not sticky: withdrawn on the first pass on which it no longer derives — a `Passed` verdict recorded for the active revision, the promotion of a revision that has one, or the gate removed or not enforced. A pin removed, refused or changed does not withdraw it.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** A pinned active revision with no recorded pass carries both this and `GatesBypassed`'s serving form, and `GatesPassed=False/ActiveRevisionNotEvaluated` on the passes design 16 §1.1 says the promotion branch asserts `GatesPassed` on (A29.1). An operator rolled back to a release that does not own this type leaves it standing, and an older operator's whole-status write erases `status.eval.passed[]`.
 
@@ -1480,7 +1480,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Clears `Progressing`. `Ready` is then set by one of the two workload branches below, not by this line.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `NoSigningConfigured`
 
@@ -1498,7 +1498,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `CardUnsigned=True` on every successful registration pass, beside `CardValidated` or `CardDrifted`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** This is the standing record that card signature verification is not built. It is set on healthy Agents, not only on failing ones.
 
@@ -1519,7 +1519,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Assesses governance so the tier record is not lost, then sets `Degraded=True` and `Ready=False`, phase `Degraded`, and returns.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Reached before the run namespace, the workload and the gateway, so no route is ever created for such an Agent.
 
@@ -1539,7 +1539,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Terminal. Sets `RunNamespaceUnavailable=True`, `Ready=False`, `Degraded=True`, phase `Degraded`, and requeues at `CardDriftInterval`, so a repair is found within that interval with no Agent event. NOTHING IS WRITTEN INTO THAT NAMESPACE.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `PinnedRevisionNotEligible`
 
@@ -1559,7 +1559,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses the pin through the unresolvable-pin path, before the collision guard, the supersession and everything else in the pass: sets `Degraded=True` with this reason and phase `Degraded`, leaves `Ready` as it was, and returns. A refused pin never names the revision serving, so no `GatesBypassed` is derived for it. Nothing is rolled back and the current release, its recorded candidate included, is left as it was. While the pin is set, the eval controller holds a recorded candidate that the current spec does not mint — when one write reverts the spec to a retained revision and pins it, for example, or when the pin names a candidate the spec has left and that is refused on `failed[]` — and sends it no case; where the spec mints the recorded candidate, nothing is held and its run goes on. On a gated Agent with a candidate pending, the message then carries one more sentence, which names the recorded candidate and says that, as of that pass, it is held until a change to the spec or its env sources ends the hold, and that clearing the pin supersedes it unless the next pass stops first on a missing env source, an unavailable run namespace or a revision-name collision. The sentence is derived on each Agent pass, and every eval status write brings one, so it goes stale only while the eval controller writes nothing: after a hold change beside a final verdict or a failed pair, it stands until the next Agent event or this reason's requeue. Like every refusal on this path, the early return also skips the serving revision's route, `-auth` and drift convergence for as long as it stands. The message names the digest, why it is not eligible — the current candidate, or the failed pair and the suite digest — and the fix: clear the pin, pin another revision, edit the suite, or remove `spec.gates` and then pin (design 16 Q9). It requeues on `CardDriftInterval`, because a suite edit can lift the refusal and nothing watches suites.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** A pin whose material is gone reads `ReleasePinUnresolvable` instead, whatever its eval record says. An Agent CRD too old to keep `status.eval` (`EvalRecordNotKept`) keeps no `failed[]`, so there a pin is never refused on it. An edit to a referenced ConfigMap or Secret, with no write to the Agent, mints a new candidate and so lifts a refusal of the old one. While the refusal stands the eval controller's I1 predicate still reads the pin as set and turns the I1 hold off, which design 16 A20.26 records.
 
@@ -1584,7 +1584,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `GatesBypassed=True` with this reason, naming the pinned revision and its digest. For a revision not yet serving the message says it will be promoted once available without its gate, that the eval controller sends it no case, and why the pin was admitted, and it is judged again on each pass until it serves, and it is asserted as soon as the pin is admitted, so an exit later in the same pass keeps it. For the revision serving it says it serves by pin and what the record holds about it; while that holds the promotion branch asserts `GatesPassed` for the revision serving on every pass that reaches it, as with no pin set. The condition is derived from the spec and status on every pass, `assessGates` included, and no stored condition is read, so a forged one is recomputed away. It is owned and not sticky, and is withdrawn on the first pass on which it no longer derives: the pin removed, or changed to a digest that is neither admitted nor serving unevaluated; a `Passed` verdict recorded in `status.eval`'s pair for the serving pinned revision; the pin refused; or a pin not yet serving that no longer resolves. A pending pin's form is also withdrawn on a pass that returns before the pin step — the run namespace unavailable, or a source of the current spec unresolved — because only the serving form is derived before it; it comes back on the next pass that reaches the pin step. A serving pinned revision whose retained material is then collected keeps it, beside `ReleasePinUnresolvable`, because it still serves by pin. On a pass that does not enforce the gate — `spec.gates` removed, or the EvalSuite CRD undiscoverable — it is not asserted, so it is withdrawn there and derived again on the first pass that enforces the gate.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `PolicyWriteFailed`
 
@@ -1605,7 +1605,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Returns the failure out of the gateway step. `PolicyApplyIncomplete` is raised, `Ready=False`, phase `Degraded` or `Pending`, and the error is returned so the queue retries with backoff.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** No route write follows this reason on the same pass. One caveat: on the abandonment arm the pass had already stripped the route before the policy delete failed.
 
@@ -1625,7 +1625,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `TaskStateUnverified=True` as an assessment. It changes no phase and holds nothing.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Advisory. It is deliberately not keyed off the registered card, so it is raised whether or not a card has been fetched.
 
@@ -1645,7 +1645,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Degraded=True` and phase `Degraded` and returns without retrying. DELIBERATELY NOT `Ready=False`: the current release is untouched, and failing the canonical condition would page the on-call for a typo while the agent serves normally. On a gated Agent with a candidate pending, while the pin is set and the current spec does not mint the recorded candidate, the eval controller holds that candidate, and the message carries one more sentence, which names it and says that, as of that pass, it is held until a change to the spec or its env sources ends the hold, and that clearing the pin supersedes it unless the next pass stops first on a missing env source, an unavailable run namespace or a revision-name collision. The sentence is derived on each Agent pass, and every eval status write brings one, so it goes stale only while the eval controller writes nothing, until the next Agent event.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `RevisionHashCollision`
 
@@ -1664,7 +1664,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** This is the reason carried on `Ready=False` and `Degraded=True` while the `RevisionHashCollision` condition carries the ground. Phase `Degraded`; no adoption, rewrite or delete. The Service path re-checks after `RefusedServiceRecheck` (one minute); the workload path requests no requeue.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `RevisionMaterialUnavailable`
 
@@ -1682,7 +1682,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** This is the reason on `Ready=False`; the `RevisionMaterialUnavailable` condition carries `MaterialUnavailable` or `MaterialInvalid` on the same pass. Phase `Degraded`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Code and design disagree:** Design 02 §3 and amendments A41 and A72 say the revision's route goes to weight 0 here. The code returns before the gateway step and changes no weight. Reported, not settled.
 
@@ -1705,7 +1705,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Never deletes it. Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, carries design 03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). The message names the recorded UID and the object's. It stands until a human deletes the object, after which the operator creates its own and records it, or repairs it in place back to addressable, after which the next pass converges it and, if there is no record at that revision and digest, adopts it.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** If the revision is active, its route still names this object.
 
@@ -1728,7 +1728,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Never deletes it. Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, carries design 03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). The message names the stale CRD and the remedy: apply this release's `charts/assayd/crds/` with kubectl, then delete the Service so the operator recreates and records it. Deleting it before the CRD is applied gets a replacement that is refused the same way the next time it is made headless. A dry-run that errors falls back to `RevisionServiceNotRecorded`.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** If the revision is active, its route still names this object.
 
@@ -1751,7 +1751,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, carries design 03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, writes status, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). It never reports success, so the revision is not promoted over whatever holds the name.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The route names the Service by name, so what it reaches depends on the stage. After a refused dry-run or a refused delete, the object the operator read is still there, unless the precondition was lost, in which case somebody else's object is. After a vanished object or a failed recreate, the name may hold nothing or an object someone else created. After a headless replacement, it holds the operator's new, recorded object, which has no ClusterIP.
 
@@ -1774,7 +1774,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Does not replace it a second time inside the window. Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, carries design 03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute), replacing it once the window has passed.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `RevisionServiceUnreadable`
 
@@ -1795,7 +1795,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Writes nothing to the Service. Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, carries design 03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). For a Forbidden or Unauthorized the message names the missing permission; it never tells the reader to delete anything. A transient read error raises nothing and is retried with backoff.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `RolloutComplete`
 
@@ -1813,7 +1813,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Promotes: writes `activeRevision` and its digest, clears the candidate, sets phase `Ready` and `Progressing=False`. The serving route is then converged onto the new active revision.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `RouteApplyFailed`
 
@@ -1856,7 +1856,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** This is the reason on `Ready=False` and, for a terminal cause, on `Degraded=True`; the `RunNamespaceUnavailable` condition carries the specific cause. A terminal cause sets phase `Degraded` and requeues at `CardDriftInterval`; a transient one sets phase `Pending` and requeues at 5 s.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The pass returns before the gateway step, so a route stays published even when the run namespace holding its backend Service is going away.
 
@@ -1876,7 +1876,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `SandboxDowngraded=True` as an assessment and runs a hardened Deployment instead. It changes no phase and blocks nothing.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Advisory, and set on every pass of a sandboxed Agent.
 
@@ -1897,7 +1897,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design 03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, writes status, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). The message says which write was refused: on a create, that there is no object to delete and to look for an admission policy or webhook over services; on an update, to fix or exempt the policy and then delete the Service so the operator recreates it.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The remedy assumes an admission policy. For an RBAC refusal of the write it names the wrong thing to fix, and the message does not tell the two apart, since both arrive as Forbidden.
 
@@ -1922,7 +1922,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyApplyIncomplete=True`, `Ready=False` and phase `Degraded`, leaves `GovernanceSkipped` where it was with a note, and records the claim on `status.auth.routeRefused` so it is re-asserted on passes that learn nothing new.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Explicitly not withdrawn: the route is left alone and its `backendRefs` are not stripped. Anything that is not an explicit failure at the current generation is treated as unknown — it raises nothing and clears nothing — because every route write bumps the generation and the Gateway's report lags it.
 
@@ -1944,7 +1944,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `ImageSignatureUnverified=True` from each exit that builds a pass's conditions: a runtime Agent's, an external Agent's, an unresolved env source's, and a workload-less Agent's. A teardown pass leaves it as it stood, and a pass that returns a bare error writes no status: a workload apply refused with anything but `Invalid` is one, so an Agent whose every pass ends there carries no conditions at all. The message says whether a sha256 digest pins `spec.runtime.image`, read from the spec rather than assumed from the CRD rule, because an install whose CRD predates that rule admits a tag. It changes no phase and does not touch `Ready` or `Degraded`. Nothing clears it, and for an external Agent nothing designed would.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** The standing record that image signature verification is not built (design 02 A78, the human's decision of 2026-09-29). It is set on healthy Agents, not only on failing ones.
 
@@ -1987,7 +1987,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Transient. Sets `RunNamespaceUnavailable=True` and `Ready=False`, phase `Pending`, and requeues after five seconds. Several arms also act — swapping the binding, or deleting the stale binding or namespace.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `Unresolved`
 
@@ -2005,7 +2005,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** This is the reason on the `EnvSourceUnresolved` condition; the same pass puts `EnvSourceUnresolved` on `Ready=False` and sets phase `Pending`. When a referenced source is unresolved, the pass requeues at `CardDriftInterval`, because nothing watches env sources; a hash or digest error with every source resolved, reported under the same reasons, does not requeue.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `Unstamped`
 
@@ -2023,7 +2023,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses it and never rewrites or deletes it. Sets `RevisionHashCollision=True` with this reason, and `Ready=False` and `Degraded=True` under `RevisionHashCollision`, phase `Degraded`, and returns before the gateway step. The Service path re-checks after `RefusedServiceRecheck` (one minute); the workload path requests no requeue.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Until round three of design 02 A77's review this reason also named a headless Service the operator would not delete. That is `RevisionServiceNotRecorded` now, because the object refused there may carry a stamp.
 
@@ -2043,7 +2043,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Records the candidate, sets `Ready=False` and phase `Pending`. No error is returned and no requeue is set on this line.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Not withdrawn where an earlier revision is active. Where nothing ever served, no route exists.
 
@@ -2064,7 +2064,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Ready=False`, `Degraded=True` and phase `Degraded`, writes status and returns with no error, so there is no backoff retry.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 ### `WorkloadUnavailable`
 
@@ -2083,7 +2083,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `Degraded=True` and `Ready=False`, clears the candidate and sets phase `Degraded`. `status.activeRevision` is deliberately KEPT.
 
-**Traffic:** **not withdrawn** — the route goes on serving; only status changes.
+**Traffic:** **not withdrawn** — existing traffic is not withdrawn; a gated candidate is held.
 
 **Note:** Because the active revision is kept, the route goes on naming a Service with no ready endpoints. Requests reach the gateway and fail there rather than being routed elsewhere.
 
@@ -2119,7 +2119,7 @@ local, and the three are not equally strong:
 
 | Resolution | Sites | What it means |
 |---|---|---|
-| `constant` | 73 | A string literal or a `Reason*` constant at the call site. Exact. |
+| `constant` | 73 | A string literal or a string constant at the call site. Exact. |
 | `field` | 8 | A struct field (`failure.reason` and its siblings). The listed reasons are every constant written into that field, narrowed to the function that built the value where the generator could follow it. One pass sets ONE of them; which one is not claimed. |
 | `local` | 18 | A local whose assignments — and, one hop, the in-package function they call — all fold to constants. |
 | `carried` | 6 | The reason is read back off a condition an earlier pass stored. It introduces no new reason and appears in no reason's site list. |

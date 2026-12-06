@@ -29,7 +29,7 @@ const (
 	// route, strips its backendRefs, or takes the revision's weight to zero, so
 	// requests stop reaching the agent.
 	TrafficWithdrawn Traffic = "withdrawn"
-	// TrafficKept — the route goes on serving; only status changes.
+	// TrafficKept — existing traffic is not withdrawn; a gated candidate is held.
 	TrafficKept Traffic = "not-withdrawn"
 	// TrafficDepends — the answer was established and differs by arm: the same
 	// reason is raised from two states, and traffic stops in one and not the
@@ -424,7 +424,7 @@ local, and the three are not equally strong:
 
 | Resolution | Sites | What it means |
 |---|---|---|
-| `+"`constant`"+` | %d | A string literal or a `+"`Reason*`"+` constant at the call site. Exact. |
+| `+"`constant`"+` | %d | A string literal or a string constant at the call site. Exact. |
 | `+"`field`"+` | %d | A struct field (`+"`failure.reason`"+` and its siblings). The listed reasons are every constant written into that field, narrowed to the function that built the value where the generator could follow it. One pass sets ONE of them; which one is not claimed. |
 | `+"`local`"+` | %d | A local whose assignments — and, one hop, the in-package function they call — all fold to constants. |
 | `+"`carried`"+` | %d | The reason is read back off a condition an earlier pass stored. It introduces no new reason and appears in no reason's site list. |
@@ -523,7 +523,7 @@ func trafficText(t Traffic) string {
 	case TrafficWithdrawn:
 		return "**withdrawn** — requests stop reaching the agent."
 	case TrafficKept:
-		return "**not withdrawn** — the route goes on serving; only status changes."
+		return "**not withdrawn** — existing traffic is not withdrawn; a gated candidate is held."
 	case TrafficDepends:
 		return "**depends on the arm** — this reason is raised from more than one state, and traffic " +
 			"stops in some of them. The note below says which."

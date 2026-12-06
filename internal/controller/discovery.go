@@ -44,13 +44,14 @@ var evalSuiteGK = schema.GroupKind{Group: assaydv1alpha1.GroupVersion.Group, Kin
 const failureBackoff = 5 * time.Second
 
 type EvalSuiteDetector struct {
-	client     discovery.DiscoveryInterface
-	ttl        time.Duration
-	mu         sync.Mutex
-	cached     bool
-	checked    time.Time
-	retryAfter time.Time // next allowed attempt after a failure
-	warmed     bool
+	client         discovery.DiscoveryInterface
+	ttl            time.Duration
+	FailureBackoff time.Duration // how long a failed lookup is not retried; tests inject a short value
+	mu             sync.Mutex
+	cached         bool
+	checked        time.Time
+	retryAfter     time.Time // next allowed attempt after a failure
+	warmed         bool
 }
 
 // NewEvalSuiteDetector builds a detector against a cluster. ttl bounds how long
@@ -67,7 +68,7 @@ func NewEvalSuiteDetector(cfg *rest.Config, ttl time.Duration) (*EvalSuiteDetect
 	if err != nil {
 		return nil, fmt.Errorf("eval-suite detector: build discovery client: %w", err)
 	}
-	return &EvalSuiteDetector{client: dc, ttl: ttl}, nil
+	return &EvalSuiteDetector{client: dc, ttl: ttl, FailureBackoff: failureBackoff}, nil
 }
 
 // Installed reports whether the EvalSuite CRD is served by this cluster.
@@ -98,7 +99,11 @@ func (d *EvalSuiteDetector) Installed() bool {
 		// answer stands, or "installed" if there is none — but the next attempt
 		// time is recorded, so a reachable-but-broken API server cannot make every
 		// reconcile pay the discovery timeout.
-		d.retryAfter = time.Now().Add(failureBackoff)
+		backoff := d.FailureBackoff
+		if backoff <= 0 {
+			backoff = failureBackoff
+		}
+		d.retryAfter = time.Now().Add(backoff)
 		fallback := true
 		source := "cold default"
 		if d.warmed {
@@ -109,10 +114,10 @@ func (d *EvalSuiteDetector) Installed() bool {
 			"source", source,
 			"evalSuiteCRDInstalled", fallback,
 			"consequence", map[bool]string{
-				true:  "gating applies: declared gates must pass before promotion",
+				true:  "gating applies: normal eval-gate rules apply",
 				false: "gating does not apply: agents with declared gates proceed ungated",
 			}[fallback],
-			"retryIn", failureBackoff)
+			"retryIn", backoff)
 		return fallback
 	}
 
