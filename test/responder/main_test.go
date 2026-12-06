@@ -812,6 +812,7 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 
 	// Second concurrent request should NOT block (ownership already taken)
 	done2 := make(chan struct{})
+	status2 := 0
 	go func() {
 		defer close(done2)
 		req, _ := http.NewRequestWithContext(ctx2, http.MethodPost, srv.URL+"/message:send",
@@ -820,6 +821,7 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 		req.Header.Set("A2A-Version", "1.0")
 		resp, _ := http.DefaultClient.Do(req)
 		if resp != nil {
+			status2 = resp.StatusCode
 			_ = resp.Body.Close()
 		}
 	}()
@@ -830,6 +832,18 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 		// Good: second request was not held
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("concurrent request blocked; only one request should own the hold")
+	}
+	if status2 != http.StatusOK {
+		t.Fatalf("the non-owner's SendMessage returned %d, want 200", status2)
+	}
+	// The non-owner's completion must not have cleared the owner's hold.
+	if r, err := http.Get(srv.URL + "/held"); err != nil || r.StatusCode != http.StatusOK {
+		if r != nil {
+			r.Body.Close()
+		}
+		t.Fatal("/held stopped reporting the owner's hold after a non-owner request completed")
+	} else {
+		r.Body.Close()
 	}
 
 	// First should still be blocked

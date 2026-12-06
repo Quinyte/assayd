@@ -190,14 +190,19 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 
 	waitHeldViaExec(t, ctx, probe, revisionSvcURL, 30*time.Second)
 
+	// The route read and the release share one deadline, well inside the
+	// eval case's 10s timeout that started before the hold was observed.
+	heldCtx, heldCancel := context.WithTimeout(ctx, 6*time.Second)
+	defer heldCancel()
+
 	// While the case is held, the route must not be published: either NotFound
 	// (operator creates no route until the first promotion) or no backendRefs.
-	assertRouteNotPublishedOrMissing(t, ctx, name)
+	assertRouteNotPublishedOrMissing(t, heldCtx, name)
 
 	// Release the held request so the eval can complete. Main path: check
 	// exec success AND HTTP 200. Set released only on success so the cleanup
 	// retry still runs if this fails.
-	if !releaseHeldChecked(ctx, probe, revisionSvcURL) {
+	if !releaseHeldChecked(heldCtx, probe, revisionSvcURL) {
 		t.Fatalf("release failed: exec error or non-200 response")
 	}
 	released = true
@@ -576,8 +581,9 @@ func waitHeldViaExec(t *testing.T, ctx context.Context, probe *probePod, revisio
 	overallDeadline := time.Now().Add(d)
 	var lastResult string
 	for time.Now().Before(overallDeadline) {
-		// Each exec bounded to 5s; curl itself has 2s max-time.
-		execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// Each exec is bounded by 5s and by the overall deadline; curl itself
+		// has a 2s max-time.
+		execCtx, cancel := context.WithDeadline(ctx, earliest(time.Now().Add(5*time.Second), overallDeadline))
 		cmd := fmt.Sprintf("curl -sS --max-time 2 -o /dev/null -w '%%{http_code}' %s/held", revisionSvcURL)
 		result, err := probe.exec(execCtx, cmd)
 		cancel()
@@ -599,7 +605,7 @@ func waitHeldViaExec(t *testing.T, ctx context.Context, probe *probePod, revisio
 func releaseHeldChecked(ctx context.Context, probe *probePod, revisionSvcURL string) bool {
 	execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := fmt.Sprintf("curl -sS --max-time 3 -o /dev/null -w '%%{http_code}' %s/release", revisionSvcURL)
+	cmd := fmt.Sprintf("curl -sS --max-time 3 -X POST -o /dev/null -w '%%{http_code}' %s/release", revisionSvcURL)
 	result, err := probe.exec(execCtx, cmd)
 	return err == nil && strings.TrimSpace(result) == "200"
 }
@@ -683,4 +689,12 @@ func waitForMarker(t *testing.T, ctx context.Context, tag, url, host, marker str
 		time.Sleep(5 * time.Second)
 	}
 	t.Fatalf("no answer through the gateway carried marker %q within three minutes; the last was %+v", marker, last)
+}
+
+// earliest returns the earlier of two times.
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
