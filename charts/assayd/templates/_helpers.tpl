@@ -49,13 +49,16 @@ operator's default otherwise, so it never repeats a value that would be refused.
 {{- end -}}
 {{- /*
 Validate gateway identifiers on BOTH paths (managed and unmanaged).
-The unmanaged (bring-your-own Gateway) path uses standard DNS-1123 label rules,
-which allow namespaces starting with a digit (e.g. 2-platform). The managed
-path uses a stricter letter-first rule to avoid YAML coercion issues.
+The unmanaged (bring-your-own Gateway) path uses standard DNS-1123 rules:
+  - Namespaces: label (≤63 chars, no dots)
+  - Gateway names: subdomain (≤253 chars, dots allowed, e.g. edge.prod)
+The managed path uses stricter letter-first rules to avoid YAML coercion.
 */ -}}
 {{- if .Values.gateway.enabled -}}
 {{- /* DNS-1123 label: Kubernetes namespace grammar (allows digit-first) */ -}}
-{{- $dns1123 := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- $dns1123Label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" -}}
+{{- /* DNS-1123 subdomain: Gateway name grammar (allows dots, e.g. edge.prod) */ -}}
+{{- $dns1123Subdomain := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" -}}
 {{- /* Type checks BEFORE defaulting: refuse non-strings explicitly set */ -}}
 {{- $gwNSRaw := .Values.gateway.namespace -}}
 {{- $opNS := .Values.namespace -}}
@@ -78,13 +81,13 @@ path uses a stricter letter-first rule to avoid YAML coercion issues.
 {{- else -}}
 {{- $gwNS = $opNS -}}
 {{- end -}}
-{{- /* Validate gateway.namespace (or the fallback) with standard DNS-1123 */ -}}
-{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123 $gwNS)) -}}
+{{- /* Validate gateway.namespace (or the fallback) with DNS-1123 label */ -}}
+{{- if or (eq $gwNS "") (gt (len $gwNS) 63) (not (regexMatch $dns1123Label $gwNS)) -}}
 {{- fail (printf "gateway.namespace %q is not a valid DNS-1123 label (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwNS) -}}
 {{- end -}}
-{{- /* Validate gateway.name with standard DNS-1123 */ -}}
-{{- if or (eq $gwName "") (gt (len $gwName) 63) (not (regexMatch $dns1123 $gwName)) -}}
-{{- fail (printf "gateway.name %q is not a valid DNS-1123 label (lowercase alphanumeric and hyphens, 1-63 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
+{{- /* Validate gateway.name with DNS-1123 subdomain (dots allowed for BYO names like edge.prod) */ -}}
+{{- if or (eq $gwName "") (gt (len $gwName) 253) (not (regexMatch $dns1123Subdomain $gwName)) -}}
+{{- fail (printf "gateway.name %q is not a valid DNS-1123 subdomain (lowercase alphanumeric, hyphens and dots, 1-253 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -364,7 +364,26 @@ Then uninstall:
 helm uninstall assayd
 ```
 
-This removes the operator and admission policies. The operator namespace (`assayd-system` by default) is **kept** (`helm.sh/resource-policy: keep`) to avoid accidental data loss; delete it manually if needed. With `gateway.managed: true`, the Gateway namespace is also kept. CRDs remain:
+This removes the operator and admission policies. **Namespace retention depends on chart version:**
+
+| Chart version | Operator namespace | Gateway namespace (managed) |
+|---------------|-------------------|----------------------------|
+| ≥0.6.0 (this branch) | **kept** | **kept** |
+| 0.5.0 (published) | deleted | deleted |
+
+Retained namespaces must be deleted manually:
+
+```bash
+kubectl delete namespace assayd-system assayd-gateway
+```
+
+**Reusing a retained namespace under a different release name:** If you install a fresh release targeting a namespace kept from an earlier release, Helm rejects the install because the ownership annotations (`meta.helm.sh/release-name`) belong to the old release. Set `createNamespace=false` to adopt the existing namespace without overwriting its contents:
+
+```bash
+helm install assayd-new charts/assayd --set createNamespace=false ...
+```
+
+CRDs remain:
 
 ```bash
 kubectl delete crd agents.assayd.dev evalsuites.assayd.dev

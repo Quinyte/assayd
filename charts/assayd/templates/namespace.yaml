@@ -1,4 +1,11 @@
-{{- if .Values.createNamespace }}
+{{- /*
+Render the operator's Namespace when createNamespace is true OR the key is
+missing (which happens on `helm upgrade --reuse-values` from a pre-keep chart).
+Treating a missing key as true preserves the existing behavior: the chart has
+always created the namespace by default, and an upgrade should not silently
+drop it because the old values lack the key.
+*/ -}}
+{{- if or (not (hasKey .Values "createNamespace")) .Values.createNamespace }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -15,4 +22,19 @@ metadata:
     # Prevent Helm from deleting this namespace on uninstall or when
     # createNamespace is set to false on an existing release.
     helm.sh/resource-policy: keep
+{{- else -}}
+{{- /*
+crateNamespace is explicitly false. Check if the live Namespace exists and
+lacks keep — if so, setting createNamespace=false would cause Helm to delete
+it on upgrade. lookup returns empty under `helm template` and `--dry-run`,
+so this check only fires against a live cluster.
+*/ -}}
+{{- $liveNS := lookup "v1" "Namespace" "" .Values.namespace -}}
+{{- if $liveNS -}}
+{{- $releaseName := index $liveNS.metadata.annotations "meta.helm.sh/release-name" -}}
+{{- $keepPolicy := index $liveNS.metadata.annotations "helm.sh/resource-policy" -}}
+{{- if and (eq $releaseName .Release.Name) (ne $keepPolicy "keep") -}}
+{{- fail (printf "createNamespace=false but the live Namespace %q is managed by this release and lacks helm.sh/resource-policy: keep. Helm would delete it on upgrade. Run once with createNamespace=true to add the keep annotation, then set false." .Values.namespace) -}}
+{{- end -}}
+{{- end -}}
 {{- end }}

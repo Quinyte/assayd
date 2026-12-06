@@ -5,7 +5,7 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
 ## Prerequisites
 
 - A Kubernetes cluster with:
-  - The assayd chart installed (`helm install assayd charts/assayd`)
+  - The assayd chart installed (see [docs/install.md](../docs/install.md) "Path B: From a checkout")
   - Gateway API v1.0+ CRDs installed
   - agentgateway 1.5.0+ running
   - A Gateway in the assayd-gateway namespace (the chart can ship one with `gateway.enabled=true` and the quickstart values)

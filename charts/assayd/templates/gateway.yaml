@@ -87,6 +87,9 @@ metadata:
     # and AgentgatewayParameters v1alpha1 cannot supply one (design 07 A6.3).
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/enforce-version: latest
+  annotations:
+    # Prevent Helm from deleting this namespace on uninstall.
+    helm.sh/resource-policy: keep
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway

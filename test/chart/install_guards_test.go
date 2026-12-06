@@ -4,6 +4,8 @@
 package chart
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,6 +36,11 @@ func TestGatewayNamespaceConsistencyBetweenOperatorRBACAndCEL(t *testing.T) {
 			args:    []string{"--set", "operator.image.tag=test", "--set", "gateway.enabled=true", "--set", "gateway.managed=true", "--set", "gateway.servingUrl=http://gw.example:8080", "--set", "gateway.namespace=assayd-gw"},
 			wantNS:  "assayd-gw",
 			managed: true,
+		},
+		{
+			name:   "unmanaged: digit-first namespace (2-platform)",
+			args:   []string{"--set", "operator.image.tag=test", "--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://gw.example:8080", "--set-string", "gateway.namespace=2-platform"},
+			wantNS: "2-platform",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +227,34 @@ func TestCreateNamespaceFalseDoesNotRenderNamespace(t *testing.T) {
 	}
 }
 
+// A missing createNamespace key (e.g. `helm upgrade --reuse-values` from a
+// pre-keep chart) must render the Namespace, not silently drop it.
+func TestMissingCreateNamespaceKeyRendersNamespace(t *testing.T) {
+	// Write a values file without createNamespace key
+	valuesFile := filepath.Join(t.TempDir(), "old-values.yaml")
+	// Minimal values that an old chart might have had (no createNamespace)
+	oldValues := `namespace: assayd-system
+operator:
+  image:
+    tag: test
+`
+	if err := os.WriteFile(valuesFile, []byte(oldValues), 0644); err != nil {
+		t.Fatalf("write values file: %v", err)
+	}
+	// Render with just the values file (no --set createNamespace)
+	docs := render(t, "-f", valuesFile)
+	found := false
+	for _, d := range kindsOf(docs, "Namespace") {
+		if nameOf(d) == "assayd-system" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("missing createNamespace key should render the Namespace (treat as true), " +
+			"otherwise `helm upgrade --reuse-values` from a pre-keep chart drops it")
+	}
+}
+
 func TestCreateNamespaceTrueRendersNamespace(t *testing.T) {
 	docs := render(t, "--set", "operator.image.tag=test", "--set", "createNamespace=true")
 	found := false
@@ -316,88 +351,247 @@ func TestDigitFirstNamespaceAllowedOnUnmanagedPath(t *testing.T) {
 	}
 }
 
-// Namespace values survive YAML parsing as strings when quoted properly.
-// Render with a potentially coercible value as a string and verify that parsed
-// YAML at all namespace sites contains the exact string.
-func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
-	// Use a namespace that YAML 1.1 would coerce if unquoted (but validation
-	// now allows digit-first for unmanaged path, so use a standard name)
-	wantNS := "ns-012"
+// Dotted Gateway names (like "edge.prod") are valid DNS-1123 subdomains and
+// must be allowed on the unmanaged path. Verify consistency across RBAC, args, and CEL.
+func TestDottedGatewayNameAllowedOnUnmanagedPath(t *testing.T) {
+	wantName := "edge.prod"
 	docs := render(t, "--set", "operator.image.tag=test",
 		"--set", "gateway.enabled=true",
 		"--set", "gateway.servingUrl=http://gw.example:8080",
-		"--set-string", "gateway.namespace="+wantNS,
-		"--set-string", "namespace=op-ns")
+		"--set-string", "gateway.name="+wantName)
 
-	// Check metadata.namespace on various objects
-	for _, d := range docs {
-		kind := toStr(d["kind"])
-		ns := toStr(dig(d, "metadata")["namespace"])
-		if ns == "" {
-			continue // cluster-scoped or omitted
-		}
-		// Gateway RBAC should be in gateway namespace
-		name := nameOf(d)
-		if strings.Contains(name, "gateway-") && (kind == "Role" || kind == "RoleBinding") {
-			if ns != wantNS {
-				t.Errorf("%s %s: metadata.namespace=%q, want %q", kind, name, ns, wantNS)
-			}
-		}
+	// 1. RBAC resourceNames must contain the dotted name
+	roles := byName(docs, "Role")
+	labelsRole := roles["assayd-agent-operator-gateway-labels"]
+	if labelsRole == nil {
+		t.Fatal("gateway-labels Role not found")
+	}
+	rules := toList(labelsRole["rules"])
+	if len(rules) == 0 {
+		t.Fatal("gateway-labels Role has no rules")
+	}
+	rule := rules[0].(map[string]any)
+	resourceNames := toStrings(rule["resourceNames"])
+	if len(resourceNames) != 1 || resourceNames[0] != wantName {
+		t.Errorf("gateway-labels Role resourceNames=%v, want [%s]", resourceNames, wantName)
 	}
 
-	// Check the Namespace object's name
-	for _, d := range kindsOf(docs, "Namespace") {
-		got := nameOf(d)
-		if got != "op-ns" {
-			t.Errorf("Namespace name=%q, want op-ns", got)
-		}
+	// 2. Operator args must have the dotted name
+	deployments := byName(docs, "Deployment")
+	opDeploy := deployments["assayd-agent-operator"]
+	if opDeploy == nil {
+		t.Fatal("Deployment assayd-agent-operator not found")
 	}
-
-	// Check RoleBinding subject namespaces
-	for _, d := range kindsOf(docs, "RoleBinding") {
-		subjects := toList(d["subjects"])
-		for _, s := range subjects {
-			sm, _ := s.(map[string]any)
-			subNS := toStr(sm["namespace"])
-			if subNS != "" && subNS != "op-ns" {
-				t.Errorf("RoleBinding %s subject namespace=%q, want op-ns", nameOf(d), subNS)
-			}
-		}
-	}
-
-	// Check operator args
-	for _, d := range kindsOf(docs, "Deployment") {
-		if nameOf(d) != "assayd-agent-operator" {
-			continue
-		}
-		spec := dig(d, "spec", "template", "spec")
-		containers := toList(spec["containers"])
-		for _, c := range containers {
-			cm, _ := c.(map[string]any)
-			for _, a := range toStrings(cm["args"]) {
-				if strings.HasPrefix(a, "--gateway-namespace=") {
-					got := strings.TrimPrefix(a, "--gateway-namespace=")
-					if got != wantNS {
-						t.Errorf("operator --gateway-namespace=%q, want %q", got, wantNS)
-					}
+	spec := dig(opDeploy, "spec", "template", "spec")
+	containers := toList(spec["containers"])
+	var foundArg bool
+	for _, c := range containers {
+		cm, _ := c.(map[string]any)
+		for _, a := range toStrings(cm["args"]) {
+			if strings.HasPrefix(a, "--gateway-name=") {
+				foundArg = true
+				got := strings.TrimPrefix(a, "--gateway-name=")
+				if got != wantName {
+					t.Errorf("operator --gateway-name=%q, want %q", got, wantName)
 				}
 			}
 		}
 	}
+	if !foundArg {
+		t.Error("operator --gateway-name arg not found")
+	}
+
+	// 3. CEL attached variable must contain the dotted name as a quoted string
+	policies := byName(docs, "ValidatingAdmissionPolicy")
+	routePolicy := policies["assayd-gateway-routes"]
+	if routePolicy == nil {
+		t.Fatal("assayd-gateway-routes policy not found")
+	}
+	attached := variable(t, routePolicy, "attached")
+	if !strings.Contains(attached, `"`+wantName+`"`) {
+		t.Errorf("assayd-gateway-routes 'attached' variable does not contain %q: %s", wantName, attached)
+	}
 }
 
-// The Namespace carries helm.sh/resource-policy: keep so Helm won't delete it.
-func TestNamespaceHasKeepAnnotation(t *testing.T) {
-	docs := render(t, "--set", "operator.image.tag=test")
-	for _, d := range kindsOf(docs, "Namespace") {
-		annotations, _ := dig(d, "metadata")["annotations"].(map[string]any)
-		if annotations == nil {
-			t.Errorf("Namespace %s has no annotations", nameOf(d))
+// Namespace values survive YAML parsing as strings when quoted properly.
+// Render with YAML-coercible values (pure digits) and verify that parsed YAML
+// at ALL namespace sites contains the exact string. YAML 1.1 would coerce
+// "123" to int 123 if unquoted.
+func TestNamespaceValuesPreservedThroughYAML(t *testing.T) {
+	// Use pure-digit namespaces that YAML 1.1 would coerce to ints if unquoted
+	wantOpNS := "123"
+	wantGwNS := "456"
+	docs := render(t, "--set", "operator.image.tag=test",
+		"--set", "gateway.enabled=true",
+		"--set", "gateway.servingUrl=http://gw.example:8080",
+		"--set-string", "gateway.namespace="+wantGwNS,
+		"--set-string", "namespace="+wantOpNS)
+
+	// 1. The Namespace object's metadata.name must be the exact string
+	namespaces := byName(docs, "Namespace")
+	opNS := namespaces[wantOpNS]
+	if opNS == nil {
+		t.Errorf("Namespace %q not found; got names: %v", wantOpNS, mapKeys(namespaces))
+	}
+
+	// 2. Gateway Roles must be in the gateway namespace
+	requiredRoles := []string{"assayd-agent-operator-gateway-events", "assayd-agent-operator-gateway-labels"}
+	roles := byName(docs, "Role")
+	for _, roleName := range requiredRoles {
+		role := roles[roleName]
+		if role == nil {
+			t.Errorf("required Role %s not found", roleName)
 			continue
+		}
+		ns := toStr(dig(role, "metadata")["namespace"])
+		if ns != wantGwNS {
+			t.Errorf("Role %s: metadata.namespace=%q, want %q", roleName, ns, wantGwNS)
+		}
+	}
+
+	// 3. Gateway RoleBindings must be in the gateway namespace with correct subject
+	requiredBindings := []string{"assayd-agent-operator-gateway-events", "assayd-agent-operator-gateway-labels"}
+	bindings := byName(docs, "RoleBinding")
+	for _, bindingName := range requiredBindings {
+		binding := bindings[bindingName]
+		if binding == nil {
+			t.Errorf("required RoleBinding %s not found", bindingName)
+			continue
+		}
+		ns := toStr(dig(binding, "metadata")["namespace"])
+		if ns != wantGwNS {
+			t.Errorf("RoleBinding %s: metadata.namespace=%q, want %q", bindingName, ns, wantGwNS)
+		}
+		// Check subjects
+		subjects := toList(binding["subjects"])
+		if len(subjects) == 0 {
+			t.Errorf("RoleBinding %s has no subjects", bindingName)
+			continue
+		}
+		for i, s := range subjects {
+			sm, ok := s.(map[string]any)
+			if !ok {
+				t.Errorf("RoleBinding %s subject[%d] is %T, not map", bindingName, i, s)
+				continue
+			}
+			subNS := toStr(sm["namespace"])
+			if subNS != wantOpNS {
+				t.Errorf("RoleBinding %s subject[%d].namespace=%q, want %q", bindingName, i, subNS, wantOpNS)
+			}
+		}
+	}
+
+	// 4. ClusterRoleBindings must have correct subject namespace
+	crbs := kindsOf(docs, "ClusterRoleBinding")
+	if len(crbs) == 0 {
+		t.Error("no ClusterRoleBindings found")
+	}
+	for _, crb := range crbs {
+		subjects := toList(crb["subjects"])
+		for i, s := range subjects {
+			sm, ok := s.(map[string]any)
+			if !ok {
+				t.Errorf("ClusterRoleBinding %s subject[%d] is %T, not map", nameOf(crb), i, s)
+				continue
+			}
+			subNS := toStr(sm["namespace"])
+			if subNS != wantOpNS {
+				t.Errorf("ClusterRoleBinding %s subject[%d].namespace=%q, want %q", nameOf(crb), i, subNS, wantOpNS)
+			}
+		}
+	}
+
+	// 5. Operator args must have gateway namespace as string
+	deployments := byName(docs, "Deployment")
+	opDeploy := deployments["assayd-agent-operator"]
+	if opDeploy == nil {
+		t.Fatal("Deployment assayd-agent-operator not found")
+	}
+	spec := dig(opDeploy, "spec", "template", "spec")
+	containers := toList(spec["containers"])
+	var foundGwNSArg bool
+	for _, c := range containers {
+		cm, _ := c.(map[string]any)
+		for _, a := range toStrings(cm["args"]) {
+			if strings.HasPrefix(a, "--gateway-namespace=") {
+				foundGwNSArg = true
+				got := strings.TrimPrefix(a, "--gateway-namespace=")
+				if got != wantGwNS {
+					t.Errorf("operator --gateway-namespace=%q, want %q", got, wantGwNS)
+				}
+			}
+		}
+	}
+	if !foundGwNSArg {
+		t.Error("operator --gateway-namespace arg not found")
+	}
+
+	// 6. CEL variables must contain the gateway namespace as a quoted string
+	policies := byName(docs, "ValidatingAdmissionPolicy")
+	routePolicy := policies["assayd-gateway-routes"]
+	if routePolicy == nil {
+		t.Fatal("assayd-gateway-routes policy not found")
+	}
+	attached := variable(t, routePolicy, "attached")
+	if !strings.Contains(attached, `"`+wantGwNS+`"`) {
+		t.Errorf("assayd-gateway-routes 'attached' variable does not contain %q: %s", wantGwNS, attached)
+	}
+	wasAttached := variable(t, routePolicy, "wasAttached")
+	if !strings.Contains(wasAttached, `"`+wantGwNS+`"`) {
+		t.Errorf("assayd-gateway-routes 'wasAttached' variable does not contain %q: %s", wantGwNS, wasAttached)
+	}
+}
+
+// mapKeys returns the keys of a map for error messages.
+func mapKeys(m map[string]map[string]any) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	return ks
+}
+
+// All Namespaces carry helm.sh/resource-policy: keep so Helm won't delete them.
+func TestNamespaceHasKeepAnnotation(t *testing.T) {
+	// Test operator namespace (always rendered)
+	t.Run("operator namespace", func(t *testing.T) {
+		docs := render(t, "--set", "operator.image.tag=test")
+		namespaces := kindsOf(docs, "Namespace")
+		if len(namespaces) == 0 {
+			t.Fatal("no Namespace rendered")
+		}
+		for _, d := range namespaces {
+			annotations, _ := dig(d, "metadata")["annotations"].(map[string]any)
+			if annotations == nil {
+				t.Errorf("Namespace %s has no annotations", nameOf(d))
+				continue
+			}
+			policy := toStr(annotations["helm.sh/resource-policy"])
+			if policy != "keep" {
+				t.Errorf("Namespace %s has helm.sh/resource-policy=%q, want keep", nameOf(d), policy)
+			}
+		}
+	})
+
+	// Test managed Gateway namespace (rendered when gateway.managed=true)
+	t.Run("managed gateway namespace", func(t *testing.T) {
+		docs := render(t, "--set", "operator.image.tag=test",
+			"--set", "gateway.enabled=true",
+			"--set", "gateway.managed=true",
+			"--set", "gateway.servingUrl=http://gw.example:8080",
+			"--set", "gateway.namespace=assayd-gateway")
+		namespaces := byName(docs, "Namespace")
+		gwNS := namespaces["assayd-gateway"]
+		if gwNS == nil {
+			t.Fatal("Gateway Namespace not rendered")
+		}
+		annotations, _ := dig(gwNS, "metadata")["annotations"].(map[string]any)
+		if annotations == nil {
+			t.Fatal("Gateway Namespace has no annotations")
 		}
 		policy := toStr(annotations["helm.sh/resource-policy"])
 		if policy != "keep" {
-			t.Errorf("Namespace %s has helm.sh/resource-policy=%q, want keep", nameOf(d), policy)
+			t.Errorf("Gateway Namespace has helm.sh/resource-policy=%q, want keep", policy)
 		}
-	}
+	})
 }
