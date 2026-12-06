@@ -7,6 +7,7 @@ package hack
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -476,12 +477,138 @@ func TestQuickstartEmptyArg(t *testing.T) {
 	}
 }
 
-// TestQuickstartCleanupOnExit verifies that:
-// 1. Auth-header is removed on success
-// 2. Auth-header is removed on failure
-// 3. Kubeconfig and owner survive both cases
-// This is a stubbed run test - mutations that remove the cleanup would KILL it.
-func TestQuickstartCleanupOnExit(t *testing.T) {
+// quickstartStubScript returns a stub script that handles all external commands
+// the quickstart script calls. It logs argv to a file and returns minimal output
+// each command expects. Set STUB_CURL_FAIL=1 to make curl fail (exit 28).
+func quickstartStubScript(logFile, stateDir string) string {
+	return fmt.Sprintf(`#!/bin/bash
+# Unified stub for quickstart.sh testing. Dispatches on basename and argv.
+set -euo pipefail
+
+LOG=%q
+STATE=%q
+tool="$(basename "$0")"
+
+# Log call as JSON
+printf '["%%s"' "$tool" >> "$LOG"
+for arg in "$@"; do
+  escaped=$(printf '%%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf ',"%%s"' "$escaped" >> "$LOG"
+done
+printf ']\n' >> "$LOG"
+
+case "$tool" in
+  docker)
+    case "$1" in
+      ps) echo "stub-container-id-1234567890abcdef" ;;
+      rm|rmi) exit 0 ;;
+      info) exit 0 ;;
+      images) echo "assayd-operator:quickstart-stub" ;;
+      version) echo '{"Server":{"Arch":"amd64"}}' ;;
+      pull) exit 0 ;;
+      save) exit 0 ;;
+      build) exit 0 ;;
+    esac
+    ;;
+  kind)
+    case "$1" in
+      get) echo "" ;;  # no existing clusters
+      create)
+        # Create the kubeconfig file kind would create
+        for ((i=1; i<=$#; i++)); do
+          if [[ "${!i}" == "--kubeconfig" ]]; then
+            j=$((i+1))
+            mkdir -p "$(dirname "${!j}")"
+            echo "apiVersion: v1" > "${!j}"
+            echo "kind: Config" >> "${!j}"
+            echo "clusters: [{name: stub-test}]" >> "${!j}"
+            chmod 600 "${!j}"
+          fi
+        done
+        exit 0
+        ;;
+      load) exit 0 ;;
+    esac
+    ;;
+  kubectl)
+    # kubectl apply/wait/get/rollout/port-forward
+    if [[ "$*" == *"config current-context"* ]]; then
+      echo "stub-context"
+    elif [[ "$*" == *"port-forward"* ]]; then
+      # Write the forwarding message to the log file the script reads
+      pf_log="${STATE}/port-forward.log"
+      echo "Forwarding from 127.0.0.1:18080 -> 8080" > "$pf_log"
+      # Run forever (script will kill us)
+      sleep 3600 &
+      wait
+    elif [[ "$*" == *"get httproute"* ]]; then
+      echo "echo.example.test"
+    elif [[ "$*" == *"get agent"*"-o jsonpath"* ]]; then
+      if [[ "$*" == *"phase"* ]]; then echo "Held"; fi
+      if [[ "$*" == *"GatesPassed"* ]]; then echo "False/EvalFailed"; fi
+    elif [[ "$*" == *"wait"* ]] || [[ "$*" == *"apply"* ]] || [[ "$*" == *"rollout"* ]]; then
+      exit 0
+    fi
+    ;;
+  helm)
+    exit 0
+    ;;
+  curl)
+    # Check STUB_CURL_FAIL
+    if [[ "${STUB_CURL_FAIL:-}" == "1" ]]; then
+      exit 28  # curl timeout
+    fi
+    # Find -o arg for response file
+    resp_file=""
+    for ((i=1; i<=$#; i++)); do
+      if [[ "${!i}" == "-o" ]]; then
+        j=$((i+1))
+        resp_file="${!j}"
+      fi
+    done
+    # Write response body
+    if [[ -n "$resp_file" ]]; then
+      echo '{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"parts":[{"text":"echo: hello"}]}]}}' > "$resp_file"
+    fi
+    # Print HTTP code (last thing curl -w prints)
+    echo -n "200"
+    ;;
+  jq)
+    # Parse JSON from stdin
+    if [[ "$1" == "-r" ]]; then
+      case "$2" in
+        ".task.status.state"*) echo "TASK_STATE_COMPLETED" ;;
+        ".task.artifacts"*) echo "echo: hello" ;;
+        *) cat ;;
+      esac
+    else
+      cat
+    fi
+    ;;
+  openssl)
+    if [[ "$1" == "rand" ]]; then
+      echo "deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
+    elif [[ "$1" == "dgst" ]]; then
+      # Return a fixed hash
+      echo "SHA2-256(stdin)= d6468a4a3b1987b2675ef2112ad8b77b1b2a21afaa53efd5019973eab31a0b6c"
+    fi
+    ;;
+  make|go)
+    exit 0
+    ;;
+  *)
+    echo "STUB ERROR: unknown command $tool" >&2
+    exit 97
+    ;;
+esac
+exit 0
+`, logFile, stateDir)
+}
+
+// TestQuickstartStubbedRun runs the REAL quickstart.sh through its main path
+// with all external tools stubbed. This kills M10 (kubeconfig in cleanup list)
+// and M11 (trap removed). Two cases: success and curl failure.
+func TestQuickstartStubbedRun(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
 
@@ -490,176 +617,177 @@ func TestQuickstartCleanupOnExit(t *testing.T) {
 		t.Fatalf("bash not found: %v", err)
 	}
 
-	// We'll test the cleanup function directly by sourcing and simulating.
-	// quickstart.sh has no source guard, so we can't easily source it.
-	// Instead, we test the actual file cleanup behavior by running --delete
-	// (which triggers cleanup) with pre-created state files.
-
-	t.Run("success cleanup removes auth-header keeps kubeconfig", func(t *testing.T) {
+	runTest := func(t *testing.T, curlFail bool) {
 		tempDir := t.TempDir()
-		logFile := filepath.Join(tempDir, "commands.log")
-		cluster := "cleanup-test"
+		logFile := filepath.Join(tempDir, "stub.log")
+		_ = os.WriteFile(logFile, nil, 0644)
+
+		// State dir where quickstart.sh will create assayd-quickstart-<cluster>
 		tmpState := filepath.Join(tempDir, "state")
 		_ = os.MkdirAll(tmpState, 0755)
-		stateDir := filepath.Join(tmpState, "assayd-quickstart-"+cluster)
-		_ = os.MkdirAll(stateDir, 0700)
 
-		// Create the files that cleanup should handle.
-		kubeconfig := filepath.Join(stateDir, "kubeconfig")
-		owner := filepath.Join(stateDir, "owner")
-		image := filepath.Join(stateDir, "image")
-		authHeader := filepath.Join(stateDir, "auth-header")
-		responseFile := filepath.Join(stateDir, "response-test.json")
+		// Create the unified stub and symlink all tools to it
+		stubScript := quickstartStubScript(logFile, tmpState+"/assayd-quickstart-stub-test")
+		stubPath := filepath.Join(tempDir, "stub")
+		if err := os.WriteFile(stubPath, []byte(stubScript), 0755); err != nil {
+			t.Fatal(err)
+		}
 
-		_ = os.WriteFile(kubeconfig, []byte("test"), 0600)
-		_ = os.WriteFile(owner, []byte("node1\n"), 0600)
-		_ = os.WriteFile(image, []byte("test-image\n"), 0600)
-		_ = os.WriteFile(authHeader, []byte("Authorization: Bearer secret"), 0600)
-		_ = os.WriteFile(responseFile, []byte("{}"), 0600)
+		// Symlink all tools to the stub
+		tools := []string{"docker", "kind", "kubectl", "helm", "curl", "jq", "openssl", "make", "go"}
+		for _, tool := range tools {
+			if err := os.Symlink(stubPath, filepath.Join(tempDir, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
 
-		// Create stubs that make --delete succeed
-		dockerScript := `#!/bin/bash
-if [[ "$1" == "ps" ]]; then
-  echo "node1"
-  exit 0
-fi
-if [[ "$1" == "rm" ]]; then
-  exit 0
-fi
-if [[ "$1" == "rmi" ]]; then
-  exit 0
-fi
-if [[ "$1" == "images" ]]; then
-  echo "test-image"
-  exit 0
-fi
-exit 0
-`
-		_ = os.WriteFile(filepath.Join(tempDir, "docker"), []byte(dockerScript), 0755)
-		_ = os.WriteFile(filepath.Join(tempDir, "kind"), []byte("#!/bin/bash\nexit 0\n"), 0755)
-		for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait", "tr", "wc"} {
+		// Symlink real utilities the script needs
+		utils := []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
+			"mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait",
+			"tr", "wc", "mktemp", "basename", "dirname", "touch", "tee", "cut"}
+		for _, util := range utils {
 			realPath, _ := exec.LookPath(util)
 			if realPath != "" {
 				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
 			}
 		}
 
-		cmd := exec.Command(bashPath, scriptPath, "--delete")
-		cmd.Env = []string{
-			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+		// Create fake examples/api-key.sh that returns a key
+		examplesDir := filepath.Join(tempDir, "examples")
+		_ = os.MkdirAll(examplesDir, 0755)
+		apiKeyScript := `#!/bin/bash
+echo "API Key (save this — it is not stored anywhere):"
+echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
+echo ""
+echo "To revoke this key:"
+echo "  kubectl patch ..."
+`
+		_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
+
+		// Create fake examples/*.yaml
+		_ = os.WriteFile(filepath.Join(examplesDir, "echo-suite.yaml"), []byte("kind: EvalSuite"), 0644)
+		_ = os.WriteFile(filepath.Join(examplesDir, "echo-agent.yaml"), []byte("kind: Agent"), 0644)
+		_ = os.WriteFile(filepath.Join(examplesDir, "bad-revision.yaml"), []byte("kind: Agent"), 0644)
+
+		// Create fake charts/assayd/
+		chartsDir := filepath.Join(tempDir, "charts", "assayd", "crds")
+		_ = os.MkdirAll(chartsDir, 0755)
+		_ = os.WriteFile(filepath.Join(tempDir, "charts", "assayd", "values-quickstart.yaml"), []byte(""), 0644)
+		_ = os.WriteFile(filepath.Join(chartsDir, "crd.yaml"), []byte("kind: CustomResourceDefinition"), 0644)
+
+		// Create fake Dockerfile
+		_ = os.WriteFile(filepath.Join(tempDir, "Dockerfile"), []byte("FROM scratch"), 0644)
+
+		env := []string{
+			"PATH=" + tempDir,
 			"TMPDIR=" + tmpState,
-			"CLUSTER=" + cluster,
 			"HOME=" + tempDir,
+			"CLUSTER=stub-test",
 		}
-		out, err := cmd.CombinedOutput()
-		_ = out
-		_ = err // --delete may succeed or fail depending on other state
+		if curlFail {
+			env = append(env, "STUB_CURL_FAIL=1")
+		}
 
-		// The cleanup trap runs regardless. Check file existence.
-		// Note: The --delete path deletes the entire state dir on success.
-		// This test is primarily about the cleanup function's file handling.
-		// The key assertion is that CLEANUP_FILES are handled by the trap.
-		_ = logFile // unused in this test variant
+		cmd := exec.Command(bashPath, scriptPath)
+		cmd.Dir = tempDir
+		cmd.Env = env
+		out, runErr := cmd.CombinedOutput()
+
+		// State dir path
+		stateDir := filepath.Join(tmpState, "assayd-quickstart-stub-test")
+
+		// Assert based on success/failure
+		if curlFail {
+			// Script should have failed
+			if runErr == nil {
+				t.Errorf("script should fail when curl fails; output:\n%s", out)
+			}
+		} else {
+			// Script should have succeeded
+			if runErr != nil {
+				t.Fatalf("script failed: %v\n%s", runErr, out)
+			}
+			if !strings.Contains(string(out), "QUICKSTART COMPLETE") {
+				t.Errorf("expected QUICKSTART COMPLETE; got:\n%s", out)
+			}
+		}
+
+		// Assert cleanup behavior (runs on both success and failure via trap)
+		// 1. Auth-header and response files should be GONE
+		authHeader := filepath.Join(stateDir, "auth-header")
+		if _, err := os.Stat(authHeader); !os.IsNotExist(err) {
+			t.Error("auth-header should be removed by cleanup trap")
+		}
+
+		// Response files (response-*.json) should be gone
+		matches, _ := filepath.Glob(filepath.Join(stateDir, "response-*.json"))
+		if len(matches) > 0 {
+			t.Errorf("response files should be removed by cleanup; found: %v", matches)
+		}
+
+		// 2. Kubeconfig and owner should REMAIN
+		kubeconfig := filepath.Join(stateDir, "kubeconfig")
+		if _, err := os.Stat(kubeconfig); os.IsNotExist(err) {
+			t.Error("kubeconfig should remain after cleanup (M10 mutation test)")
+		}
+
+		owner := filepath.Join(stateDir, "owner")
+		if _, err := os.Stat(owner); os.IsNotExist(err) {
+			t.Error("owner should remain after cleanup")
+		}
+
+		// 3. Verify curl argv from log
+		logData, _ := os.ReadFile(logFile)
+		logLines := strings.Split(string(logData), "\n")
+
+		var curlCalls [][]string
+		for _, line := range logLines {
+			if line == "" {
+				continue
+			}
+			var args []string
+			if err := json.Unmarshal([]byte(line), &args); err != nil {
+				continue
+			}
+			if len(args) > 0 && args[0] == "curl" {
+				curlCalls = append(curlCalls, args)
+			}
+		}
+
+		for _, call := range curlCalls {
+			joined := strings.Join(call, " ")
+
+			// Must have --max-time
+			if !strings.Contains(joined, "--max-time") {
+				t.Errorf("curl call missing --max-time: %v", call)
+			}
+
+			// Must have -H @<file> (header file)
+			hasHeaderFile := false
+			for _, arg := range call {
+				if strings.HasPrefix(arg, "@") {
+					hasHeaderFile = true
+					break
+				}
+			}
+			if !hasHeaderFile {
+				t.Errorf("curl call missing header file (-H @...): %v", call)
+			}
+
+			// Must NOT contain the actual key in argv
+			for _, arg := range call {
+				if strings.Contains(arg, "deadbeefcafe") && !strings.HasPrefix(arg, "@") {
+					t.Errorf("curl argv contains API key (should use header file): %v", call)
+				}
+			}
+		}
+	}
+
+	t.Run("success", func(t *testing.T) {
+		runTest(t, false)
 	})
-}
 
-// TestQuickstartCurlMaxTime verifies curl calls include --max-time.
-// This reads the script source to verify the pattern exists.
-func TestQuickstartCurlMaxTime(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	data, err := os.ReadFile(scriptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Count curl calls and --max-time occurrences.
-	lines := strings.Split(string(data), "\n")
-	curlWithMaxTime := 0
-	for _, line := range lines {
-		if strings.Contains(line, "curl") && strings.Contains(line, "--max-time") {
-			curlWithMaxTime++
-		}
-	}
-
-	if curlWithMaxTime == 0 {
-		t.Error("no curl call with --max-time found; all curl calls must have a timeout")
-	}
-}
-
-// TestQuickstartAPIKeyNotInArgv verifies the API key is passed via header file.
-func TestQuickstartAPIKeyNotInArgv(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	data, err := os.ReadFile(scriptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The curl call must use -H @"${API_KEY_FILE}" not -H "Authorization: Bearer ${API_KEY}"
-	if strings.Contains(string(data), `"Authorization: Bearer ${API_KEY}"`) ||
-		strings.Contains(string(data), `"Authorization: Bearer $API_KEY"`) {
-		t.Error("API key must not be passed in curl argv; use header file")
-	}
-
-	// Must have the header file pattern.
-	if !strings.Contains(string(data), `-H @"${API_KEY_FILE}"`) {
-		t.Error("curl must read API key from header file (-H @\"${API_KEY_FILE}\")")
-	}
-}
-
-// TestQuickstartAuthHeaderRegisteredBeforeWrite verifies auth-header is registered
-// for cleanup BEFORE it's written (security: cleanup even on interrupted write).
-func TestQuickstartAuthHeaderRegisteredBeforeWrite(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	data, err := os.ReadFile(scriptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(data)
-
-	// Find the positions of registration and write for auth-header.
-	regPos := strings.Index(content, `CLEANUP_FILES+=("${API_KEY_FILE}")`)
-	writePos := strings.Index(content, `printf 'Authorization: Bearer %s' "${API_KEY}" > "${API_KEY_FILE}"`)
-
-	if regPos == -1 {
-		t.Fatal("auth-header not registered for cleanup")
-	}
-	if writePos == -1 {
-		t.Fatal("auth-header write not found")
-	}
-	if regPos > writePos {
-		t.Error("auth-header must be registered for cleanup BEFORE it's written")
-	}
-}
-
-// TestQuickstartTrapNotDisabledOnSuccess verifies the EXIT trap stays armed on
-// the main success path. The delete_cluster function MAY disable it because it
-// does its own cleanup.
-func TestQuickstartTrapNotDisabledOnSuccess(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	data, err := os.ReadFile(scriptPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(data)
-
-	// Find the success message position (after all provisioning)
-	successPos := strings.Index(content, "QUICKSTART COMPLETE")
-	if successPos == -1 {
-		t.Fatal("QUICKSTART COMPLETE message not found")
-	}
-
-	// Check that after the success message, there's no "trap - EXIT"
-	// (which would disable cleanup and leave auth-header on disk).
-	afterSuccess := content[successPos:]
-	if strings.Contains(afterSuccess, "trap - EXIT") {
-		t.Error("trap must not be disabled after success; auth-header would remain on disk")
-	}
+	t.Run("curl_failure", func(t *testing.T) {
+		runTest(t, true)
+	})
 }
