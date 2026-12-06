@@ -72,7 +72,6 @@ func (e *materialError) Error() string {
 // over safe content and the copy is created from malicious content — faithfully
 // immutable and faithfully wrong.
 type sourceBuffer struct {
-	kind   string
 	data   map[string]string
 	binary map[string][]byte
 	digest string

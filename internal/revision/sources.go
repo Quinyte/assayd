@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"sort"
 
-	corev1 "k8s.io/api/core/v1"
-
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 )
 
@@ -147,8 +145,6 @@ func MissingSources(spec assaydv1alpha1.AgentSpec, resolved Resolved) []SourceRe
 	}
 	return missing
 }
-
-var _ = corev1.EnvVar{}
 
 // MustHash is the test-only convenience for specs with no env sources. It
 // panics rather than returning an error, and it panics HARDER if the spec
