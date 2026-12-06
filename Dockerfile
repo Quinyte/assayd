@@ -6,7 +6,8 @@
 # compile under QEMU emulation — roughly 10-20x slower, because it emulates a
 # CPU to run a compiler that does not need emulating. A multi-arch release went
 # from >20 minutes to about one.
-FROM --platform=$BUILDPLATFORM golang:1.27 AS build
+# golang:1.27 — pinned by digest; Dependabot bumps via .github/dependabot.yml.
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 # Respect go.mod's toolchain directive; a cached image with GOTOOLCHAIN=local
 # would ignore the directive and build with the base image's Go version.
 ENV GOTOOLCHAIN=auto

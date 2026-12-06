@@ -16,6 +16,8 @@ on:
     branches: [main]
     paths:
       - 'test/responder/**'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/echo-image.yml'
   workflow_dispatch:
 

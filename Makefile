@@ -22,7 +22,7 @@ CLUSTER        ?= assayd-local
 # assumption wrong on its first run: the tools were present on one laptop and
 # absent everywhere else.
 CONTROLLER_TOOLS_VERSION ?= v0.21.0
-ENVTEST_VERSION          ?= release-0.24
+ENVTEST_VERSION          ?= v0.24.1
 # crdoc renders the FIELD TABLES of docs/reference/crd-*.md — names, types,
 # required, defaults, doc text and the nested-type sections. Pinned like the
 # rest: `make verify` compares the committed reference against a fresh one, so a
@@ -111,7 +111,7 @@ print-crdoc-version: ## the pinned crdoc version, for CI to key a cache on
 	@echo $(CRDOC_VERSION)
 
 ## ---------- the loop ----------
-.PHONY: fmt vet lint vuln unit envtest docs conformance conformance-cluster chart chart-conform release-workflow test race cover e2e verify
+.PHONY: fmt vet lint vuln unit envtest docs conformance conformance-cluster chart chart-conform release-workflow test race cover e2e upgrade-test verify
 fmt: ; go fmt ./...
 vet: ; go vet ./...
 lint: ## static analysis
@@ -145,21 +145,41 @@ chart: ## render the chart and hold it to the doctrine (pods, stateful deps, RBA
 release-workflow: ## a dispatch publishes only the tag it was started from; nothing publishes after a refusal
 	go test ./test/release/... -count=1
 
+# CRD schemas for kubeconform: datreeio/CRDs-catalog covers Gateway API and other CRDs.
+# The Gateway API version tested matches hack/lib.sh's GWAPI_VERSION (v1.6.0).
+CRD_CATALOG := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+
 chart-conform: ## validate rendered manifests against the k8s schemas we support
 	@set -euo pipefail; \
 	tmpfile=$$(mktemp); \
 	trap 'rm -f "$$tmpfile"' EXIT; \
-	if ! helm template assayd charts/assayd --set operator.image.tag=conform > "$$tmpfile"; then \
-		echo "ERROR: helm template failed" >&2; \
-		exit 1; \
-	fi; \
-	n=$$(grep -c '^kind:' "$$tmpfile" || true); \
-	if [ "$$n" -eq 0 ]; then echo "ERROR: the render produced no objects to validate" >&2; exit 1; fi; \
-	echo "==> $$n rendered objects"; \
-	for v in 1.34.0 1.35.0 1.36.0; do \
-		echo "==> kubeconform $$v"; \
-		kubeconform -strict -summary -kubernetes-version $$v -ignore-missing-schemas < "$$tmpfile" || exit 1; \
-	done
+	for profile in default local quickstart; do \
+		echo ""; \
+		echo "==> render: $$profile"; \
+		case "$$profile" in \
+			default) helm_args="";; \
+			local) helm_args="-f charts/assayd/values-local.yaml";; \
+			quickstart) helm_args="-f charts/assayd/values-quickstart.yaml";; \
+		esac; \
+		if ! helm template assayd charts/assayd --set operator.image.tag=conform $$helm_args > "$$tmpfile"; then \
+			echo "ERROR: helm template failed for $$profile" >&2; \
+			exit 1; \
+		fi; \
+		n=$$(grep -c '^kind:' "$$tmpfile" || true); \
+		if [ "$$n" -eq 0 ]; then echo "ERROR: $$profile render produced no objects" >&2; exit 1; fi; \
+		echo "    $$n objects"; \
+		gw=$$(grep -c '^kind: Gateway' "$$tmpfile" || true); \
+		if [ "$$gw" -gt 0 ]; then echo "    $$gw Gateway(s)"; fi; \
+		for v in 1.34.0 1.35.0 1.36.0; do \
+			echo "    kubeconform k8s=$$v"; \
+			kubeconform -strict -summary -kubernetes-version $$v \
+				-schema-location default \
+				-schema-location '$(CRD_CATALOG)' \
+				< "$$tmpfile" || exit 1; \
+		done; \
+	done; \
+	echo ""; \
+	echo "==> all profiles passed"
 
 test: fmt vet unit docs conformance envtest chart release-workflow ## the pre-commit gate
 e2e: ## real cluster path on k3d (design 07's matrix, locally)
