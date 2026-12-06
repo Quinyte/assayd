@@ -538,7 +538,7 @@ func TestTheDriftCheckIsWiredIntoVerify(t *testing.T) {
 			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
 				recipe = append(recipe, line)
 			}
-		} else if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		} else if t := strings.TrimSpace(line); t == "" || strings.HasPrefix(t, "#") {
 			// non-tab comment line: allowed even inside recipe
 			continue
 		} else {

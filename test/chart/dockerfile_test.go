@@ -77,15 +77,18 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 
 // finalStageUser parses a Dockerfile at instruction level and returns the
 // effective USER of the final stage, or "" if none, or an error message if
-// the final stage uses heredoc syntax (which this parser does not handle).
-// It drops comment lines BEFORE joining continuations, then joins backslash
-// continuations, and treats keywords case-insensitively.
+// any stage uses heredoc syntax (which this parser does not handle). It drops
+// comment and blank lines BEFORE joining continuations, as BuildKit does
+// inside a continued instruction, then joins backslash continuations, and
+// treats keywords case-insensitively.
 func finalStageUser(content string) (user string, errMsg string) {
-	// Drop comment lines BEFORE joining continuations: a comment ending in \
-	// is not continued (Dockerfile comments are never continued).
+	// Drop comment and blank lines BEFORE joining continuations: a comment
+	// ending in \ is not continued, and BuildKit skips blank lines inside a
+	// continued instruction, so `USER \`, a blank line, then `0:0` is USER 0:0.
 	var nonComment []string
 	for _, line := range strings.Split(content, "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+		t := strings.TrimSpace(line)
+		if t != "" && !strings.HasPrefix(t, "#") {
 			nonComment = append(nonComment, line)
 		}
 	}
