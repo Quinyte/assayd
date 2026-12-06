@@ -26,6 +26,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
+	"github.com/Quinyte/assayd/internal/testkit"
 )
 
 // scriptedReader answers the Agent CRD and the EvalSuite gets from two
@@ -101,7 +102,7 @@ func sameClassTwice(t *testing.T, errs [2]error, want string, pass func() string
 // Design 16 A27.8: EvalSuiteUnreadable names the suite read's class.
 func TestEvalSuiteUnreadableNamesTheClassNotTheText(t *testing.T) {
 	errs := [2]error{connReset(51234), connReset(51235)}
-	rd := &scriptedReader{crd: generatedAgentCRD(t), suiteErrs: errs[:]}
+	rd := &scriptedReader{crd: testkit.GeneratedCRD(t, agentCRDFile), suiteErrs: errs[:]}
 	r := &AgentReconciler{Reader: rd}
 	agent, status := gatedAgent(), &assaydv1alpha1.AgentStatus{}
 	sameClassTwice(t, errs, `EvalSuite "smoke", which spec.gates names, could not be read (an error of another class). revision`,
@@ -118,7 +119,7 @@ func TestEvalSuiteUnreadableNamesTheClassNotTheText(t *testing.T) {
 func TestEvalRecordUnverifiableNamesTheClassNotTheText(t *testing.T) {
 	errs := [2]error{apierrors.NewInternalError(errors.New("etcdserver: leader changed (term 41)")),
 		apierrors.NewInternalError(errors.New("etcdserver: leader changed (term 42)"))}
-	rd := &scriptedReader{crd: generatedAgentCRD(t), crdErrs: errs[:]}
+	rd := &scriptedReader{crd: testkit.GeneratedCRD(t, agentCRDFile), crdErrs: errs[:]}
 	// One nanosecond makes every call read; with nothing cached, each failed
 	// read is the answer.
 	r := &AgentReconciler{Reader: rd, EvalRecordCheckTTL: time.Nanosecond}
@@ -138,7 +139,7 @@ func TestEvalRecordUnverifiableNamesTheClassNotTheText(t *testing.T) {
 func TestThePinRulesReasonNamesTheClassNotTheText(t *testing.T) {
 	errs := [2]error{apierrors.NewForbidden(evalSuiteGR, "smoke", errors.New("RBAC: role assayd-a not bound")),
 		apierrors.NewForbidden(evalSuiteGR, "smoke", errors.New("RBAC: role assayd-b not bound"))}
-	rd := &scriptedReader{crd: generatedAgentCRD(t), suiteErrs: errs[:]}
+	rd := &scriptedReader{crd: testkit.GeneratedCRD(t, agentCRDFile), suiteErrs: errs[:]}
 	r := &AgentReconciler{Reader: rd}
 	agent := gatedAgent()
 	status := &assaydv1alpha1.AgentStatus{ActiveRevisionDigest: "sha256:active", CandidateRevisionDigest: "sha256:cand"}
