@@ -3,32 +3,25 @@
 
 package conformance
 
-import "testing"
+import (
+	"testing"
 
-// TestAncestorReportTranscribesPolicyReport pins what the cluster cases MEAN by
-// a broken, a holding and a converged policy report, against design 03 §5's
-// four shapes and against `internal/controller`'s `policyReport`, which is the
-// code these predicates transcribe.
-//
-// It is a TRANSCRIPTION TEST, not a cross-check: `policyReport` is unexported,
-// so nothing here calls it, and every row below is one of ITS cases written
-// out by hand. That is worth stating plainly, because the transcription is the
-// thing that can drift and it already had — an earlier `broken` called
-// `Accepted=Unknown` a break where `policyReport` counts it as known and not
-// broken, which would have let a cluster case go green on a state the operator
-// treats as clearing. A real cross-check needs `policyReport` exported or
-// moved to a shared package, and is owed (A82).
-//
-// It is here, untagged, for statusIsCurrent's reason: the `Unknown` and
-// absent-condition rows are unreachable on agentgateway 1.5.0, which writes
-// both conditions with a `True`/`False` status, so nothing a cluster can do
-// would exercise the arms that handle them and they would be defensive code no
-// test can pin (rule 5). `make test` carries this file, and A82 also added
-// `make conformance` to CI's verify job, so it is gated there — it was not
-// before, which is part of why the transcription could drift unnoticed.
-func TestAncestorReportTranscribesPolicyReport(t *testing.T) {
+	"github.com/Quinyte/assayd/internal/controller"
+)
+
+const policyGeneration int64 = 7
+
+type ancestorReportCase struct {
+	name              string
+	rep               ancestorReport
+	answer            policyAnswer
+	converged         bool
+	alsoReportGateway bool
+}
+
+func ancestorReportCases() []ancestorReportCase {
 	cond := func(status, reason string) ancestorCondition {
-		return ancestorCondition{Status: status, Reason: reason}
+		return ancestorCondition{Status: status, Reason: reason, ObservedGeneration: policyGeneration}
 	}
 	realGW := func(conds map[string]ancestorCondition) ancestorReport {
 		return ancestorReport{
@@ -41,12 +34,7 @@ func TestAncestorReportTranscribesPolicyReport(t *testing.T) {
 			Group: "agentgateway.dev", Kind: "Gateway", Name: "StatusSummary", Conds: conds,
 		}
 	}
-	for _, tc := range []struct {
-		name      string
-		rep       ancestorReport
-		answer    policyAnswer
-		converged bool
-	}{
+	return []ancestorReportCase{
 		{
 			name:      "converged: the real Gateway, Accepted=True/Valid and Attached=True",
 			rep:       realGW(map[string]ancestorCondition{"Accepted": cond("True", "Valid"), "Attached": cond("True", "Attached")}),
@@ -124,8 +112,9 @@ func TestAncestorReportTranscribesPolicyReport(t *testing.T) {
 				Conds: map[string]ancestorCondition{
 					"Accepted": cond("True", "Valid"), "Attached": cond("True", "Attached")},
 			},
-			answer:    answerHolding,
-			converged: true,
+			answer:            answerHolding,
+			converged:         true,
+			alsoReportGateway: true,
 		},
 		{
 			name:   "unknown: no conditions on the real Gateway's ancestor",
@@ -147,7 +136,15 @@ func TestAncestorReportTranscribesPolicyReport(t *testing.T) {
 			rep:    realGW(map[string]ancestorCondition{"Attached": cond("False", "Pending")}),
 			answer: answerBroken,
 		},
-	} {
+	}
+}
+
+// TestAncestorReportTranscribesPolicyReport pins the cluster predicates
+// against the expected answers, including convergence. The same untagged
+// cases cross-check answer against the controller at the current generation
+// in TestAncestorReportMatchesControllerPolicyReport (design 03 A82).
+func TestAncestorReportTranscribesPolicyReport(t *testing.T) {
+	for _, tc := range ancestorReportCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.rep.answer(); got != tc.answer {
 				t.Errorf("answer() = %v, want %v", got, tc.answer)
@@ -161,6 +158,47 @@ func TestAncestorReportTranscribesPolicyReport(t *testing.T) {
 			if tc.converged && tc.answer != answerHolding {
 				t.Fatal("a converged report must also be holding, or the two predicates disagree " +
 					"about the state the cluster cases wait for")
+			}
+		})
+	}
+}
+
+func TestAncestorReportMatchesControllerPolicyReport(t *testing.T) {
+	for _, tc := range ancestorReportCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := tc.rep
+			conditions := make([]any, 0, len(rep.Conds))
+			for typ, c := range rep.Conds {
+				conditions = append(conditions, map[string]any{
+					"type": typ, "status": c.Status, "reason": c.Reason, "message": c.Message,
+					"observedGeneration": c.ObservedGeneration,
+				})
+			}
+			ancestor := func(group, kind, name, namespace string) map[string]any {
+				return map[string]any{
+					"ancestorRef": map[string]any{
+						"group": group, "kind": kind, "name": name, "namespace": namespace,
+					},
+					"conditions": conditions,
+				}
+			}
+			gw := controller.GatewayConfig{Name: rep.Name, Namespace: rep.Namespace}
+			ancestors := []any{ancestor(rep.Group, rep.Kind, rep.Name, rep.Namespace)}
+			if tc.alsoReportGateway {
+				// answer reads conditions on an already selected ancestor.
+				// The controller ignores the foreign ref unless it mistakes it
+				// for StatusSummary, so also put those conditions on its Gateway.
+				gw = controller.GatewayConfig{Name: "assayd", Namespace: "assayd-gateway"}
+				ancestors = append(ancestors, ancestor("gateway.networking.k8s.io", "Gateway", gw.Name, gw.Namespace))
+			}
+			p := controller.NewAgentgatewayPolicy()
+			p.SetGeneration(policyGeneration)
+			p.Object["status"] = map[string]any{"ancestors": ancestors}
+
+			answer := rep.answer()
+			known, broken := controller.PolicyReport(p, gw)
+			if known != (answer != answerUnknown) || broken != (answer == answerBroken) {
+				t.Errorf("answer() = %v, policyReport known=%t broken=%t", answer, known, broken)
 			}
 		})
 	}
