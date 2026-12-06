@@ -129,7 +129,7 @@ func handler() http.Handler {
 	}
 	marker := os.Getenv("ANSWER_MARKER")
 
-	// Hold mechanism for e2e tests: when ASSAYD_RESPONDER_HOLD=true, SendMessage
+	// Hold mechanism for e2e tests: when RESPONDER_HOLD=true, SendMessage
 	// blocks until POST /release is called. GET /held returns 200 when a request
 	// is waiting. This lets a test prove the gate held BEFORE the eval completed.
 	//
@@ -137,7 +137,7 @@ func handler() http.Handler {
 	// atomically; any concurrent or later SendMessage is never held. Cancelling
 	// the owner releases ownership and clears /held; a non-owner never touches
 	// the state. After release, no future request blocks (ONE-SHOT).
-	holdEnabled := os.Getenv("ASSAYD_RESPONDER_HOLD") == "true"
+	holdEnabled := os.Getenv("RESPONDER_HOLD") == "true"
 	var ownerCounter uint64 // atomic counter for owner IDs
 	var (
 		holdMu       sync.Mutex
@@ -366,7 +366,7 @@ func handler() http.Handler {
 
 	// Hold-mechanism endpoints for e2e tests. GET /held returns 200 when a
 	// SendMessage is blocked; POST /release unblocks it. Registered only when
-	// ASSAYD_RESPONDER_HOLD=true, so CARD_PATH=/held does not conflict.
+	// RESPONDER_HOLD=true, so CARD_PATH=/held does not conflict.
 	if holdEnabled {
 		mux.HandleFunc("/held", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {

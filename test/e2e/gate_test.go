@@ -96,8 +96,8 @@ func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
 	return nil
 }
 
-// exec runs a command in the probe pod and returns stdout. Worst-case latency:
-// SPDY connection setup (~50ms) + command execution + response read.
+// exec runs a command in the probe pod and returns stdout. Latency is one
+// SPDY round-trip plus command execution; bound it with the context deadline.
 func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
 	clientset, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
@@ -159,12 +159,12 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	probe := startProbePod(t, ctx, probeName)
 
 	applyGateSuite(t, ctx, name+"-suite")
-	// Start with a passing answer and ASSAYD_RESPONDER_HOLD=true: the responder
+	// Start with a passing answer and RESPONDER_HOLD=true: the responder
 	// will block at the first SendMessage until we POST /release. This holds
 	// the eval case in flight so we can prove the route is not published yet.
 	a := gatedAgent(name, img, name+"-suite",
 		corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"},
-		corev1.EnvVar{Name: "ASSAYD_RESPONDER_HOLD", Value: "true"})
+		corev1.EnvVar{Name: "RESPONDER_HOLD", Value: "true"})
 	createAgent(t, ctx, a)
 
 	r1 := a.Spec
@@ -176,13 +176,15 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	// so we must release within that window.
 	revisionSvcURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", wl, runNS)
 
-	// Best-effort cleanup: release the hold if the test fails before releaseHeld.
-	// This runs idempotently via sync.OnceFunc. Registered BEFORE waitHeld so
-	// a fatal in waitHeld or assertRouteNotPublishedOrMissing still releases.
+	// Best-effort cleanup: release the hold if the test fails before the main
+	// release. Uses its own deadline since t.Context() is cancelled by then.
+	// Registered BEFORE waitHeld so a fatal in waitHeld or the route assertion
+	// still attempts release. Idempotent: runs at most once via sync.OnceFunc.
 	var released bool
 	releaseOnce := sync.OnceFunc(func() {
-		releaseHeldViaExec(ctx, probe, revisionSvcURL)
-		released = true
+		if !released {
+			releaseHeldBestEffort(probe, revisionSvcURL)
+		}
 	})
 	t.Cleanup(releaseOnce)
 
@@ -192,12 +194,13 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	// (operator creates no route until the first promotion) or no backendRefs.
 	assertRouteNotPublishedOrMissing(t, ctx, name)
 
-	// Release the held request so the eval can complete. The cleanup is a no-op
-	// after this because sync.OnceFunc runs the function at most once.
-	releaseOnce()
-	if !released {
-		t.Fatalf("release did not complete")
+	// Release the held request so the eval can complete. Main path: check
+	// exec success AND HTTP 200. Set released only on success so the cleanup
+	// retry still runs if this fails.
+	if !releaseHeldChecked(ctx, probe, revisionSvcURL) {
+		t.Fatalf("release failed: exec error or non-200 response")
 	}
+	released = true
 
 	// Wait for the verdict to pass.
 	waitForVerdict(t, ctx, name, r1, assaydv1alpha1.EvalVerdictPassed, 4*time.Minute)
@@ -221,7 +224,7 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 		// Keep only AGENT_NAME, ANSWER_MARKER; add ANSWER_PREFIX; drop HOLD.
 		var kept []corev1.EnvVar
 		for _, e := range s.Runtime.Env {
-			if e.Name != "ASSAYD_RESPONDER_HOLD" {
+			if e.Name != "RESPONDER_HOLD" {
 				kept = append(kept, e)
 			}
 		}
@@ -565,18 +568,19 @@ func assertRouteNotPublishedOrMissing(t *testing.T, ctx context.Context, name st
 // pre-started probe pod until it returns 200. This proves the eval case has
 // reached the responder and is held in flight.
 //
-// Worst-case latency from held to released: SPDY connection setup (~50ms per
-// exec) + poll interval (200ms) + curl round-trip (~10ms in-cluster) + time
-// for the eval case's SendMessage to notice the release and proceed (~0ms).
-// Total: ~260ms worst case, well within the 10s case timeout.
+// Latency is bounded by: one exec round-trip per poll (5s deadline), 200ms
+// poll interval, and the overall deadline d. The route read and release exec
+// are separate steps outside this function.
 func waitHeldViaExec(t *testing.T, ctx context.Context, probe *probePod, revisionSvcURL string, d time.Duration) {
 	t.Helper()
-	deadline := time.Now().Add(d)
+	overallDeadline := time.Now().Add(d)
 	var lastResult string
-	for time.Now().Before(deadline) {
-		// Poll via exec: each call is SPDY setup + curl + response.
+	for time.Now().Before(overallDeadline) {
+		// Each exec bounded to 5s; curl itself has 2s max-time.
+		execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		cmd := fmt.Sprintf("curl -sS --max-time 2 -o /dev/null -w '%%{http_code}' %s/held", revisionSvcURL)
-		result, err := probe.exec(ctx, cmd)
+		result, err := probe.exec(execCtx, cmd)
+		cancel()
 		if err == nil && strings.TrimSpace(result) == "200" {
 			return
 		}
@@ -590,11 +594,21 @@ func waitHeldViaExec(t *testing.T, ctx context.Context, probe *probePod, revisio
 	t.Fatalf("/held never returned 200 within %s (last: %q)", d, lastResult)
 }
 
-// releaseHeldViaExec POSTs to the responder's /release endpoint via exec.
-// It is idempotent: calling it after release is a no-op. Best-effort: does not
-// fail the test on error (for use in t.Cleanup).
-func releaseHeldViaExec(ctx context.Context, probe *probePod, revisionSvcURL string) {
-	// Best-effort: ignore errors. The release may have already happened.
+// releaseHeldChecked POSTs to the responder's /release endpoint via exec and
+// returns true only if exec succeeds AND HTTP status is 200. For the main path.
+func releaseHeldChecked(ctx context.Context, probe *probePod, revisionSvcURL string) bool {
+	execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := fmt.Sprintf("curl -sS --max-time 3 -o /dev/null -w '%%{http_code}' %s/release", revisionSvcURL)
+	result, err := probe.exec(execCtx, cmd)
+	return err == nil && strings.TrimSpace(result) == "200"
+}
+
+// releaseHeldBestEffort is for t.Cleanup: uses its own deadline (t.Context is
+// cancelled by then) and ignores errors. Idempotent: calling after release is a no-op.
+func releaseHeldBestEffort(probe *probePod, revisionSvcURL string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	cmd := fmt.Sprintf("curl -sS --max-time 5 -X POST %s/release", revisionSvcURL)
 	_, _ = probe.exec(ctx, cmd)
 }

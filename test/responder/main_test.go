@@ -568,10 +568,10 @@ func TestEveryMCPFailureFailsTheTaskAndSaysWhy(t *testing.T) {
 	}
 }
 
-// The hold mechanism for e2e tests: when ASSAYD_RESPONDER_HOLD=true, SendMessage
+// The hold mechanism for e2e tests: when RESPONDER_HOLD=true, SendMessage
 // blocks until POST /release. GET /held returns 200 when blocked, 204 otherwise.
 func TestTheHoldMechanismBlocksUntilReleased(t *testing.T) {
-	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD", "true")
 	srv := httptest.NewServer(handler())
 	defer srv.Close()
 
@@ -646,7 +646,7 @@ func TestTheHoldMechanismBlocksUntilReleased(t *testing.T) {
 // The hold is ONE-SHOT: only the first SendMessage blocks. After release,
 // subsequent SendMessages proceed immediately without blocking.
 func TestHoldIsOneShot(t *testing.T) {
-	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD", "true")
 	srv := httptest.NewServer(handler())
 	defer srv.Close()
 
@@ -710,7 +710,7 @@ func TestHoldIsOneShot(t *testing.T) {
 
 // If the held request is cancelled, /held must stop returning 200.
 func TestCancellationClearsHeldState(t *testing.T) {
-	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD", "true")
 	srv := httptest.NewServer(handler())
 	defer srv.Close()
 
@@ -771,12 +771,17 @@ func TestCancellationClearsHeldState(t *testing.T) {
 // Exactly ONE request may own the hold. Two concurrent requests: only one
 // blocks, cancelling it clears held, and the other completes immediately.
 func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
-	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD", "true")
 	srv := httptest.NewServer(handler())
 	defer srv.Close()
 
-	// Start two concurrent SendMessages
+	// Cancel both requests on every exit path so srv.Close() doesn't wait.
 	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+
+	// Start first SendMessage
 	done1 := make(chan struct{})
 	go func() {
 		defer close(done1)
@@ -787,15 +792,36 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 		_, _ = http.DefaultClient.Do(req)
 	}()
 
-	// Give the first request a moment to take ownership
-	time.Sleep(50 * time.Millisecond)
+	// Poll /held until 200 to confirm first request owns the hold.
+	heldDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(heldDeadline) {
+		resp, _ := http.Get(srv.URL + "/held")
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == http.StatusOK {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Confirm first is held before proceeding.
+	resp, _ := http.Get(srv.URL + "/held")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first request not held: %d", resp.StatusCode)
+	}
 
 	// Second concurrent request should NOT block (ownership already taken)
 	done2 := make(chan struct{})
 	go func() {
 		defer close(done2)
-		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"second"}]}}`)
-		_ = resp.Body.Close()
+		req, _ := http.NewRequestWithContext(ctx2, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"second"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		resp, _ := http.DefaultClient.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
 	}()
 
 	// Second should complete immediately (not blocked)
@@ -813,13 +839,6 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 	default:
 	}
 
-	// /held should return 200 (first owns the hold)
-	resp, _ := http.Get(srv.URL + "/held")
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("/held while first owns: %d, want 200", resp.StatusCode)
-	}
-
 	// Cancel the first (owner) request
 	cancel1()
 
@@ -831,9 +850,9 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 	}
 
 	// Poll /held for 204 (ownership cleared)
-	deadline := time.Now().Add(2 * time.Second)
+	clearedDeadline := time.Now().Add(2 * time.Second)
 	var lastStatus int
-	for time.Now().Before(deadline) {
+	for time.Now().Before(clearedDeadline) {
 		resp, _ := http.Get(srv.URL + "/held")
 		lastStatus = resp.StatusCode
 		resp.Body.Close()
@@ -845,11 +864,11 @@ func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
 	t.Errorf("/held after owner cancelled: %d, want 204", lastStatus)
 }
 
-// /held and /release are registered only when ASSAYD_RESPONDER_HOLD=true.
+// /held and /release are registered only when RESPONDER_HOLD=true.
 // With HOLD off, they return 404, so CARD_PATH=/held does not conflict.
 func TestHoldEndpointsAbsentWhenDisabled(t *testing.T) {
-	// ASSAYD_RESPONDER_HOLD is not set (or empty), so hold is disabled
-	t.Setenv("ASSAYD_RESPONDER_HOLD", "")
+	// RESPONDER_HOLD is not set (or empty), so hold is disabled
+	t.Setenv("RESPONDER_HOLD", "")
 	srv := httptest.NewServer(handler())
 	defer srv.Close()
 
