@@ -53,7 +53,10 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
 	}
-	user := finalStageUser(string(b))
+	user, errMsg := finalStageUser(string(b))
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
 	if user == "" {
 		t.Fatal("the final stage declares no USER. runAsNonRoot is enforced by comparing " +
 			"the image's user to root, and a missing USER defaults to root.")
@@ -73,15 +76,26 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 }
 
 // finalStageUser parses a Dockerfile at instruction level and returns the
-// effective USER of the final stage, or "" if none. It joins backslash
-// continuations, drops full-line comments, and treats keywords case-insensitively.
-func finalStageUser(content string) string {
-	// Join backslash continuations.
-	content = strings.ReplaceAll(content, "\\\n", "")
-	var user string
+// effective USER of the final stage, or "" if none, or an error message if
+// the final stage uses heredoc syntax (which this parser does not handle).
+// It drops comment lines BEFORE joining continuations, then joins backslash
+// continuations, and treats keywords case-insensitively.
+func finalStageUser(content string) (user string, errMsg string) {
+	// Drop comment lines BEFORE joining continuations: a comment ending in \
+	// is not continued (Dockerfile comments are never continued).
+	var nonComment []string
 	for _, line := range strings.Split(content, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			nonComment = append(nonComment, line)
+		}
+	}
+	// Join backslash continuations.
+	joined := strings.ReplaceAll(strings.Join(nonComment, "\n"), "\\\n", "")
+
+	var inFinalStage bool
+	for _, line := range strings.Split(joined, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if trimmed == "" {
 			continue
 		}
 		fields := strings.Fields(trimmed)
@@ -90,10 +104,17 @@ func finalStageUser(content string) string {
 		}
 		kw := strings.ToUpper(fields[0])
 		if kw == "FROM" {
-			user = "" // new stage, reset
-		} else if kw == "USER" && len(fields) >= 2 {
+			user = ""
+			inFinalStage = true // each FROM starts a new stage; last one is final
+		} else if inFinalStage && strings.Contains(line, "<<") {
+			// Heredoc syntax: COPY <<EOF, RUN <<-"EOF", etc.
+			if regexp.MustCompile(`<<-?['"]?\w`).MatchString(line) {
+				return "", "heredoc in the final stage: this check does not parse heredocs"
+			}
+		}
+		if kw == "USER" && len(fields) >= 2 {
 			user = fields[1]
 		}
 	}
-	return user
+	return user, ""
 }

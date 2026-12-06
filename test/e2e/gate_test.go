@@ -199,8 +199,11 @@ func applyGateSuite(t *testing.T, ctx context.Context, name string) {
 		Spec: assaydv1alpha1.EvalSuiteSpec{Dataset: assaydv1alpha1.EvalDataset{
 			Cases: []assaydv1alpha1.EvalCase{gateSuiteCase}}}}
 	_ = k8s.Delete(ctx, s.DeepCopy())
-	if !waitGone(t, ctx, client.ObjectKeyFromObject(s), time.Minute, func() client.Object { return &assaydv1alpha1.EvalSuite{} }) {
-		t.Fatalf("a previous run's EvalSuite %s is still being deleted", name)
+	if r := waitGone(t, ctx, client.ObjectKeyFromObject(s), time.Minute, func() client.Object { return &assaydv1alpha1.EvalSuite{} }); !r.gone {
+		if r.lastErr != nil {
+			t.Fatalf("could not confirm EvalSuite %s deletion: %v", name, r.lastErr)
+		}
+		t.Fatalf("EvalSuite %s still exists after 1m, finalizers=%v", name, r.finalizers)
 	}
 	if err := k8s.Create(ctx, s.DeepCopy()); err != nil {
 		t.Fatalf("create EvalSuite %s: %v", name, err)
@@ -226,8 +229,11 @@ func gatedAgent(name, img, suite string, env ...corev1.EnvVar) *assaydv1alpha1.A
 func createAgent(t *testing.T, ctx context.Context, a *assaydv1alpha1.Agent) {
 	t.Helper()
 	_ = k8s.Delete(ctx, a.DeepCopy())
-	if !waitGone(t, ctx, client.ObjectKeyFromObject(a), 2*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }) {
-		t.Fatalf("a previous run's Agent %s is still being deleted", a.Name)
+	if r := waitGone(t, ctx, client.ObjectKeyFromObject(a), 2*time.Minute, func() client.Object { return &assaydv1alpha1.Agent{} }); !r.gone {
+		if r.lastErr != nil {
+			t.Fatalf("could not confirm Agent %s deletion: %v", a.Name, r.lastErr)
+		}
+		t.Fatalf("Agent %s still exists after 2m, finalizers=%v", a.Name, r.finalizers)
 	}
 	if err := k8s.Create(ctx, a); err != nil {
 		t.Fatalf("create agent %s: %v", a.Name, err)

@@ -12,7 +12,10 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -128,22 +131,22 @@ func TestRunCallsRegisterEvalController(t *testing.T) {
 	}
 }
 
-// countingManager wraps a Manager to count Add calls, so a test can verify
-// that registerEvalController actually registers a controller.
-type countingManager struct {
+// capturingManager wraps a Manager to capture added runnables, so a test can
+// verify that registerEvalController actually registers a controller (not just
+// any Runnable).
+type capturingManager struct {
 	manager.Manager
-	added int
+	added []manager.Runnable
 }
 
-func (m *countingManager) Add(r manager.Runnable) error {
-	m.added++
+func (m *capturingManager) Add(r manager.Runnable) error {
+	m.added = append(m.added, r)
 	return m.Manager.Add(r)
 }
 
 // registerEvalController builds the eval controller and registers it with the
 // manager. This test exercises the function with a real (unstarted) manager
-// and verifies a runnable was added. A stub that returns nil without calling
-// SetupWithManager would fail.
+// and verifies a controller was added (not just any Runnable).
 //
 // The behavioural proof is test/e2e's TestARevisionIsEvaluatedBeforeItTakesTraffic.
 func TestRegisterEvalControllerRegistersAController(t *testing.T) {
@@ -151,18 +154,35 @@ func TestRegisterEvalControllerRegistersAController(t *testing.T) {
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
+		// SkipNameValidation: controller-runtime's process-global name registry
+		// rejects duplicate controller names. With -count=2 the same test runs
+		// twice in the same process, registering "agent-eval" twice.
+		Controller: config.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	if err != nil {
 		t.Fatalf("build manager: %v", err)
 	}
-	wrapper := &countingManager{Manager: mgr}
+	wrapper := &capturingManager{Manager: mgr}
 	err = registerEvalController(wrapper, func() bool { return true }, controller.GatewayConfig{})
 	if err != nil {
 		t.Fatalf("registerEvalController failed: %v", err)
 	}
-	if wrapper.added == 0 {
-		t.Error("registerEvalController returned nil but added no runnable; " +
+	if len(wrapper.added) == 0 {
+		t.Fatal("registerEvalController returned nil but added no runnable; " +
 			"SetupWithManager was not called")
+	}
+	// At least one of the added runnables must be a Controller, not just any
+	// Runnable. A no-op RunnableFunc would fail here.
+	var foundController bool
+	for _, r := range wrapper.added {
+		if _, ok := r.(runtimecontroller.Controller); ok {
+			foundController = true
+			break
+		}
+	}
+	if !foundController {
+		t.Error("registerEvalController added runnables but none is a controller.Controller; " +
+			"SetupWithManager may not be wiring a real controller")
 	}
 }
 
