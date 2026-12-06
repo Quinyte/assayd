@@ -173,9 +173,8 @@ jobs:
       - name: release workflow refuses a dispatch from the wrong ref
         run: make release-workflow
 
-      - name: chart doctrine (pod budget, stateful allowlist, RBAC drift)
-        run: make chart
-
+      # kubeconform must be installed before `make chart` because
+      # test/chart/gateway_schema_test.go validates the vendored schema.
       - name: install kubeconform
         run: |
           set -euo pipefail
@@ -184,6 +183,9 @@ jobs:
           echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum --check --strict
           sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
           kubeconform -v
+
+      - name: chart doctrine (pod budget, stateful allowlist, RBAC drift)
+        run: make chart
 
       - name: rendered manifests validate against supported k8s versions
         run: make chart-conform
