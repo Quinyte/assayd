@@ -4,6 +4,7 @@
 package hack
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -415,7 +416,7 @@ fi
 
 // TestSourceOnlyDoesNotExecute verifies that sourcing upgrade-test.sh does not
 // execute main() or modify caller state. This kills M23 (init and traps moved
-// back to source time).
+// back to source time), plus EXIT-only, TERM-only, and pipefail-only mutations.
 func TestSourceOnlyDoesNotExecute(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
@@ -435,49 +436,74 @@ func TestSourceOnlyDoesNotExecute(t *testing.T) {
 		}
 	}
 
-	// Set sentinel values BEFORE sourcing.
-	// If sourcing executes init_config or trap, these will change.
+	// Start from a NON-strict shell and record full state before/after sourcing.
+	// The script must NOT modify shell options, traps, or sentinel variables.
 	cmd := exec.Command(bashPath, "-c", `
-set -euo pipefail
+# Start NON-strict: no errexit, no nounset, no pipefail
+set +euo pipefail 2>/dev/null || true
 
-# Set sentinels
+# Set sentinel variables that init_config would overwrite
 export CALLER_KUBECONFIG="/sentinel/kubeconfig"
 export TMPDIR_RUN="/sentinel/tmpdir"
-export MY_TRAP="original"
+export RUN_ID="sentinel-run-id"
 
-# Record shell options
-opts_before="$-"
+# Record shell options (set -o includes pipefail)
+opts_before=$(set -o)
 
-# Set a custom EXIT trap to detect if sourcing overwrites it
-trap 'MY_TRAP=fired' EXIT
+# Set custom EXIT and TERM traps
+trap 'echo EXIT_TRAP_FIRED' EXIT
+trap 'echo TERM_TRAP_FIRED' TERM
+
+# Record trap state
+exit_trap_before=$(trap -p EXIT)
+term_trap_before=$(trap -p TERM)
 
 # Source the script (should only define functions, not execute anything)
 source "`+scriptPath+`"
 
-# Verify sentinels unchanged
+# Record state after sourcing
+opts_after=$(set -o)
+exit_trap_after=$(trap -p EXIT)
+term_trap_after=$(trap -p TERM)
+
+# Compare shell options
+if [ "${opts_before}" != "${opts_after}" ]; then
+  echo "FAIL: shell options changed"
+  echo "before:"
+  echo "${opts_before}"
+  echo "after:"
+  echo "${opts_after}"
+  exit 1
+fi
+
+# Compare EXIT trap
+if [ "${exit_trap_before}" != "${exit_trap_after}" ]; then
+  echo "FAIL: EXIT trap changed from [${exit_trap_before}] to [${exit_trap_after}]"
+  exit 1
+fi
+
+# Compare TERM trap
+if [ "${term_trap_before}" != "${term_trap_after}" ]; then
+  echo "FAIL: TERM trap changed from [${term_trap_before}] to [${term_trap_after}]"
+  exit 1
+fi
+
+# Verify sentinel variables unchanged
 if [ "${CALLER_KUBECONFIG}" != "/sentinel/kubeconfig" ]; then
-  echo "FAIL: CALLER_KUBECONFIG changed from /sentinel/kubeconfig to ${CALLER_KUBECONFIG}"
+  echo "FAIL: CALLER_KUBECONFIG changed to ${CALLER_KUBECONFIG}"
   exit 1
 fi
 if [ "${TMPDIR_RUN}" != "/sentinel/tmpdir" ]; then
-  echo "FAIL: TMPDIR_RUN changed from /sentinel/tmpdir to ${TMPDIR_RUN}"
+  echo "FAIL: TMPDIR_RUN changed to ${TMPDIR_RUN}"
   exit 1
 fi
-
-# Verify shell options unchanged (allowing pipefail to be set)
-if [ "$-" != "${opts_before}" ]; then
-  echo "FAIL: shell options changed from ${opts_before} to $-"
-  exit 1
-fi
-
-# Verify EXIT trap was not overwritten by sourcing
-if [ "${MY_TRAP}" != "original" ]; then
-  echo "FAIL: EXIT trap was fired during source"
+if [ "${RUN_ID}" != "sentinel-run-id" ]; then
+  echo "FAIL: RUN_ID changed to ${RUN_ID}"
   exit 1
 fi
 
 # Verify no state dir was created
-if [ -d "${TMPDIR:-/tmp}/assayd-upgrade-" ]; then
+if compgen -G "${TMPDIR:-/tmp}/assayd-upgrade-*" >/dev/null 2>&1; then
   echo "FAIL: state dir was created during source"
   exit 1
 fi
@@ -499,46 +525,124 @@ echo "PASS: sourcing did not execute main or modify caller state"
 	}
 }
 
-// TestClusterCreatedTiming verifies CLUSTER_N_CREATED is set inside create_kind_cluster.
+// TestClusterCreatedTiming verifies CLUSTER_N_CREATED is set inside create_kind_cluster
+// BEFORE kubectl cluster-info is called. We test this by:
+// 1. Stubbing kind create to succeed
+// 2. Stubbing kubectl cluster-info to fail
+// 3. Running with KEEP=1
+// 4. Verifying cleanup reports the cluster as "kept" (which requires CLUSTER_1_CREATED=true)
+// A flag set to false must FAIL because cleanup wouldn't report it as kept.
 func TestClusterCreatedTiming(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
 
-	data, err := os.ReadFile(scriptPath)
+	bashPath, err := exec.LookPath("bash")
 	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	tempDir := t.TempDir()
+
+	// Track cluster name for cleanup verification
+	clusterFile := filepath.Join(tempDir, "cluster-name")
+
+	// Create stub script that handles kind, kubectl, helm, docker, jq
+	stubScript := fmt.Sprintf(`#!/bin/bash
+tool=$(basename "$0")
+case "$tool" in
+  kind)
+    if [[ "$1" == "create" ]]; then
+      # Save cluster name for verification
+      for ((i=1; i<=$#; i++)); do
+        if [[ "${!i}" == "--name" ]]; then
+          j=$((i+1))
+          echo "${!j}" > %q
+        fi
+        if [[ "${!i}" == "--kubeconfig" ]]; then
+          j=$((i+1))
+          mkdir -p "$(dirname "${!j}")"
+          echo "apiVersion: v1" > "${!j}"
+          chmod 600 "${!j}"
+        fi
+      done
+      exit 0
+    fi
+    if [[ "$1" == "delete" ]]; then exit 0; fi
+    if [[ "$1" == "get" ]]; then echo ""; exit 0; fi
+    ;;
+  kubectl)
+    if [[ "$*" == *"cluster-info"* ]]; then
+      # Fail cluster-info to simulate cluster not ready
+      exit 1
+    fi
+    exit 0
+    ;;
+  helm)
+    if [[ "$1" == "show" ]]; then exit 0; fi
+    exit 0
+    ;;
+  docker)
+    if [[ "$1" == "build" ]]; then exit 0; fi
+    exit 0
+    ;;
+  jq)
+    exit 0
+    ;;
+esac
+exit 0
+`, clusterFile)
+	stubPath := filepath.Join(tempDir, "stub")
+	if err := os.WriteFile(stubPath, []byte(stubScript), 0755); err != nil {
 		t.Fatal(err)
 	}
-	content := string(data)
 
-	// The create_kind_cluster function must set the flag via printf -v.
-	if !strings.Contains(content, `printf -v "${created_var}"`) {
-		t.Error("create_kind_cluster must set CLUSTER_N_CREATED via printf -v")
-	}
-
-	// The flag must be set BEFORE the kubectl cluster-info command.
-	// Look for the actual command, not comments that mention cluster-info.
-	funcStart := strings.Index(content, "create_kind_cluster()")
-	if funcStart == -1 {
-		t.Fatal("create_kind_cluster function not found")
-	}
-	funcEnd := strings.Index(content[funcStart:], "\n}")
-	if funcEnd == -1 {
-		t.Fatal("create_kind_cluster function end not found")
-	}
-	funcBody := content[funcStart : funcStart+funcEnd]
-
-	printfPos := strings.Index(funcBody, "printf -v")
-	// Look for the kubectl command with cluster-info, not just any mention.
-	clusterInfoPos := strings.Index(funcBody, "kubectl --kubeconfig")
-	if clusterInfoPos == -1 {
-		// Fallback: look for cluster-info command
-		clusterInfoPos = strings.Index(funcBody, "cluster-info >/dev/null")
+	// Symlink tools to stub
+	for _, tool := range []string{"kind", "kubectl", "helm", "docker", "jq"} {
+		_ = os.Symlink(stubPath, filepath.Join(tempDir, tool))
 	}
 
-	if printfPos == -1 || clusterInfoPos == -1 {
-		t.Fatal("expected both printf -v and kubectl cluster-info in create_kind_cluster")
+	// Symlink real utilities
+	for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
+		"mkdir", "chmod", "printf", "date", "seq", "sleep", "mktemp", "basename",
+		"dirname", "touch", "shasum", "tr", "wc"} {
+		realPath, _ := exec.LookPath(util)
+		if realPath != "" {
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+		}
 	}
-	if printfPos > clusterInfoPos {
-		t.Error("CLUSTER_N_CREATED must be set BEFORE cluster-info check")
+
+	// Run the full script. It will fail when cluster-info fails (die exits),
+	// but with KEEP=1, cleanup should report the cluster as kept.
+	// This requires CLUSTER_1_CREATED to be set to true BEFORE cluster-info.
+	cmd := exec.Command(bashPath, scriptPath)
+	cmd.Dir = tempDir
+	cmd.Env = []string{
+		"PATH=" + tempDir,
+		"HOME=" + tempDir,
+		"TMPDIR=" + tempDir,
+		"KEEP=1",
+	}
+	out, runErr := cmd.CombinedOutput()
+
+	// Script should have failed (cluster-info fails)
+	if runErr == nil {
+		t.Error("script should fail when cluster-info fails")
+	}
+
+	// Verify cluster was created (kind create was called)
+	clusterName, err := os.ReadFile(clusterFile)
+	if err != nil {
+		t.Fatalf("cluster name not saved: kind create not called? output:\n%s", out)
+	}
+
+	// With KEEP=1 and CLUSTER_1_CREATED=true, cleanup should report the cluster as kept.
+	// Look for the "surviving clusters and kubeconfigs kept" message AND the cluster name.
+	if !strings.Contains(string(out), "surviving clusters and kubeconfigs kept") {
+		t.Errorf("expected 'surviving clusters and kubeconfigs kept' in output (requires CLUSTER_1_CREATED=true before cluster-info); cluster=%s, output:\n%s", strings.TrimSpace(string(clusterName)), out)
+	}
+
+	// Also verify the specific cluster is listed
+	if !strings.Contains(string(out), "CLUSTER_1="+strings.TrimSpace(string(clusterName))) {
+		t.Errorf("expected cluster name in KEEP=1 output; got:\n%s", out)
 	}
 }

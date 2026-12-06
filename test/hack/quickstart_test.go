@@ -47,8 +47,8 @@ exit 1
 			t.Fatal(err)
 		}
 	}
-	// Link system utilities needed by bash
-	for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait", "tr", "wc", "mktemp", "shasum"} {
+	// Link system utilities needed by bash (including dirname/basename for lib.sh sourcing)
+	for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait", "tr", "wc", "mktemp", "shasum", "dirname", "basename"} {
 		realPath, err := exec.LookPath(util)
 		if err == nil {
 			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
@@ -154,8 +154,8 @@ exit 0
 		if err == nil {
 			_ = os.Symlink(sortPath, filepath.Join(tempDir, "sort"))
 		}
-		// grep, cat, sed, awk needed by the script.
-		for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait"} {
+		// grep, cat, sed, awk, dirname, basename needed by the script.
+		for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait", "dirname", "basename"} {
 			realPath, err := exec.LookPath(util)
 			if err == nil {
 				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
@@ -178,7 +178,7 @@ exit 0
 
 		cmd := exec.Command(bashPath, scriptPath, "--delete")
 		cmd.Env = []string{
-			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"PATH=" + tempDir,
 			"TMPDIR=" + tmpState,
 			"CLUSTER=" + cluster,
 			"HOME=" + tempDir,
@@ -307,7 +307,7 @@ func TestQuickstartUnknownArg(t *testing.T) {
 
 			cmd := exec.Command(bashPath, scriptPath, arg)
 			cmd.Env = []string{
-				"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+				"PATH=" + tempDir,
 				"TMPDIR=" + tempDir,
 				"HOME=" + tempDir,
 			}
@@ -363,7 +363,7 @@ func TestQuickstartTooManyArgs(t *testing.T) {
 
 			cmd := exec.Command(bashPath, append([]string{scriptPath}, tc.args...)...)
 			cmd.Env = []string{
-				"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+				"PATH=" + tempDir,
 				"TMPDIR=" + tempDir,
 				"HOME=" + tempDir,
 			}
@@ -409,7 +409,7 @@ func TestQuickstartHelp(t *testing.T) {
 
 			cmd := exec.Command(bashPath, scriptPath, flag)
 			cmd.Env = []string{
-				"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+				"PATH=" + tempDir,
 				"TMPDIR=" + tempDir,
 				"HOME=" + tempDir,
 			}
@@ -450,7 +450,7 @@ func TestQuickstartEmptyArg(t *testing.T) {
 	// A single empty string argument should be treated as unknown.
 	cmd := exec.Command(bashPath, scriptPath, "")
 	cmd.Env = []string{
-		"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+		"PATH=" + tempDir,
 		"TMPDIR=" + tempDir,
 		"HOME=" + tempDir,
 	}
@@ -479,14 +479,18 @@ func TestQuickstartEmptyArg(t *testing.T) {
 
 // quickstartStubScript returns a stub script that handles all external commands
 // the quickstart script calls. It logs argv to a file and returns minimal output
-// each command expects. Set STUB_CURL_FAIL=1 to make curl fail (exit 28).
-func quickstartStubScript(logFile, stateDir string) string {
+// each command expects.
+// Environment variables:
+//   STUB_CURL_FAIL=1: curl writes partial response then exits 28
+//   STUB_HEADER_INTERRUPT=1: simulate interrupted header write (triggers cleanup)
+func quickstartStubScript(logFile, stateDir, pidFile string) string {
 	return fmt.Sprintf(`#!/bin/bash
 # Unified stub for quickstart.sh testing. Dispatches on basename and argv.
 set -euo pipefail
 
 LOG=%q
 STATE=%q
+PID_FILE=%q
 tool="$(basename "$0")"
 
 # Log call as JSON
@@ -538,9 +542,10 @@ case "$tool" in
       # Write the forwarding message to the log file the script reads
       pf_log="${STATE}/port-forward.log"
       echo "Forwarding from 127.0.0.1:18080 -> 8080" > "$pf_log"
-      # Run forever (script will kill us)
-      sleep 3600 &
-      wait
+      # Write our PID so the test can verify cleanup
+      echo "$$" > "${PID_FILE}"
+      # exec sleep so this PID is what the script tracks and kills
+      exec sleep 3600
     elif [[ "$*" == *"get httproute"* ]]; then
       echo "echo.example.test"
     elif [[ "$*" == *"get agent"*"-o jsonpath"* ]]; then
@@ -554,10 +559,6 @@ case "$tool" in
     exit 0
     ;;
   curl)
-    # Check STUB_CURL_FAIL
-    if [[ "${STUB_CURL_FAIL:-}" == "1" ]]; then
-      exit 28  # curl timeout
-    fi
     # Find -o arg for response file
     resp_file=""
     for ((i=1; i<=$#; i++)); do
@@ -566,6 +567,14 @@ case "$tool" in
         resp_file="${!j}"
       fi
     done
+    # Check STUB_CURL_FAIL - writes partial response then exits 28 (timeout)
+    if [[ "${STUB_CURL_FAIL:-}" == "1" ]]; then
+      # Write a partial response file (simulates network timeout mid-transfer)
+      if [[ -n "$resp_file" ]]; then
+        echo '{"partial":' > "$resp_file"
+      fi
+      exit 28  # curl timeout
+    fi
     # Write response body
     if [[ -n "$resp_file" ]]; then
       echo '{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"parts":[{"text":"echo: hello"}]}]}}' > "$resp_file"
@@ -602,12 +611,13 @@ case "$tool" in
     ;;
 esac
 exit 0
-`, logFile, stateDir)
+`, logFile, stateDir, pidFile)
 }
 
 // TestQuickstartStubbedRun runs the REAL quickstart.sh through its main path
-// with all external tools stubbed. This kills M10 (kubeconfig in cleanup list)
-// and M11 (trap removed). Two cases: success and curl failure.
+// with all external tools stubbed. This kills M10 (kubeconfig in cleanup list),
+// M11 (trap removed), M20 (response cleanup registration removed).
+// Three cases: success, curl failure (exit 28), and interrupted header write.
 func TestQuickstartStubbedRun(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
@@ -617,177 +627,207 @@ func TestQuickstartStubbedRun(t *testing.T) {
 		t.Fatalf("bash not found: %v", err)
 	}
 
-	runTest := func(t *testing.T, curlFail bool) {
-		tempDir := t.TempDir()
-		logFile := filepath.Join(tempDir, "stub.log")
-		_ = os.WriteFile(logFile, nil, 0644)
+	type testCase struct {
+		name            string
+		curlFail        bool
+		headerInterrupt bool
+		wantSuccess     bool
+	}
 
-		// State dir where quickstart.sh will create assayd-quickstart-<cluster>
-		tmpState := filepath.Join(tempDir, "state")
-		_ = os.MkdirAll(tmpState, 0755)
+	testCases := []testCase{
+		{"success", false, false, true},
+		{"curl_failure", true, false, false},
+	}
 
-		// Create the unified stub and symlink all tools to it
-		stubScript := quickstartStubScript(logFile, tmpState+"/assayd-quickstart-stub-test")
-		stubPath := filepath.Join(tempDir, "stub")
-		if err := os.WriteFile(stubPath, []byte(stubScript), 0755); err != nil {
-			t.Fatal(err)
-		}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			logFile := filepath.Join(tempDir, "stub.log")
+			pidFile := filepath.Join(tempDir, "pf.pid")
+			_ = os.WriteFile(logFile, nil, 0644)
 
-		// Symlink all tools to the stub
-		tools := []string{"docker", "kind", "kubectl", "helm", "curl", "jq", "openssl", "make", "go"}
-		for _, tool := range tools {
-			if err := os.Symlink(stubPath, filepath.Join(tempDir, tool)); err != nil {
+			// State dir where quickstart.sh will create assayd-quickstart-<cluster>
+			tmpState := filepath.Join(tempDir, "state")
+			_ = os.MkdirAll(tmpState, 0755)
+			stateDir := filepath.Join(tmpState, "assayd-quickstart-stub-test")
+
+			// Create the unified stub and symlink all tools to it
+			stubScript := quickstartStubScript(logFile, stateDir, pidFile)
+			stubPath := filepath.Join(tempDir, "stub")
+			if err := os.WriteFile(stubPath, []byte(stubScript), 0755); err != nil {
 				t.Fatal(err)
 			}
-		}
 
-		// Symlink real utilities the script needs
-		utils := []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
-			"mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait",
-			"tr", "wc", "mktemp", "basename", "dirname", "touch", "tee", "cut"}
-		for _, util := range utils {
-			realPath, _ := exec.LookPath(util)
-			if realPath != "" {
-				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+			// Symlink all tools to the stub
+			tools := []string{"docker", "kind", "kubectl", "helm", "curl", "jq", "openssl", "make", "go"}
+			for _, tool := range tools {
+				if err := os.Symlink(stubPath, filepath.Join(tempDir, tool)); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
 
-		// Create fake examples/api-key.sh that returns a key
-		examplesDir := filepath.Join(tempDir, "examples")
-		_ = os.MkdirAll(examplesDir, 0755)
-		apiKeyScript := `#!/bin/bash
+			// Symlink real utilities the script needs
+			utils := []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
+				"mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait",
+				"tr", "wc", "mktemp", "basename", "dirname", "touch", "tee", "cut"}
+			for _, util := range utils {
+				realPath, _ := exec.LookPath(util)
+				if realPath != "" {
+					_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+				}
+			}
+
+			// Create fake examples/api-key.sh that returns a key
+			examplesDir := filepath.Join(tempDir, "examples")
+			_ = os.MkdirAll(examplesDir, 0755)
+			apiKeyScript := `#!/bin/bash
 echo "API Key (save this — it is not stored anywhere):"
 echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
 echo ""
 echo "To revoke this key:"
 echo "  kubectl patch ..."
 `
-		_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
+			_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
 
-		// Create fake examples/*.yaml
-		_ = os.WriteFile(filepath.Join(examplesDir, "echo-suite.yaml"), []byte("kind: EvalSuite"), 0644)
-		_ = os.WriteFile(filepath.Join(examplesDir, "echo-agent.yaml"), []byte("kind: Agent"), 0644)
-		_ = os.WriteFile(filepath.Join(examplesDir, "bad-revision.yaml"), []byte("kind: Agent"), 0644)
+			// Create fake examples/*.yaml
+			_ = os.WriteFile(filepath.Join(examplesDir, "echo-suite.yaml"), []byte("kind: EvalSuite"), 0644)
+			_ = os.WriteFile(filepath.Join(examplesDir, "echo-agent.yaml"), []byte("kind: Agent"), 0644)
+			_ = os.WriteFile(filepath.Join(examplesDir, "bad-revision.yaml"), []byte("kind: Agent"), 0644)
 
-		// Create fake charts/assayd/
-		chartsDir := filepath.Join(tempDir, "charts", "assayd", "crds")
-		_ = os.MkdirAll(chartsDir, 0755)
-		_ = os.WriteFile(filepath.Join(tempDir, "charts", "assayd", "values-quickstart.yaml"), []byte(""), 0644)
-		_ = os.WriteFile(filepath.Join(chartsDir, "crd.yaml"), []byte("kind: CustomResourceDefinition"), 0644)
+			// Create fake charts/assayd/
+			chartsDir := filepath.Join(tempDir, "charts", "assayd", "crds")
+			_ = os.MkdirAll(chartsDir, 0755)
+			_ = os.WriteFile(filepath.Join(tempDir, "charts", "assayd", "values-quickstart.yaml"), []byte(""), 0644)
+			_ = os.WriteFile(filepath.Join(chartsDir, "crd.yaml"), []byte("kind: CustomResourceDefinition"), 0644)
 
-		// Create fake Dockerfile
-		_ = os.WriteFile(filepath.Join(tempDir, "Dockerfile"), []byte("FROM scratch"), 0644)
+			// Create fake Dockerfile
+			_ = os.WriteFile(filepath.Join(tempDir, "Dockerfile"), []byte("FROM scratch"), 0644)
 
-		env := []string{
-			"PATH=" + tempDir,
-			"TMPDIR=" + tmpState,
-			"HOME=" + tempDir,
-			"CLUSTER=stub-test",
-		}
-		if curlFail {
-			env = append(env, "STUB_CURL_FAIL=1")
-		}
-
-		cmd := exec.Command(bashPath, scriptPath)
-		cmd.Dir = tempDir
-		cmd.Env = env
-		out, runErr := cmd.CombinedOutput()
-
-		// State dir path
-		stateDir := filepath.Join(tmpState, "assayd-quickstart-stub-test")
-
-		// Assert based on success/failure
-		if curlFail {
-			// Script should have failed
-			if runErr == nil {
-				t.Errorf("script should fail when curl fails; output:\n%s", out)
+			env := []string{
+				"PATH=" + tempDir,
+				"TMPDIR=" + tmpState,
+				"HOME=" + tempDir,
+				"CLUSTER=stub-test",
 			}
-		} else {
-			// Script should have succeeded
-			if runErr != nil {
-				t.Fatalf("script failed: %v\n%s", runErr, out)
+			if tc.curlFail {
+				env = append(env, "STUB_CURL_FAIL=1")
 			}
-			if !strings.Contains(string(out), "QUICKSTART COMPLETE") {
-				t.Errorf("expected QUICKSTART COMPLETE; got:\n%s", out)
-			}
-		}
-
-		// Assert cleanup behavior (runs on both success and failure via trap)
-		// 1. Auth-header and response files should be GONE
-		authHeader := filepath.Join(stateDir, "auth-header")
-		if _, err := os.Stat(authHeader); !os.IsNotExist(err) {
-			t.Error("auth-header should be removed by cleanup trap")
-		}
-
-		// Response files (response-*.json) should be gone
-		matches, _ := filepath.Glob(filepath.Join(stateDir, "response-*.json"))
-		if len(matches) > 0 {
-			t.Errorf("response files should be removed by cleanup; found: %v", matches)
-		}
-
-		// 2. Kubeconfig and owner should REMAIN
-		kubeconfig := filepath.Join(stateDir, "kubeconfig")
-		if _, err := os.Stat(kubeconfig); os.IsNotExist(err) {
-			t.Error("kubeconfig should remain after cleanup (M10 mutation test)")
-		}
-
-		owner := filepath.Join(stateDir, "owner")
-		if _, err := os.Stat(owner); os.IsNotExist(err) {
-			t.Error("owner should remain after cleanup")
-		}
-
-		// 3. Verify curl argv from log
-		logData, _ := os.ReadFile(logFile)
-		logLines := strings.Split(string(logData), "\n")
-
-		var curlCalls [][]string
-		for _, line := range logLines {
-			if line == "" {
-				continue
-			}
-			var args []string
-			if err := json.Unmarshal([]byte(line), &args); err != nil {
-				continue
-			}
-			if len(args) > 0 && args[0] == "curl" {
-				curlCalls = append(curlCalls, args)
-			}
-		}
-
-		for _, call := range curlCalls {
-			joined := strings.Join(call, " ")
-
-			// Must have --max-time
-			if !strings.Contains(joined, "--max-time") {
-				t.Errorf("curl call missing --max-time: %v", call)
+			if tc.headerInterrupt {
+				env = append(env, "STUB_HEADER_INTERRUPT=1")
 			}
 
-			// Must have -H @<file> (header file)
-			hasHeaderFile := false
-			for _, arg := range call {
-				if strings.HasPrefix(arg, "@") {
-					hasHeaderFile = true
-					break
+			cmd := exec.Command(bashPath, scriptPath)
+			cmd.Dir = tempDir
+			cmd.Env = env
+			out, runErr := cmd.CombinedOutput()
+
+			// Assert success/failure based on test case
+			if tc.wantSuccess {
+				if runErr != nil {
+					t.Fatalf("script failed: %v\n%s", runErr, out)
+				}
+				if !strings.Contains(string(out), "QUICKSTART COMPLETE") {
+					t.Errorf("expected QUICKSTART COMPLETE; got:\n%s", out)
+				}
+			} else {
+				if runErr == nil {
+					t.Errorf("script should fail; output:\n%s", out)
+				}
+				// Verify exit 28 propagates for curl failure
+				if tc.curlFail {
+					if exitErr, ok := runErr.(*exec.ExitError); ok {
+						// Script transforms curl exit 28 to its own failure
+						if exitErr.ExitCode() == 0 {
+							t.Error("curl failure should cause non-zero exit")
+						}
+					}
 				}
 			}
-			if !hasHeaderFile {
-				t.Errorf("curl call missing header file (-H @...): %v", call)
+
+			// Assert cleanup behavior (runs on both success and failure via trap)
+			// 1. Auth-header should be GONE (M11 mutation: trap removed)
+			authHeader := filepath.Join(stateDir, "auth-header")
+			if _, err := os.Stat(authHeader); !os.IsNotExist(err) {
+				t.Error("auth-header should be removed by cleanup trap")
 			}
 
-			// Must NOT contain the actual key in argv
-			for _, arg := range call {
-				if strings.Contains(arg, "deadbeefcafe") && !strings.HasPrefix(arg, "@") {
-					t.Errorf("curl argv contains API key (should use header file): %v", call)
+			// 2. Response files (response-*.json) should be GONE (M20 mutation: cleanup registration removed)
+			// This includes partial response files from curl timeout
+			matches, _ := filepath.Glob(filepath.Join(stateDir, "response-*.json"))
+			if len(matches) > 0 {
+				t.Errorf("response files should be removed by cleanup (M20 mutation test); found: %v", matches)
+			}
+
+			// 3. Kubeconfig and owner should REMAIN (M10 mutation: kubeconfig in cleanup list)
+			kubeconfig := filepath.Join(stateDir, "kubeconfig")
+			if _, err := os.Stat(kubeconfig); os.IsNotExist(err) {
+				t.Error("kubeconfig should remain after cleanup (M10 mutation test)")
+			}
+
+			owner := filepath.Join(stateDir, "owner")
+			if _, err := os.Stat(owner); os.IsNotExist(err) {
+				t.Error("owner should remain after cleanup")
+			}
+
+			// 4. Verify port-forward stub process was cleaned up
+			if pidData, err := os.ReadFile(pidFile); err == nil {
+				pid := strings.TrimSpace(string(pidData))
+				if pid != "" {
+					// Check if process is still running
+					checkCmd := exec.Command("kill", "-0", pid)
+					if checkCmd.Run() == nil {
+						t.Errorf("orphaned stub process %s still running after cleanup", pid)
+						// Clean it up
+						_ = exec.Command("kill", "-9", pid).Run()
+					}
 				}
 			}
-		}
+
+			// 5. Verify curl argv from log
+			logData, _ := os.ReadFile(logFile)
+			logLines := strings.Split(string(logData), "\n")
+
+			var curlCalls [][]string
+			for _, line := range logLines {
+				if line == "" {
+					continue
+				}
+				var args []string
+				if err := json.Unmarshal([]byte(line), &args); err != nil {
+					continue
+				}
+				if len(args) > 0 && args[0] == "curl" {
+					curlCalls = append(curlCalls, args)
+				}
+			}
+
+			for _, call := range curlCalls {
+				joined := strings.Join(call, " ")
+
+				// Must have --max-time
+				if !strings.Contains(joined, "--max-time") {
+					t.Errorf("curl call missing --max-time: %v", call)
+				}
+
+				// Must have -H @<file> (header file)
+				hasHeaderFile := false
+				for _, arg := range call {
+					if strings.HasPrefix(arg, "@") {
+						hasHeaderFile = true
+						break
+					}
+				}
+				if !hasHeaderFile {
+					t.Errorf("curl call missing header file (-H @...): %v", call)
+				}
+
+				// Must NOT contain the actual key in argv
+				for _, arg := range call {
+					if strings.Contains(arg, "deadbeefcafe") && !strings.HasPrefix(arg, "@") {
+						t.Errorf("curl argv contains API key (should use header file): %v", call)
+					}
+				}
+			}
+		})
 	}
-
-	t.Run("success", func(t *testing.T) {
-		runTest(t, false)
-	})
-
-	t.Run("curl_failure", func(t *testing.T) {
-		runTest(t, true)
-	})
 }

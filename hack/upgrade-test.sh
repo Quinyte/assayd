@@ -26,7 +26,6 @@
 # SAFETY: This script uses private kubeconfigs for each cluster and passes
 # --kubeconfig to EVERY kind and kubectl call. It records the caller's default
 # kubeconfig hash at start and fails if it changed at the end.
-set -euo pipefail
 
 # --- Globals (declared here, initialized by init_config inside main) --------
 # When sourcing for tests, callers may pre-set these before calling helpers.
@@ -400,6 +399,9 @@ load_head_image() {
 
 # --- Main --------------------------------------------------------------------
 main() {
+# Enable strict mode inside main, not at source time.
+set -euo pipefail
+
 # Initialize configuration (creates state dir, records caller's kubeconfig).
 init_config
 
