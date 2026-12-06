@@ -381,6 +381,8 @@ load_head_image() {
   kind load docker-image "${image}" --name "${cluster}" >/dev/null
 }
 
+# --- Main --------------------------------------------------------------------
+main() {
 # --- Check prerequisites -----------------------------------------------------
 command -v kind >/dev/null || die "kind is not installed"
 command -v helm >/dev/null || die "helm is not installed"
@@ -798,3 +800,10 @@ echo "  - Workload created, not RunNamespaceUnavailable"
 echo "  - spec.replicas=2 propagated to Deployment"
 echo "  - GatesSkipped=True/NoGatesDeclared (ungated agent)"
 echo ""
+}
+
+# Source guard: when sourced for testing, only define functions; when run
+# directly, execute main.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

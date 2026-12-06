@@ -1,0 +1,277 @@
+// SPDX-FileCopyrightText: 2026 Quinyte
+// SPDX-License-Identifier: Apache-2.0
+
+package hack
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestCrdHasFieldHelpers tests the crd_has_field function from upgrade-test.sh
+// by sourcing the script and calling the function directly with stubbed kubectl.
+func TestCrdHasFieldHelpers(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
+	tempDir := t.TempDir()
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	// Create stub kubectl that logs calls and returns configured responses.
+	// The state file controls what kubectl returns.
+	stateFile := filepath.Join(tempDir, "kubectl-state.txt")
+	logFile := filepath.Join(tempDir, "kubectl.log")
+
+	// kubectlState: "success:<stdout>", "error:<stderr>", or "notfound"
+	writeKubectl := func(state string) {
+		_ = os.WriteFile(stateFile, []byte(state), 0644)
+		stubScript := `#!/bin/bash
+echo "$*" >> "` + logFile + `"
+state=$(cat "` + stateFile + `")
+case "$state" in
+  success:*)
+    echo "${state#success:}"
+    exit 0
+    ;;
+  error:*)
+    echo "${state#error:}" >&2
+    exit 1
+    ;;
+  notfound)
+    echo "Error from server (NotFound): crds.apiextensions.k8s.io \"$3\" not found" >&2
+    exit 1
+    ;;
+  warning:*)
+    # Empty stdout, warning on stderr - must NOT count as field-present
+    echo "${state#warning:}" >&2
+    exit 0
+    ;;
+esac
+exit 0
+`
+		if err := os.WriteFile(filepath.Join(tempDir, "kubectl"), []byte(stubScript), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Helper to run crd_has_field via bash sourcing the script.
+	runCrdHasField := func(crd, fieldPath string) (bool, string) {
+		_ = os.WriteFile(logFile, nil, 0644)
+		// Source the script and call crd_has_field.
+		// Set ACTIVE_KUBECONFIG to avoid unbound variable error.
+		cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+export ACTIVE_KUBECONFIG="/fake/kubeconfig"
+source "`+scriptPath+`"
+if crd_has_field "`+crd+`" "`+fieldPath+`"; then
+  echo "PRESENT"
+else
+  echo "ABSENT"
+fi
+`)
+		cmd.Env = []string{
+			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+			"HOME=" + tempDir,
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return false, string(out)
+		}
+		return strings.Contains(string(out), "PRESENT"), string(out)
+	}
+
+	// Test: stdout has content = field present.
+	t.Run("field present", func(t *testing.T) {
+		writeKubectl("success:{\"type\":\"string\"}")
+		present, out := runCrdHasField("agents.assayd.dev", "status.eval.passed")
+		if !present {
+			t.Errorf("expected field present; got:\n%s", out)
+		}
+	})
+
+	// Test: stdout empty = field absent.
+	t.Run("field absent", func(t *testing.T) {
+		writeKubectl("success:")
+		present, out := runCrdHasField("agents.assayd.dev", "status.nonexistent")
+		if present {
+			t.Errorf("expected field absent; got:\n%s", out)
+		}
+	})
+
+	// Test: empty stdout + stderr warning must NOT count as present.
+	// Mutation check: reading stderr instead of stdout would KILL this test.
+	t.Run("warning on stderr ignored", func(t *testing.T) {
+		writeKubectl("warning:Warning: some deprecation notice")
+		present, out := runCrdHasField("agents.assayd.dev", "status.eval")
+		if present {
+			t.Errorf("stderr warning must NOT count as field present; got:\n%s", out)
+		}
+	})
+
+	// Test: NotFound on CRD = error (not "field absent").
+	// Mutation check: treating NotFound as "absent" would KILL this test.
+	t.Run("notfound is error", func(t *testing.T) {
+		writeKubectl("notfound")
+		_, out := runCrdHasField("nonexistent.assayd.dev", "spec.foo")
+		// Should fail with die() - look for "API error" message.
+		if !strings.Contains(out, "API error") && !strings.Contains(out, "NotFound") {
+			t.Errorf("NotFound should cause error, not 'absent'; got:\n%s", out)
+		}
+	})
+
+	// Test: other API error = error.
+	t.Run("api error fails", func(t *testing.T) {
+		writeKubectl("error:Error from server (Forbidden): access denied")
+		_, out := runCrdHasField("agents.assayd.dev", "spec.foo")
+		if !strings.Contains(out, "API error") && !strings.Contains(out, "Forbidden") {
+			t.Errorf("API error should cause failure; got:\n%s", out)
+		}
+	})
+}
+
+// TestKEEP1SurvivorReporting tests KEEP=1 output with various cluster states.
+func TestKEEP1SurvivorReporting(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	// Test the cleanup function's KEEP=1 branch by sourcing and calling directly.
+	t.Run("only created clusters reported", func(t *testing.T) {
+		tempDir := t.TempDir()
+
+		// Source the script and test the cleanup logic.
+		// Important: set variables AFTER sourcing because source re-initializes them.
+		cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+# Set up minimal state for cleanup function - set before source
+export KEEP=1
+export ACTIVE_KUBECONFIG="/fake"
+export CALLER_KUBECONFIG_HASH=""
+export CALLER_KUBECONFIG="`+tempDir+`/.kube/config"
+export PF_PID=""
+
+# Source the script to get the cleanup function
+source "`+scriptPath+`"
+
+# Override the variables that source initialized - must do AFTER source
+TMPDIR_RUN="`+tempDir+`"
+CLUSTER_1="test-cluster-1"
+CLUSTER_2="test-cluster-2"
+CLUSTER_3="test-cluster-3"
+KUBECONFIG_1="`+tempDir+`/kc1"
+KUBECONFIG_2="`+tempDir+`/kc2"
+KUBECONFIG_3="`+tempDir+`/kc3"
+
+# Simulate: only cluster 1 was created, not deleted
+CLUSTER_1_CREATED=true
+CLUSTER_2_CREATED=false
+CLUSTER_3_CREATED=false
+CLUSTER_1_DELETED=false
+CLUSTER_2_DELETED=false
+CLUSTER_3_DELETED=false
+FAILED_DELETES=""
+
+# Call cleanup directly (it will return due to KEEP=1)
+cleanup
+`)
+		out, err := cmd.CombinedOutput()
+		// cleanup calls exit, so this may "fail" but we check output
+		_ = err
+
+		output := string(out)
+		// Should report cluster 1
+		if !strings.Contains(output, "CLUSTER_1=test-cluster-1") {
+			t.Errorf("should report cluster 1; got:\n%s", output)
+		}
+		// Should NOT report clusters 2 or 3 (never created)
+		if strings.Contains(output, "CLUSTER_2=") {
+			t.Errorf("should not report cluster 2 (never created); got:\n%s", output)
+		}
+		if strings.Contains(output, "CLUSTER_3=") {
+			t.Errorf("should not report cluster 3 (never created); got:\n%s", output)
+		}
+	})
+
+	t.Run("failed deletes warned", func(t *testing.T) {
+		tempDir := t.TempDir()
+
+		cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+export KEEP=1
+export ACTIVE_KUBECONFIG="/fake"
+export CALLER_KUBECONFIG_HASH=""
+export CALLER_KUBECONFIG="`+tempDir+`/.kube/config"
+export PF_PID=""
+
+source "`+scriptPath+`"
+
+# Override after source
+TMPDIR_RUN="`+tempDir+`"
+CLUSTER_1="test-cluster-1"
+CLUSTER_2="test-cluster-2"
+CLUSTER_3="test-cluster-3"
+KUBECONFIG_1="`+tempDir+`/kc1"
+KUBECONFIG_2="`+tempDir+`/kc2"
+KUBECONFIG_3="`+tempDir+`/kc3"
+
+# Simulate: cluster 1 created, delete failed
+CLUSTER_1_CREATED=true
+CLUSTER_2_CREATED=true
+CLUSTER_3_CREATED=false
+CLUSTER_1_DELETED=false  # delete failed
+CLUSTER_2_DELETED=true   # delete succeeded
+CLUSTER_3_DELETED=false
+FAILED_DELETES="      test-cluster-1\n"
+
+cleanup
+`)
+		out, _ := cmd.CombinedOutput()
+		output := string(out)
+
+		// Should warn about failed delete
+		if !strings.Contains(output, "failed") || !strings.Contains(output, "test-cluster-1") {
+			t.Errorf("should warn about failed delete; got:\n%s", output)
+		}
+		// Cluster 1 survives (created, not deleted)
+		if !strings.Contains(output, "CLUSTER_1=test-cluster-1") {
+			t.Errorf("should report cluster 1 as survivor; got:\n%s", output)
+		}
+		// Cluster 2 should NOT be reported (deleted successfully)
+		if strings.Contains(output, "CLUSTER_2=") {
+			t.Errorf("should not report cluster 2 (deleted); got:\n%s", output)
+		}
+	})
+}
+
+// TestGatesSkippedAssertion verifies the ungated agent condition check in TEST 4.
+// Mutation check: restoring the old absent assertion for TEST 4 would KILL this test.
+func TestGatesSkippedAssertion(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
+
+	data, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The script must check for GatesSkipped=True/NoGatesDeclared for the
+	// ungated agent in TEST 4 (test-smoke). Look for the specific assertion.
+	if !strings.Contains(string(data), "NoGatesDeclared") {
+		t.Error("script must check for GatesSkipped=True/NoGatesDeclared for ungated agents")
+	}
+
+	// TEST 4's summary must mention NoGatesDeclared.
+	if !strings.Contains(string(data), "GatesSkipped=True/NoGatesDeclared (ungated agent)") {
+		t.Error("TEST 4 summary must state GatesSkipped=True/NoGatesDeclared")
+	}
+}

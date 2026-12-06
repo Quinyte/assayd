@@ -1431,7 +1431,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:2137` in `assessGates()` — constant at the call site
 - `internal/controller/agent_controller.go:2128` in `assessGates()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/a29_test.go`, `test/envtest/gate_test.go`, `test/envtest/gatenote_test.go`, `test/envtest/reconciler_test.go`
+**Referenced by a test:** `test/envtest/a29_test.go`, `test/envtest/gate_test.go`, `test/envtest/gatenote_test.go`, `test/envtest/reconciler_test.go`, `test/hack/upgrade_test.go`
 
 **State:** The Agent declares no gates. Checked first, before gate detection.
 

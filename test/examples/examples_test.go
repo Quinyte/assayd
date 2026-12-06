@@ -989,19 +989,116 @@ exit 0
 	// but create fails with AlreadyExists because another invocation created
 	// the ConfigMap between our read and write.
 	t.Run("already exists falls through to patch", func(t *testing.T) {
-		// Initial get returns NotFound (configMapExists=false), but create
-		// fails with AlreadyExists. The script then re-reads and patches.
-		// For the re-read to succeed, we need a more complex fake that changes
-		// state. For now, test that AlreadyExists is handled and patch is called.
-		// The fake kubectl will:
-		// 1. First get configmap -> NotFound (configMapExists=false)
-		// 2. create -f - -> AlreadyExists (createAlreadyExists=true)
-		// 3. Second get configmap -> exists with label (need to handle in fake)
-		// 4. patch configmap -> success
-		//
-		// Since the fake is stateless, we can't easily simulate the state change.
-		// Skip this test for now as it requires a stateful fake.
-		t.Skip("requires stateful fake kubectl to simulate race condition")
+		// Use a stateful kubectl that changes behavior based on call count.
+		// State file tracks call sequence.
+		stateFile := filepath.Join(tempDir, "state.json")
+		_ = os.WriteFile(stateFile, []byte(`{"cm_exists":false,"create_called":false}`), 0644)
+
+		// Stateful kubectl script:
+		// 1. First "get configmap" -> NotFound
+		// 2. "create -f -" -> AlreadyExists, sets cm_exists=true
+		// 3. Second "get configmap" (re-read) -> exists with label "true"
+		// 4. "patch configmap" -> success
+		statefulScript := fmt.Sprintf(`#!/bin/bash
+printf '[' >> %q
+first=1
+for arg in "$@"; do
+  if [[ $first -eq 0 ]]; then printf ',' >> %q; fi
+  first=0
+  escaped=$(printf '%%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '"%%s"' "$escaped" >> %q
+done
+printf ']\n' >> %q
+
+# Read state
+state=$(cat %q)
+cm_exists=$(echo "$state" | grep -o '"cm_exists":true' || true)
+create_called=$(echo "$state" | grep -o '"create_called":true' || true)
+
+# Namespace discovery
+if [[ "$*" == *"get namespace"*"-l"* ]]; then
+  echo "assayd-run-default"
+  exit 0
+fi
+
+# ConfigMap operations
+if [[ "$*" == *"get configmap"* ]]; then
+  if [[ -n "$cm_exists" ]]; then
+    # ConfigMap exists now (after race)
+    if [[ "$*" == *"jsonpath"* ]]; then
+      echo "true"  # has the label
+    fi
+    exit 0
+  else
+    echo "Error from server (NotFound)" >&2
+    exit 1
+  fi
+fi
+
+if [[ "$*" == *"create"*"-f"* ]]; then
+  cat > %q.create
+  # First create -> AlreadyExists, update state
+  echo '{"cm_exists":true,"create_called":true}' > %q
+  echo "Error from server (AlreadyExists)" >&2
+  exit 1
+fi
+
+if [[ "$*" == *"patch configmap"* ]]; then
+  # Extract and save the -p argument
+  for ((i=1; i<=$#; i++)); do
+    if [[ "${!i}" == "-p" ]]; then
+      j=$((i+1))
+      echo "${!j}" > %q
+    fi
+  done
+  exit 0
+fi
+
+if [[ "$*" == *"get httproute"* ]]; then
+  echo %q
+  exit 0
+fi
+
+exit 0
+`, logFile, logFile, logFile, logFile, stateFile, patchFile, stateFile, patchFile, knownHostname)
+
+		if err := os.WriteFile(fakeKubectl, []byte(statefulScript), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script should succeed via patch path: %v\n%s", err, out)
+		}
+
+		calls := readLogCalls()
+
+		// Should have create call (which failed with AlreadyExists).
+		createCall := findCallWith(calls, "create", "-f")
+		if createCall == nil {
+			t.Error("expected create call attempt")
+		}
+
+		// Should have patch call (the recovery path).
+		patchCall := findCallWith(calls, "patch", "configmap")
+		if patchCall == nil {
+			t.Error("expected patch call after AlreadyExists")
+		}
+
+		// Verify the patch adds the key (preserves prior data).
+		patchPayload := readPatch()
+		if patchPayload == "" {
+			t.Fatal("no patch payload")
+		}
+		var patch struct {
+			Data map[string]interface{} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(patchPayload), &patch); err != nil {
+			t.Fatalf("decode patch: %v", err)
+		}
+		if len(patch.Data) != 1 {
+			t.Errorf("patch should add exactly one key; got %d", len(patch.Data))
+		}
 	})
 }
 

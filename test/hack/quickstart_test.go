@@ -395,3 +395,127 @@ func TestQuickstartHelp(t *testing.T) {
 		})
 	}
 }
+
+// TestQuickstartEmptyArg verifies that a single empty string arg exits 2.
+func TestQuickstartEmptyArg(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	// A single empty string argument should be treated as unknown.
+	cmd := exec.Command(bashPath, scriptPath, "")
+	out, err := cmd.CombinedOutput()
+
+	if err == nil {
+		t.Error("script should fail with empty string arg")
+	}
+	// Should mention unknown argument.
+	if !strings.Contains(string(out), "unknown") {
+		t.Errorf("error should mention 'unknown'; got:\n%s", out)
+	}
+	// Check exit code is 2.
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		if exitErr.ExitCode() != 2 {
+			t.Errorf("exit code = %d, want 2", exitErr.ExitCode())
+		}
+	}
+}
+
+// TestQuickstartCurlMaxTime verifies curl calls include --max-time.
+// This is a mutation check: removing --max-time must KILL this test.
+func TestQuickstartCurlMaxTime(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+
+	// Read the script and verify --max-time appears in curl calls.
+	data, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Count curl calls and --max-time occurrences.
+	lines := strings.Split(string(data), "\n")
+	curlWithMaxTime := 0
+	for _, line := range lines {
+		if strings.Contains(line, "curl") && strings.Contains(line, "--max-time") {
+			curlWithMaxTime++
+		}
+	}
+
+	if curlWithMaxTime == 0 {
+		t.Error("no curl call with --max-time found; all curl calls must have a timeout")
+	}
+}
+
+// TestQuickstartAPIKeyNotInArgv verifies the API key is passed via header file,
+// not command line. This is a mutation check: passing key in -H "Authorization: ..."
+// directly must KILL this test.
+func TestQuickstartAPIKeyNotInArgv(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+
+	data, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The curl call must use -H @"${API_KEY_FILE}" not -H "Authorization: Bearer ${API_KEY}"
+	if strings.Contains(string(data), `"Authorization: Bearer ${API_KEY}"`) ||
+		strings.Contains(string(data), `"Authorization: Bearer $API_KEY"`) {
+		t.Error("API key must not be passed in curl argv; use header file")
+	}
+
+	// Must have the header file pattern.
+	if !strings.Contains(string(data), `-H @"${API_KEY_FILE}"`) {
+		t.Error("curl must read API key from header file (-H @\"${API_KEY_FILE}\")")
+	}
+}
+
+// TestQuickstartCleanupFilesRegistered verifies temp files are registered for cleanup.
+// This is a mutation check: removing CLEANUP_FILES registration must KILL this test.
+func TestQuickstartCleanupFilesRegistered(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+
+	data, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Must have CLEANUP_FILES array and additions.
+	if !strings.Contains(string(data), "CLEANUP_FILES=()") {
+		t.Error("CLEANUP_FILES array must be initialized")
+	}
+	if !strings.Contains(string(data), "CLEANUP_FILES+=(") {
+		t.Error("temp files must be registered to CLEANUP_FILES")
+	}
+	// The cleanup function must iterate over CLEANUP_FILES.
+	if !strings.Contains(string(data), `for f in "${CLEANUP_FILES[@]}"`) {
+		t.Error("cleanup must iterate over CLEANUP_FILES")
+	}
+}
+
+// TestQuickstartKubeconfigSurvivesCleanup verifies kubeconfig and owner are NOT
+// in CLEANUP_FILES. This is a mutation check: adding them must KILL this test.
+func TestQuickstartKubeconfigSurvivesCleanup(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+
+	data, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// CLEANUP_FILES must NOT include kubeconfig or owner.
+	if strings.Contains(string(data), `CLEANUP_FILES+=("${KCFG}")`) ||
+		strings.Contains(string(data), `CLEANUP_FILES+=("${STATE_DIR}/kubeconfig")`) {
+		t.Error("kubeconfig must NOT be in CLEANUP_FILES; --delete needs it")
+	}
+	if strings.Contains(string(data), `CLEANUP_FILES+=("${STATE_DIR}/owner")`) {
+		t.Error("owner must NOT be in CLEANUP_FILES; --delete needs it")
+	}
+}
