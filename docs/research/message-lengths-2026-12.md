@@ -59,8 +59,8 @@ These are dynamically composed; the following are **samples** with specific inpu
 | Producer | Branch | Sample input | Sample chars |
 |----------|--------|--------------|--------------|
 | `policyBrokenMessage` | `clausePartlyValid` | 1.5.0 PartiallyValid report | ~1,578 |
-| `policyBrokenMessage` | held report | unknown route reading | ~976 |
-| `missingPolicyRouteNote` | clause-5 wait | exemption with carded revision | ~636 |
+| `policyBrokenMessage` | held report | unjudged policy (precondition excluded it) | ~976 |
+| `decideGate` | clause-5 wait | exemption with carded revision | ~636 |
 | `evalRunningMessage` | normal | 3-case suite, case 2 | ~352 |
 
 Frozen designs 03 and 16 specify many of these verbatim; see `docs/designs/28-message-cap.md` §Deferred.
