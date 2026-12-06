@@ -102,6 +102,11 @@ func main() {
 
 // handler builds the mux. Separated from main so the contract can be tested
 // without a container, a cluster or a port.
+// holdTimerSlack delays the owner's own expiry timer past its deadline. It is
+// zero except in a unit test that needs a release to land after the deadline
+// but before the owner's cleanup, to prove /release judges the deadline itself.
+var holdTimerSlack time.Duration
+
 func handler() http.Handler {
 	port := env("PORT", "8080")
 	name := env("AGENT_NAME", "responder")
@@ -138,10 +143,11 @@ func handler() http.Handler {
 	// the owner releases ownership and clears /held; a non-owner never touches
 	// the state. After release, no future request blocks (ONE-SHOT).
 	holdEnabled := os.Getenv("RESPONDER_HOLD") == "true"
-	// The hold ends on its own after holdMax, so a slow test can never make
-	// the operator's case time out (its timeout is at most 10s). POST /release
-	// answers 200 only if it ended a hold that was still active.
-	holdMax := 7 * time.Second
+	// The hold ends on its own after holdMax, which leaves headroom inside the
+	// operator's case timeout (at most 10s) for delivery and the response; it
+	// is headroom, not a guarantee. POST /release answers 200 only if, under
+	// holdMu, the owner's deadline has not passed.
+	holdMax := 5 * time.Second
 	if v := os.Getenv("RESPONDER_HOLD_MAX"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			holdMax = d
@@ -153,6 +159,7 @@ func handler() http.Handler {
 		holdOwnerID  uint64        // non-zero when a request owns the hold
 		holdReleased bool          // true after POST /release; never hold again
 		holdRelease  chan struct{} // closed by POST /release to unblock
+		holdDeadline time.Time     // when the current owner's hold expires
 	)
 
 	self := card{
@@ -283,6 +290,7 @@ func handler() http.Handler {
 				ownerCounter++
 				myID := ownerCounter
 				holdOwnerID = myID
+				holdDeadline = time.Now().Add(holdMax)
 				if holdRelease == nil {
 					holdRelease = make(chan struct{})
 				}
@@ -292,7 +300,7 @@ func handler() http.Handler {
 				select {
 				case <-releaseCh:
 					log.Printf("SendMessage released (owner=%d)", myID)
-				case <-time.After(holdMax):
+				case <-time.After(holdMax + holdTimerSlack):
 					log.Printf("SendMessage hold expired after %s (owner=%d)", holdMax, myID)
 					holdMu.Lock()
 					holdReleased = true
@@ -304,6 +312,8 @@ func handler() http.Handler {
 					if holdOwnerID == myID {
 						holdOwnerID = 0
 					}
+					// Terminal: a cancelled hold is not re-armed by a later request.
+					holdReleased = true
 					holdMu.Unlock()
 					return
 				}
@@ -403,7 +413,13 @@ func handler() http.Handler {
 				return
 			}
 			holdMu.Lock()
-			active := holdOwnerID != 0 && !holdReleased
+			// Active means an owner exists, nothing ended its hold, and its
+			// deadline has not passed, all read under holdMu, so an expiry that
+			// has already happened is never reported as a live hold even before
+			// the owner's own cleanup runs. The owner's request is cancelled only
+			// at the operator's case timeout (10s), after holdMax has passed, so
+			// the deadline check also covers cancellation.
+			active := holdOwnerID != 0 && !holdReleased && time.Now().Before(holdDeadline)
 			if holdRelease != nil {
 				select {
 				case <-holdRelease:

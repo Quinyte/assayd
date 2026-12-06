@@ -932,3 +932,57 @@ func TestTheHoldExpiresAndALateReleaseIsRefused(t *testing.T) {
 		t.Fatalf("/release after the hold expired: %d, want 409", r.StatusCode)
 	}
 }
+
+// A release after the hold's deadline is refused even when it arrives before
+// the owner has run its own cleanup: activity is judged by the deadline under
+// the mutex, not by flags the owner updates later.
+func TestAReleaseAfterTheDeadlineIsRefusedBeforeOwnerCleanup(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD_MAX", "200ms")
+	// Keep the owner's own timer from firing until well after the release,
+	// so the release lands after the deadline but before the owner's cleanup.
+	holdTimerSlack = 2 * time.Second
+	t.Cleanup(func() { holdTimerSlack = 0 })
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r, err := http.Get(srv.URL + "/held")
+		if err == nil {
+			r.Body.Close()
+			if r.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the request was never held")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Past the 200ms deadline; the owner's timer has not fired (slack).
+	time.Sleep(250 * time.Millisecond)
+	r, err := http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("/release after the hold's deadline: %d, want 409", r.StatusCode)
+	}
+	cancel()
+	<-done
+}

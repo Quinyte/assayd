@@ -124,7 +124,9 @@ func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
 		Stdout: &stdout,
 		Stderr: &stderr,
 	}); err != nil {
-		return "", fmt.Errorf("exec: %w (stderr: %s)", err, stderr.String())
+		// On cancellation the executor can return before its stream copiers
+		// finish, so the buffers are not read here.
+		return "", fmt.Errorf("exec: %w", err)
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
@@ -167,7 +169,7 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	applyGateSuite(t, ctx, name+"-suite")
 	// Start with a passing answer and RESPONDER_HOLD=true: the responder
 	// will block at the first SendMessage until we POST /release, or until its
-	// own 7s hold limit, which keeps the operator's 10s case timeout safe. This holds
+	// own 5s hold limit, which leaves headroom inside the operator's 10s case timeout. This holds
 	// the eval case in flight so we can prove the route is not published yet.
 	a := gatedAgent(name, img, name+"-suite",
 		corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"},
