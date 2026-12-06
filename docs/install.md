@@ -288,21 +288,28 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 
 ## 6. Upgrading
 
-**`helm upgrade` never updates `crds/`.** Apply them before every upgrade.
+**`helm upgrade` never updates `crds/`.** Apply them before every upgrade, after confirming the release below.
 
 ```bash
-CONTEXT=my-cluster       # your kube context
-RELEASE_NS=   # the NAMESPACE column for assayd in `helm list -A` below
-OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
-```
-
-**Find your existing release namespace** if you are unsure where it was installed:
-
-```bash
+CONTEXT=my-cluster   # your kube context
 helm list -A --kube-context "${CONTEXT:?}" | grep assayd
+RELEASE_NS=          # the NAMESPACE column for assayd in the output above
 ```
 
-The NAMESPACE column is `RELEASE_NS`. If the release is in `default` but `OPERATOR_NS` is `assayd-system`, use both values as shown.
+**Confirm the release, and read the operator's namespace from it.** Run nothing below until this prints both values:
+
+```bash
+if helm status assayd -n "${RELEASE_NS:?set RELEASE_NS}" --kube-context "${CONTEXT:?}" >/dev/null; then
+  OPERATOR_NS=$(kubectl --context "${CONTEXT:?}" get deployment -A \
+    -l app.kubernetes.io/instance=assayd,app.kubernetes.io/name=assayd \
+    -o jsonpath='{.items[0].metadata.namespace}')
+  echo "release: ${RELEASE_NS}; operator namespace: ${OPERATOR_NS:-NOT FOUND}"
+else
+  echo "no release 'assayd' in '${RELEASE_NS}': stop" >&2
+fi
+```
+
+If it prints `NOT FOUND` or `stop`, do not continue.
 
 ### Path A: Upgrading from the published chart
 
@@ -437,16 +444,25 @@ kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-
 ## 7. Uninstalling
 
 ```bash
-CONTEXT=my-cluster       # your kube context
-RELEASE_NS=   # the NAMESPACE column for assayd in `helm list -A` below
-OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
+CONTEXT=my-cluster   # your kube context
+helm list -A --kube-context "${CONTEXT:?}" | grep assayd
+RELEASE_NS=          # the NAMESPACE column for assayd in the output above
 ```
 
-**Find your existing release namespace** if you are unsure:
+**Confirm the release, and read the operator's namespace from it.** Run nothing below until this prints both values:
 
 ```bash
-helm list -A --kube-context "${CONTEXT:?}" | grep assayd
+if helm status assayd -n "${RELEASE_NS:?set RELEASE_NS}" --kube-context "${CONTEXT:?}" >/dev/null; then
+  OPERATOR_NS=$(kubectl --context "${CONTEXT:?}" get deployment -A \
+    -l app.kubernetes.io/instance=assayd,app.kubernetes.io/name=assayd \
+    -o jsonpath='{.items[0].metadata.namespace}')
+  echo "release: ${RELEASE_NS}; operator namespace: ${OPERATOR_NS:-NOT FOUND}"
+else
+  echo "no release 'assayd' in '${RELEASE_NS}': stop" >&2
+fi
 ```
+
+If it prints `NOT FOUND` or `stop`, do not continue.
 
 **Take a cluster-wide inventory first** (this command must succeed):
 
