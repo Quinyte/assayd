@@ -5,6 +5,7 @@ package chart
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -230,28 +231,48 @@ func TestCreateNamespaceFalseDoesNotRenderNamespace(t *testing.T) {
 // A missing createNamespace key (e.g. `helm upgrade --reuse-values` from a
 // pre-keep chart) must render the Namespace, not silently drop it.
 func TestMissingCreateNamespaceKeyRendersNamespace(t *testing.T) {
-	// Write a values file without createNamespace key
-	valuesFile := filepath.Join(t.TempDir(), "old-values.yaml")
-	// Minimal values that an old chart might have had (no createNamespace)
-	oldValues := `namespace: assayd-system
-operator:
-  image:
-    tag: test
-`
-	if err := os.WriteFile(valuesFile, []byte(oldValues), 0644); err != nil {
-		t.Fatalf("write values file: %v", err)
+	// `helm upgrade --reuse-values` renders the new templates against the OLD
+	// release's values, which predate createNamespace. A values file cannot
+	// remove a key the chart's own defaults set, so reproduce it on a copy of
+	// the chart whose values.yaml lacks the key.
+	old := filepath.Join(t.TempDir(), "assayd")
+	if err := os.CopyFS(old, os.DirFS(chartPath)); err != nil {
+		t.Fatalf("copy chart: %v", err)
 	}
-	// Render with just the values file (no --set createNamespace)
-	docs := render(t, "-f", valuesFile)
+	valuesPath := filepath.Join(old, "values.yaml")
+	values, err := os.ReadFile(valuesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, line := range strings.Split(string(values), "\n") {
+		if !strings.HasPrefix(line, "createNamespace:") {
+			kept = append(kept, line)
+		}
+	}
+	if len(kept) == len(strings.Split(string(values), "\n")) {
+		t.Fatal("values.yaml has no top-level createNamespace line to remove; update this test")
+	}
+	if err := os.WriteFile(valuesPath, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("helm", "template", "assayd", old, "--set", "operator.image.tag=test").CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template on the chart without createNamespace: %v\n%s", err, out)
+	}
 	found := false
+	var docs []map[string]any
+	for _, d := range parseRendered(t, string(out)) {
+		docs = append(docs, d.doc)
+	}
 	for _, d := range kindsOf(docs, "Namespace") {
 		if nameOf(d) == "assayd-system" {
 			found = true
 		}
 	}
 	if !found {
-		t.Error("missing createNamespace key should render the Namespace (treat as true), " +
-			"otherwise `helm upgrade --reuse-values` from a pre-keep chart drops it")
+		t.Error("with no createNamespace key the Namespace is not rendered, so " +
+			"`helm upgrade --reuse-values` from a chart that predates the key would delete it")
 	}
 }
 
