@@ -9,22 +9,31 @@ package testkit
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
 )
 
-// repoRoot returns the repository root by walking up from this file's location.
-// This avoids relying on the caller's working directory.
+// repoRoot returns the repository root: the directory holding go.mod, found
+// by walking up from the test's working directory (go test runs each test in
+// its package directory). The source path from runtime.Caller is not used,
+// because -trimpath makes it module-relative.
 func repoRoot() string {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		panic("testkit: cannot determine package location")
+	dir, err := os.Getwd()
+	if err != nil {
+		panic("testkit: cannot determine the working directory: " + err.Error())
 	}
-	// thisFile is internal/testkit/crd.go; repo root is two levels up
-	return filepath.Join(filepath.Dir(thisFile), "..", "..")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			panic("testkit: no go.mod above the working directory")
+		}
+		dir = parent
+	}
 }
 
 // GeneratedCRDPath returns the absolute path to a generated CRD file.
