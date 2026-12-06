@@ -19,23 +19,8 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
   annotations:
-    # Prevent Helm from deleting this namespace on uninstall or when
-    # createNamespace is set to false on an existing release.
+    # Helm does not delete a kept object on uninstall, or when a later revision
+    # stops rendering it. A Namespace rendered by an earlier chart lacks this
+    # until one upgrade with unchanged values adds it (docs/install.md §6).
     helm.sh/resource-policy: keep
-{{- else -}}
-{{- /*
-crateNamespace is explicitly false on an upgrade. If a previous revision
-rendered the Namespace, Helm will delete it unless it has keep. Check the live
-Namespace and fail if it lacks keep. lookup returns empty under `helm template`
-and `--dry-run`, so this check only fires against a live cluster.
-*/ -}}
-{{- if .Release.IsUpgrade -}}
-{{- $liveNS := lookup "v1" "Namespace" "" .Values.namespace -}}
-{{- if $liveNS -}}
-{{- $keepPolicy := dig "metadata" "annotations" "helm.sh/resource-policy" "" $liveNS -}}
-{{- if ne $keepPolicy "keep" -}}
-{{- fail (printf "createNamespace=false on an upgrade would let Helm delete Namespace %q if a previous revision rendered it. Mark it to keep first: kubectl annotate namespace %s helm.sh/resource-policy=keep, then upgrade again with the same values." .Values.namespace .Values.namespace) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
 {{- end }}

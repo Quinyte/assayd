@@ -292,6 +292,16 @@ helm upgrade assayd charts/assayd \
 
 Keep the same `operator.image.*` overrides you used at install. If you built a new image, set `IMAGE_TAG` to its tag.
 
+### Changing namespace settings on an existing release
+
+The chart now marks the operator Namespace, and the managed Gateway Namespace, `helm.sh/resource-policy: keep`, so Helm does not delete them when a later revision stops rendering them. A Namespace rendered by an earlier chart revision does not have that annotation yet, and **the chart does not check for it**. So before setting `createNamespace=false`, changing `namespace` or `gateway.namespace`, or turning `gateway.managed` off on an existing release:
+
+1. Upgrade once with your existing values. This adds `keep`.
+2. Check it: `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep` for each namespace you are about to stop rendering.
+3. Then make the change in a later upgrade.
+
+Skipping step 1 lets Helm delete the namespace and everything in it.
+
 ### Wait for the operator
 
 Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck. Wait for a Ready pod from the NEW ReplicaSet:
@@ -378,13 +388,7 @@ kubectl delete namespace assayd-system   # operator namespace
 kubectl delete namespace assayd-gateway  # only if gateway.managed was true
 ```
 
-**`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace.
-
-**Upgrading from 0.5.0 with `gateway.managed=true`:** The managed Gateway namespace gains `helm.sh/resource-policy: keep` only after the first upgrade to ≥0.6.0 that renders it. To migrate safely:
-
-1. Upgrade once with the existing `gateway.managed=true` and `gateway.namespace` values.
-2. Verify the annotation: `kubectl get namespace <gateway-ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` should print `keep`.
-3. Only then disable `gateway.managed` or change `gateway.namespace` in a later upgrade.
+**`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace. On an existing release, follow [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release) first.
 
 CRDs remain:
 
