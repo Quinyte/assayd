@@ -44,15 +44,14 @@ var evalSuiteGK = schema.GroupKind{Group: assaydv1alpha1.GroupVersion.Group, Kin
 const failureBackoff = 5 * time.Second
 
 type EvalSuiteDetector struct {
-	client  discovery.DiscoveryInterface
-	ttl     time.Duration
-	mu      sync.Mutex
-	cached  bool
-	checked time.Time
-	warmed  bool
-	// last is the previous answer, so a transition can be logged once rather
-	// than on every refresh.
-	last *bool
+	client         discovery.DiscoveryInterface
+	ttl            time.Duration
+	FailureBackoff time.Duration // how long a failed lookup is not retried; tests inject a short value
+	mu             sync.Mutex
+	cached         bool
+	checked        time.Time
+	retryAfter     time.Time // next allowed attempt after a failure
+	warmed         bool
 }
 
 // NewEvalSuiteDetector builds a detector against a cluster. ttl bounds how long
@@ -69,7 +68,7 @@ func NewEvalSuiteDetector(cfg *rest.Config, ttl time.Duration) (*EvalSuiteDetect
 	if err != nil {
 		return nil, fmt.Errorf("eval-suite detector: build discovery client: %w", err)
 	}
-	return &EvalSuiteDetector{client: dc, ttl: ttl}, nil
+	return &EvalSuiteDetector{client: dc, ttl: ttl, FailureBackoff: failureBackoff}, nil
 }
 
 // Installed reports whether the EvalSuite CRD is served by this cluster.
@@ -82,6 +81,14 @@ func (d *EvalSuiteDetector) Installed() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	// Respect the failure backoff on both cold and warm paths.
+	if time.Now().Before(d.retryAfter) {
+		if d.warmed {
+			return d.cached
+		}
+		return true
+	}
+
 	if d.warmed && time.Since(d.checked) < d.ttl {
 		return d.cached
 	}
@@ -89,28 +96,39 @@ func (d *EvalSuiteDetector) Installed() bool {
 	found, err := d.lookup()
 	if err != nil {
 		// Hold, and back off. A failure is not cached as an ANSWER — the previous
-		// answer stands, or "installed" if there is none — but the attempt time is
-		// recorded, so a reachable-but-broken API server cannot make every reconcile
-		// pay the discovery timeout.
-		d.checked = time.Now().Add(-d.ttl).Add(failureBackoff)
-		log.Log.Error(err, "eval-suite detection failed; assuming the CRD is present so "+
-			"gated agents hold rather than promoting ungated",
-			"retryIn", failureBackoff)
-		if d.warmed {
-			return d.cached
+		// answer stands, or "installed" if there is none — but the next attempt
+		// time is recorded, so a reachable-but-broken API server cannot make every
+		// reconcile pay the discovery timeout.
+		backoff := d.FailureBackoff
+		if backoff <= 0 {
+			backoff = failureBackoff
 		}
-		return true
+		d.retryAfter = time.Now().Add(backoff)
+		fallback := true
+		source := "cold default"
+		if d.warmed {
+			fallback = d.cached
+			source = "cache"
+		}
+		log.Log.Error(err, "eval-suite detection failed",
+			"source", source,
+			"evalSuiteCRDInstalled", fallback,
+			"consequence", map[bool]string{
+				true:  "gating applies: normal eval-gate rules apply",
+				false: "gating does not apply: agents with declared gates proceed ungated",
+			}[fallback],
+			"retryIn", backoff)
+		return fallback
 	}
 
+	prevWarmed, prevCached := d.warmed, d.cached
 	d.cached, d.checked, d.warmed = found, time.Now(), true
-	if d.last == nil || *d.last != found {
+	if !prevWarmed || prevCached != found {
 		log.Log.Info("eval-suite detection", "evalSuiteCRDInstalled", found,
 			"consequence", map[bool]string{
 				true:  "rollouts with declared gates are eval-gated",
 				false: "rollouts proceed ungated with GatesSkipped (design 02 §3.3, core tier)",
 			}[found])
-		v := found
-		d.last = &v
 	}
 	return d.cached
 }

@@ -136,6 +136,102 @@ func TestEachCardDefectIsRefusedByItsOwnRule(t *testing.T) {
 	}
 }
 
+// The card fetch is bounded at MaxCardBytes. A card over that limit is refused
+// BEFORE parsing or hashing: the digest is over the exact bytes served (line
+// ~237), so digesting a truncated body would let an agent serve a large
+// document, have this operator record a prefix's digest, and claim any two
+// cards that shared that prefix were the same.
+//
+// Mutation (#237 A2): remove the overflow check; change MaxCardBytes+1 to
+// MaxCardBytes in readBoundedBody.
+func TestACardOverOneMiBIsRefused(t *testing.T) {
+	// Derive sizes from an independent constant so the test asserts over its own
+	// threshold, not whatever MaxCardBytes happens to be.
+	const oneMiB = 1 << 20
+	for _, tc := range []struct {
+		name       string
+		size       int
+		wantReason string
+	}{
+		// Trailing whitespace keeps the JSON valid at any size.
+		{"exactly 1 MiB", oneMiB, ""},
+		{"1 MiB and a byte", oneMiB + 1, "CardOversized"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := goodCard + strings.Repeat(" ", tc.size-len(goodCard))
+			r, a := cardFixture(t, card, 200)
+			_, err := r.fetchAndValidateCard(context.Background(), a, "assayd-run-team", "abc123")
+			if tc.wantReason == "" {
+				if err != nil {
+					t.Fatalf("a card of exactly 1 MiB was rejected: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("a card over 1 MiB was accepted")
+			}
+			ce, ok := err.(*cardError)
+			if !ok {
+				t.Fatalf("not a cardError: %v", err)
+			}
+			if ce.reason != tc.wantReason {
+				t.Errorf("reason %q, want %q", ce.reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+// HTTP status takes precedence over body size: a redirect or server error must
+// be classified by its status, not masked by CardOversized if the body happens
+// to be large (design 02 §3.4).
+//
+// Mutation: check overflow before status (the original bug).
+func TestHTTPStatusTakesPrecedenceOverOversize(t *testing.T) {
+	const oversize = 1 << 20 + 1 // 1 MiB + 1 byte (independent of MaxCardBytes)
+	t.Run("302 with oversize body", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "http://elsewhere/card")
+			w.WriteHeader(http.StatusFound)
+			// Write a large body after the redirect status.
+			_, _ = w.Write([]byte(strings.Repeat("x", oversize)))
+		}))
+		defer srv.Close()
+		r, a := directFixture(t, srv)
+		_, err := r.fetchAndValidateCard(context.Background(), a, "assayd-run-team", "abc123")
+		ce, ok := err.(*cardError)
+		if !ok {
+			t.Fatalf("not a cardError: %v", err)
+		}
+		if ce.reason != "CardRedirected" {
+			t.Errorf("reason %q, want CardRedirected: the status must classify the error, "+
+				"not the body size", ce.reason)
+		}
+	})
+	t.Run("503 with oversize body", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(strings.Repeat("x", oversize)))
+		}))
+		defer srv.Close()
+		r, a := directFixture(t, srv)
+		_, err := r.fetchAndValidateCard(context.Background(), a, "assayd-run-team", "abc123")
+		if err == nil {
+			t.Fatal("a 503 was accepted")
+		}
+		// A 503 is wrapped in CardUnreachable, not CardOversized.
+		ce, ok := err.(*cardError)
+		if !ok {
+			t.Fatalf("not a cardError: %v", err)
+		}
+		if ce.reason == "CardOversized" {
+			t.Errorf("a 503 was masked as CardOversized: %v", err)
+		}
+		if !strings.Contains(err.Error(), "503") {
+			t.Errorf("the error does not name 503: %v", err)
+		}
+	})
+}
+
 // The digest is over the bytes SERVED, not over a re-marshalled struct: §3.4
 // detects drift by comparing it, and normalising would hide a change the agent
 // actually made.

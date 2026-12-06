@@ -378,7 +378,10 @@ func constantsWithPrefix(p *packages.Package, prefix string) []NamedDoc {
 	return out
 }
 
-// reasonConstants reads the Reason* constants out of internal/controller.
+// reasonConstants reads the Reason* and CondReason* constants out of
+// internal/controller. Both prefixes name condition reasons: Reason* is the
+// original convention, and CondReason* was introduced for reasons that share
+// a constant block with related helpers (e.g. CondReasonServiceRecordNotKept).
 func reasonConstants(p *packages.Package) []ReasonConst {
 	var out []ReasonConst
 	for _, f := range p.Syntax {
@@ -393,7 +396,8 @@ func reasonConstants(p *packages.Package) []ReasonConst {
 					continue
 				}
 				for _, name := range vs.Names {
-					if !strings.HasPrefix(name.Name, "Reason") {
+					if !strings.HasPrefix(name.Name, "Reason") &&
+						!strings.HasPrefix(name.Name, "CondReason") {
 						continue
 					}
 					c, ok := p.TypesInfo.Defs[name].(*types.Const)

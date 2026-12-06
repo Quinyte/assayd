@@ -35,6 +35,26 @@ func TestEveryReasonTheOperatorCanSetIsDescribed(t *testing.T) {
 	}
 }
 
+// The CondReason* prefix is recognized in addition to Reason*. Without this,
+// constants like CondReasonServiceRecordNotKept would be ignored, and the
+// reference would report their values (e.g. RevisionServiceRecordNotKept) as
+// "not found by this scan" even when tests assert them.
+//
+// Mutation (#237 A5): remove the CondReason prefix check in reasonConstants.
+func TestCondReasonConstantsAreRecognized(t *testing.T) {
+	v := vocabulary(t)
+	// CondReasonServiceRecordNotKept is defined in agent_controller.go and
+	// asserted in service_record_crd_test.go. It is a real example of a
+	// CondReason* constant that the scan must find.
+	for _, rc := range v.ReasonConsts {
+		if rc.Ident == "CondReasonServiceRecordNotKept" {
+			return // found
+		}
+	}
+	t.Error("CondReasonServiceRecordNotKept was not found in ReasonConsts; " +
+		"the CondReason* prefix is not recognized by reasonConstants")
+}
+
 // The annotation check must happen BEFORE the scan. If both fail, the user
 // should see the annotation error (which they can fix in reasons.yaml) rather
 // than a scan error (which might be transient or harder to diagnose).

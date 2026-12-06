@@ -286,14 +286,20 @@ reasons:
       that predates the field prunes it silently, so the operator could not keep
       the record of what it is about to do at the gateway.
     operator: >-
-      Refuses to write to the gateway at all. Sets `PolicyApplyIncomplete=True`,
+      Refuses any further gateway write on the pass. Sets `PolicyApplyIncomplete=True`,
       `Ready=False`, phase `Degraded` or `Pending`, and returns the error so the
       queue retries.
-    traffic: not-withdrawn
+    traffic: depends
     note: >-
-      The status write always precedes the gateway write it authorizes, so no
-      route write happens on the pass that raises this. The check is reached only
-      from the persist path, which a served Agent in steady state never calls.
+      The retention check stops further gateway writes (the status write
+      succeeded, but its response did not retain the expected auth state);
+      route writes made
+      earlier on the same pass stay in place. For example, `PreparingRoute`
+      updates the route before it persists the move to `ApplyingPolicies`, so a
+      published route re-prepared on this pass stays stripped, and a refused
+      `Adopt` may already have repointed a legacy route. The check is reached
+      only from the persist path, which a served Agent in steady state never
+      calls.
 
   - reason: AuthTargetUnrenderable
     state: >-
@@ -420,6 +426,19 @@ reasons:
     operator: >-
       Sets `Registered=False`, stamps the attempt, and requeues on the card retry
       interval.
+    traffic: not-withdrawn
+
+  - reason: CardOversized
+    state: >-
+      The card body is over 1 MiB. A card is a small document and the bound is
+      not negotiable: a valid JSON prefix followed by padding could otherwise
+      produce a digest over a truncated body, letting two distinct cards share
+      a prefix and a digest.
+    operator: >-
+      Sets `Registered=False`, stamps the attempt, clears the card digest for
+      this revision, and requeues on the card retry interval. Where the eval
+      gate applies, a revision with no recorded card digest is not promoted,
+      even if its verdict has passed.
     traffic: not-withdrawn
 
   - reason: CardProtocolUnsupported
@@ -1266,17 +1285,27 @@ reasons:
 
   - reason: PolicyWriteFailed
     state: >-
-      A create, update or delete of an `<agent>-auth` policy failed — during an
-      abandonment, a `Create`, a `Lock`, or the re-assertion of a served policy.
+      An error while managing an `<agent>-auth` policy (reading, creating,
+      updating or deleting it) during an abandonment, a `Create`, a `Lock`, or
+      the re-assertion of a served policy.
     operator: >-
-      Returns the failure out of the gateway step. `PolicyApplyIncomplete` is
-      raised, `Ready=False`, phase `Degraded` or `Pending`, and the error is
-      returned so the queue retries with backoff.
-    traffic: not-withdrawn
+      Returns the failure out of the gateway step, and the queue retries with
+      backoff. On an error other than a lost race (a conflict or an
+      already-exists), `PolicyApplyIncomplete=True` records it (as the reason,
+      or in the message when another reason, such as `ServingRouteNotAccepted`,
+      already leads), and `Ready=False` takes this reason, phase `Degraded` or
+      `Pending`. A lost race does not raise
+      this reason, though the transaction's own state may still withhold
+      `Ready`.
+    traffic: depends
     note: >-
-      No route write follows this reason on the same pass. One caveat: on the
-      abandonment arm the pass had already stripped the route before the policy
-      delete failed.
+      This reason writes no route itself, but a route stripped earlier on the
+      same pass stays stripped. For example: abandoning a `Create` that had
+      published strips its route first, and the failure may then come from the
+      policy delete or from the successor `Create`'s policy write; and a
+      `Create` still at `Publishing` whose policy went missing or changed
+      returns to `PreparingRoute`, which strips the route before
+      `ApplyingPolicies` writes the policy.
 
   - reason: ProtocolHasNoDeclaration
     state: >-
