@@ -44,7 +44,8 @@ func TestTheCRDTablesPublishValidHTML(t *testing.T) {
 				"tag: %q", m[1])
 		}
 	}
-	if !strings.Contains(page, "&lt;registry&gt;[:port]/&lt;repo&gt;") {
+	// Design 28: message shortened; still checks that placeholders escape to text.
+	if !strings.Contains(page, "&lt;registry&gt;/&lt;repo&gt;@sha256:") {
 		t.Error("the image rule's placeholders are not published as text")
 	}
 

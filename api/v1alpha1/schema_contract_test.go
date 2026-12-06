@@ -390,9 +390,9 @@ func TestExposeAuthIsRequiredAndHasNoDefault(t *testing.T) {
 // it. The BudgetSpec type stays, because an Agent stored before the refusal may
 // carry one and the revision projection still reads it.
 func TestBudgetIsRefusedAtAdmission(t *testing.T) {
-	const msg = "spec.budget is not enforced yet: no gateway rate limit and no spend backstop " +
-		"exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's " +
-		"-ratelimit and design 04's spend aggregation ship."
+	// Design 28: message shortened to stay under 200 chars while keeping facts.
+	const msg = "spec.budget is not enforced yet: no gateway rate limit or spend backstop exists. " +
+		"Remove it; accepted again when -ratelimit and spend aggregation ship (ADR-0030 step 1)."
 	if got, ok := validations(descend(t, agentSchema(t), "spec"))["!has(self.budget)"]; !ok || got != msg {
 		t.Errorf("spec has no !has(self.budget) rule with §3.1's message.\n got: %q (present %v)\nwant: %q",
 			got, ok, msg)
