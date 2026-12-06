@@ -4,6 +4,7 @@
 package conformance
 
 import (
+	"golang.org/x/mod/modfile"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -106,18 +107,31 @@ func TestGoModGatewayAPIMatchesLib(t *testing.T) {
 	// Read GWAPI_VERSION from lib.sh (e.g. "v1.6.0").
 	gwapiVersion := libPin(t, "GWAPI_VERSION")
 
-	// Parse go.mod for sigs.k8s.io/gateway-api version.
-	gomod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	// Parse go.mod properly: a regexp truncated prerelease versions and
+	// could match a comment.
+	path := filepath.Join("..", "..", "go.mod")
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read go.mod: %v", err)
 	}
-	// Match "sigs.k8s.io/gateway-api v1.6.0" (require line).
-	re := regexp.MustCompile(`sigs\.k8s\.io/gateway-api\s+(v[0-9]+\.[0-9]+\.[0-9]+)`)
-	m := re.FindStringSubmatch(string(gomod))
-	if m == nil {
-		t.Fatal("go.mod does not declare sigs.k8s.io/gateway-api")
+	f, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		t.Fatalf("parse go.mod: %v", err)
 	}
-	gomodVersion := m[1]
+	gomodVersion := ""
+	for _, r := range f.Require {
+		if r.Mod.Path == "sigs.k8s.io/gateway-api" {
+			gomodVersion = r.Mod.Version
+		}
+	}
+	for _, r := range f.Replace {
+		if r.Old.Path == "sigs.k8s.io/gateway-api" {
+			t.Fatalf("go.mod replaces sigs.k8s.io/gateway-api (with %s); this check reads the require line and does not model replacements", r.New)
+		}
+	}
+	if gomodVersion == "" {
+		t.Fatal("go.mod does not require sigs.k8s.io/gateway-api")
+	}
 
 	if gomodVersion != gwapiVersion {
 		t.Errorf("go.mod declares sigs.k8s.io/gateway-api %s but hack/lib.sh pins GWAPI_VERSION=%s; "+
