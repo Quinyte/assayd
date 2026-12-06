@@ -110,12 +110,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # helm and kubectl ship in the ubuntu-latest image. The hand-rolled
-      # installer that used to live here existed only while CI ran on a bare
-      # self-hosted box, and it carried a race: `grep -o ... | head -1` lets
-      # head close the pipe first, grep takes SIGPIPE, and pipefail turns that
-      # into a step failure. It passed in two jobs and failed in a third on the
-      # same commit, which is the signature of exactly that.
+      # helm and kubectl ship in the ubuntu-latest image.
 
       # `make verify` installs crdoc with `go install pkg@version`. That module
       # graph is outside this one, so setup-go's cache neither keys on it nor
@@ -323,12 +318,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # helm and kubectl ship in the ubuntu-latest image. The hand-rolled
-      # installer that used to live here existed only while CI ran on a bare
-      # self-hosted box, and it carried a race: `grep -o ... | head -1` lets
-      # head close the pipe first, grep takes SIGPIPE, and pipefail turns that
-      # into a step failure. It passed in two jobs and failed in a third on the
-      # same commit, which is the signature of exactly that.
+      # helm and kubectl ship in the ubuntu-latest image.
 
       - name: install k3d
         if: needs.changes.outputs.code != 'false' && matrix.distro == 'k3d'
