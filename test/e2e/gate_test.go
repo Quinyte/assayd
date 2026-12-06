@@ -211,9 +211,11 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	// Release the held request so the eval can complete. Main path: check
 	// exec success AND HTTP 200. Set released only on success so the cleanup
 	// retry still runs if this fails.
-	// /release answers 200 only if it ended a hold that was still active,
-	// which proves the route read above happened while the case was held. A
-	// 409 means the hold expired first, so that proof is missing.
+	// /release answers 200 only if it ended a hold whose deadline had not
+	// passed; with the matching Passed verdict checked below (a cancelled or
+	// timed-out case cannot produce one), that proves the route read above
+	// happened while the case was in flight. A 409 means the hold expired
+	// first, so that proof is missing.
 	if !releaseHeldChecked(heldCtx, probe, revisionSvcURL) {
 		t.Fatalf("release did not end an active hold (exec error, or the hold expired before the " +
 			"route read finished), so the route was not proven unpublished while the case was in flight")

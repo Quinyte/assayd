@@ -756,16 +756,37 @@ func TestCancellationClearsHeldState(t *testing.T) {
 	// Poll /held for 204 with a deadline; cancellation may take a moment to clear.
 	deadline := time.Now().Add(2 * time.Second)
 	var lastStatus int
+	cleared := false
 	for time.Now().Before(deadline) {
 		resp, _ := http.Get(srv.URL + "/held")
 		lastStatus = resp.StatusCode
 		resp.Body.Close()
 		if lastStatus == http.StatusNoContent {
-			return // success
+			cleared = true
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Errorf("/held after cancellation: %d, want 204", lastStatus)
+	if !cleared {
+		t.Fatalf("/held after cancellation: %d, want 204", lastStatus)
+	}
+
+	// Cancellation is terminal: a later SendMessage is not held again.
+	later := make(chan int, 1)
+	go func() {
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"hello"}]}}`)
+		resp.Body.Close()
+		later <- resp.StatusCode
+	}()
+	select {
+	case code := <-later:
+		if code != http.StatusOK {
+			t.Fatalf("SendMessage after a cancelled hold: %d, want 200", code)
+		}
+	case <-time.After(2 * time.Second):
+		_, _ = http.Post(srv.URL+"/release", "", nil) // unblock it before failing
+		t.Fatal("a SendMessage after a cancelled hold was held again; cancellation must be terminal")
+	}
 }
 
 // Exactly ONE request may own the hold. Two concurrent requests: only one

@@ -416,9 +416,11 @@ func handler() http.Handler {
 			// Active means an owner exists, nothing ended its hold, and its
 			// deadline has not passed, all read under holdMu, so an expiry that
 			// has already happened is never reported as a live hold even before
-			// the owner's own cleanup runs. The owner's request is cancelled only
-			// at the operator's case timeout (10s), after holdMax has passed, so
-			// the deadline check also covers cancellation.
+			// the owner's own cleanup runs. A cancellation is not checked here: the
+			// operator's 10s case timer starts before delivery and the hold's on
+			// receipt, so a slow delivery could let cancellation come first. The
+			// e2e therefore relies on the release AND a matching Passed verdict,
+			// which a cancelled case cannot produce, not on the 200 alone.
 			active := holdOwnerID != 0 && !holdReleased && time.Now().Before(holdDeadline)
 			if holdRelease != nil {
 				select {
