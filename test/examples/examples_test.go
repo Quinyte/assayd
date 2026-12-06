@@ -8,7 +8,6 @@
 package examples
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -445,7 +444,8 @@ printf '"%s"' "$escaped"
 	patchFile := filepath.Join(tempDir, "patch.json")
 	fakeKubectl := filepath.Join(tempDir, "kubectl")
 
-	writeFakeKubectl := func(configMapExists bool) {
+	// configMapHasLabel controls whether the existing ConfigMap has the required label.
+	writeFakeKubectl := func(configMapExists, configMapHasLabel bool, runNamespace string) {
 		// Log each call as a JSON array of arguments for exact parsing.
 		fakeScript := fmt.Sprintf(`#!/bin/bash
 # Log argv as JSON array
@@ -461,6 +461,18 @@ done
 printf ']\n' >> %q
 
 # Simulate successful commands
+# B5c: get namespace with label selector for run namespace discovery
+if [[ "$*" == *"get namespace"*"-l"* ]]; then
+  echo %q
+  exit 0
+fi
+if [[ "$*" == *"get configmap"*"jsonpath"* ]]; then
+  # B5b: check for label - return "true" or empty
+  if %s; then
+    echo "true"
+  fi
+  exit 0
+fi
 if [[ "$*" == *"get configmap"* ]]; then
   if %s; then
     exit 0  # ConfigMap exists
@@ -482,8 +494,13 @@ if [[ "$*" == *"patch configmap"* ]]; then
   done
   exit 0
 fi
+if [[ "$*" == *"apply"*"--server-side"* ]]; then
+  # B5a: single write with server-side apply - extract stdin for verification
+  cat > %q.apply
+  exit 0
+fi
 exit 0
-`, logFile, logFile, logFile, logFile, fmt.Sprintf("%t", configMapExists), knownHostname, patchFile)
+`, logFile, logFile, logFile, logFile, runNamespace, fmt.Sprintf("%t", configMapHasLabel), fmt.Sprintf("%t", configMapExists), knownHostname, patchFile, patchFile)
 		if err := os.WriteFile(fakeKubectl, []byte(fakeScript), 0755); err != nil {
 			t.Fatalf("write fake kubectl: %v", err)
 		}
@@ -522,12 +539,6 @@ exit 0
 		return calls
 	}
 
-	// readLogRaw returns the raw log file content.
-	readLogRaw := func() string {
-		data, _ := os.ReadFile(logFile)
-		return string(data)
-	}
-
 	readPatch := func() string {
 		data, _ := os.ReadFile(patchFile)
 		return string(data)
@@ -564,7 +575,7 @@ exit 0
 
 	// T12. Script refuses to run without --context (no kubectl calls at all).
 	t.Run("refuses without context", func(t *testing.T) {
-		writeFakeKubectl(false)
+		writeFakeKubectl(false, false, "assayd-run-default")
 		_, err := runScript("--namespace", "default", "--agent", "echo")
 		if err == nil {
 			t.Error("script should fail without --context")
@@ -574,11 +585,18 @@ exit 0
 		}
 	})
 
-	// T13. Every kubectl call carries --context.
+	// T13. Every kubectl call carries --context. Requires a successful run and
+	// non-empty call trace (B5 fix: the test must run to completion).
 	t.Run("all calls have context", func(t *testing.T) {
-		writeFakeKubectl(false)
-		_, _ = runScript("--context", "test-ctx", "--namespace", "myns", "--agent", "echo")
+		writeFakeKubectl(false, false, "assayd-run-myns")
+		out, err := runScript("--context", "test-ctx", "--namespace", "myns", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
 		calls := readLogCalls()
+		if len(calls) == 0 {
+			t.Fatal("expected non-empty call trace")
+		}
 		for _, call := range calls {
 			ctx := getArgValue(call, "--context")
 			if ctx != "test-ctx" {
@@ -588,16 +606,22 @@ exit 0
 	})
 
 	// T14. The script uses the product's key source label.
+	// B5a: the label is now in the YAML passed to apply --server-side.
 	t.Run("uses product label", func(t *testing.T) {
-		writeFakeKubectl(false)
+		writeFakeKubectl(false, false, "assayd-run-default")
 		_, _ = runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
-		log := readLogRaw()
-		if !strings.Contains(log, "assayd.dev/api-keys=true") {
-			t.Errorf("script does not use product label assayd.dev/api-keys=true: %s", log)
+		// The label is in the YAML stdin captured by the fake kubectl.
+		applyData, err := os.ReadFile(patchFile + ".apply")
+		if err != nil {
+			t.Fatalf("read apply stdin: %v", err)
+		}
+		if !strings.Contains(string(applyData), "assayd.dev/api-keys") {
+			t.Errorf("script does not use product label assayd.dev/api-keys=true in apply:\n%s", applyData)
 		}
 	})
 
 	// T15. Second invocation patches (doesn't replace) and uses JSON-encoded string.
+	// B5b: existing ConfigMap must have the label.
 	t.Run("second invocation patches with JSON-encoded string", func(t *testing.T) {
 		const (
 			givenContext   = "test-ctx"
@@ -605,7 +629,7 @@ exit 0
 			wantRunNS      = "assayd-run-payments"
 			wantConfigMap  = "assayd-api-keys"
 		)
-		writeFakeKubectl(true) // ConfigMap exists
+		writeFakeKubectl(true, true, wantRunNS) // ConfigMap exists with label
 		out, err := runScript("--context", givenContext, "--namespace", givenNamespace, "--agent", "echo")
 		if err != nil {
 			t.Errorf("second invocation failed: %v\n%s", err, out)
@@ -722,7 +746,7 @@ exit 0
 
 	// T16. HTTPRoute is read from the run namespace.
 	t.Run("httproute read from run namespace", func(t *testing.T) {
-		writeFakeKubectl(false)
+		writeFakeKubectl(false, false, "assayd-run-payments")
 		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
 		calls := readLogCalls()
 		routeCall := findCallWith(calls, "httproute")
@@ -737,7 +761,7 @@ exit 0
 
 	// T17. The curl Host header uses the hostname from the HTTPRoute.
 	t.Run("curl uses hostname from httproute", func(t *testing.T) {
-		writeFakeKubectl(false)
+		writeFakeKubectl(false, false, "assayd-run-testns")
 		out, _ := runScript("--context", "test-ctx", "--namespace", "testns", "--agent", "echo")
 		// The fake kubectl returns knownHostname for httproute.
 		if !strings.Contains(out, fmt.Sprintf("Host: %s", knownHostname)) {
@@ -747,7 +771,7 @@ exit 0
 
 	// T18. All ConfigMap operations target the run namespace.
 	t.Run("configmap operations target run namespace", func(t *testing.T) {
-		writeFakeKubectl(false)
+		writeFakeKubectl(false, false, "assayd-run-payments")
 		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
 		calls := readLogCalls()
 		for _, call := range calls {
@@ -760,26 +784,103 @@ exit 0
 			}
 		}
 	})
+
+	// T19. B5a: First invocation creates ConfigMap with label and data in one write.
+	t.Run("first invocation creates with single write", func(t *testing.T) {
+		writeFakeKubectl(false, false, "assayd-run-default")
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+		calls := readLogCalls()
+		// Must use apply --server-side, not create + label.
+		applyCall := findCallWith(calls, "apply", "--server-side")
+		if applyCall == nil {
+			t.Fatal("expected apply --server-side call for single write")
+		}
+		// Must NOT have separate label call.
+		labelCall := findCallWith(calls, "label", "configmap")
+		if labelCall != nil {
+			t.Error("should not have separate label call; create with label in one write")
+		}
+	})
+
+	// T20. B5b: Refuse existing ConfigMap without label.
+	t.Run("refuses existing map without label", func(t *testing.T) {
+		writeFakeKubectl(true, false, "assayd-run-default") // exists but no label
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err == nil {
+			t.Error("expected script to fail when ConfigMap lacks label")
+		}
+		if !strings.Contains(out, "lacks") && !strings.Contains(out, "label") {
+			t.Errorf("error should mention missing label; got:\n%s", out)
+		}
+	})
+
+	// T21. B5c: Long namespace name uses discovered run namespace.
+	t.Run("long namespace uses discovered run namespace", func(t *testing.T) {
+		// A namespace longer than 63 - len("assayd-run-") = 52 chars is hashed.
+		longNS := "this-is-a-very-long-namespace-name-that-exceeds-the-dns-limit"
+		// The operator hashes it; simulate the discovered name.
+		hashedRunNS := "assayd-run-this-is-a-very-long-namespace-name-th-abc123def456"
+		writeFakeKubectl(false, false, hashedRunNS)
+		out, err := runScript("--context", "test-ctx", "--namespace", longNS, "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+		calls := readLogCalls()
+		// The ConfigMap operation must target the hashed run namespace.
+		for _, call := range calls {
+			joined := strings.Join(call, " ")
+			if strings.Contains(joined, "configmap") || strings.Contains(joined, "httproute") {
+				gotNS := getArgValue(call, "-n")
+				if gotNS != hashedRunNS {
+					t.Errorf("operation -n = %q, want %q: %v", gotNS, hashedRunNS, call)
+				}
+			}
+		}
+	})
+
+	// T22. B5d: Revoke command removes only the entry, not the whole map.
+	t.Run("revoke command removes only entry", func(t *testing.T) {
+		writeFakeKubectl(false, false, "assayd-run-default")
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+		// Must NOT say "delete configmap"
+		if strings.Contains(out, "delete configmap") {
+			t.Error("revoke should not delete the whole configmap")
+		}
+		// Must use JSON patch to remove the entry.
+		if !strings.Contains(out, "patch configmap") || !strings.Contains(out, "remove") {
+			t.Errorf("revoke should use JSON patch to remove entry; got:\n%s", out)
+		}
+	})
+
+	// T23. B5b: Preserves existing key when patching.
+	t.Run("preserves existing key", func(t *testing.T) {
+		writeFakeKubectl(true, true, "assayd-run-default") // exists with label
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+		// Verify it uses patch, not create/apply.
+		calls := readLogCalls()
+		patchCall := findCallWith(calls, "patch", "configmap")
+		if patchCall == nil {
+			t.Fatal("expected patch call for existing ConfigMap")
+		}
+		// Patch should use merge, which preserves existing keys.
+		if !strings.Contains(strings.Join(patchCall, " "), "merge") {
+			t.Error("patch should use --type merge to preserve existing keys")
+		}
+	})
 }
 
-// T16. Mutation check: changing responder's default prefix.
-func TestMutationChangingDefaultPrefix(t *testing.T) {
-	// This is a conceptual mutation test. If the responder's default prefix
-	// were changed from "echo: " to something else, TestResponderBehaviorMatchesManifests
-	// would fail because the good agent's answer wouldn't contain "echo: hello".
-	// We verify this by checking that the suite case expects "echo: hello".
-	suite := decodeSuite(t, "echo-suite.yaml")
-	if len(suite.Spec.Dataset.Cases) == 0 {
-		t.Fatal("no cases")
-	}
-	c := suite.Spec.Dataset.Cases[0]
-	if c.Expect.Contains != "echo: hello" {
-		t.Errorf("suite case expects %q, want 'echo: hello' to catch prefix mutations",
-			c.Expect.Contains)
-	}
-}
-
-// T17. Mutation check: AGENT_NAME must be set in both manifests.
+// TestMutationAgentNameRequired verifies that both manifests set AGENT_NAME.
+// This is not a source-text check: the behavioural test
+// TestResponderBehaviorMatchesManifests exercises the value at runtime.
 func TestMutationAgentNameRequired(t *testing.T) {
 	for _, name := range []string{"echo-agent.yaml", "bad-revision.yaml"} {
 		a := decodeAgent(t, name)
@@ -811,39 +912,8 @@ func TestBadRevisionHasAnswerPrefix(t *testing.T) {
 	}
 }
 
-// T19. Mutation check: script content requires --context.
-func TestScriptRequiresContextInCode(t *testing.T) {
-	data := readFile(t, "api-key.sh")
-	content := string(data)
-
-	// Must have the context check.
-	if !strings.Contains(content, `if [[ -z "$CONTEXT" ]]`) {
-		t.Error("api-key.sh does not check for empty CONTEXT")
-	}
-
-	// Must have the error message about context being required.
-	if !strings.Contains(content, "--context is required") {
-		t.Error("api-key.sh does not say --context is required")
-	}
-}
-
-// T20. Script writes to run namespace, not agent namespace.
-func TestScriptUsesRunNamespace(t *testing.T) {
-	data := readFile(t, "api-key.sh")
-	content := string(data)
-
-	if !strings.Contains(content, "assayd-run-") {
-		t.Error("api-key.sh does not reference the run namespace pattern 'assayd-run-'")
-	}
-
-	// Should derive run namespace from agent namespace.
-	if !strings.Contains(content, `RUN_NAMESPACE="assayd-run-${NAMESPACE}"`) &&
-		!strings.Contains(content, "RUN_NAMESPACE=\"assayd-run-$NAMESPACE\"") {
-		t.Error("api-key.sh does not derive RUN_NAMESPACE from NAMESPACE")
-	}
-}
-
-// T21. Script checks for required dependencies before any kubectl call.
+// TestScriptChecksDependencies is a behavioural test that verifies the dependency
+// check runs before any kubectl call. It is not a source-text mutation test.
 // This is a BEHAVIORAL test: run the script with each tool missing and verify
 // it fails with a clear error and no kubectl calls.
 func TestScriptChecksDependencies(t *testing.T) {
@@ -946,14 +1016,8 @@ printf '"%s"' "$escaped"
 	}
 }
 
-// T22. Mutation check: verify context guard exists.
-func TestMutationRemoveContextGuard(t *testing.T) {
-	// Read the script and verify the guard exists.
-	data := readFile(t, "api-key.sh")
-	content := string(data)
-
-	// Count context checks - should have at least one that exits on failure.
-	if !bytes.Contains(data, []byte("exit 1")) || !strings.Contains(content, "CONTEXT") {
-		t.Error("script has no context guard with exit")
-	}
-}
+// NOTE: TestMutationChangingDefaultPrefix, TestScriptRequiresContextInCode,
+// TestScriptUsesRunNamespace, and TestMutationRemoveContextGuard were removed
+// per issue #237 (B5): these source-text mutation tests grep the script where
+// behavioural tests exist (TestAPIKeyScriptBehavior subtests T12 "refuses
+// without context", T19-23) and cannot fail independently.

@@ -96,8 +96,32 @@ if [[ -z "$AGENT" ]]; then
   exit 1
 fi
 
-# The run namespace where workloads and policies live (design 02 A42).
-RUN_NAMESPACE="assayd-run-${NAMESPACE}"
+# Discover the run namespace from the cluster. The operator labels run
+# namespaces with assayd.dev/agent-namespace=<agent-namespace>. This is safer
+# than concatenating "assayd-run-" + NAMESPACE because long namespace names are
+# hashed by the operator (internal/controller/runnamespace.go:~113-137).
+RUN_NAMESPACES=$(kubectl --context "$CONTEXT" get namespace \
+  -l "assayd.dev/agent-namespace=$NAMESPACE" \
+  -o jsonpath='{.items[*].metadata.name}' 2>/dev/null) || RUN_NAMESPACES=""
+
+# Count matches (space-separated names become newline-separated for wc).
+RUN_NS_COUNT=0
+if [[ -n "$RUN_NAMESPACES" ]]; then
+  RUN_NS_COUNT=$(echo "$RUN_NAMESPACES" | tr ' ' '\n' | grep -c .)
+fi
+
+if [[ $RUN_NS_COUNT -eq 0 ]]; then
+  echo "error: no run namespace found with label assayd.dev/agent-namespace=$NAMESPACE." >&2
+  echo "       The Agent may not have been reconciled yet. Create the Agent first." >&2
+  exit 1
+elif [[ $RUN_NS_COUNT -gt 1 ]]; then
+  echo "error: found $RUN_NS_COUNT run namespaces for agent-namespace=$NAMESPACE:" >&2
+  echo "       $RUN_NAMESPACES" >&2
+  echo "       Expected exactly one. This is an operator bug; report it." >&2
+  exit 1
+fi
+
+RUN_NAMESPACE="$RUN_NAMESPACES"
 
 # Generate a random key (32 bytes, hex-encoded = 64 characters).
 KEY=$(openssl rand -hex 32)
@@ -118,16 +142,34 @@ CONFIGMAP_NAME="assayd-api-keys"
 
 # Check if the ConfigMap exists in the RUN namespace.
 if kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" &>/dev/null; then
+  # Verify the existing ConfigMap has the required label. A map without
+  # assayd.dev/api-keys=true is ignored by agentgateway; writing to it would
+  # silently fail to authorize the key.
+  HAS_LABEL=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" \
+    -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}' 2>/dev/null) || HAS_LABEL=""
+  if [[ "$HAS_LABEL" != "true" ]]; then
+    echo "error: ConfigMap $CONFIGMAP_NAME exists in $RUN_NAMESPACE but lacks the" >&2
+    echo "       assayd.dev/api-keys=true label. Keys written to it will not be read" >&2
+    echo "       by agentgateway. Either add the label or delete the ConfigMap and retry." >&2
+    exit 1
+  fi
   # Patch to add the new entry. The entry value must be JSON-encoded as a string.
   kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" patch configmap "$CONFIGMAP_NAME" \
     --type merge -p "{\"data\":{\"$ENTRY_NAME\":$(printf '%s' "$ENTRY_JSON" | jq -Rs .)}}"
   echo "Added key to existing ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE"
 else
-  # Create a new ConfigMap with the label agentgateway requires.
-  kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" create configmap "$CONFIGMAP_NAME" \
-    --from-literal="$ENTRY_NAME=$ENTRY_JSON"
-  kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" label configmap "$CONFIGMAP_NAME" \
-    assayd.dev/api-keys=true
+  # Create a new ConfigMap with the label agentgateway requires, in one write.
+  # Using server-side apply ensures atomic creation with label and data.
+  kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" apply --server-side -f - <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: $CONFIGMAP_NAME
+  labels:
+    assayd.dev/api-keys: "true"
+data:
+  "$ENTRY_NAME": $(printf '%s' "$ENTRY_JSON" | jq -Rs .)
+EOF
   echo "Created ConfigMap $CONFIGMAP_NAME with the assayd.dev/api-keys=true label in $RUN_NAMESPACE"
 fi
 
@@ -156,5 +198,6 @@ echo "    -H 'A2A-Version: 1.0' \\"
 echo "    -H 'Authorization: Bearer $KEY' \\"
 echo "    -d '{\"message\":{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"hello\"}]}}'"
 echo ""
-echo "To clean up:"
-echo "  kubectl --context $CONTEXT -n $RUN_NAMESPACE delete configmap $CONFIGMAP_NAME"
+echo "To revoke this key (removes only this entry, not other keys):"
+echo "  kubectl --context $CONTEXT -n $RUN_NAMESPACE patch configmap $CONFIGMAP_NAME \\"
+echo "    --type=json -p '[{\"op\":\"remove\",\"path\":\"/data/$ENTRY_NAME\"}]'"

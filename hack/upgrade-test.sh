@@ -33,7 +33,6 @@ RUN_ID="$(date +%s)-$$"
 CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
 CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
 CLUSTER_3="assayd-upgrade-${RUN_ID}-3"
-TMPDIR_RUN="/tmp/assayd-upgrade-${RUN_ID}"
 
 # Chart versions. 0.4.1 has status.auth and status.eval, but lacks the newer
 # status.eval subfields (passed[], blocked, blockedFor, etc.). It has no
@@ -46,8 +45,10 @@ CHART_REPO="oci://ghcr.io/quinyte/charts/assayd"
 # The detector refreshes on a CALL after this TTL, not on a timer.
 EVAL_SUITE_TTL=30
 
-# Kubeconfigs, isolated from the shared default. Create the temp directory first.
-mkdir -p "${TMPDIR_RUN}"
+# B6c: Create the state directory atomically with mktemp -d to prevent symlink
+# attacks. The fixed path was racy: a symlink at the target could redirect
+# writes to an attacker-controlled location.
+TMPDIR_RUN=$(mktemp -d "${TMPDIR:-/tmp}/assayd-upgrade-${RUN_ID}-XXXXXX")
 KUBECONFIG_1="${TMPDIR_RUN}/kubeconfig-1"
 KUBECONFIG_2="${TMPDIR_RUN}/kubeconfig-2"
 KUBECONFIG_3="${TMPDIR_RUN}/kubeconfig-3"
@@ -66,10 +67,11 @@ ACTIVE_KUBECONFIG=""
 cleanup() {
   local exit_code=$?
   if [ "${KEEP:-0}" = "1" ]; then
-    echo "==> KEEP=1: clusters and kubeconfigs kept"
-    echo "    CLUSTER_1=${CLUSTER_1} KUBECONFIG_1=${KUBECONFIG_1}"
-    echo "    CLUSTER_2=${CLUSTER_2} KUBECONFIG_2=${KUBECONFIG_2}"
+    # B6c: Only cluster 3 survives to this point. Clusters 1 and 2 are deleted
+    # between phases, so reporting them here was misleading.
+    echo "==> KEEP=1: surviving cluster and kubeconfig kept"
     echo "    CLUSTER_3=${CLUSTER_3} KUBECONFIG_3=${KUBECONFIG_3}"
+    echo "    State dir: ${TMPDIR_RUN}"
     return
   fi
   echo "==> cleanup: deleting clusters"
@@ -150,13 +152,25 @@ crd_exists() {
 
 # crd_has_field checks if a CRD's schema has a specific field path.
 # Usage: crd_has_field agents.assayd.dev status.eval.passed
+# B6a: Read the CRD once and fail on API errors, then inspect. The old code
+# suppressed stderr and treated any failure (including API errors) as "field
+# absent", which masked real failures.
 crd_has_field() {
   local crd="$1" field_path="$2"
-  local jq_path
+  local jq_path output
   # Convert dotted path to jsonpath: status.eval.passed -> .properties.status.properties.eval.properties.passed
   jq_path="${field_path//./.properties.}"
   jq_path=".properties.${jq_path}"
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get "crd/${crd}" -o jsonpath="{.spec.versions[0].schema.openAPIV3Schema${jq_path}}" --request-timeout=10s 2>/dev/null | grep -q .
+  # Read the CRD once, fail on API error.
+  if ! output=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get "crd/${crd}" -o jsonpath="{.spec.versions[0].schema.openAPIV3Schema${jq_path}}" --request-timeout=10s 2>&1); then
+    # Distinguish NotFound from API errors.
+    if echo "${output}" | grep -q "NotFound"; then
+      return 1  # CRD not found, field absent
+    fi
+    die "API error reading CRD ${crd}: ${output}"
+  fi
+  # Field exists if the jsonpath returned any output.
+  [ -n "${output}" ]
 }
 
 # create_gated_agent creates a GATED Agent (with spec.gates) for testing conditions.
@@ -688,12 +702,15 @@ if [ "${ready_reason}" = "RunNamespaceUnavailable" ]; then
 fi
 log "  PASS: Agent not reporting RunNamespaceUnavailable"
 
-# Verify no CRD-related issues
-reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
-if [ "${reason}" = "EvalSuiteCRDAbsent" ] || [ "${reason}" = "EvalRecordNotKept" ] || [ "${reason}" = "EvalRecordUnverifiable" ]; then
-  die "TEST 4 FAIL: Agent shows CRD-stale condition after smoke upgrade: ${reason}"
-fi
-log "  PASS: smoke upgrade completed without CRD-stale conditions (GatesSkipped reason=${reason})"
+# B6b: This is a WORKLOAD smoke test, not a gate test. The agent is ungated
+# (no spec.gates), so GatesSkipped is never set — the controller takes the
+# NoGatesDeclared branch. The earlier check for EvalRecordNotKept under
+# GatesSkipped was misleading: it could never trigger on an ungated agent.
+#
+# The workload test above (spec.replicas=2 propagates to the Deployment) is
+# what this test actually verifies. The gated upgrade path is exercised by
+# TESTs 1-3.
+log "  PASS: workload smoke upgrade completed"
 
 # Clean up
 kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" delete agent test-smoke --ignore-not-found --timeout=30s --wait=false >/dev/null 2>&1

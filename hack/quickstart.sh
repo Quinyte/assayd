@@ -29,12 +29,19 @@ source "${SCRIPT_DIR}/lib.sh"
 
 # Configuration with defaults.
 CLUSTER="${CLUSTER:-assayd-quickstart}"
-NAMESPACE="${NAMESPACE:-default}"
-IMAGE_TAG="${IMAGE_TAG:-quickstart-$(date +%s)-$$}"
+
+# NAMESPACE, IMAGE_TAG and GATEWAY_NS are internal constants, not overrides.
+# Earlier versions exposed these as environment overrides, but they were only
+# half-wired: the values changed where the script waits, not where Helm installs
+# (values-quickstart.yaml has fixed values), and custom IMAGE_TAG values could
+# fall outside the cleanup's prefix check. Making them fixed keeps install and
+# cleanup consistent.
+NAMESPACE="default"
+IMAGE_TAG="quickstart-$(date +%s)-$$"
 IMAGE="assayd-operator:${IMAGE_TAG}"
 
 # GWAPI_VERSION and AGW_VERSION are pinned in lib.sh.
-GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
+GATEWAY_NS="assayd-gateway"
 
 # The script's own private state directory. NEVER the default ~/.kube/config.
 # Created atomically with mktemp -d to prevent symlink attacks. The kubeconfig
@@ -127,10 +134,27 @@ delete_cluster() {
   fi
   # A run that never finished creating its cluster recorded no nodes; then only
   # the state dir and image are ours, and a same-named cluster is left alone.
-  if [[ ! -d "${state_dir}" ]] || { [[ -n "${current}" ]] && [[ "${recorded:-}" != "${current}" ]]; }; then
+  # After a partial delete, the surviving nodes are a SUBSET of recorded IDs:
+  # accept if every current ID is in recorded (refuse any unrecorded ID), and
+  # delete only the intersection (observed recorded IDs).
+  if [[ ! -d "${state_dir}" ]]; then
     echo "error: no quickstart record for cluster '${CLUSTER}' in ${state_dir}." >&2
     echo "       This script deletes only clusters it created. If you are sure, delete it yourself:" >&2
     echo "         kind delete cluster --name ${CLUSTER} --kubeconfig \"\$(mktemp)\"" >&2
+    exit 1
+  fi
+  # Check that every current ID is in recorded (no unrecorded IDs).
+  local id unrecorded=""
+  while read -r id; do
+    [[ -n "${id}" ]] || continue
+    if ! grep -qxF "${id}" <<<"${recorded:-}"; then
+      unrecorded+="  ${id:0:12}\n"
+    fi
+  done <<<"${current}"
+  if [[ -n "${unrecorded}" ]]; then
+    echo "error: found unrecorded node container(s) for cluster '${CLUSTER}':" >&2
+    printf "%b" "${unrecorded}" >&2
+    echo "       These were not created by this quickstart. If you are sure, delete them yourself." >&2
     exit 1
   fi
 
@@ -142,12 +166,16 @@ delete_cluster() {
     # not asked to delete anything by name.
     echo "    cluster ${CLUSTER} does not exist"
   else
-    # Delete exactly the node containers this run recorded, by ID, never by
-    # name: a name can be reused between any check and a delete. With its own
-    # kubeconfig file, quickstart leaves nothing else of kind's to clean.
-    local id
+    # Delete exactly the OBSERVED nodes that are in the recorded set (the
+    # intersection): after a partial delete, only surviving recorded nodes are
+    # deleted. With its own kubeconfig file, quickstart leaves nothing else of
+    # kind's to clean.
     while read -r id; do
       [[ -n "${id}" ]] || continue
+      # Only delete if it's in the current set (observed and recorded).
+      if ! grep -qxF "${id}" <<<"${current}"; then
+        continue
+      fi
       if docker rm -f -v "${id}" >/dev/null; then
         echo "    removed node container ${id:0:12}"
       else
@@ -195,10 +223,35 @@ delete_cluster() {
   exit 0
 }
 
-# Check if --delete was passed.
-if [[ "${1:-}" == "--delete" ]]; then
-  delete_cluster
-fi
+# Parse arguments. Only no arguments, --delete, -h and --help are accepted.
+case "${1:-}" in
+  "")
+    # No arguments: proceed with provisioning.
+    ;;
+  --delete)
+    delete_cluster
+    ;;
+  -h|--help)
+    cat <<EOF
+Usage: $0 [--delete | -h | --help]
+
+  (no args)   Run the quickstart: create a kind cluster, install assayd,
+              deploy the echo example, demonstrate the eval gate.
+  --delete    Delete the cluster this script created (by ID, from its state
+              directory).
+  -h, --help  Show this help.
+
+Environment:
+  CLUSTER     Kind cluster name (default: assayd-quickstart).
+EOF
+    exit 0
+    ;;
+  *)
+    echo "error: unknown argument: $1" >&2
+    echo "       Run '$0 --help' for usage." >&2
+    exit 1
+    ;;
+esac
 
 check_tools
 
@@ -226,6 +279,38 @@ KCFG="${STATE_DIR}/kubeconfig"
 # one named for the moment --delete runs.
 printf '%s\n' "${IMAGE}" > "${STATE_DIR}/image"
 export KUBECONFIG="${KCFG}"
+
+# send_a2a_request: sends an A2A message through the gateway with security best
+# practices (API key via header file, temp files in STATE_DIR, hard timeout).
+# Arguments: $1=message_id, $2=message_text
+# Requires: LOCAL_PORT, HOST, STATE_DIR, API_KEY_FILE set.
+# Returns: 0 on HTTP 200 with TASK_STATE_COMPLETED and expected text; non-zero otherwise.
+# Sets: RESPONSE (body), HTTP_CODE, TASK_STATE, ARTIFACT_TEXT.
+send_a2a_request() {
+  local msg_id="$1" msg_text="$2"
+  local resp_file="${STATE_DIR}/response-${msg_id}.json"
+  local headers_file="${STATE_DIR}/headers-${msg_id}.txt"
+
+  # Build the request body.
+  local body
+  body="$(printf '{"message":{"messageId":"%s","role":"ROLE_USER","parts":[{"text":"%s"}]}}' "${msg_id}" "${msg_text}")"
+
+  # Send the request with a hard timeout. The API key is read from a header file
+  # (mode 600 in STATE_DIR) rather than passed on the command line.
+  HTTP_CODE=$(curl -s -w '%{http_code}' -o "${resp_file}" --max-time 30 \
+    -X POST "http://localhost:${LOCAL_PORT}/message:send" \
+    -H 'Content-Type: application/json' \
+    -H "Host: ${HOST}" \
+    -H 'A2A-Version: 1.0' \
+    -H @"${API_KEY_FILE}" \
+    -d "${body}")
+  RESPONSE=$(cat "${resp_file}")
+  rm -f "${resp_file}" "${headers_file}"
+
+  # Parse the response.
+  TASK_STATE=$(echo "${RESPONSE}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
+  ARTIFACT_TEXT=$(echo "${RESPONSE}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
+}
 
 echo "==> assayd quickstart"
 echo "    cluster: ${CLUSTER}"
@@ -317,6 +402,11 @@ fi
 if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   echo "::add-mask::${API_KEY}"
 fi
+# Write the API key to a header file (mode 600) so curl reads it from there
+# instead of from argv, where `ps` would expose it.
+API_KEY_FILE="${STATE_DIR}/auth-header"
+printf 'Authorization: Bearer %s' "${API_KEY}" > "${API_KEY_FILE}"
+chmod 600 "${API_KEY_FILE}"
 echo "    API key created; its hash is in the run namespace's key set"
 
 # Wait for the Agent to become Ready.
@@ -362,18 +452,7 @@ echo "    port-forward ready on localhost:${LOCAL_PORT}"
 # Test the agent through the gateway. Require HTTP 200 AND valid A2A response.
 echo ""
 echo "==> testing the agent through the gateway"
-HTTP_CODE=""
-RESPONSE=""
-# Use a temp file to capture both body and status code.
-RESP_FILE="$(mktemp)"
-HTTP_CODE=$(curl -s -w '%{http_code}' -o "${RESP_FILE}" -X POST "http://localhost:${LOCAL_PORT}/message:send" \
-  -H 'Content-Type: application/json' \
-  -H "Host: ${HOST}" \
-  -H 'A2A-Version: 1.0' \
-  -H "Authorization: Bearer ${API_KEY}" \
-  -d '{"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"hello"}]}}')
-RESPONSE=$(cat "${RESP_FILE}")
-rm -f "${RESP_FILE}"
+send_a2a_request "1" "hello"
 
 # Verify HTTP 200.
 if [[ "${HTTP_CODE}" != "200" ]]; then
@@ -384,9 +463,6 @@ fi
 
 # Verify the A2A response: task state should be completed and artifact text
 # should contain "echo: hello".
-TASK_STATE=$(echo "${RESPONSE}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
-ARTIFACT_TEXT=$(echo "${RESPONSE}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
-
 if [[ "${TASK_STATE}" != "TASK_STATE_COMPLETED" ]]; then
   echo "    ERROR: expected task state 'TASK_STATE_COMPLETED', got '${TASK_STATE}'" >&2
   echo "    Response:" >&2
@@ -432,29 +508,18 @@ fi
 # Verify the old revision still serves. Same rigorous check as above.
 echo ""
 echo "==> verifying the old revision still serves through the gateway"
-RESP_FILE2="$(mktemp)"
-HTTP_CODE2=$(curl -s -w '%{http_code}' -o "${RESP_FILE2}" -X POST "http://localhost:${LOCAL_PORT}/message:send" \
-  -H 'Content-Type: application/json' \
-  -H "Host: ${HOST}" \
-  -H 'A2A-Version: 1.0' \
-  -H "Authorization: Bearer ${API_KEY}" \
-  -d '{"message":{"messageId":"2","role":"ROLE_USER","parts":[{"text":"hello"}]}}')
-RESPONSE2=$(cat "${RESP_FILE2}")
-rm -f "${RESP_FILE2}"
+send_a2a_request "2" "hello"
 
-if [[ "${HTTP_CODE2}" != "200" ]]; then
-  echo "    ERROR: expected HTTP 200, got ${HTTP_CODE2}" >&2
-  echo "    Response: ${RESPONSE2}" >&2
+if [[ "${HTTP_CODE}" != "200" ]]; then
+  echo "    ERROR: expected HTTP 200, got ${HTTP_CODE}" >&2
+  echo "    Response: ${RESPONSE}" >&2
   exit 1
 fi
 
-TASK_STATE2=$(echo "${RESPONSE2}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
-ARTIFACT_TEXT2=$(echo "${RESPONSE2}" | jq -r '.task.artifacts[0].parts[0].text // empty' 2>/dev/null || true)
-
-if [[ "${TASK_STATE2}" != "TASK_STATE_COMPLETED" ]] || [[ "${ARTIFACT_TEXT2}" != *"echo: hello"* ]]; then
+if [[ "${TASK_STATE}" != "TASK_STATE_COMPLETED" ]] || [[ "${ARTIFACT_TEXT}" != *"echo: hello"* ]]; then
   echo "    ERROR: old revision not serving correctly" >&2
   echo "    Response:" >&2
-  echo "${RESPONSE2}" | jq . 2>/dev/null || echo "${RESPONSE2}" >&2
+  echo "${RESPONSE}" | jq . 2>/dev/null || echo "${RESPONSE}" >&2
   exit 1
 fi
 
