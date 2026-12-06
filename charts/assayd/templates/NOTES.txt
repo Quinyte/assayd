@@ -8,9 +8,10 @@ deploy: `kubectl get agents -A`.
   GATEWAY DISABLED
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-`gateway.enabled` is false. The operator makes no new gateway writes; existing
-routes and policies are left as they are. Every Agent carries
-`GovernanceSkipped=GatewayDisabled`.
+`gateway.enabled` is false. The operator makes no new gateway writes, so it
+adds no gateway authentication, and assayd installs no budgets, tool filters
+or NetworkPolicy. Routes and policies an earlier install wrote are left as they
+are, unmanaged. Every Agent carries `GovernanceSkipped=GatewayDisabled`.
 
 What assayd enforces today:
 https://github.com/Quinyte/assayd/blob/main/docs/status.md#what-is-true-today
@@ -22,9 +23,14 @@ https://github.com/Quinyte/assayd/blob/main/docs/install.md
   GATEWAY ENABLED
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-The operator emits an HTTPRoute and AgentgatewayPolicy per API-key Agent. It
-verifies routes through `gateway.servingUrl` and may hold them; see:
+Requires the Gateway API CRDs, the agentgateway CRDs and the agentgateway
+controller; the operator refuses to start without HTTPRoute or AgentgatewayPolicy.
+
+The operator writes gateway routes and, for eligible API-key Agents, an
+AgentgatewayPolicy, and verifies them through `gateway.servingUrl`. When it
+holds a route, or when `servingUrl` reaches the wrong target, see:
 https://github.com/Quinyte/assayd/blob/main/docs/troubleshooting.md#gateway-admits-listenersets-or-has-a-gateway-level-policy
+https://github.com/Quinyte/assayd/blob/main/docs/troubleshooting.md#gatewayservingurl-reaches-the-wrong-target
 
 What assayd enforces today:
 https://github.com/Quinyte/assayd/blob/main/docs/status.md#what-is-true-today
@@ -33,8 +39,8 @@ https://github.com/Quinyte/assayd/blob/main/docs/status.md#what-is-true-today
 This chart rendered the Gateway in {{ .Values.gateway.namespace }} with
 listener `http` on port 8080 and `tools` on port 8081.
 {{- else }}
-The Gateway namespace must exist before this chart is installed: the chart
-renders Roles into it. Create a Gateway with a listener named `http`:
+If `gateway.namespace` names a namespace other than {{ .Values.namespace }}, it
+must exist before install: the chart renders Roles into it. Create a Gateway with a listener named `http`:
 
   allowedRoutes: {namespaces: {from: Selector,
     selector: {matchLabels: {assayd.dev/run-namespace: "true"}}}}

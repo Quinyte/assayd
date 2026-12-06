@@ -99,13 +99,13 @@ A group of 4 key(s).
 
 **Default:** `0.1.0`
 
-Pinned, never floating. Render is refused when this repository is the default, tag equals appVersion and no digest is set: that image is not published. See docs/install.md 'Path B: From a checkout'.
+Use a pinned tag or a digest. The chart refuses an empty tag, `latest`, and, with this default repository, a tag equal to appVersion with no digest (that image is not published): https://github.com/Quinyte/assayd/blob/main/docs/install.md#path-b-from-a-checkout-managed-gateway
 
 #### `operator.image.digest`
 
 **Default:** `""`
 
-Wins over tag when set. Verify before running: docs/supply-chain.md#verify-a-release
+Wins over tag when set. Verify before running: https://github.com/Quinyte/assayd/blob/main/docs/supply-chain.md#verify-a-release
 
 #### `operator.image.pullPolicy`
 
@@ -115,7 +115,7 @@ Wins over tag when set. Verify before running: docs/supply-chain.md#verify-a-rel
 
 **Default:** `2`
 
-Prod: 2 (standby takes over on node failure). Local: forced to 1. The standby is not Ready until it holds the lease; a forbidden lease leaves /readyz failing. See docs/install.md#wait-for-the-operator
+Prod: 2 (standby takes over on node failure). Local: forced to 1. With leaderElection, only the leader is Ready, and a forbidden lease leaves /readyz failing. Fresh installs wait for one Ready pod ("Wait for the operator" in https://github.com/Quinyte/assayd/blob/main/docs/install.md#path-a-published-chart-050-bring-your-own-gateway); upgrades: https://github.com/Quinyte/assayd/blob/main/docs/install.md#wait-for-the-operator
 
 ### `operator.leaderElection`
 
@@ -205,7 +205,7 @@ Namespace the operator runs in. CRs may live anywhere; workloads and material li
 
 **Default:** `true`
 
-Whether the chart creates the operator's namespace. See docs/install.md §6.
+Whether the chart creates the operator's namespace (and so a Gateway namespace that falls back to it). See https://github.com/Quinyte/assayd/blob/main/docs/install.md#changing-namespace-settings-on-an-existing-release
 
 ## `gateway`
 
@@ -215,7 +215,7 @@ A group of 7 key(s).
 
 **Default:** `false`
 
-When false, the operator makes no new gateway writes. See docs/status.md#what-is-true-today
+When true, requires the Gateway API CRDs, the agentgateway CRDs and the agentgateway controller (the operator refuses to start without HTTPRoute or AgentgatewayPolicy). When false, the operator makes no new gateway writes: https://github.com/Quinyte/assayd/blob/main/docs/status.md#what-is-true-today
 
 ### `gateway.managed`
 
@@ -245,7 +245,7 @@ Base URL of the serving listener (the 401 probe destination). Required when enab
 
 **Default:** `""`
 
-Gateway namespace. With managed=false, empty falls back to .Values.namespace. With managed=true, must be set explicitly and differ from operator namespace.
+Gateway namespace. With managed=false, empty falls back to .Values.namespace (which the chart creates when createNamespace is true); any other value must already exist, because the chart renders Roles into it. With managed=true, must be set explicitly and differ from operator namespace.
 
 ### `gateway.hostnameSuffix`
 
@@ -267,7 +267,7 @@ Additional identities permitted to write assayd.dev namespace labels AND that ge
 
 A group of 2 key(s).
 
-Identities permitted to write ConfigMaps labelled assayd.dev/api-keys. Such ConfigMaps hold API-key hashes; writing one mints a principal. See docs/install.md#admission-identities
+Identities permitted to write ConfigMaps labelled assayd.dev/api-keys. Such ConfigMaps hold API-key hashes; writing one mints a principal. See https://github.com/Quinyte/assayd/blob/main/docs/install.md#admission-identities
 
 #### `admission.apiKeyWriters.users`
 
@@ -281,7 +281,7 @@ Identities permitted to write ConfigMaps labelled assayd.dev/api-keys. Such Conf
 
 A group of 2 key(s).
 
-Identities permitted to attach HTTPRoute/GRPCRoute to the assayd Gateway on any listener BUT the serving listener `http`. Grants no RBAC; the Gateway's allowedRoutes and the hostname checks still apply. See docs/install.md#admission-identities
+Identities permitted to attach HTTPRoute/GRPCRoute to the assayd Gateway on any listener BUT the serving listener `http`. Grants no RBAC; the Gateway's allowedRoutes and the hostname checks still apply. See https://github.com/Quinyte/assayd/blob/main/docs/install.md#admission-identities
 
 #### `admission.toolRouteWriters.users`
 
