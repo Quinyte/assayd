@@ -79,15 +79,15 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 // effective USER of the final stage, or "" if none, or an error message if
 // any stage uses heredoc syntax (which this parser does not handle). It drops
 // comment and blank lines, as BuildKit does inside a continued instruction,
-// joins a line ending in an odd number of backslashes to the next, refuses a
-// `# escape=` directive, and treats keywords case-insensitively.
+// joins a line ending in a single backslash to the next (as BuildKit does),
+// refuses a `# escape=` directive, and treats keywords case-insensitively.
 func finalStageUser(content string) (user string, errMsg string) {
 	// Drop comment and blank lines BEFORE joining continuations: a comment
 	// ending in \ is not continued, and BuildKit skips blank lines inside a
 	// continued instruction, so `USER \`, a blank line, then `0:0` is USER 0:0.
 	// A parser directive can change the escape character; refuse rather than
 	// guess what continues a line.
-	if regexp.MustCompile(`(?im)^#\s*escape\s*=`).MatchString(content) {
+	if regexp.MustCompile(`(?im)^\s*#\s*escape\s*=`).MatchString(content) {
 		return "", "`# escape=` directive found: this check assumes `\\` continues a line"
 	}
 	var instructions []string
@@ -97,12 +97,11 @@ func finalStageUser(content string) (user string, errMsg string) {
 		if t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		// A line continues only when it ends in an ODD number of backslashes
-		// (ignoring trailing spaces, tabs and \r): `\\` is an escaped,
-		// literal backslash, as BuildKit reads it.
+		// As BuildKit reads it: a line continues when it ends in a backslash
+		// (ignoring trailing spaces, tabs and \r) that is NOT itself preceded
+		// by a backslash, whatever the count; `\\` and `\\\` end the line.
 		body := strings.TrimRight(line, " \t\r")
-		n := len(body) - len(strings.TrimRight(body, "\\"))
-		if n%2 == 1 {
+		if strings.HasSuffix(body, "\\") && !strings.HasSuffix(body, "\\\\") {
 			pending += body[:len(body)-1]
 			continue
 		}
