@@ -40,7 +40,7 @@ An agent framework or LLM runtime, a sandbox, an identity system, or an agent re
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
 | [docs/roadmap/v0.6.md](docs/roadmap/v0.6.md) | The active roadmap |
-| [docs/architecture.md](docs/architecture.md) | Full architecture (canonical) |
+| [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |
 | [SECURITY.md](SECURITY.md) | Security policy and what is NOT yet enforced |
 
 ## Licence

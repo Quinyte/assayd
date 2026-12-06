@@ -231,7 +231,7 @@ The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlis
 
 Build and push `test/mcpserver`, the e2e's two-tool MCP server. It serves Streamable HTTP on port `8080` with two tools, `echo_text` and `delete_everything`.
 
-**On k3d, the host and the nodes know the registry by different names.** Push to one repository and reference the other (this matches install.md §3 Path B):
+**On k3d, the host and the nodes know the registry by different names.** Push to one repository and reference the other:
 
 ```bash
 # These must match the registry you created with k3d
