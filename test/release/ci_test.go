@@ -222,7 +222,7 @@ func TestTheClassifierStep(t *testing.T) {
 			runGit := func(args ...string) {
 				cmd := exec.Command("git", args...)
 				cmd.Dir = repo
-				cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t.t",
+				cmd.Env = append(fixtureGitEnv(), "GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@t.t",
 					"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=t@t.t")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -234,8 +234,6 @@ func TestTheClassifierStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			runGit("init", "-b", "main")
-			runGit("config", "user.email", "t@t.t")
-			runGit("config", "user.name", "test")
 
 			// Create base commit with a file
 			baseFile := filepath.Join(repo, "base.txt")
@@ -711,4 +709,19 @@ func TestChangesJobOutputsCode(t *testing.T) {
 	if got := outputs["code"]; got != wantOutput {
 		t.Errorf("changes job output 'code' is %q, want %q", got, wantOutput)
 	}
+}
+
+// fixtureGitEnv is the environment for git commands run against a fixture
+// repository: the caller's, minus every GIT_* variable. Run under a hook or a
+// tool that exports GIT_DIR or GIT_WORK_TREE, an inherited variable points git
+// at the enclosing repository, so a fixture's `git init` and commits land
+// there instead of in the temp dir.
+func fixtureGitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	return env
 }
