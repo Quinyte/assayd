@@ -12,7 +12,7 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
 - `kubectl` configured with an explicit context (this example never uses the ambient context)
 - `jq` (the api-key.sh script uses it to JSON-encode the key entry)
 
-**Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The Path B command in `docs/install.md` and the quickstart already list both groups. For a custom install, set the full list, because the flag replaces it: `--set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}'`.
+**Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The Path B command in `docs/install.md` lists both `system:masters` and `kubeadm:cluster-admins`; the quickstart lists `kubeadm:cluster-admins`. For a custom install, pass the full list you intend, because the flag replaces it: `--set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}'`.
 
 ## Files
 

@@ -294,13 +294,19 @@ Keep the same `operator.image.*` overrides you used at install. If you built a n
 
 ### Changing namespace settings on an existing release
 
-The chart now marks the operator Namespace, and the managed Gateway Namespace, `helm.sh/resource-policy: keep`, so Helm does not delete them when a later revision stops rendering them. A Namespace rendered by an earlier chart revision does not have that annotation yet, and **the chart does not check for it**. So before setting `createNamespace=false`, changing `namespace` or `gateway.namespace`, or turning `gateway.managed` off on an existing release:
+On an upgrade, Helm deletes every object the previous release revision rendered and the new revision does not, unless the **live** object carries `helm.sh/resource-policy: keep`. That includes Namespaces. (On uninstall, Helm reads `keep` from the stored manifest instead.) This chart now renders the operator Namespace, and the managed Gateway Namespace, with `keep`. A Namespace rendered by an earlier chart revision does not have it yet, and **the chart does not check**.
 
-1. Upgrade once with your existing values. This adds `keep`.
-2. Check it: `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep` for each namespace you are about to stop rendering.
-3. Then make the change in a later upgrade.
+Before you set `createNamespace=false`, change `namespace` or `gateway.namespace`, or turn `gateway.managed` off on an existing release:
 
-Skipping step 1 lets Helm delete the namespace and everything in it.
+1. See which Namespaces the release renders today:
+   `helm get manifest assayd -n <release-namespace> | grep -A2 '^kind: Namespace'`.
+   A pre-created Namespace that is not listed is not at risk, and needs no further step.
+2. For each listed Namespace you are about to stop rendering, upgrade once to this chart **rendering it**: keep `namespace`, `gateway.namespace` and `gateway.managed` as they are, and pass `--set createNamespace=true` explicitly. Older chart revisions rendered the operator Namespace even when `createNamespace=false` was set, so "your existing values" may not render it now.
+3. Check that the live Namespace carries the annotation:
+   `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep`.
+4. Then make the change in a later upgrade.
+
+If you skip step 2, Helm deletes the Namespace and everything in it on the upgrade that stops rendering it.
 
 ### Wait for the operator
 

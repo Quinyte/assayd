@@ -21,6 +21,6 @@ metadata:
   annotations:
     # Helm does not delete a kept object on uninstall, or when a later revision
     # stops rendering it. A Namespace rendered by an earlier chart lacks this
-    # until one upgrade with unchanged values adds it (docs/install.md §6).
+    # until an upgrade that renders it adds it (docs/install.md §6).
     helm.sh/resource-policy: keep
 {{- end }}
