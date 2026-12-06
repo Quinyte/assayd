@@ -24,7 +24,11 @@ concurrency:
 
 env:
   K3D_VERSION: v5.9.0
+  K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
   KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  # kind-action verifies kind against upstream's checksum file.
+  KIND_VERSION: v0.31.0
   RUNNER_ARCH_SUFFIX: amd64
 
 jobs:
@@ -169,19 +173,19 @@ jobs:
       - name: release workflow refuses a dispatch from the wrong ref
         run: make release-workflow
 
-      - name: chart doctrine (pod budget, stateful allowlist, RBAC drift)
-        run: make chart
-
+      # kubeconform must be installed before `make chart` because
+      # test/chart/gateway_schema_test.go validates the vendored schema.
       - name: install kubeconform
         run: |
           set -euo pipefail
-          # /usr/local/bin is already on PATH here. Writing to ~/.local/bin was a
-          # leftover from the self-hosted runner, where sudo needed a password —
-          # and it depended on a mkdir in a step that no longer exists.
           curl -sSLo /tmp/kubeconform.tar.gz \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-${RUNNER_ARCH_SUFFIX}.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum --check --strict
           sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
           kubeconform -v
+
+      - name: chart doctrine (pod budget, stateful allowlist, RBAC drift)
+        run: make chart
 
       - name: rendered manifests validate against supported k8s versions
         run: make chart-conform
@@ -331,6 +335,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSLo /tmp/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-${RUNNER_ARCH_SUFFIX}"
+          echo "${K3D_SHA256}  /tmp/k3d" | sha256sum --check --strict
           sudo install -m 0755 /tmp/k3d /usr/local/bin/k3d
           k3d version
 
@@ -390,11 +395,11 @@ jobs:
           cache: true
 
       - name: install kind
-        run: |
-          set -euo pipefail
-          curl -sSLo /tmp/kind "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64"
-          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
-          kind version
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+          version: ${{ env.KIND_VERSION }}
+          kubectl_version: v1.35.0
 
       - name: upgrade test
         run: make upgrade-test
@@ -410,17 +415,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
 
       - name: install kind
-        run: |
-          set -euo pipefail
-          curl -sSLo /tmp/kind "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64"
-          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
-          kind version
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+          version: ${{ env.KIND_VERSION }}
+          kubectl_version: v1.35.0
 
       - name: quickstart
         run: make quickstart

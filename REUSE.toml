@@ -68,3 +68,11 @@ path = ["test/conformance/testdata/agentgateway-crds-1.4.1.tgz", "test/conforman
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Solo.io, Inc."
 SPDX-License-Identifier = "Apache-2.0"
+
+# Gateway API CRD schema, derived from kubernetes-sigs/gateway-api v1.6.0.
+# The JSON schema is extracted from the CRD and transformed for kubeconform.
+[[annotations]]
+path = ["test/chart/testdata/schemas/gateway.networking.k8s.io/gateway_v1.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "The Kubernetes Authors"
+SPDX-License-Identifier = "Apache-2.0"
