@@ -18,9 +18,10 @@ operator:
     # https://github.com/Quinyte/assayd/blob/main/docs/supply-chain.md#verify-a-release
     digest: ""
     pullPolicy: IfNotPresent
-  # Prod: 2 (standby takes over on node failure). Local: forced to 1. With
-  # leaderElection, only the leader is Ready, and a forbidden lease leaves /readyz
-  # failing. Fresh installs wait for one Ready pod ("Wait for the operator" in
+  # Prod: 2 (with leaderElection, a surviving standby takes over if the leader's
+  # node fails; placement on separate nodes is preferred, not guaranteed).
+  # Local: forced to 1. With leaderElection, only the leader is Ready, and a
+  # forbidden lease leaves /readyz failing. Fresh installs wait for one Ready pod ("Wait for the operator" in
   # https://github.com/Quinyte/assayd/blob/main/docs/install.md#path-a-published-chart-050-bring-your-own-gateway);
   # upgrades: https://github.com/Quinyte/assayd/blob/main/docs/install.md#wait-for-the-operator
   replicas: 2
@@ -83,9 +84,9 @@ gateway:
   # Base URL of the serving listener (the 401 probe destination). Required when enabled=true.
   # Must be absolute http(s) URL naming only host and optional port (no path, no credentials).
   servingUrl: ""
-  # Gateway namespace. With managed=false, empty falls back to .Values.namespace
-  # (which the chart creates when createNamespace is true); any other value must
-  # already exist, because the chart renders Roles into it.
+  # Gateway namespace. With managed=false, empty falls back to .Values.namespace.
+  # It must exist before install unless the chart creates it (fallback with
+  # createNamespace=true), because the chart renders Roles into it.
   # With managed=true, must be set explicitly and differ from operator namespace.
   namespace: ""
 
