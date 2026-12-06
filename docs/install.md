@@ -9,8 +9,8 @@ This guide takes a fresh cluster to a working assayd install with the gateway en
 | Component | Version | Source |
 |-----------|---------|--------|
 | Kubernetes | `>=1.30.0` | `charts/assayd/Chart.yaml` |
-| Gateway API CRDs | `v1.6.0`, standard channel | `hack/e2e.sh` |
-| agentgateway | `1.5.0` | `hack/e2e.sh` |
+| Gateway API CRDs | `v1.6.0`, standard channel | `hack/lib.sh` |
+| agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
 The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The gateway e2e tests run on k3d; on kind they skip because kind's default CNI does not enforce NetworkPolicy. The responder tests skip on kind for lack of a wired registry.
@@ -25,9 +25,9 @@ kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/downloa
 
 ```bash
 helm upgrade --install agentgateway-crds oci://ghcr.io/agentgateway/charts/agentgateway-crds \
-  --version 1.5.0 -n agentgateway --create-namespace
+  --version 1.8.1 -n agentgateway --create-namespace
 helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgateway \
-  --version 1.5.0 -n agentgateway --wait --timeout 5m
+  --version 1.8.1 -n agentgateway --wait --timeout 5m
 ```
 
 ## 3. Install the chart
@@ -170,7 +170,9 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 `<hex>` is the lowercase hex SHA-256 of the key's bytes, with no trailing newline. agentgateway reads `data` only—`binaryData` entries are ignored. See [examples/api-key.sh](../examples/api-key.sh).
 
-**Key propagation:** agentgateway reads key sets live. A new key takes effect within seconds to two minutes. Do not put one key in two `ConfigMap`s—agentgateway calls that undefined.
+**Key propagation:** agentgateway reads key sets live. A new key takes effect within seconds to two minutes.
+
+**One hash, one source:** each key’s hash must appear in exactly one labelled `ConfigMap`. If the same hash appears in two `ConfigMap`s with different groups, agentgateway 1.8.1 resolves it to the source that sorts last by namespace/name and assayd reports nothing. That is an administrator error, not a supported configuration.
 
 Until you write a key, every API-key Agent reads `Ready=False`, reason `ApiKeySourceEmpty`.
 

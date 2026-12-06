@@ -33,9 +33,7 @@ NAMESPACE="${NAMESPACE:-default}"
 IMAGE_TAG="${IMAGE_TAG:-quickstart-$(date +%s)-$$}"
 IMAGE="assayd-operator:${IMAGE_TAG}"
 
-# Pinned versions (can override lib.sh defaults).
-GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
-AGW_VERSION="${AGW_VERSION:-1.5.0}"
+# GWAPI_VERSION and AGW_VERSION are pinned in lib.sh.
 GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
 
 # The script's own private state directory. NEVER the default ~/.kube/config.

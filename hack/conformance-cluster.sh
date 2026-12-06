@@ -10,7 +10,7 @@
 #   - AGW_VERSION (1.4.1), the release design 03 is pinned to, for every test
 #     but the first slice's. Two of them rest on `burst: -1`, which 1.5.0
 #     refuses at admission (docs/research/agentgateway-v1.5.0-delta-2026-09.md).
-#   - SLICE_AGW_VERSION (1.5.0), the release the operator's e2e runs, for the
+#   - SLICE_AGW_VERSION (1.8.1), the release the operator's e2e runs, for the
 #     first slice's cases (TestSlice*, design 03 §8.1). Each fails, never
 #     skips, on a cluster whose controller is another release.
 #
@@ -39,7 +39,7 @@ RUN_ID="$(( $(date +%s) % 1000000 ))-$$"
 CLUSTER="${CONF_CLUSTER:-assayd-cf-${RUN_ID}}"
 SLICE_CLUSTER="${CLUSTER}-slice"
 AGW_VERSION="${AGW_VERSION:-1.4.1}"
-SLICE_AGW_VERSION="${SLICE_AGW_VERSION:-1.5.0}"
+SLICE_AGW_VERSION="${SLICE_AGW_VERSION:-1.8.1}"
 GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
 KEEP="${KEEP:-0}"
 

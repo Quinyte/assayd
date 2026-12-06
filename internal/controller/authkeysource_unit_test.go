@@ -76,7 +76,7 @@ func TestOnlyAMatchLabelsSelectorIsRead(t *testing.T) {
 }
 
 // Entries are counted under data alone, per ConfigMap, never parsed: agentgateway
-// 1.5.0 builds its key set from a ConfigMap's data and never reads binaryData
+// 1.8.1 builds its key set from a ConfigMap's data and never reads binaryData
 // (design 03 A88 (3), §9 D8 decided (R1), A89). The empty-case message names
 // at most five ConfigMaps, and says how many hold entries only under
 // binaryData.
@@ -93,7 +93,7 @@ func TestAKeySourceIsCountedNotParsed(t *testing.T) {
 	}
 	if !strings.Contains(msg, "2 ConfigMap(s)") || !strings.Contains(msg, "none of which holds an entry in data") ||
 		!strings.Contains(msg, "1 of them holds entries under binaryData") ||
-		!strings.Contains(msg, "which agentgateway 1.5.0 does not read") ||
+		!strings.Contains(msg, "which agentgateway 1.8.1 does not read") ||
 		!strings.Contains(msg, "under data rather than binaryData") ||
 		!strings.Contains(msg, "in one of them or in a new ConfigMap in ns labelled a=b") {
 		t.Errorf("the binaryData-only message does not say the binaryData entries exist and are not read: %s", msg)

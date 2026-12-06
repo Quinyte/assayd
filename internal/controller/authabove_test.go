@@ -30,15 +30,35 @@ import (
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 )
 
-// The two agentgateway CRD charts A75's classification is pinned against:
-// 1.4.1, the release design 03 is written to, and 1.5.0, the release the e2e
-// and the slice's conformance cases run. Both are vendored in
-// test/conformance/testdata and pinned by digest, so replacing one is a
-// decision and not a refresh.
+// The agentgateway CRD charts A75's classification is pinned against:
+// 1.4.1, the release design 03 is written to; 1.5.0, the release §8.1's
+// measurements were first taken on; and 1.8.1, the release the e2e and
+// conformance-cluster now run. All are vendored in test/conformance/testdata
+// and pinned by digest, so replacing one is a decision and not a refresh.
 var vendoredCRDCharts = map[string]string{
 	"1.4.1": "16a6f36c51ec82832dd3684ea6d45e7c48ca642a6297116878fc02ce3ba8da3a",
 	"1.5.0": "a6e554e344e4d57e426fd04a9f54e57ea605bc58511d2f65a5626d741e7a73fa",
+	"1.8.1": "99037d75baaaeecd81665e9c7df8a55961ee93bda395ac2c4e6badb7de12263f",
 }
+
+// conservativelyCountsFields are CRD fields that exist in a vendored release
+// but have no row in design 03's frozen field table. At runtime, classifyPolicy
+// treats them as "counts" (the most conservative classification: they hold
+// -auth transactions). This list tracks them explicitly so the test can verify
+// they are NOT in harmlessPolicyFields or authenticationFields, which would be
+// incorrect. A one-page design per ADR-0036 is needed to classify them otherwise.
+// See docs/research/agentgateway-1.8-bump-2026-12.md.
+var conservativelyCountsFields = map[string]string{
+	"backend.authorization":   "1.8.1", // new in 1.8.x, not in design 03
+	"backend.sessionAffinity": "1.8.1", // new in 1.8.x, not in design 03
+	"traffic.compression":     "1.8.1", // new in 1.8.x, not in design 03
+}
+
+// design03Versions are the agentgateway releases design 03's field table was
+// written against. Its "in" column lists which of these have each field. The
+// column is not updated for later releases because design 03 is frozen; the
+// test only checks it against these versions.
+var design03Versions = map[string]bool{"1.4.1": true, "1.5.0": true}
 
 func chartVersions() []string {
 	out := make([]string, 0, len(vendoredCRDCharts))
@@ -206,22 +226,64 @@ func TestTheFieldClassificationIsDesign03sTable(t *testing.T) {
 					}
 					seen[field][version] = true
 					if _, ok := table[field]; !ok {
-						t.Errorf("%s %s: %s has no row in design 03's field table (A75). Decide it there, "+
-							"then in harmlessPolicyFields if it cannot answer the probe", version, v.Name, field)
+						// Not in design 03's table. Check if it's a known conservatively-counted field.
+						if since, known := conservativelyCountsFields[field]; known {
+							// Verify it's truly conservative: NOT in harmless or authentication.
+							if harmlessPolicyFields[field] {
+								t.Errorf("%s is in conservativelyCountsFields (since %s) but ALSO in "+
+									"harmlessPolicyFields: remove it from harmless or add a table row", field, since)
+							}
+							if authenticationFields[field] {
+								t.Errorf("%s is in conservativelyCountsFields (since %s) but ALSO in "+
+									"authenticationFields: remove it from authentication or add a table row", field, since)
+							}
+							// Otherwise it defaults to "counts" at runtime, which is correct.
+						} else {
+							t.Errorf("%s %s: %s has no row in design 03's field table (A75) and is not in "+
+								"conservativelyCountsFields. At runtime this field COUNTS, so a Gateway-level policy "+
+								"that sets it holds every -auth Create and Lock, and probe attribution CANNOT BE "+
+								"ESTABLISHED. Add it to conservativelyCountsFields with the version that introduced it, "+
+								"or write a one-page design per ADR-0036 to classify it",
+								version, v.Name, field)
+						}
 					}
 				}
 			}
 		}
 	}
+	// Check design 03's "in" column against only the versions design 03 was
+	// written for. Design 03 is frozen and its "in" column cannot be updated,
+	// so checking against later versions (like 1.8.1) would always fail.
 	for field, r := range table {
 		var want []string
 		for _, version := range chartVersions() {
-			if seen[field][version] {
+			if design03Versions[version] && seen[field][version] {
 				want = append(want, version)
 			}
 		}
 		if got := strings.Join(want, ", "); r.in != got {
 			t.Errorf("design 03's table says %s is in %q; the vendored CRDs define it in %q", field, r.in, got)
+		}
+	}
+
+	// EXACT equality: classifiedCountingFields must contain exactly the "counts"
+	// rows from design 03's table (not "counts, replaced", which is authentication,
+	// not "harmless", not "by value"). Missing or extra entries fail.
+	wantCounting := map[string]bool{}
+	for field, r := range table {
+		if r.class == "counts" {
+			wantCounting[field] = true
+		}
+	}
+	for field := range wantCounting {
+		if !classifiedCountingFields[field] {
+			t.Errorf("design 03's table says %s counts, but classifiedCountingFields is missing it", field)
+		}
+	}
+	for field := range classifiedCountingFields {
+		if !wantCounting[field] {
+			t.Errorf("classifiedCountingFields has %s, but design 03's table does not say it counts "+
+				"(it may be harmless, authentication, or by-value)", field)
 		}
 	}
 }
@@ -276,40 +338,229 @@ func TestWhichPoliciesCountAndWhichWiden(t *testing.T) {
 		name           string
 		spec           map[string]any
 		counts, widens bool
+		unclassified   []string // non-nil means unclassifiedOnly should contain these fields
 	}{
-		{"a harmless traffic field", set("traffic", "timeouts", map[string]any{}), false, false},
-		{"a harmless frontend field", set("frontend", "accessLog", map[string]any{}), false, false},
-		{"a harmless backend field", set("backend", "health", map[string]any{}), false, false},
-		{"API-key authentication", set("traffic", "apiKeyAuthentication", map[string]any{}), true, false},
+		{"a harmless traffic field", set("traffic", "timeouts", map[string]any{}), false, false, nil},
+		{"a harmless frontend field", set("frontend", "accessLog", map[string]any{}), false, false, nil},
+		{"a harmless backend field", set("backend", "health", map[string]any{}), false, false, nil},
+		{"API-key authentication", set("traffic", "apiKeyAuthentication", map[string]any{}), true, false, nil},
 		{"every authentication field", map[string]any{"traffic": map[string]any{"apiKeyAuthentication": map[string]any{},
-			"basicAuthentication": map[string]any{}, "jwtAuthentication": map[string]any{}}}, true, false},
+			"basicAuthentication": map[string]any{}, "jwtAuthentication": map[string]any{}}}, true, false, nil},
 		{"authentication, PostRouting", map[string]any{"traffic": map[string]any{"apiKeyAuthentication": map[string]any{},
-			"phase": "PostRouting"}}, true, false},
+			"phase": "PostRouting"}}, true, false, nil},
 		{"authentication, PreRouting", map[string]any{"traffic": map[string]any{"apiKeyAuthentication": map[string]any{},
-			"phase": "PreRouting"}}, true, true},
+			"phase": "PreRouting"}}, true, true, nil},
 		{"PreRouting beside harmless fields", map[string]any{"traffic": map[string]any{"timeouts": map[string]any{},
-			"phase": "PreRouting"}}, false, false},
-		{"authorization", set("traffic", "authorization", map[string]any{}), true, true},
+			"phase": "PreRouting"}}, false, false, nil},
+		{"authorization", set("traffic", "authorization", map[string]any{}), true, true, nil},
 		{"authentication and authorization", map[string]any{"traffic": map[string]any{"apiKeyAuthentication": map[string]any{},
-			"authorization": map[string]any{}}}, true, true},
-		{"transformation", set("traffic", "transformation", map[string]any{}), true, true},
-		{"headerModifiers", set("traffic", "headerModifiers", map[string]any{}), true, true},
-		{"extProc", set("traffic", "extProc", map[string]any{}), true, true},
-		{"backend.extAuth", set("backend", "extAuth", map[string]any{}), true, true},
-		{"a field nothing has classified", set("traffic", "neverClassified", true), true, true},
-		{"a section nothing has classified", set("sidecar", "anything", true), true, true},
+			"authorization": map[string]any{}}}, true, true, nil},
+		{"transformation", set("traffic", "transformation", map[string]any{}), true, true, nil},
+		{"headerModifiers", set("traffic", "headerModifiers", map[string]any{}), true, true, nil},
+		{"extProc", set("traffic", "extProc", map[string]any{}), true, true, nil},
+		{"backend.extAuth", set("backend", "extAuth", map[string]any{}), true, true, nil},
+		// A field nothing has classified: counts as unclassified-only.
+		{"a field nothing has classified", set("traffic", "neverClassified", true), true, true,
+			[]string{"traffic.neverClassified"}},
+		{"a section nothing has classified", set("sidecar", "anything", true), true, true,
+			[]string{"sidecar.anything"}},
+		// 1.8.1's new fields (not in design 03's table): unclassified-only.
+		{"traffic.compression (1.8.1)", set("traffic", "compression", map[string]any{}), true, true,
+			[]string{"traffic.compression"}},
+		{"backend.authorization (1.8.1)", set("backend", "authorization", map[string]any{}), true, true,
+			[]string{"backend.authorization"}},
+		{"backend.sessionAffinity (1.8.1)", set("backend", "sessionAffinity", map[string]any{}), true, true,
+			[]string{"backend.sessionAffinity"}},
+		// Unclassified beside a classified counting field: NOT unclassified-only
+		// for COUNTING, but still tracked for WIDENING. classifyPolicy returns
+		// the unclassified fields; the caller decides based on hasClassified.
+		{"compression beside authorization", map[string]any{"traffic": map[string]any{
+			"compression": map[string]any{}, "authorization": map[string]any{}}}, true, true,
+			[]string{"traffic.compression"}}, // unclassified IS returned; hasClassified=true
+		{"compression beside authentication", map[string]any{"traffic": map[string]any{
+			"compression": map[string]any{}, "apiKeyAuthentication": map[string]any{}}}, true, true,
+			[]string{"traffic.compression"}}, // auth doesn't widen, compression does
+		{"compression beside Override", map[string]any{
+			"traffic": map[string]any{"compression": map[string]any{}}, "strategy": map[string]any{"inheritance": "Override"}},
+			true, true, []string{"traffic.compression"}}, // Override is classified; compression still returned
 		{"Override beside harmless fields", map[string]any{
 			"traffic": map[string]any{"timeouts": map[string]any{}}, "strategy": map[string]any{"inheritance": "Override"}},
-			true, true},
+			true, true, nil},
 		{"Default beside harmless fields", map[string]any{
 			"traffic": map[string]any{"timeouts": map[string]any{}}, "strategy": map[string]any{"inheritance": "Default"}},
-			false, false},
-		{"targets alone", map[string]any{"targetRefs": []any{}}, false, false},
+			false, false, nil},
+		{"targets alone", map[string]any{"targetRefs": []any{}}, false, false, nil},
 	} {
-		counts, widens := classifyPolicy(policySpec(c.spec))
+		counts, widens, hasClassified, unclassified, _ := classifyPolicy(policySpec(c.spec))
 		if counts != c.counts || widens != c.widens {
 			t.Errorf("%s: counts=%v widens=%v, want %v %v", c.name, counts, widens, c.counts, c.widens)
 		}
+		// Check unclassified fields. The test expects nil when a classified
+		// counting field IS set (hasClassified=true).
+		if c.unclassified == nil {
+			// Either no unclassified fields, or they're cleared by hasClassified.
+			// With the new logic, unclassified is NEVER cleared by classifyPolicy.
+			// The caller decides based on hasClassified.
+			if len(unclassified) > 0 && !hasClassified {
+				t.Errorf("%s: unclassified=%v with hasClassified=false, want empty",
+					c.name, unclassified)
+			}
+		} else {
+			// Expect specific unclassified fields.
+			if len(unclassified) != len(c.unclassified) {
+				t.Errorf("%s: unclassified=%v, want %v", c.name, unclassified, c.unclassified)
+			} else {
+				for i, f := range c.unclassified {
+					if unclassified[i] != f {
+						t.Errorf("%s: unclassified[%d]=%q, want %q", c.name, i, unclassified[i], f)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestUnclassifiedFieldsGetCannotBeEstablishedMessage verifies that policies
+// counting ONLY due to unclassified fields (like 1.8.1's traffic.compression)
+// get a "CANNOT BE ESTABLISHED" message, while classified counting fields
+// (like traffic.authorization) get the original assertion message.
+func TestUnclassifiedFieldsGetCannotBeEstablishedMessage(t *testing.T) {
+	gw := GatewayConfig{Namespace: "assayd", Name: "agw"}
+
+	// A policy with only a classified counting field (authorization): original message.
+	// Note: authorization is in classifiedCountingFields, so it widens.
+	classifiedAuth := gatewayAuth{
+		policies:           []string{"assayd/classified-auth"},
+		widening:           []string{"assayd/classified-auth"},
+		classifiedWidening: map[string][]string{"assayd/classified-auth": {"traffic.authorization"}},
+	}
+	msg := classifiedAuth.describe(gw)
+	if !strings.Contains(msg, "can answer an anonymous request with a status of its choosing") {
+		t.Errorf("classified counting field message should contain the original assertion; got %q", msg)
+	}
+	if strings.Contains(msg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("classified counting field message should NOT say CANNOT BE ESTABLISHED; got %q", msg)
+	}
+
+	// A policy with only an unclassified field (compression): CANNOT BE ESTABLISHED.
+	unclassifiedAuth := gatewayAuth{
+		policies:         []string{"assayd/compression-only"},
+		widening:         []string{"assayd/compression-only"},
+		unclassifiedOnly: map[string][]string{"assayd/compression-only": {"traffic.compression"}},
+	}
+	msg = unclassifiedAuth.describe(gw)
+	if !strings.Contains(msg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("unclassified-only policy message MUST say CANNOT BE ESTABLISHED; got %q", msg)
+	}
+	if !strings.Contains(msg, "traffic.compression") {
+		t.Errorf("unclassified-only policy message MUST name the unclassified field; got %q", msg)
+	}
+	if strings.Contains(msg, "can answer an anonymous request with a status of its choosing") {
+		t.Errorf("unclassified-only policy message should NOT assert it can answer; got %q", msg)
+	}
+
+	// Mixed: one classified, one unclassified-only. Both messages appear.
+	mixedAuth := gatewayAuth{
+		policies:           []string{"assayd/classified", "assayd/unclassified"},
+		widening:           []string{"assayd/classified", "assayd/unclassified"},
+		unclassifiedOnly:   map[string][]string{"assayd/unclassified": {"backend.sessionAffinity"}},
+		classifiedWidening: map[string][]string{"assayd/classified": {"traffic.authorization"}},
+	}
+	msg = mixedAuth.describe(gw)
+	if !strings.Contains(msg, "can answer an anonymous request with a status of its choosing") {
+		t.Errorf("mixed auth message should contain the original assertion for classified; got %q", msg)
+	}
+	if !strings.Contains(msg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("mixed auth message should say CANNOT BE ESTABLISHED for unclassified; got %q", msg)
+	}
+	if !strings.Contains(msg, "backend.sessionAffinity") {
+		t.Errorf("mixed auth message should name the unclassified field; got %q", msg)
+	}
+
+	// Also check wideningMessage for unclassified-only. Must populate
+	// unclassifiedWidening for the widening message.
+	unclassifiedAuth.unclassifiedWidening = map[string][]string{"assayd/compression-only": {"traffic.compression"}}
+	wMsg := unclassifiedAuth.wideningMessage(gw)
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("unclassified-only wideningMessage MUST say CANNOT BE ESTABLISHED; got %q", wMsg)
+	}
+	if !strings.Contains(wMsg, "traffic.compression") {
+		t.Errorf("unclassified-only wideningMessage MUST name the unclassified field; got %q", wMsg)
+	}
+
+	// And wideningMessage for classified.
+	wMsg = classifiedAuth.wideningMessage(gw)
+	if strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("classified wideningMessage should NOT say CANNOT BE ESTABLISHED; got %q", wMsg)
+	}
+	if !strings.Contains(wMsg, "sets more than authentication alone") {
+		t.Errorf("classified wideningMessage should contain the original assertion; got %q", wMsg)
+	}
+
+	// Auth + compression: has classified counting (auth) but widens due to
+	// unclassified (compression). Auth doesn't widen, only compression does.
+	// The WIDENING message must be hedged (unclassified-only widening).
+	authPlusCompressionAuth := gatewayAuth{
+		policies: []string{"assayd/auth-plus-compression"},
+		widening: []string{"assayd/auth-plus-compression"},
+		// NOT in unclassifiedOnly (has classified counting field: auth)
+		unclassifiedOnly: nil,
+		// IS in unclassifiedWidening (widens due to compression)
+		unclassifiedWidening: map[string][]string{"assayd/auth-plus-compression": {"traffic.compression"}},
+		// NO classifiedWidening (auth doesn't widen)
+		classifiedWidening: nil,
+	}
+	wMsg = authPlusCompressionAuth.wideningMessage(gw)
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("auth+compression wideningMessage MUST say CANNOT BE ESTABLISHED (compression is unclassified); got %q", wMsg)
+	}
+	// But describe() should NOT say CANNOT BE ESTABLISHED (classified counting: auth)
+	msg = authPlusCompressionAuth.describe(gw)
+	if strings.Contains(msg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("auth+compression describe() should NOT say CANNOT BE ESTABLISHED (has classified counting: auth); got %q", msg)
+	}
+
+	// Override + compression: has BOTH classified widening (Override) AND unclassified
+	// widening (compression). The message must name the known cause (Override) AND
+	// hedge the unclassified field's effect (compression).
+	overridePlusCompressionAuth := gatewayAuth{
+		policies: []string{"assayd/override-plus-compression"},
+		widening: []string{"assayd/override-plus-compression"},
+		// NOT in unclassifiedOnly (has classified counting field: Override)
+		unclassifiedOnly: nil,
+		// IS in both widening maps
+		unclassifiedWidening: map[string][]string{"assayd/override-plus-compression": {"traffic.compression"}},
+		classifiedWidening:   map[string][]string{"assayd/override-plus-compression": {"Override"}},
+	}
+	wMsg = overridePlusCompressionAuth.wideningMessage(gw)
+	// Must name Override (the known cause)
+	if !strings.Contains(wMsg, "Override") {
+		t.Errorf("override+compression wideningMessage MUST name Override (the known cause); got %q", wMsg)
+	}
+	// Must also hedge compression (the unclassified field)
+	if !strings.Contains(wMsg, "CANNOT BE ESTABLISHED") {
+		t.Errorf("override+compression wideningMessage MUST say CANNOT BE ESTABLISHED (compression is unclassified); got %q", wMsg)
+	}
+	if !strings.Contains(wMsg, "traffic.compression") {
+		t.Errorf("override+compression wideningMessage MUST name the unclassified field; got %q", wMsg)
+	}
+
+	// holdMessage for unclassified-only: lead should be about attribution.
+	hMsg := unclassifiedAuth.holdMessage(gw, "run-ns", "agent-auth", true)
+	if !strings.Contains(hMsg, "cannot be attributed") {
+		t.Errorf("unclassified-only holdMessage with 401 should say 'cannot be attributed'; got %q", hMsg)
+	}
+	if strings.Contains(hMsg, "could answer it") {
+		t.Errorf("unclassified-only holdMessage should NOT say 'could answer it'; got %q", hMsg)
+	}
+
+	// holdMessage for classified: lead should assert capability.
+	hMsg = classifiedAuth.holdMessage(gw, "run-ns", "agent-auth", true)
+	if strings.Contains(hMsg, "cannot be attributed") {
+		t.Errorf("classified holdMessage should NOT say 'cannot be attributed'; got %q", hMsg)
+	}
+	if !strings.Contains(hMsg, "could answer it") {
+		t.Errorf("classified holdMessage should say 'could answer it'; got %q", hMsg)
 	}
 }
 
@@ -443,5 +694,34 @@ func TestBackendAIAndMCPMayNotTargetAService(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestAMixedPolicyHedgesItsClassifiedFields pins the combined widening message
+// for a policy that sets a classified counting field beside an unclassified
+// one. Design 03 A75 does not establish that traffic.rateLimit widens a route,
+// so the message must not assert it does: it names the field and keeps the
+// hedge, and it still tells the reader how to clear the hold.
+func TestAMixedPolicyHedgesItsClassifiedFields(t *testing.T) {
+	gw := GatewayConfig{Namespace: "assayd", Name: "agw"}
+	g := gatewayAuth{
+		policies:             []string{"assayd/mixed"},
+		widening:             []string{"assayd/mixed"},
+		classifiedWidening:   map[string][]string{"assayd/mixed": {"traffic.rateLimit"}},
+		unclassifiedWidening: map[string][]string{"assayd/mixed": {"traffic.compression"}},
+	}
+	msg := g.wideningMessage(gw)
+	for _, want := range []string{
+		"traffic.rateLimit, so it cannot be ruled out that it widens or bypasses",
+		"traffic.compression, which this release has not classified",
+		"CANNOT BE ESTABLISHED",
+		"remove the policy, or scope it to routes or listeners that cannot take this Agent's traffic",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q; got %q", want, msg)
+		}
+	}
+	if strings.Contains(msg, "which can widen this route") {
+		t.Errorf("message asserts the classified field widens the route; got %q", msg)
 	}
 }
