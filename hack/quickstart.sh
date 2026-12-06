@@ -315,6 +315,10 @@ if [[ ! "${API_KEY}" =~ ^[0-9a-f]{64}$ ]]; then
   echo "    ERROR: could not read the API key from examples/api-key.sh output" >&2
   exit 1
 fi
+# In GitHub Actions, keep the generated key out of the job log.
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+  echo "::add-mask::${API_KEY}"
+fi
 echo "    API key created; its hash is in the run namespace's key set"
 
 # Wait for the Agent to become Ready.
@@ -420,6 +424,10 @@ echo "    GatesPassed: ${GATES_STATUS}"
 
 if [[ "${PHASE}" != "Held" ]]; then
   echo "    ERROR: expected phase Held, got ${PHASE}" >&2
+  exit 1
+fi
+if [[ "${GATES_STATUS}" != "False/EvalFailed" ]]; then
+  echo "    ERROR: expected GatesPassed False/EvalFailed, got ${GATES_STATUS}" >&2
   exit 1
 fi
 
