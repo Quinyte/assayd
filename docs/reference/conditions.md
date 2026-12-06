@@ -238,7 +238,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Keeps the abandoned transaction in the slot, sets `PolicyApplyIncomplete=True`, withholds `Ready` if nothing else has, and requeues after 30 seconds.
 
-**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. See the note below.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
 **Note:** Withdrawn on the `Create` arm: the route's `backendRefs` are stripped and the route deleted BEFORE this reason is raised. Not withdrawn on the `Lock`'s policy-delete arm, which touches no route.
 
@@ -285,7 +285,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyApplyIncomplete=True` and withholds `Ready` if nothing else has. The transaction goes on working and goes on requeuing; it is not abandoned.
 
-**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. See the note below.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
 **Note:** Withdrawn while the transaction is short of `Publishing` — the route stays prepared with no `backendRefs`. Not withdrawn once it has published, where `Publishing` has already written them.
 
@@ -310,7 +310,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Sets `PolicyCompileFailed=True` and withholds `Ready`. NO TRANSACTION IS ENTERED. A served Agent keeps the last `-auth` that worked.
 
-**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. See the note below.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
 **Note:** Not withdrawn for a served Agent: its route goes on serving under the `-auth` it already has (design 03 §3.3.1, I1). For an Agent that never served, no route is published and its own unpublished routes are collected — there was never traffic to withdraw.
 
@@ -470,9 +470,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses any further gateway write on the pass. Sets `PolicyApplyIncomplete=True`, `Ready=False`, phase `Degraded` or `Pending`, and returns the error so the queue retries.
 
-**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. See the note below.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
-**Note:** The retention check stops further gateway writes (the status write itself succeeded, but its response lacked the auth record); route writes made earlier on the same pass stay in place. For example, `PreparingRoute` updates the route before it persists the move to `ApplyingPolicies`, so a published route re-prepared on this pass stays stripped, and a refused `Adopt` may already have repointed a legacy route. The check is reached only from the persist path, which a served Agent in steady state never calls.
+**Note:** The retention check stops further gateway writes (the status write succeeded, but its response did not retain the expected auth state); route writes made earlier on the same pass stay in place. For example, `PreparingRoute` updates the route before it persists the move to `ApplyingPolicies`, so a published route re-prepared on this pass stays stripped, and a refused `Adopt` may already have repointed a legacy route. The check is reached only from the persist path, which a served Agent in steady state never calls.
 
 ### `AuthTargetUnrenderable`
 
@@ -1284,7 +1284,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** A `Create` or `Lock` HOLDS at `ProbingAfter` and credits no `401`. On a served Agent it writes conditions only — `GovernanceSkipped=True`, `PolicyApplyIncomplete=True`, `Degraded` — and the hold is carried across a lost race.
 
-**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. See the note below.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
 **Note:** Withdrawn for a held `Create`: its route stays prepared and unpublished. Not withdrawn for a served Agent or a held `Lock`, where the route stays open and no object is written. A Gateway or policy list that cannot be read is named by its error's class, as `readErrorClass` gives it, except a Forbidden Gateway read, which quotes the error; the error the message no longer quotes is logged at info.
 
@@ -1603,9 +1603,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **State:** An error while managing an `<agent>-auth` policy (reading, creating, updating or deleting it) during an abandonment, a `Create`, a `Lock`, or the re-assertion of a served policy.
 
-**What the operator does:** Returns the failure out of the gateway step, and the error is returned so the queue retries with backoff. On a non-transient error `PolicyApplyIncomplete` is raised, `Ready=False`, phase `Degraded` or `Pending`; a write that lost a race (a conflict or an already-exists) skips those status changes.
+**What the operator does:** Returns the failure out of the gateway step, and the queue retries with backoff. On an error other than a lost race (a conflict or an already-exists), `PolicyApplyIncomplete` is raised with this reason, `Ready=False`, phase `Degraded` or `Pending`. A lost race does not raise this reason, though the transaction's own state may still withhold `Ready`.
 
-**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. See the note below.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
 
 **Note:** This reason writes no route itself, but a route stripped earlier on the same pass stays stripped. For example: abandoning a `Create` that had published strips its route first, and the failure may then come from the policy delete or from the successor `Create`'s policy write; and a `Create` still at `Publishing` whose policy went missing or changed returns to `PreparingRoute`, which strips the route before `ApplyingPolicies` writes the policy.
 

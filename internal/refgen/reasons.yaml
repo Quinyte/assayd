@@ -291,8 +291,9 @@ reasons:
       queue retries.
     traffic: depends
     note: >-
-      The retention check stops further gateway writes (the status write itself
-      succeeded, but its response lacked the auth record); route writes made
+      The retention check stops further gateway writes (the status write
+      succeeded, but its response did not retain the expected auth state);
+      route writes made
       earlier on the same pass stay in place. For example, `PreparingRoute`
       updates the route before it persists the move to `ApplyingPolicies`, so a
       published route re-prepared on this pass stays stripped, and a refused
@@ -1288,10 +1289,12 @@ reasons:
       updating or deleting it) during an abandonment, a `Create`, a `Lock`, or
       the re-assertion of a served policy.
     operator: >-
-      Returns the failure out of the gateway step, and the error is returned so
-      the queue retries with backoff. On a non-transient error
-      `PolicyApplyIncomplete` is raised, `Ready=False`, phase `Degraded` or
-      `Pending`; a write that lost a race (a conflict or an already-exists) skips those status changes.
+      Returns the failure out of the gateway step, and the queue retries with
+      backoff. On an error other than a lost race (a conflict or an
+      already-exists), `PolicyApplyIncomplete` is raised with this reason,
+      `Ready=False`, phase `Degraded` or `Pending`. A lost race does not raise
+      this reason, though the transaction's own state may still withhold
+      `Ready`.
     traffic: depends
     note: >-
       This reason writes no route itself, but a route stripped earlier on the
