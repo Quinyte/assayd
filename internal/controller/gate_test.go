@@ -401,9 +401,7 @@ func (f *flakyCRDReader) Get(_ context.Context, _ client.ObjectKey, obj client.O
 func TestTheSchemaCheckCachesItsAnswerAndKeepsItOnAFailedRead(t *testing.T) {
 	ctx := context.Background()
 	f := &flakyCRDReader{crd: generatedAgentCRD(t), fail: true}
-	// Use a very short backoff so the test doesn't block on the retry interval.
-	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: 50 * time.Millisecond,
-		EvalRecordFailureBackoff: time.Nanosecond}
+	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: 50 * time.Millisecond}
 	if _, err := r.evalRecordMissing(ctx); err == nil {
 		t.Fatal("a failed read with nothing cached gave an answer")
 	}
@@ -423,46 +421,6 @@ func TestTheSchemaCheckCachesItsAnswerAndKeepsItOnAFailedRead(t *testing.T) {
 	}
 	if f.reads != reads+1 {
 		t.Fatalf("after the TTL the CRD was not read again (%d reads)", f.reads)
-	}
-}
-
-// A cold failure (nothing cached) must respect evalRecordFailureBackoff: without
-// it, every reconcile on a cold start repeats the failed GET while holding the
-// mutex. The returned error must be the REAL error (preserving the class) so
-// the condition message names the class, not a synthetic one (design 16 §1.1).
-//
-// Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{};
-// return a synthetic error instead of c.lastErr.
-func TestTheSchemaCheckRespectsBackoffOnColdFailure(t *testing.T) {
-	ctx := context.Background()
-	f := &flakyCRDReader{crd: generatedAgentCRD(t), fail: true}
-	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: time.Nanosecond}
-
-	// First call: hits the reader.
-	_, firstErr := r.evalRecordMissing(ctx)
-	if firstErr == nil {
-		t.Fatal("a failed read with nothing cached gave an answer")
-	}
-	readsAfterFirst := f.reads
-	if readsAfterFirst != 1 {
-		t.Fatalf("first call: %d reads, want 1", readsAfterFirst)
-	}
-
-	// Second through sixth calls: should NOT hit the reader (within the backoff),
-	// and must return the SAME error so the error class is preserved.
-	for i := 0; i < 5; i++ {
-		_, err := r.evalRecordMissing(ctx)
-		if err == nil {
-			t.Fatal("a failed read with nothing cached gave an answer")
-		}
-		if err != firstErr {
-			t.Fatalf("call %d returned a different error; the error class is lost. "+
-				"First: %v; this: %v", i+2, firstErr, err)
-		}
-	}
-	if f.reads != readsAfterFirst {
-		t.Errorf("5 calls after the first: %d reads (was %d); the backoff is not respected "+
-			"on a cold failure. Every reconcile would retry the GET", f.reads, readsAfterFirst)
 	}
 }
 
@@ -574,9 +532,7 @@ func TestTheSchemaCheckLogsOncePerTransition(t *testing.T) {
 	ctx := log.IntoContext(context.Background(), logr.New(sink))
 	f := &flakyCRDReader{crd: generatedAgentCRD(t), fail: true}
 	// A zero TTL is the default, 30 s; one nanosecond makes every call read.
-	// Use a very short backoff so the test doesn't block on the retry interval.
-	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: time.Nanosecond,
-		EvalRecordFailureBackoff: time.Nanosecond}
+	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: time.Nanosecond}
 	expect := func(when string, wantInfo, wantError int) {
 		t.Helper()
 		if info, errs := sink.counts(); info != wantInfo || errs != wantError {

@@ -188,9 +188,6 @@ type AgentReconciler struct {
 	// installed Agent CRD keeps the eval record. Zero means
 	// DefaultEvalRecordCheckTTL.
 	EvalRecordCheckTTL time.Duration
-	// EvalRecordFailureBackoff is how long a failed CRD read is not retried.
-	// Zero means DefaultEvalRecordFailureBackoff.
-	EvalRecordFailureBackoff time.Duration
 
 	installMu  sync.Mutex
 	installUID string
