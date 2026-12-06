@@ -302,13 +302,13 @@ Before you set `createNamespace=false`, change `namespace` or `gateway.namespace
 2. List the Namespaces that revision rendered:
    `helm get manifest assayd -n <release-namespace> --revision <N> | grep -A2 '^kind: Namespace'`.
    A Namespace that is not listed is not at risk.
-3. For each listed Namespace you are about to stop rendering, check the live annotation:
-   `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'`.
-   If it prints `keep`, that Namespace is safe; skip to step 5 for it.
-4. Otherwise, upgrade once to this chart rendering it, with `namespace`, `gateway.namespace` and `gateway.managed` unchanged. For the operator Namespace, also pass `--set createNamespace=true`, because older chart revisions rendered it even when `createNamespace=false` was set. Re-run step 3; it should now print `keep`.
-5. Make the change in a later upgrade.
+3. Mark every listed Namespace that your change stops rendering, directly on the cluster:
+   `kubectl annotate namespace <ns> helm.sh/resource-policy=keep --overwrite`.
+   Helm checks the live object, so this is enough; no extra upgrade is needed. If you are unsure which Namespaces the change stops rendering, mark every listed one: `keep` only stops Helm deleting it.
+4. Check each one: `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep`.
+5. Then upgrade with the change.
 
-A listed Namespace without a live `keep` is deleted, with everything in it, on the upgrade that stops rendering it.
+A listed Namespace without a live `keep` is deleted, with everything in it, by the upgrade that stops rendering it.
 
 ### Wait for the operator
 
@@ -382,7 +382,7 @@ Then uninstall:
 helm uninstall assayd
 ```
 
-This removes the operator and admission policies. A Namespace the release rendered is **kept** if the release's stored manifest marks it `helm.sh/resource-policy: keep`, and deleted otherwise. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace that way; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. To check a release: `helm get manifest assayd -n <release-namespace> | grep -B8 'resource-policy: keep' | grep -A2 '^kind: Namespace'`.
+This removes the operator and admission policies. A Namespace the release rendered is **kept** if the release's stored manifest marks it `helm.sh/resource-policy: keep`, and deleted otherwise. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace that way; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. To check a release, read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. Before uninstalling, you can also mark a Namespace yourself with `kubectl annotate`, as in §6, but uninstall reads the stored manifest, so for uninstall that does not help: delete or keep the Namespace by hand afterwards.
 
 To delete retained namespaces intentionally:
 
