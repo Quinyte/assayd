@@ -376,13 +376,15 @@ kubectl delete agents --all-namespaces --all
 kubectl delete evalsuites --all-namespaces --all
 ```
 
+**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop: upgrade the release to this chart first (with the same namespace settings), so the stored manifest carries `keep`, then check again.
+
 Then uninstall:
 
 ```bash
 helm uninstall assayd
 ```
 
-This removes the operator and admission policies. A Namespace the release rendered is **kept** if the release's stored manifest marks it `helm.sh/resource-policy: keep`, and deleted otherwise. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace that way; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. To check a release, read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. Before uninstalling, you can also mark a Namespace yourself with `kubectl annotate`, as in §6, but uninstall reads the stored manifest, so for uninstall that does not help: delete or keep the Namespace by hand afterwards.
+This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
 
 To delete retained namespaces intentionally:
 
