@@ -89,31 +89,43 @@ func adrTableNumbers(t *testing.T, path string) map[string]bool {
 // line. Content inside ``` or ~~~ fences is never a table, so fencing a row
 // or the whole table removes it from the rendered index and from this result.
 func parseADRTable(doc string) (map[string]bool, error) {
-	loc := regexp.MustCompile(`(?m)^### ADRs\s*$`).FindStringIndex(doc)
-	if loc == nil {
-		return nil, errors.New("no `### ADRs` heading")
-	}
-	lines := strings.Split(doc[loc[1]:], "\n")
+	lines := strings.Split(doc, "\n")
 	isRow := func(l string) bool { return strings.HasPrefix(l, "|") && strings.HasSuffix(l, "|") }
+	cells := func(l string) int { return len(strings.Split(strings.Trim(l, "|"), "|")) }
 	delim := regexp.MustCompile(`^\|(\s*:?-+:?\s*\|)+$`)
 	rowNum := regexp.MustCompile(`^\|\s*(\d{4})\s*\|`)
-	fence := ""
+	fenceOpen := regexp.MustCompile("^(`{3,}|~{3,})")
+	// Fences are tracked from the start of the file, so a heading or table
+	// inside one is never seen. A fence closes only on a run of the same
+	// character at least as long as the one that opened it.
+	var fenceChar byte
+	fenceLen := 0
+	seenHeading := false
 	for i := 0; i < len(lines); i++ {
 		l := strings.TrimSpace(lines[i])
-		if fence != "" {
-			if strings.HasPrefix(l, fence) {
-				fence = ""
+		if fenceLen > 0 {
+			if m := fenceOpen.FindString(l); m != "" && m[0] == fenceChar && len(m) >= fenceLen &&
+				strings.TrimLeft(l, string(fenceChar)) == "" {
+				fenceLen = 0
 			}
 			continue
 		}
-		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
-			fence = l[:3]
+		if m := fenceOpen.FindString(l); m != "" {
+			fenceChar, fenceLen = m[0], len(m)
+			continue
+		}
+		if !seenHeading {
+			seenHeading = l == "### ADRs"
 			continue
 		}
 		if strings.HasPrefix(l, "#") {
 			return nil, errors.New("no table under `### ADRs` before the next heading")
 		}
-		if !isRow(l) || i+1 >= len(lines) || !delim.MatchString(strings.TrimSpace(lines[i+1])) {
+		if !isRow(l) || i+1 >= len(lines) {
+			continue
+		}
+		next := strings.TrimSpace(lines[i+1])
+		if !delim.MatchString(next) || cells(next) != cells(l) {
 			continue
 		}
 		nums := map[string]bool{}
@@ -127,6 +139,9 @@ func parseADRTable(doc string) (map[string]bool, error) {
 			}
 		}
 		return nums, nil
+	}
+	if !seenHeading {
+		return nil, errors.New("no `### ADRs` heading outside a fence")
 	}
 	return nil, errors.New("no table under `### ADRs`")
 }
@@ -151,6 +166,9 @@ func TestTheADRTableParser(t *testing.T) {
 		{name: "row removed", doc: "### ADRs\n\n| # | D | S |\n|---|---|---|\n| 0001 | C | a |\n",
 			want: []string{"0001"}, absent: []string{"0002"}},
 		{name: "header without delimiter", doc: "### ADRs\n\n| # | D | S |\n| 0001 | C | a |\n", wantErr: true},
+		{name: "heading and table fenced together", doc: fenced("### ADRs\n\n"+table) + "\n" + table, wantErr: true},
+		{name: "short fence inside a longer one", doc: "### ADRs\n\n````\n```\n" + table + "````\n\n## Next\n", wantErr: true},
+		{name: "delimiter with fewer cells", doc: "### ADRs\n\n| # | D | S |\n|---|---|\n| 0001 | C | a |\n", wantErr: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
