@@ -44,7 +44,7 @@ The listener's `allowedRoutes` must admit namespaces labelled `assayd.dev/run-na
 
 ### `gateway.servingUrl` reaches the wrong target
 
-The operator sends its anonymous `401` probe to `gateway.servingUrl` with the Agent's `Host` header. The probe cannot distinguish which component returned the `401`. A URL that reaches something that answers `401` on its own (a proxy, another auth policy, or the wrong Gateway) can be credited as if the Agent's policy answered (`authtxn.go` ~1359–1375).
+The operator sends its anonymous `401` probe to `gateway.servingUrl` with the Agent's `Host` header. The probe cannot distinguish which component returned the `401`. A URL that reaches something that answers `401` on its own (a proxy, another auth policy, or the wrong Gateway) can be credited as if the Agent's policy answered.
 
 A URL that reaches no listener leaves new Agents unpublished with `PolicyApplyIncomplete/AuthEnforcementUnverified` about four minutes after creation. If in doubt, check the operator logs and the Gateway's status directly.
 
@@ -127,7 +127,7 @@ Or restart the operator to refresh immediately.
 
 ### Path validation after upgrade
 
-`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused (`card_path_ratchet_test.go:139–168`).
+`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
 
 ### Legacy CRD defaults and pruning
 
@@ -205,7 +205,7 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 | `PolicyApplyIncomplete` | `GatewayAuthPolicy` | Gateway admits ListenerSets or has a Gateway-level policy (applies to API-key Agents during verification) |
 | `PolicyApplyIncomplete` | `AuthRecordNotKept` | The Agent CRD predates `status.auth` |
 | `PolicyApplyIncomplete` | `ServingRouteNotAccepted` | The Gateway reports `Accepted=False` or `ResolvedRefs=False` on the route at current generation |
-| `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid (`authserved.go` ~146–160) |
+| `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid |
 | `GovernanceSkipped` | `AuthVerifiedOnOneReplica` | One probe proves one gateway replica |
 | `GovernanceSkipped` | `AuthPolicyNotAttached` | Read the condition message for the specific cause |
 | `GatesSkipped` | `NoGatesDeclared` | The Agent has no `spec.gates` |
@@ -226,8 +226,6 @@ The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlis
 - The tool call is unauthenticated. No identity is attached to an agent's outbound traffic.
 - Nothing makes the gateway the agent's only way out. `ASSAYD_GATEWAY_URL` is an address, not a restriction.
 - Nothing checks where a tool route sends traffic. An `AgentgatewayBackend` can name any address.
-
-This appendix follows `TestAnAgentCallsAnMCPToolThroughTheGateway` and `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` (`test/e2e/mcp_test.go`).
 
 ### Build the MCP server fixture
 

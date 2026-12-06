@@ -35,7 +35,7 @@ cosign verify-attestation --type slsaprovenance1 "${IMAGE}@${DIGEST}" \
 
 # 4. GitHub attestation (alternative provenance check)
 #    Requires `gh` to be authenticated: `gh auth status`
-gh attestation verify "oci://${IMAGE}@${DIGEST}" --owner Quinyte
+gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo Quinyte/assayd --cert-identity "$IDENTITY"
 ```
 
 The exact `--certificate-identity` names the release workflow at that tag's ref. Any deviation — wrong tag, wrong workflow path, `main` instead of the tag — fails verification.
