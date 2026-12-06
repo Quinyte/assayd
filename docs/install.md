@@ -162,7 +162,7 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 **Two layers of access control:**
 
-1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy, scoped to run namespaces only, rejects writes to any `ConfigMap` with the `assayd.dev/api-keys` label unless the caller is the assayd operator or is in a user/group listed in `admission.apiKeyWriters`. Default: empty (operator only). On kind, the admin is in `kubeadm:cluster-admins`; list it with `--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'`. Check your identity with `kubectl auth whoami`.
+1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy, scoped to run namespaces only, guards CREATE and UPDATE of any `ConfigMap` with the `assayd.dev/api-keys` label. It admits the assayd operator, any identity in `admission.extraOperators`, and any user/group in `admission.apiKeyWriters`; it rejects everyone else when the write changes `data`, `binaryData`, `labels`, `immutable`, or adds a finalizer/ownerReference. Default: `apiKeyWriters.groups: ["system:masters"]`. On kind, the admin is in `kubeadm:cluster-admins`, not `system:masters`; list it with `--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'`. Check your identity with `kubectl auth whoami`.
 
 2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get.
 

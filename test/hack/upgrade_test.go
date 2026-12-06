@@ -416,7 +416,8 @@ fi
 
 // TestSourceOnlyDoesNotExecute verifies that sourcing upgrade-test.sh does not
 // execute main() or modify caller state. This kills M23 (init and traps moved
-// back to source time), plus EXIT-only, TERM-only, and pipefail-only mutations.
+// back to source time), plus errexit, pipefail, and INT trap mutations.
+// Snapshots are written to files (not command substitutions) to preserve errexit state.
 func TestSourceOnlyDoesNotExecute(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
@@ -428,16 +429,24 @@ func TestSourceOnlyDoesNotExecute(t *testing.T) {
 
 	tempDir := t.TempDir()
 
-	// Link system utilities
-	for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "seq", "shasum", "date"} {
+	// Use stub-only PATH - symlink only the utilities we need
+	for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "seq", "shasum", "date", "sort", "basename", "dirname", "tr", "diff"} {
 		realPath, _ := exec.LookPath(util)
 		if realPath != "" {
 			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
 		}
 	}
 
-	// Start from a NON-strict shell and record full state before/after sourcing.
-	// The script must NOT modify shell options, traps, or sentinel variables.
+	// Files for snapshots (avoid subshells that clear errexit)
+	optsBefore := filepath.Join(tempDir, "opts-before")
+	optsAfter := filepath.Join(tempDir, "opts-after")
+	dashBefore := filepath.Join(tempDir, "dash-before")
+	dashAfter := filepath.Join(tempDir, "dash-after")
+	trapsBefore := filepath.Join(tempDir, "traps-before")
+	trapsAfter := filepath.Join(tempDir, "traps-after")
+
+	// Start from a NON-strict shell and record state to files before/after sourcing.
+	// Using files instead of $(…) avoids the subshell that clears errexit.
 	cmd := exec.Command(bashPath, "-c", `
 # Start NON-strict: no errexit, no nounset, no pipefail
 set +euo pipefail 2>/dev/null || true
@@ -447,44 +456,57 @@ export CALLER_KUBECONFIG="/sentinel/kubeconfig"
 export TMPDIR_RUN="/sentinel/tmpdir"
 export RUN_ID="sentinel-run-id"
 
-# Record shell options (set -o includes pipefail)
-opts_before=$(set -o)
+# Snapshot $- (errexit, nounset, etc.) to a file
+echo "$-" > "`+dashBefore+`"
 
-# Set custom EXIT and TERM traps
+# Snapshot set -o to a file
+set -o > "`+optsBefore+`"
+
+# Set custom traps for EXIT, INT, TERM, HUP
 trap 'echo EXIT_TRAP_FIRED' EXIT
+trap 'echo INT_TRAP_FIRED' INT
 trap 'echo TERM_TRAP_FIRED' TERM
+trap 'echo HUP_TRAP_FIRED' HUP
 
-# Record trap state
-exit_trap_before=$(trap -p EXIT)
-term_trap_before=$(trap -p TERM)
+# Snapshot trap state to a file
+trap -p EXIT > "`+trapsBefore+`"
+trap -p INT >> "`+trapsBefore+`"
+trap -p TERM >> "`+trapsBefore+`"
+trap -p HUP >> "`+trapsBefore+`"
 
 # Source the script (should only define functions, not execute anything)
 source "`+scriptPath+`"
 
-# Record state after sourcing
-opts_after=$(set -o)
-exit_trap_after=$(trap -p EXIT)
-term_trap_after=$(trap -p TERM)
+# Snapshot state after sourcing
+echo "$-" > "`+dashAfter+`"
+set -o > "`+optsAfter+`"
+trap -p EXIT > "`+trapsAfter+`"
+trap -p INT >> "`+trapsAfter+`"
+trap -p TERM >> "`+trapsAfter+`"
+trap -p HUP >> "`+trapsAfter+`"
 
-# Compare shell options
-if [ "${opts_before}" != "${opts_after}" ]; then
-  echo "FAIL: shell options changed"
+# Compare $- (errexit is 'e') - trim whitespace for comparison
+dash_b=$(cat "`+dashBefore+`" | tr -d '\n')
+dash_a=$(cat "`+dashAfter+`" | tr -d '\n')
+if [[ "$dash_b" != "$dash_a" ]]; then
+  echo "FAIL: \$- changed from [$dash_b] to [$dash_a]"
+  exit 1
+fi
+
+# Compare set -o (sort to handle order differences)
+if ! diff <(sort "`+optsBefore+`") <(sort "`+optsAfter+`") >/dev/null 2>&1; then
+  echo "FAIL: set -o changed"
+  diff "`+optsBefore+`" "`+optsAfter+`"
+  exit 1
+fi
+
+# Compare traps (sort to handle order)
+if ! diff <(sort "`+trapsBefore+`") <(sort "`+trapsAfter+`") >/dev/null 2>&1; then
+  echo "FAIL: traps changed"
   echo "before:"
-  echo "${opts_before}"
+  cat "`+trapsBefore+`"
   echo "after:"
-  echo "${opts_after}"
-  exit 1
-fi
-
-# Compare EXIT trap
-if [ "${exit_trap_before}" != "${exit_trap_after}" ]; then
-  echo "FAIL: EXIT trap changed from [${exit_trap_before}] to [${exit_trap_after}]"
-  exit 1
-fi
-
-# Compare TERM trap
-if [ "${term_trap_before}" != "${term_trap_after}" ]; then
-  echo "FAIL: TERM trap changed from [${term_trap_before}] to [${term_trap_after}]"
+  cat "`+trapsAfter+`"
   exit 1
 fi
 
@@ -511,7 +533,7 @@ fi
 echo "PASS: sourcing did not execute main or modify caller state"
 `)
 	cmd.Env = []string{
-		"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+		"PATH=" + tempDir,
 		"HOME=" + tempDir,
 		"TMPDIR=" + tempDir,
 	}

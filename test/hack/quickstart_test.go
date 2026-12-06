@@ -277,9 +277,9 @@ exit 0
 	})
 }
 
-// TestQuickstartUnknownArg verifies B4b: unknown arguments exit non-zero
-// before any provisioning command runs.
-func TestQuickstartUnknownArg(t *testing.T) {
+// TestQuickstartArgParsing is a table-driven test for argument parsing.
+// It verifies unknown args, too many args, help flags, and empty args.
+func TestQuickstartArgParsing(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
 
@@ -288,192 +288,68 @@ func TestQuickstartUnknownArg(t *testing.T) {
 		t.Fatalf("bash not found: %v", err)
 	}
 
-	tempDir := t.TempDir()
-	logFile := filepath.Join(tempDir, "commands.log")
-
-	// Create fail-closed stubs for all provisioning tools.
-	createFailClosedStubs(t, tempDir, logFile)
-
-	testCases := []string{
-		"--unknown",
-		"--invalid-flag",
-		"foo",
-		"-x",
+	type testCase struct {
+		name        string
+		args        []string
+		wantSuccess bool
+		wantSubstr  string // expected substring in output
+		wantExitCode int   // 0 means don't check
 	}
 
-	for _, arg := range testCases {
-		t.Run("arg_"+arg, func(t *testing.T) {
-			_ = os.WriteFile(logFile, nil, 0644)
-
-			cmd := exec.Command(bashPath, scriptPath, arg)
-			cmd.Env = []string{
-				"PATH=" + tempDir,
-				"TMPDIR=" + tempDir,
-				"HOME=" + tempDir,
-			}
-			out, err := cmd.CombinedOutput()
-
-			// Must fail.
-			if err == nil {
-				t.Errorf("script should fail with unknown arg %q, but succeeded", arg)
-			}
-
-			// Must mention the unknown argument.
-			if !strings.Contains(string(out), "unknown") {
-				t.Errorf("error should mention 'unknown'; got:\n%s", out)
-			}
-
-			// No provisioning commands should have run - check log file.
-			logData, _ := os.ReadFile(logFile)
-			if len(logData) > 0 {
-				t.Errorf("provisioning command ran before argument check: %s", logData)
-			}
-		})
-	}
-}
-
-// TestQuickstartTooManyArgs verifies that multiple args (e.g., --delete --unknown) fail.
-func TestQuickstartTooManyArgs(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	bashPath, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash not found: %v", err)
-	}
-
-	tempDir := t.TempDir()
-	logFile := filepath.Join(tempDir, "commands.log")
-
-	// Create fail-closed stubs for all provisioning tools.
-	createFailClosedStubs(t, tempDir, logFile)
-
-	testCases := []struct {
-		name string
-		args []string
-	}{
-		{"delete plus unknown", []string{"--delete", "--unknown"}},
-		{"two valid", []string{"--delete", "--help"}},
-		{"three args", []string{"a", "b", "c"}},
+	testCases := []testCase{
+		// Unknown args
+		{"unknown_--unknown", []string{"--unknown"}, false, "unknown", 2},
+		{"unknown_--invalid-flag", []string{"--invalid-flag"}, false, "unknown", 2},
+		{"unknown_foo", []string{"foo"}, false, "unknown", 2},
+		{"unknown_-x", []string{"-x"}, false, "unknown", 2},
+		{"empty_arg", []string{""}, false, "unknown", 2},
+		// Too many args
+		{"too_many_delete+unknown", []string{"--delete", "--unknown"}, false, "too many", 2},
+		{"too_many_delete+help", []string{"--delete", "--help"}, false, "too many", 2},
+		{"too_many_a_b_c", []string{"a", "b", "c"}, false, "too many", 2},
+		// Help flags (success)
+		{"help_-h", []string{"-h"}, true, "Usage:", 0},
+		{"help_--help", []string{"--help"}, true, "Usage:", 0},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			logFile := filepath.Join(tempDir, "commands.log")
+			createFailClosedStubs(t, tempDir, logFile)
 			_ = os.WriteFile(logFile, nil, 0644)
 
 			cmd := exec.Command(bashPath, append([]string{scriptPath}, tc.args...)...)
-			cmd.Env = []string{
-				"PATH=" + tempDir,
-				"TMPDIR=" + tempDir,
-				"HOME=" + tempDir,
-			}
+			cmd.Env = []string{"PATH=" + tempDir, "TMPDIR=" + tempDir, "HOME=" + tempDir}
 			out, err := cmd.CombinedOutput()
 
-			if err == nil {
-				t.Errorf("script should fail with args %v, but succeeded", tc.args)
+			if tc.wantSuccess {
+				if err != nil {
+					t.Errorf("expected success, got: %v\n%s", err, out)
+				}
+			} else {
+				if err == nil {
+					t.Errorf("expected failure, got success; output:\n%s", out)
+				}
+				if tc.wantExitCode != 0 {
+					if exitErr, ok := err.(*exec.ExitError); ok {
+						if exitErr.ExitCode() != tc.wantExitCode {
+							t.Errorf("exit code = %d, want %d", exitErr.ExitCode(), tc.wantExitCode)
+						}
+					}
+				}
 			}
 
-			// Must mention "too many arguments".
-			if !strings.Contains(string(out), "too many") {
-				t.Errorf("error should mention 'too many'; got:\n%s", out)
+			if !strings.Contains(string(out), tc.wantSubstr) {
+				t.Errorf("output should contain %q; got:\n%s", tc.wantSubstr, out)
 			}
 
 			// No provisioning commands should have run.
 			logData, _ := os.ReadFile(logFile)
 			if len(logData) > 0 {
-				t.Errorf("provisioning command ran before argument check: %s", logData)
+				t.Errorf("provisioning command ran: %s", logData)
 			}
 		})
-	}
-}
-
-// TestQuickstartHelp verifies that -h and --help work.
-func TestQuickstartHelp(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	bashPath, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash not found: %v", err)
-	}
-
-	tempDir := t.TempDir()
-	logFile := filepath.Join(tempDir, "commands.log")
-
-	// Create fail-closed stubs - help should NOT invoke any tool.
-	createFailClosedStubs(t, tempDir, logFile)
-
-	for _, flag := range []string{"-h", "--help"} {
-		t.Run(flag, func(t *testing.T) {
-			_ = os.WriteFile(logFile, nil, 0644)
-
-			cmd := exec.Command(bashPath, scriptPath, flag)
-			cmd.Env = []string{
-				"PATH=" + tempDir,
-				"TMPDIR=" + tempDir,
-				"HOME=" + tempDir,
-			}
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Errorf("script should succeed with %s: %v\n%s", flag, err, out)
-			}
-			if !strings.Contains(string(out), "Usage:") {
-				t.Errorf("help output should contain 'Usage:'; got:\n%s", out)
-			}
-
-			// No provisioning commands should have run.
-			logData, _ := os.ReadFile(logFile)
-			if len(logData) > 0 {
-				t.Errorf("provisioning command ran during help: %s", logData)
-			}
-		})
-	}
-}
-
-// TestQuickstartEmptyArg verifies that a single empty string arg exits 2.
-func TestQuickstartEmptyArg(t *testing.T) {
-	root := repoRoot(t)
-	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
-
-	bashPath, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash not found: %v", err)
-	}
-
-	tempDir := t.TempDir()
-	logFile := filepath.Join(tempDir, "commands.log")
-
-	// Create fail-closed stubs - empty arg should NOT invoke any tool.
-	createFailClosedStubs(t, tempDir, logFile)
-	_ = os.WriteFile(logFile, nil, 0644)
-
-	// A single empty string argument should be treated as unknown.
-	cmd := exec.Command(bashPath, scriptPath, "")
-	cmd.Env = []string{
-		"PATH=" + tempDir,
-		"TMPDIR=" + tempDir,
-		"HOME=" + tempDir,
-	}
-	out, err := cmd.CombinedOutput()
-
-	if err == nil {
-		t.Error("script should fail with empty string arg")
-	}
-	// Should mention unknown argument.
-	if !strings.Contains(string(out), "unknown") {
-		t.Errorf("error should mention 'unknown'; got:\n%s", out)
-	}
-	// Check exit code is 2.
-	if exitErr, ok := err.(*exec.ExitError); ok {
-		if exitErr.ExitCode() != 2 {
-			t.Errorf("exit code = %d, want 2", exitErr.ExitCode())
-		}
-	}
-
-	// No provisioning commands should have run.
-	logData, _ := os.ReadFile(logFile)
-	if len(logData) > 0 {
-		t.Errorf("provisioning command ran with empty arg: %s", logData)
 	}
 }
 
@@ -637,6 +513,7 @@ func TestQuickstartStubbedRun(t *testing.T) {
 	testCases := []testCase{
 		{"success", false, false, true},
 		{"curl_failure", true, false, false},
+		{"header_write_interrupted", false, true, false},
 	}
 
 	for _, tc := range testCases {
@@ -666,9 +543,9 @@ func TestQuickstartStubbedRun(t *testing.T) {
 				}
 			}
 
-			// Symlink real utilities the script needs
+			// Symlink real utilities the script needs (excluding printf for headerInterrupt case)
 			utils := []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
-				"mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait",
+				"mkdir", "chmod", "date", "seq", "sleep", "kill", "wait",
 				"tr", "wc", "mktemp", "basename", "dirname", "touch", "tee", "cut"}
 			for _, util := range utils {
 				realPath, _ := exec.LookPath(util)
@@ -677,17 +554,42 @@ func TestQuickstartStubbedRun(t *testing.T) {
 				}
 			}
 
+			// printf: always real (redirections are handled by shell, not by the command)
+			realPath, _ := exec.LookPath("printf")
+			if realPath != "" {
+				_ = os.Symlink(realPath, filepath.Join(tempDir, "printf"))
+			}
+
 			// Create fake examples/api-key.sh that returns a key
 			examplesDir := filepath.Join(tempDir, "examples")
 			_ = os.MkdirAll(examplesDir, 0755)
-			apiKeyScript := `#!/bin/bash
+			if tc.headerInterrupt {
+				// For headerInterrupt, the api-key.sh stub makes state dir read-only
+				// AFTER running, to simulate an interrupted write to auth-header.
+				// Ensure we restore permissions for cleanup.
+				t.Cleanup(func() {
+					_ = os.Chmod(stateDir, 0755)
+				})
+				apiKeyScript := fmt.Sprintf(`#!/bin/bash
+echo "API Key (save this — it is not stored anywhere):"
+echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
+echo ""
+echo "To revoke this key:"
+echo "  kubectl patch ..."
+# Make the state dir read-only to simulate interrupted write
+chmod 555 %q
+`, stateDir)
+				_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
+			} else {
+				apiKeyScript := `#!/bin/bash
 echo "API Key (save this — it is not stored anywhere):"
 echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
 echo ""
 echo "To revoke this key:"
 echo "  kubectl patch ..."
 `
-			_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
+				_ = os.WriteFile(filepath.Join(examplesDir, "api-key.sh"), []byte(apiKeyScript), 0755)
+			}
 
 			// Create fake examples/*.yaml
 			_ = os.WriteFile(filepath.Join(examplesDir, "echo-suite.yaml"), []byte("kind: EvalSuite"), 0644)
@@ -712,9 +614,7 @@ echo "  kubectl patch ..."
 			if tc.curlFail {
 				env = append(env, "STUB_CURL_FAIL=1")
 			}
-			if tc.headerInterrupt {
-				env = append(env, "STUB_HEADER_INTERRUPT=1")
-			}
+			// Note: headerInterrupt is handled by the printf stub, not an env var
 
 			cmd := exec.Command(bashPath, scriptPath)
 			cmd.Dir = tempDir
@@ -746,9 +646,16 @@ echo "  kubectl patch ..."
 
 			// Assert cleanup behavior (runs on both success and failure via trap)
 			// 1. Auth-header should be GONE (M11 mutation: trap removed)
+			// For headerInterrupt: even partial files must be removed (registration before write)
 			authHeader := filepath.Join(stateDir, "auth-header")
 			if _, err := os.Stat(authHeader); !os.IsNotExist(err) {
-				t.Error("auth-header should be removed by cleanup trap")
+				if tc.headerInterrupt {
+					// Read the partial content to show what was left
+					data, _ := os.ReadFile(authHeader)
+					t.Errorf("partial auth-header should be removed by cleanup (registration BEFORE write); found: %q", data)
+				} else {
+					t.Error("auth-header should be removed by cleanup trap")
+				}
 			}
 
 			// 2. Response files (response-*.json) should be GONE (M20 mutation: cleanup registration removed)

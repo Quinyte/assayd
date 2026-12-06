@@ -147,6 +147,13 @@ HASH="sha256:$(echo -n "$KEY" | openssl dgst -sha256 | awk '{print $NF}')"
 # (not the run namespace). The entry value must be a JSON string.
 ENTRY_JSON=$(printf '{"keyHash":"%s","metadata":{"group":"%s"}}' "$HASH" "$NAMESPACE")
 
+# Pre-encode the entry as a YAML-safe JSON string. This catches jq failures
+# BEFORE any write, so we don't create/patch a ConfigMap with an empty value.
+ENTRY_ENCODED=$(printf '%s' "$ENTRY_JSON" | jq -Rs .) || {
+  echo "error: failed to JSON-encode the key entry (is jq installed and working?)" >&2
+  exit 1
+}
+
 # A unique entry name based on the first 8 hex of the hash.
 ENTRY_NAME="key-${HASH:7:8}"
 
@@ -185,9 +192,9 @@ if $CM_EXISTS; then
     echo "       by agentgateway. Either add the label or delete the ConfigMap and retry." >&2
     exit 1
   fi
-  # Patch to add the new entry. The entry value must be JSON-encoded as a string.
+  # Patch to add the new entry. Use the pre-encoded value.
   kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" patch configmap "$CONFIGMAP_NAME" \
-    --type merge -p "{\"data\":{\"$ENTRY_NAME\":$(printf '%s' "$ENTRY_JSON" | jq -Rs .)}}"
+    --type merge -p "{\"data\":{\"$ENTRY_NAME\":$ENTRY_ENCODED}}"
   echo "Added key to existing ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE"
 else
   # Create a new ConfigMap with the label agentgateway requires, in one write.
@@ -202,7 +209,7 @@ metadata:
   labels:
     assayd.dev/api-keys: "true"
 data:
-  "$ENTRY_NAME": $(printf '%s' "$ENTRY_JSON" | jq -Rs .)
+  "$ENTRY_NAME": $ENTRY_ENCODED
 EOF
 ); then
     echo "Created ConfigMap $CONFIGMAP_NAME with the assayd.dev/api-keys=true label in $RUN_NAMESPACE"
@@ -225,7 +232,7 @@ EOF
       exit 1
     fi
     kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" patch configmap "$CONFIGMAP_NAME" \
-      --type merge -p "{\"data\":{\"$ENTRY_NAME\":$(printf '%s' "$ENTRY_JSON" | jq -Rs .)}}"
+      --type merge -p "{\"data\":{\"$ENTRY_NAME\":$ENTRY_ENCODED}}"
     echo "Added key to existing ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE"
   else
     echo "error: failed to create ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE:" >&2

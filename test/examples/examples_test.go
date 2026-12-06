@@ -399,19 +399,16 @@ func TestAPIKeyScriptExists(t *testing.T) {
 
 // kubectlState represents the JSON state file for the unified kubectl stub.
 type kubectlState struct {
-	ConfigMapExists           bool              `json:"configMapExists"`
-	LabelValue                string            `json:"labelValue"`
-	RunNamespaces             []string          `json:"runNamespaces"`
-	NsDiscoveryError          string            `json:"nsDiscoveryError"`
-	CreateAlreadyExists       bool              `json:"createAlreadyExists"`
-	CmGetForbidden            bool              `json:"cmGetForbidden"`
-	AlreadyExistsGetForbidden bool              `json:"alreadyExistsGetForbidden"`
-	RereadFails               bool              `json:"rereadFails"`
-	StderrWarning             string            `json:"stderrWarning"`
-	Data                      map[string]string `json:"data"`
-	Labels                    map[string]string `json:"labels"`
-	WriteCount                int               `json:"writeCount"`
-	KnownHostname             string            `json:"knownHostname"`
+	ConfigMapExists           bool     `json:"configMapExists"`
+	LabelValue                string   `json:"labelValue"`
+	RunNamespaces             []string `json:"runNamespaces"`
+	NsDiscoveryError          string   `json:"nsDiscoveryError"`
+	CreateAlreadyExists       bool     `json:"createAlreadyExists"`
+	CmGetForbidden            bool     `json:"cmGetForbidden"`
+	AlreadyExistsGetForbidden bool     `json:"alreadyExistsGetForbidden"`
+	StderrWarning             string   `json:"stderrWarning"`
+	WriteCount                int      `json:"writeCount"`
+	KnownHostname             string   `json:"knownHostname"`
 }
 
 // writeKubectlState writes the state to the JSON file.
@@ -474,7 +471,6 @@ ns_error=$(get_field nsDiscoveryError)
 create_already=$(get_bool createAlreadyExists)
 cm_forbidden=$(get_bool cmGetForbidden)
 already_exists_get_forbidden=$(get_bool alreadyExistsGetForbidden)
-reread_fails=$(get_bool rereadFails)
 stderr_warn=$(get_field stderrWarning)
 hostname=$(get_field knownHostname)
 
@@ -557,8 +553,8 @@ if [[ "$*" == *"create"*"-f"* ]]; then
     # Update state: ConfigMap now exists (race condition)
     state=$(echo "$state" | sed 's/"configMapExists": *false/"configMapExists": true/')
     state=$(echo "$state" | sed 's/"createAlreadyExists": *true/"createAlreadyExists": false/')
-    # If alreadyExistsGetForbidden or rereadFails, next GET returns Forbidden
-    if [[ "$already_exists_get_forbidden" == "true" || "$reread_fails" == "true" ]]; then
+    # If alreadyExistsGetForbidden, next GET returns Forbidden
+    if [[ "$already_exists_get_forbidden" == "true" ]]; then
       state=$(echo "$state" | sed 's/"cmGetForbidden": *false/"cmGetForbidden": true/')
     fi
     echo "$state" > "$STATE_FILE"
@@ -634,7 +630,6 @@ printf '"%s"' "$escaped"
 		createAlreadyExists       bool
 		cmGetForbidden            bool
 		alreadyExistsGetForbidden bool     // GET after AlreadyExists returns Forbidden
-		rereadFails               bool
 		stderrWarning             string
 	}
 
@@ -648,10 +643,7 @@ printf '"%s"' "$escaped"
 			CreateAlreadyExists:       opts.createAlreadyExists,
 			CmGetForbidden:            opts.cmGetForbidden,
 			AlreadyExistsGetForbidden: opts.alreadyExistsGetForbidden,
-			RereadFails:               opts.rereadFails,
 			StderrWarning:             opts.stderrWarning,
-			Data:                      make(map[string]string),
-			Labels:                    make(map[string]string),
 			WriteCount:                0,
 			KnownHostname:             knownHostname,
 		}
@@ -1285,8 +1277,6 @@ printf '"%s"' "$escaped"
 			ConfigMapExists: true,
 			LabelValue:      "true",
 			RunNamespaces:   []string{"assayd-run-default"},
-			Data:            make(map[string]string),
-			Labels:          make(map[string]string),
 			KnownHostname:   knownHostname,
 		}
 		writeKubectlState(t, stateFile, state)
@@ -1318,6 +1308,12 @@ printf '"%s"' "$escaped"
 		gotNS := getArgValue(revokeCall, "-n")
 		if gotNS != "assayd-run-default" {
 			t.Errorf("revoke -n = %q, want assayd-run-default", gotNS)
+		}
+
+		// Assert patch type is --type=json (not --type=merge which must FAIL)
+		gotType := getArgValue(revokeCall, "--type")
+		if gotType != "json" {
+			t.Errorf("revoke --type = %q, want json (--type=merge must FAIL)", gotType)
 		}
 
 		// Extract and decode the JSON patch to verify it removes the exact entry created.
@@ -1589,6 +1585,108 @@ printf '"%s"' "$escaped"
 				t.Errorf("kubectl was called despite missing %s: %s", missingTool, logData)
 			}
 		})
+	}
+}
+
+// TestJqFailurePreventsWrite verifies that if jq fails (exits non-zero),
+// the script exits non-zero without writing to the ConfigMap and without
+// printing a key. This kills the mutation where jq is called in a heredoc
+// (command substitution ignores failures).
+func TestJqFailurePreventsWrite(t *testing.T) {
+	scriptPath := filepath.Join(examplesDir(t), "api-key.sh")
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	tempDir := t.TempDir()
+	logFile := filepath.Join(tempDir, "kubectl.log")
+
+	// Create a fake jq that FAILS (exit 1)
+	fakeJq := filepath.Join(tempDir, "jq")
+	jqScript := `#!/bin/bash
+echo "jq: simulated failure" >&2
+exit 1
+`
+	if err := os.WriteFile(fakeJq, []byte(jqScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create fake kubectl that logs calls
+	fakeKubectl := filepath.Join(tempDir, "kubectl")
+	kubectlScript := fmt.Sprintf(`#!/bin/bash
+echo "$@" >> %q
+# Return success for namespace discovery
+if [[ "$*" == *"get namespace"* ]]; then
+  echo "assayd-run-default"
+  exit 0
+fi
+# Return NotFound for ConfigMap get (triggers create path)
+if [[ "$*" == *"get configmap"* ]]; then
+  echo "Error from server (NotFound)" >&2
+  exit 1
+fi
+exit 0
+`, logFile)
+	if err := os.WriteFile(fakeKubectl, []byte(kubectlScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create fake openssl
+	fakeOpenssl := filepath.Join(tempDir, "openssl")
+	opensslScript := `#!/bin/bash
+if [[ "$1" == "rand" ]]; then
+  echo "deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678"
+  exit 0
+fi
+if [[ "$1" == "dgst" ]]; then
+  echo "SHA2-256(stdin)= d6468a4a3b1987b2675ef2112ad8b77b1b2a21afaa53efd5019973eab31a0b6c"
+  exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeOpenssl, []byte(opensslScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink utilities
+	for _, util := range []string{"sed", "cat", "awk", "grep", "mktemp", "rm", "printf", "echo", "tr"} {
+		realPath, _ := exec.LookPath(util)
+		if realPath != "" {
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+		}
+	}
+
+	_ = os.WriteFile(logFile, nil, 0644)
+
+	cmd := exec.Command(bashPath, scriptPath,
+		"--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+	cmd.Env = []string{"PATH=" + tempDir}
+	out, runErr := cmd.CombinedOutput()
+
+	// Script must fail
+	if runErr == nil {
+		t.Error("script should fail when jq fails, but succeeded")
+	}
+
+	// Error message should mention jq or encoding
+	if !strings.Contains(string(out), "jq") && !strings.Contains(string(out), "encode") {
+		t.Errorf("error should mention jq failure; got:\n%s", out)
+	}
+
+	// No create or patch should have run
+	logData, _ := os.ReadFile(logFile)
+	if strings.Contains(string(logData), "create") {
+		t.Errorf("kubectl create was called despite jq failure: %s", logData)
+	}
+	if strings.Contains(string(logData), "patch") {
+		t.Errorf("kubectl patch was called despite jq failure: %s", logData)
+	}
+
+	// No key should be printed
+	if strings.Contains(string(out), "API Key") {
+		t.Errorf("key was printed despite jq failure; output:\n%s", out)
 	}
 }
 
