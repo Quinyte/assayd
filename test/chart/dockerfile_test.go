@@ -78,22 +78,41 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 // finalStageUser parses a Dockerfile at instruction level and returns the
 // effective USER of the final stage, or "" if none, or an error message if
 // any stage uses heredoc syntax (which this parser does not handle). It drops
-// comment and blank lines BEFORE joining continuations, as BuildKit does
-// inside a continued instruction, then joins backslash continuations, and
-// treats keywords case-insensitively.
+// comment and blank lines, as BuildKit does inside a continued instruction,
+// joins a line ending in an odd number of backslashes to the next, refuses a
+// `# escape=` directive, and treats keywords case-insensitively.
 func finalStageUser(content string) (user string, errMsg string) {
 	// Drop comment and blank lines BEFORE joining continuations: a comment
 	// ending in \ is not continued, and BuildKit skips blank lines inside a
 	// continued instruction, so `USER \`, a blank line, then `0:0` is USER 0:0.
-	var nonComment []string
+	// A parser directive can change the escape character; refuse rather than
+	// guess what continues a line.
+	if regexp.MustCompile(`(?im)^#\s*escape\s*=`).MatchString(content) {
+		return "", "`# escape=` directive found: this check assumes `\\` continues a line"
+	}
+	var instructions []string
+	pending := ""
 	for _, line := range strings.Split(content, "\n") {
 		t := strings.TrimSpace(line)
-		if t != "" && !strings.HasPrefix(t, "#") {
-			nonComment = append(nonComment, line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
 		}
+		// A line continues only when it ends in an ODD number of backslashes
+		// (ignoring trailing spaces, tabs and \r): `\\` is an escaped,
+		// literal backslash, as BuildKit reads it.
+		body := strings.TrimRight(line, " \t\r")
+		n := len(body) - len(strings.TrimRight(body, "\\"))
+		if n%2 == 1 {
+			pending += body[:len(body)-1]
+			continue
+		}
+		instructions = append(instructions, pending+body)
+		pending = ""
 	}
-	// Join backslash continuations.
-	joined := strings.ReplaceAll(strings.Join(nonComment, "\n"), "\\\n", "")
+	if pending != "" {
+		instructions = append(instructions, pending)
+	}
+	joined := strings.Join(instructions, "\n")
 
 	for _, line := range strings.Split(joined, "\n") {
 		trimmed := strings.TrimSpace(line)
