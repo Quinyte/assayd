@@ -244,7 +244,7 @@ spec:
 			doc: `
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
-metadata: {name: this-agent-name-is-deliberately-far-too-long-to-fit-a-label}
+metadata: {name: this-agent-name-is-exactly-fifty-three-characters-abc}
 spec:
   runtime: {image: ghcr.io/acme/a@sha256:3bda1c750240ee09000000000000000000000000000000000000000000000000}
 `,

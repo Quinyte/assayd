@@ -5,6 +5,7 @@ package envtest
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -262,7 +263,8 @@ func TestNonImmutableMaterialIsMadeImmutableInPlace(t *testing.T) {
 					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 			}
 
-			// Assert: the UID survives (same object), immutable is true, and bytes match.
+			// Assert: the UID survives (same object), immutable is true, and full content matches.
+			wantData := map[string]string{"SYSTEM_PROMPT": "you are helpful"}
 			if kind == "ConfigMap" {
 				var cm corev1.ConfigMap
 				if err := k8s.Get(context.Background(),
@@ -276,8 +278,11 @@ func TestNonImmutableMaterialIsMadeImmutableInPlace(t *testing.T) {
 				if cm.Immutable == nil || !*cm.Immutable {
 					t.Error("mutable material was accepted; its contents can still be rewritten in place")
 				}
-				if cm.Data["SYSTEM_PROMPT"] != "you are helpful" {
-					t.Errorf("content changed: got %q", cm.Data["SYSTEM_PROMPT"])
+				if !reflect.DeepEqual(cm.Data, wantData) {
+					t.Errorf("Data map changed: got %v, want %v", cm.Data, wantData)
+				}
+				if len(cm.BinaryData) != 0 {
+					t.Errorf("BinaryData must be empty, got %v", cm.BinaryData)
 				}
 			} else {
 				var sec corev1.Secret
@@ -292,16 +297,18 @@ func TestNonImmutableMaterialIsMadeImmutableInPlace(t *testing.T) {
 				if sec.Immutable == nil || !*sec.Immutable {
 					t.Error("mutable material was accepted; its contents can still be rewritten in place")
 				}
-				if string(sec.Data["SYSTEM_PROMPT"]) != "you are helpful" {
-					t.Errorf("content changed: got %q", sec.Data["SYSTEM_PROMPT"])
+				wantSecData := map[string][]byte{"SYSTEM_PROMPT": []byte("you are helpful")}
+				if !reflect.DeepEqual(sec.Data, wantSecData) {
+					t.Errorf("Data map changed: got %v, want %v", sec.Data, wantSecData)
 				}
 			}
 		})
 	}
 }
 
-// A mismatching copy is still replaced. The content check is what decides.
-func TestMismatchingMaterialIsReplaced(t *testing.T) {
+// A mismatching copy is REFUSED and LEFT IN PLACE. The user must delete it
+// before the operator can recreate it. The content check is what decides.
+func TestMismatchingMaterialIsRefusedAndLeftInPlace(t *testing.T) {
 	ns := newNamespace(t)
 	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
 	a := mustCreateAgent(t, ns, "mismatch", withPromptRef)
@@ -318,24 +325,78 @@ func TestMismatchingMaterialIsReplaced(t *testing.T) {
 		t.Fatalf("plant: %v", err)
 	}
 	plantedUID := planted.UID
+	plantedData := planted.Data
 
 	r := newReconciler(false)
 	// Let the operator run; it will refuse the mismatching content.
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		_, _ = r.Reconcile(context.Background(),
 			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 	}
 
-	// The Agent should report the mismatch.
+	// The Agent should report the mismatch with MaterialInvalid.
 	var after assaydv1alpha1.Agent
 	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
 		t.Fatalf("get agent: %v", err)
 	}
 	c := condition(&after, assaydv1alpha1.CondRevisionMaterialUnavailable)
 	if c == nil || c.Status != metav1.ConditionTrue {
-		// The old object with wrong content should be refused, not repaired.
-		// Once the user corrects the source, a new pass will find the mismatch.
-		_ = plantedUID // silence unused warning; the UID check is for the in-place test
+		t.Fatal("RevisionMaterialUnavailable must be True when content differs")
+	}
+	if c.Reason != "MaterialInvalid" {
+		t.Errorf("reason = %q, want MaterialInvalid", c.Reason)
+	}
+
+	// The bad copy must still be there: same UID, same (wrong) bytes, still mutable.
+	var cm corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: matName}, &cm); err != nil {
+		t.Fatalf("the bad copy must still exist: %v", err)
+	}
+	if cm.UID != plantedUID {
+		t.Errorf("UID changed: the operator must NOT delete a mismatching copy. "+
+			"got %s, want %s", cm.UID, plantedUID)
+	}
+	if !reflect.DeepEqual(cm.Data, plantedData) {
+		t.Errorf("Data changed: got %v, want %v", cm.Data, plantedData)
+	}
+	if cm.Immutable != nil && *cm.Immutable {
+		t.Error("the bad copy must stay mutable (the operator should not freeze bad content)")
+	}
+
+	// Recovery: delete the bad copy and let the operator recreate it.
+	if err := k8s.Delete(context.Background(), &cm); err != nil {
+		t.Fatalf("delete bad copy: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		_, _ = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+
+	// Now the material should be correct.
+	var recovered corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: matName}, &recovered); err != nil {
+		t.Fatalf("the operator must recreate the material after user deletes the bad copy: %v", err)
+	}
+	if recovered.UID == plantedUID {
+		t.Error("UID must differ: the operator should have created a new object")
+	}
+	if recovered.Immutable == nil || !*recovered.Immutable {
+		t.Error("recovered material must be immutable")
+	}
+	if recovered.Data["SYSTEM_PROMPT"] != "you are helpful" {
+		t.Errorf("recovered content = %q, want %q", recovered.Data["SYSTEM_PROMPT"], "you are helpful")
+	}
+
+	// The condition should be cleared.
+	var final assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &final); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	c = condition(&final, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if c != nil && c.Status == metav1.ConditionTrue {
+		t.Error("RevisionMaterialUnavailable should be cleared after recovery")
 	}
 }
 
