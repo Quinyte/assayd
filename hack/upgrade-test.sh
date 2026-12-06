@@ -102,11 +102,13 @@ cleanup() {
     echo "    State dir: ${TMPDIR_RUN}"
     return
   fi
-  echo "==> cleanup: deleting clusters"
-  # Pass --kubeconfig to each delete to avoid touching caller's config.
-  kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true
-  kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true
-  kind delete cluster --name "${CLUSTER_3}" --kubeconfig "${KUBECONFIG_3}" >/dev/null 2>&1 || true
+  echo "==> cleanup: deleting clusters this run created"
+  # Only clusters this run created are deleted, so a failure before
+  # provisioning (e.g. the image build) touches no cluster. Pass --kubeconfig
+  # to each delete to avoid touching the caller's config.
+  if $CLUSTER_1_CREATED; then kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true; fi
+  if $CLUSTER_2_CREATED; then kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true; fi
+  if $CLUSTER_3_CREATED; then kind delete cluster --name "${CLUSTER_3}" --kubeconfig "${KUBECONFIG_3}" >/dev/null 2>&1 || true; fi
   rm -rf "${TMPDIR_RUN}"
 
   # Safety check: verify caller's kubeconfig was not touched.
@@ -385,16 +387,13 @@ create_kind_cluster() {
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" cluster-info >/dev/null 2>&1 || die "cluster ${cluster} is not reachable"
 }
 
-# load_head_image builds and loads the HEAD operator image into kind.
-load_head_image() {
-  local cluster="$1" tag="$2"
-  local image="assayd-operator:${tag}"
-
-  log "building HEAD operator image"
-  docker build -t "${image}" -f Dockerfile . >/dev/null
-
-  log "loading image into kind"
-  kind load docker-image "${image}" --name "${cluster}" >/dev/null
+# load_operator_image loads an already-built operator image into kind.
+# Arguments: $1=cluster name
+# Requires: IMAGE (global, set by main before first cluster)
+load_operator_image() {
+  local cluster="$1"
+  log "loading ${IMAGE} into kind cluster ${cluster}"
+  kind load docker-image "${IMAGE}" --name "${cluster}" >/dev/null
 }
 
 # --- Main --------------------------------------------------------------------
@@ -422,14 +421,22 @@ helm show chart "${CHART_REPO}" --version "${CHART_OLD}" >/dev/null 2>&1 \
 helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
   || die "chart version ${CHART_SMOKE} not found in ${CHART_REPO}"
 
+# Build the operator image ONCE at start, then load it into each cluster.
+# Until 2026-12 this built the image three times (once per cluster), which was
+# wasteful and tripled the build time. The build runs outside any subshell so
+# a failure exits the script immediately.
+IMAGE_TAG="upgrade-${RUN_ID}"
+IMAGE="assayd-operator:${IMAGE_TAG}"
+log "building HEAD operator image: ${IMAGE}"
+docker build -t "${IMAGE}" -f Dockerfile . >/dev/null
+
 # =============================================================================
 # CLUSTER 1: TEST 1 (stale state) and TEST 2 (recovery)
 # =============================================================================
 
 create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}" CLUSTER_1_CREATED
 
-IMAGE_TAG_1="upgrade-${RUN_ID}-1"
-load_head_image "${CLUSTER_1}" "${IMAGE_TAG_1}"
+load_operator_image "${CLUSTER_1}"
 
 # Pull the old chart to get its values-local.yaml
 log "pulling chart ${CHART_OLD}"
@@ -472,7 +479,7 @@ log "  upgrading to HEAD without CRD apply"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
-  --set operator.image.tag="${IMAGE_TAG_1}" \
+  --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
   --wait --timeout 5m >/dev/null
 
@@ -565,8 +572,7 @@ else
 fi
 create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}" CLUSTER_2_CREATED
 
-IMAGE_TAG_2="upgrade-${RUN_ID}-2"
-load_head_image "${CLUSTER_2}" "${IMAGE_TAG_2}"
+load_operator_image "${CLUSTER_2}"
 
 # =============================================================================
 # TEST 3: DOCUMENTED upgrade path — apply CRDs BEFORE helm upgrade
@@ -624,7 +630,7 @@ log "  upgrading to HEAD (after CRD apply)"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
-  --set operator.image.tag="${IMAGE_TAG_2}" \
+  --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
   --wait --timeout 5m >/dev/null
 
@@ -684,8 +690,7 @@ else
 fi
 create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_CREATED
 
-IMAGE_TAG_3="upgrade-${RUN_ID}-3"
-load_head_image "${CLUSTER_3}" "${IMAGE_TAG_3}"
+load_operator_image "${CLUSTER_3}"
 
 # =============================================================================
 # TEST 4: Smoke upgrade from 0.5.0 (which has both CRDs)
@@ -710,7 +715,7 @@ log "  upgrading to HEAD"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
-  --set operator.image.tag="${IMAGE_TAG_3}" \
+  --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
   --wait --timeout 5m >/dev/null
 
