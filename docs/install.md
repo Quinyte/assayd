@@ -305,7 +305,8 @@ if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDI
   if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
       -o go-template='{{range .items}}{{if eq .kind "Deployment"}}{{printf "%q %q %q\n" .metadata.namespace (index .metadata.annotations "meta.helm.sh/release-name") (index .metadata.annotations "meta.helm.sh/release-namespace")}}{{end}}{{end}}'); then
     # Every value is Go-quoted, so a newline, NUL or space inside one cannot
-    # pass for an exact match; a missing annotation makes kubectl fail above.
+    # pass for an exact match. A missing annotations map makes kubectl fail
+    # above; a missing key prints an empty value, which never matches.
     owned=$(printf '%s\n' "$rows" | awk -v want="\"assayd\" \"$CANDIDATE_NS\"" \
       'NF == 3 && ($2 " " $3) == want {gsub(/"/, "", $1); print $1}')
     if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
@@ -469,7 +470,8 @@ if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDI
   if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
       -o go-template='{{range .items}}{{if eq .kind "Deployment"}}{{printf "%q %q %q\n" .metadata.namespace (index .metadata.annotations "meta.helm.sh/release-name") (index .metadata.annotations "meta.helm.sh/release-namespace")}}{{end}}{{end}}'); then
     # Every value is Go-quoted, so a newline, NUL or space inside one cannot
-    # pass for an exact match; a missing annotation makes kubectl fail above.
+    # pass for an exact match. A missing annotations map makes kubectl fail
+    # above; a missing key prints an empty value, which never matches.
     owned=$(printf '%s\n' "$rows" | awk -v want="\"assayd\" \"$CANDIDATE_NS\"" \
       'NF == 3 && ($2 " " $3) == want {gsub(/"/, "", $1); print $1}')
     if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
