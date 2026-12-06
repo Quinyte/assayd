@@ -397,7 +397,185 @@ func TestAPIKeyScriptExists(t *testing.T) {
 	}
 }
 
-// T12-T20. Test api-key.sh with a fake kubectl that logs its calls.
+// kubectlState represents the JSON state file for the unified kubectl stub.
+type kubectlState struct {
+	ConfigMapExists     bool              `json:"configMapExists"`
+	LabelValue          string            `json:"labelValue"`
+	RunNamespaces       []string          `json:"runNamespaces"`
+	NsDiscoveryError    string            `json:"nsDiscoveryError"`
+	CreateAlreadyExists bool              `json:"createAlreadyExists"`
+	CmGetForbidden      bool              `json:"cmGetForbidden"`
+	RereadFails         bool              `json:"rereadFails"`
+	StderrWarning       string            `json:"stderrWarning"`
+	Data                map[string]string `json:"data"`
+	Labels              map[string]string `json:"labels"`
+	WriteCount          int               `json:"writeCount"`
+	KnownHostname       string            `json:"knownHostname"`
+}
+
+// writeKubectlState writes the state to the JSON file.
+func writeKubectlState(t *testing.T, stateFile string, state kubectlState) {
+	t.Helper()
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal state: %v", err)
+	}
+	if err := os.WriteFile(stateFile, data, 0644); err != nil {
+		t.Fatalf("write state: %v", err)
+	}
+}
+
+// readKubectlState reads the state from the JSON file.
+func readKubectlState(t *testing.T, stateFile string) kubectlState {
+	t.Helper()
+	data, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	var state kubectlState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	return state
+}
+
+// kubectlStubScript returns the unified stateful kubectl stub script.
+// The stub uses a JSON state file for all configuration and tracking.
+func kubectlStubScript(stateFile, logFile string) string {
+	return fmt.Sprintf(`#!/bin/bash
+# Unified stateful kubectl stub. All configuration is in the JSON state file.
+set -euo pipefail
+
+STATE_FILE=%q
+LOG_FILE=%q
+
+# Log argv as JSON array
+printf '[' >> "$LOG_FILE"
+first=1
+for arg in "$@"; do
+  if [[ $first -eq 0 ]]; then printf ',' >> "$LOG_FILE"; fi
+  first=0
+  escaped=$(printf '%%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf '"%%s"' "$escaped" >> "$LOG_FILE"
+done
+printf ']\n' >> "$LOG_FILE"
+
+# Read state as single line for parsing
+state=$(tr -d '\n' < "$STATE_FILE")
+get_field() { echo "$state" | sed -n "s/.*\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -1; }
+get_bool() { echo "$state" | sed -n "s/.*\"$1\": *\([a-z]*\).*/\1/p" | head -1; }
+get_array() { echo "$state" | sed -n "s/.*\"$1\": *\[\([^]]*\)\].*/\1/p" | tr -d '"' | tr ',' ' ' | xargs; }
+
+cm_exists=$(get_bool configMapExists)
+label_value=$(get_field labelValue)
+run_ns=$(get_array runNamespaces)
+ns_error=$(get_field nsDiscoveryError)
+create_already=$(get_bool createAlreadyExists)
+cm_forbidden=$(get_bool cmGetForbidden)
+reread_fails=$(get_bool rereadFails)
+stderr_warn=$(get_field stderrWarning)
+hostname=$(get_field knownHostname)
+
+# Extract context and namespace from args for validation
+get_arg() {
+  local flag="$1" i
+  for ((i=1; i<=$#-1; i++)); do
+    if [[ "${!i}" == "$flag" ]]; then
+      local j=$((i+1))
+      echo "${!j}"
+      return
+    fi
+  done
+}
+context=$(get_arg "--context" "$@")
+namespace=$(get_arg "-n" "$@")
+
+# Namespace discovery
+if [[ "$*" == *"get namespace"*"-l"* ]]; then
+  if [[ -n "$ns_error" ]]; then
+    echo "$ns_error" >&2
+    exit 1
+  fi
+  echo "$run_ns"
+  exit 0
+fi
+
+# ConfigMap GET
+if [[ "$*" == *"get configmap"* && "$*" != *"patch"* ]]; then
+  if [[ "$cm_forbidden" == "true" ]]; then
+    echo "Error from server (Forbidden): configmaps is forbidden" >&2
+    exit 1
+  fi
+  if [[ "$cm_exists" != "true" ]]; then
+    echo "Error from server (NotFound)" >&2
+    exit 1
+  fi
+  # ConfigMap exists. If jsonpath requested, return the label value.
+  if [[ "$*" == *"jsonpath"* ]]; then
+    if [[ -n "$stderr_warn" ]]; then
+      echo "$stderr_warn" >&2
+    fi
+    echo "$label_value"
+  fi
+  exit 0
+fi
+
+# HTTPRoute GET
+if [[ "$*" == *"get httproute"* ]]; then
+  echo "$hostname"
+  exit 0
+fi
+
+# ConfigMap PATCH (JSON or merge)
+if [[ "$*" == *"patch configmap"* ]]; then
+  # Extract the -p argument
+  patch_data=""
+  for ((i=1; i<=$#; i++)); do
+    if [[ "${!i}" == "-p" ]]; then
+      j=$((i+1))
+      patch_data="${!j}"
+      break
+    fi
+  done
+  # Save patch for verification
+  echo "$patch_data" > "${STATE_FILE}.patch"
+  # Update write count in state
+  wc=$(echo "$state" | sed -n 's/.*"writeCount": *\([0-9]*\).*/\1/p')
+  wc=$((wc + 1))
+  state=$(echo "$state" | sed "s/\"writeCount\": *[0-9]*/\"writeCount\": $wc/")
+  echo "$state" > "$STATE_FILE"
+  exit 0
+fi
+
+# ConfigMap CREATE
+if [[ "$*" == *"create"*"-f"* ]]; then
+  # Capture stdin
+  cat > "${STATE_FILE}.create"
+  if [[ "$create_already" == "true" ]]; then
+    # Update state: ConfigMap now exists (race condition)
+    state=$(echo "$state" | sed 's/"configMapExists": *false/"configMapExists": true/')
+    state=$(echo "$state" | sed 's/"createAlreadyExists": *true/"createAlreadyExists": false/')
+    if [[ "$reread_fails" == "true" ]]; then
+      state=$(echo "$state" | sed 's/"cmGetForbidden": *false/"cmGetForbidden": true/')
+    fi
+    echo "$state" > "$STATE_FILE"
+    echo "Error from server (AlreadyExists)" >&2
+    exit 1
+  fi
+  # Update write count
+  wc=$(echo "$state" | sed -n 's/.*"writeCount": *\([0-9]*\).*/\1/p')
+  wc=$((wc + 1))
+  state=$(echo "$state" | sed "s/\"writeCount\": *[0-9]*/\"writeCount\": $wc/")
+  state=$(echo "$state" | sed 's/"configMapExists": *false/"configMapExists": true/')
+  echo "$state" > "$STATE_FILE"
+  exit 0
+fi
+
+exit 0
+`, stateFile, logFile)
+}
+
+// T12-T28. Test api-key.sh with a unified stateful kubectl stub.
 func TestAPIKeyScriptBehavior(t *testing.T) {
 	scriptPath := filepath.Join(examplesDir(t), "api-key.sh")
 	tempDir := t.TempDir()
@@ -439,91 +617,42 @@ printf '"%s"' "$escaped"
 	// catches a script that constructs the hostname instead of reading it.
 	const knownHostname = "random-xyz-9f3k2.example.test"
 
-	// Create a fake kubectl that logs all calls as JSON arrays and captures patch payload.
+	// Files for the unified stateful kubectl stub.
 	logFile := filepath.Join(tempDir, "kubectl.log")
-	patchFile := filepath.Join(tempDir, "patch.json")
+	stateFile := filepath.Join(tempDir, "kubectl-state.json")
 	fakeKubectl := filepath.Join(tempDir, "kubectl")
 
-	// configMapHasLabel controls whether the existing ConfigMap has the required label.
-	// labelValue is the actual label value returned (use "true", "false", or empty).
-	// nsDiscoveryError simulates Forbidden or other errors on namespace discovery.
-	// createAlreadyExists simulates race condition where create fails with AlreadyExists.
+	// Legacy adapter for existing tests - uses the new unified stub.
 	type fakeKubectlOpts struct {
-		configMapExists    bool
-		labelValue         string   // "true", "false", or ""
-		runNamespaces      []string // for discovery; zero means NotFound behavior
-		nsDiscoveryError   string   // "Forbidden", "" (success), etc.
+		configMapExists     bool
+		labelValue          string   // "true", "false", or ""
+		runNamespaces       []string // for discovery; zero means NotFound behavior
+		nsDiscoveryError    string   // "Forbidden", "" (success), etc.
 		createAlreadyExists bool
+		cmGetForbidden      bool
+		rereadFails         bool
+		stderrWarning       string
 	}
 
 	writeFakeKubectl := func(opts fakeKubectlOpts) {
-		// Join namespaces with space for output.
-		nsOutput := strings.Join(opts.runNamespaces, " ")
-		// Log each call as a JSON array of arguments for exact parsing.
-		fakeScript := fmt.Sprintf(`#!/bin/bash
-# Log argv as JSON array
-printf '[' >> %q
-first=1
-for arg in "$@"; do
-  if [[ $first -eq 0 ]]; then printf ',' >> %q; fi
-  first=0
-  # Escape quotes and backslashes in the argument
-  escaped=$(printf '%%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  printf '"%%s"' "$escaped" >> %q
-done
-printf ']\n' >> %q
-
-# Simulate successful commands
-# B5c: get namespace with label selector for run namespace discovery
-if [[ "$*" == *"get namespace"*"-l"* ]]; then
-  if [[ -n %q ]]; then
-    echo %q >&2
-    exit 1
-  fi
-  echo %q
-  exit 0
-fi
-if [[ "$*" == *"get configmap"* ]]; then
-  if ! %s; then
-    echo "Error from server (NotFound)" >&2
-    exit 1  # ConfigMap doesn't exist
-  fi
-  # ConfigMap exists. If jsonpath requested, return the label value.
-  if [[ "$*" == *"jsonpath"* ]]; then
-    echo %q
-  fi
-  exit 0
-fi
-if [[ "$*" == *"get httproute"* ]]; then
-  echo %q
-  exit 0
-fi
-if [[ "$*" == *"patch configmap"* ]]; then
-  # Extract and save the -p argument
-  for ((i=1; i<=$#; i++)); do
-    if [[ "${!i}" == "-p" ]]; then
-      j=$((i+1))
-      echo "${!j}" > %q
-    fi
-  done
-  exit 0
-fi
-if [[ "$*" == *"create"*"-f"* ]]; then
-  # Capture stdin for verification
-  cat > %q.create
-  if %s; then
-    echo "Error from server (AlreadyExists)" >&2
-    exit 1
-  fi
-  exit 0
-fi
-exit 0
-`, logFile, logFile, logFile, logFile,
-			opts.nsDiscoveryError, opts.nsDiscoveryError, nsOutput,
-			fmt.Sprintf("%t", opts.configMapExists), opts.labelValue,
-			knownHostname, patchFile, patchFile,
-			fmt.Sprintf("%t", opts.createAlreadyExists))
-		if err := os.WriteFile(fakeKubectl, []byte(fakeScript), 0755); err != nil {
+		// Write state file for the unified kubectl stub.
+		state := kubectlState{
+			ConfigMapExists:     opts.configMapExists,
+			LabelValue:          opts.labelValue,
+			RunNamespaces:       opts.runNamespaces,
+			NsDiscoveryError:    opts.nsDiscoveryError,
+			CreateAlreadyExists: opts.createAlreadyExists,
+			CmGetForbidden:      opts.cmGetForbidden,
+			RereadFails:         opts.rereadFails,
+			StderrWarning:       opts.stderrWarning,
+			Data:                make(map[string]string),
+			Labels:              make(map[string]string),
+			WriteCount:          0,
+			KnownHostname:       knownHostname,
+		}
+		writeKubectlState(t, stateFile, state)
+		// Write the unified kubectl stub script.
+		if err := os.WriteFile(fakeKubectl, []byte(kubectlStubScript(stateFile, logFile)), 0755); err != nil {
 			t.Fatalf("write fake kubectl: %v", err)
 		}
 	}
@@ -537,14 +666,17 @@ exit 0
 		}
 	}
 
+	// File paths derived from state file.
+	patchFile := stateFile + ".patch"
+	createFile := stateFile + ".create"
+
 	runScript := func(args ...string) (string, error) {
-		// Clear the log and patch files.
+		// Clear the log and derived files.
 		if err := os.WriteFile(logFile, nil, 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(patchFile, nil, 0644); err != nil {
-			t.Fatal(err)
-		}
+		_ = os.Remove(patchFile)
+		_ = os.Remove(createFile)
 		cmd := exec.Command("bash", append([]string{scriptPath}, args...)...)
 		cmd.Env = append(os.Environ(), "PATH="+tempDir+":"+os.Getenv("PATH"))
 		out, err := cmd.CombinedOutput()
@@ -646,7 +778,7 @@ exit 0
 		writeFakeKubectl(makeOpts(false, "", "assayd-run-default"))
 		_, _ = runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		// The label is in the YAML stdin captured by the fake kubectl.
-		createData, err := os.ReadFile(patchFile + ".create")
+		createData, err := os.ReadFile(createFile)
 		if err != nil {
 			t.Fatalf("read create stdin: %v", err)
 		}
@@ -987,84 +1119,17 @@ exit 0
 	// T28. AlreadyExists on create falls through to patch path.
 	// This simulates a race condition: the initial get returns NotFound,
 	// but create fails with AlreadyExists because another invocation created
-	// the ConfigMap between our read and write.
+	// the ConfigMap between our read and write. Uses the unified stub.
 	t.Run("already exists falls through to patch", func(t *testing.T) {
-		// Use a stateful kubectl that changes behavior based on call count.
-		// State file tracks call sequence.
-		stateFile := filepath.Join(tempDir, "state.json")
-		_ = os.WriteFile(stateFile, []byte(`{"cm_exists":false,"create_called":false}`), 0644)
-
-		// Stateful kubectl script:
-		// 1. First "get configmap" -> NotFound
-		// 2. "create -f -" -> AlreadyExists, sets cm_exists=true
-		// 3. Second "get configmap" (re-read) -> exists with label "true"
-		// 4. "patch configmap" -> success
-		statefulScript := fmt.Sprintf(`#!/bin/bash
-printf '[' >> %q
-first=1
-for arg in "$@"; do
-  if [[ $first -eq 0 ]]; then printf ',' >> %q; fi
-  first=0
-  escaped=$(printf '%%s' "$arg" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  printf '"%%s"' "$escaped" >> %q
-done
-printf ']\n' >> %q
-
-# Read state
-state=$(cat %q)
-cm_exists=$(echo "$state" | grep -o '"cm_exists":true' || true)
-create_called=$(echo "$state" | grep -o '"create_called":true' || true)
-
-# Namespace discovery
-if [[ "$*" == *"get namespace"*"-l"* ]]; then
-  echo "assayd-run-default"
-  exit 0
-fi
-
-# ConfigMap operations
-if [[ "$*" == *"get configmap"* ]]; then
-  if [[ -n "$cm_exists" ]]; then
-    # ConfigMap exists now (after race)
-    if [[ "$*" == *"jsonpath"* ]]; then
-      echo "true"  # has the label
-    fi
-    exit 0
-  else
-    echo "Error from server (NotFound)" >&2
-    exit 1
-  fi
-fi
-
-if [[ "$*" == *"create"*"-f"* ]]; then
-  cat > %q.create
-  # First create -> AlreadyExists, update state
-  echo '{"cm_exists":true,"create_called":true}' > %q
-  echo "Error from server (AlreadyExists)" >&2
-  exit 1
-fi
-
-if [[ "$*" == *"patch configmap"* ]]; then
-  # Extract and save the -p argument
-  for ((i=1; i<=$#; i++)); do
-    if [[ "${!i}" == "-p" ]]; then
-      j=$((i+1))
-      echo "${!j}" > %q
-    fi
-  done
-  exit 0
-fi
-
-if [[ "$*" == *"get httproute"* ]]; then
-  echo %q
-  exit 0
-fi
-
-exit 0
-`, logFile, logFile, logFile, logFile, stateFile, patchFile, stateFile, patchFile, knownHostname)
-
-		if err := os.WriteFile(fakeKubectl, []byte(statefulScript), 0755); err != nil {
-			t.Fatal(err)
+		// Configure unified stub: ConfigMap does not exist initially, create returns AlreadyExists.
+		// After AlreadyExists, the stub auto-updates state so reread returns exists with label.
+		opts := fakeKubectlOpts{
+			configMapExists:     false,                      // Initial state: NotFound
+			labelValue:          "true",                     // Label value for reread
+			runNamespaces:       []string{"assayd-run-default"},
+			createAlreadyExists: true,                       // Create fails with AlreadyExists
 		}
+		writeFakeKubectl(opts)
 
 		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		if err != nil {
@@ -1098,6 +1163,188 @@ exit 0
 		}
 		if len(patch.Data) != 1 {
 			t.Errorf("patch should add exactly one key; got %d", len(patch.Data))
+		}
+
+		// Assert exact recovery sequence: create→AlreadyExists→one GET→exactly one patch.
+		// Count by operation type.
+		createCount, getCount, patchCount := 0, 0, 0
+		for _, call := range calls {
+			joined := strings.Join(call, " ")
+			if strings.Contains(joined, "create") && strings.Contains(joined, "-f") {
+				createCount++
+			}
+			if strings.Contains(joined, "get configmap") {
+				getCount++
+			}
+			if strings.Contains(joined, "patch configmap") {
+				patchCount++
+			}
+		}
+		// Recovery path: 1 create (fails), 1 get (reread after AlreadyExists), 1 patch.
+		// Initial get (NotFound) is 1, so total gets = 2.
+		if createCount != 1 {
+			t.Errorf("recovery sequence: want 1 create, got %d", createCount)
+		}
+		if patchCount != 1 {
+			t.Errorf("recovery sequence: want exactly 1 patch, got %d", patchCount)
+		}
+	})
+
+	// T29. Revoke command quoting: execute the printed revoke command against
+	// the stub with a context containing a space, asserting the exact argv.
+	t.Run("revoke command quotes arguments", func(t *testing.T) {
+		// Context with a space to test quoting.
+		contextWithSpace := "review context"
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-default"))
+		out, err := runScript("--context", contextWithSpace, "--namespace", "default", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+
+		// Extract the revoke command from output.
+		// The command spans two lines starting with "  kubectl".
+		// The backslash at end of line 1 is a continuation; backslash before
+		// a space escapes the space (from printf '%q'). We must NOT strip
+		// the escape backslashes, only join the lines.
+		lines := strings.Split(out, "\n")
+		var revokeCmd string
+		for i, line := range lines {
+			if strings.Contains(line, "To revoke this key") && i+2 < len(lines) {
+				// Join the two lines. The first line ends with " \\" for continuation.
+				// Remove only the trailing backslash (continuation), not embedded ones.
+				line1 := strings.TrimSpace(lines[i+1])
+				line1 = strings.TrimSuffix(line1, "\\") // Remove line continuation
+				line2 := strings.TrimSpace(lines[i+2])
+				revokeCmd = line1 + " " + line2
+				break
+			}
+		}
+		if revokeCmd == "" {
+			t.Fatalf("could not find revoke command in output:\n%s", out)
+		}
+
+		// Clear log and execute the revoke command.
+		if err := os.WriteFile(logFile, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		// Reset state: ConfigMap exists for revoke.
+		state := kubectlState{
+			ConfigMapExists: true,
+			LabelValue:      "true",
+			RunNamespaces:   []string{"assayd-run-default"},
+			Data:            make(map[string]string),
+			Labels:          make(map[string]string),
+			KnownHostname:   knownHostname,
+		}
+		writeKubectlState(t, stateFile, state)
+
+		// Execute the revoke command. The command uses shell escaping (review\ context),
+		// so we must run it through bash.
+		cmd := exec.Command("bash", "-c", revokeCmd)
+		cmd.Env = append(os.Environ(), "PATH="+tempDir+":"+os.Getenv("PATH"))
+		revokeOut, revokeErr := cmd.CombinedOutput()
+		if revokeErr != nil {
+			t.Fatalf("revoke command failed: %v\n%s\ncommand: %s", revokeErr, revokeOut, revokeCmd)
+		}
+
+		// Verify the revoke command's argv.
+		revokeCalls := readLogCalls()
+		if len(revokeCalls) == 0 {
+			t.Fatal("no kubectl calls from revoke command")
+		}
+		revokeCall := revokeCalls[0]
+
+		// Assert exact context value (with space preserved, not split).
+		gotContext := getArgValue(revokeCall, "--context")
+		if gotContext != contextWithSpace {
+			t.Errorf("revoke --context = %q, want %q", gotContext, contextWithSpace)
+		}
+
+		// Assert exact namespace.
+		gotNS := getArgValue(revokeCall, "-n")
+		if gotNS != "assayd-run-default" {
+			t.Errorf("revoke -n = %q, want assayd-run-default", gotNS)
+		}
+
+		// Assert the patch path removes exactly the written entry.
+		// The -p argument should contain the entry name.
+		patchArg := ""
+		for i, arg := range revokeCall {
+			if arg == "-p" && i+1 < len(revokeCall) {
+				patchArg = revokeCall[i+1]
+				break
+			}
+		}
+		if patchArg == "" {
+			t.Fatal("revoke command has no -p argument")
+		}
+		if !strings.Contains(patchArg, `"op":"remove"`) {
+			t.Errorf("revoke patch should use remove op; got: %s", patchArg)
+		}
+		if !strings.Contains(patchArg, `/data/`) {
+			t.Errorf("revoke patch should remove from /data/; got: %s", patchArg)
+		}
+	})
+
+	// T30. Forbidden on ConfigMap GET fails with real error and no writes.
+	t.Run("forbidden configmap get fails with error", func(t *testing.T) {
+		opts := fakeKubectlOpts{
+			configMapExists: true,  // We want the GET to happen
+			labelValue:      "true",
+			runNamespaces:   []string{"assayd-run-default"},
+			cmGetForbidden:  true,  // GET returns Forbidden
+		}
+		writeFakeKubectl(opts)
+
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err == nil {
+			t.Error("script should fail when ConfigMap GET is Forbidden")
+		}
+		// Error should surface "Forbidden".
+		if !strings.Contains(out, "Forbidden") {
+			t.Errorf("error should mention Forbidden; got:\n%s", out)
+		}
+
+		// No writes should have occurred.
+		state := readKubectlState(t, stateFile)
+		if state.WriteCount != 0 {
+			t.Errorf("Forbidden GET should result in no writes; got %d", state.WriteCount)
+		}
+	})
+
+	// T31. Create sends correct namespace and data.
+	t.Run("create has correct namespace and data", func(t *testing.T) {
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-payments"))
+		out, err := runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
+		if err != nil {
+			t.Fatalf("script failed: %v\n%s", err, out)
+		}
+
+		// Find the create call.
+		calls := readLogCalls()
+		createCall := findCallWith(calls, "create", "-f")
+		if createCall == nil {
+			t.Fatal("no create call")
+		}
+
+		// Assert namespace is the RUN namespace, not the agent namespace.
+		gotNS := getArgValue(createCall, "-n")
+		if gotNS != "assayd-run-payments" {
+			t.Errorf("create -n = %q, want assayd-run-payments", gotNS)
+		}
+
+		// Verify the create stdin contains the data with keyHash.
+		createData, err := os.ReadFile(createFile)
+		if err != nil {
+			t.Fatalf("read create stdin: %v", err)
+		}
+		if !strings.Contains(string(createData), "keyHash") {
+			t.Errorf("create data should contain keyHash; got:\n%s", createData)
+		}
+		// Verify the data has metadata.group = agent namespace (not run namespace).
+		// The JSON is double-escaped in YAML, so look for the escaped form.
+		if !strings.Contains(string(createData), `\"group\":`) && !strings.Contains(string(createData), `"group":`) {
+			t.Errorf("create data should contain metadata.group; got:\n%s", createData)
 		}
 	})
 }

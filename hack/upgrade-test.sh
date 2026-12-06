@@ -29,16 +29,17 @@
 set -euo pipefail
 
 # --- Globals (declared here, initialized by init_config inside main) --------
-# When sourcing for tests, callers set these before calling helpers.
-RUN_ID=""
-CLUSTER_1="" CLUSTER_2="" CLUSTER_3=""
-KUBECONFIG_1="" KUBECONFIG_2="" KUBECONFIG_3=""
-TMPDIR_RUN=""
-CALLER_KUBECONFIG="" CALLER_KUBECONFIG_HASH=""
-ACTIVE_KUBECONFIG=""
-CLUSTER_1_CREATED=false CLUSTER_2_CREATED=false CLUSTER_3_CREATED=false
-CLUSTER_1_DELETED=false CLUSTER_2_DELETED=false CLUSTER_3_DELETED=false
-FAILED_DELETES=""
+# When sourcing for tests, callers may pre-set these before calling helpers.
+# Use ${VAR:-default} to avoid overwriting caller values on source.
+RUN_ID="${RUN_ID:-}"
+CLUSTER_1="${CLUSTER_1:-}" CLUSTER_2="${CLUSTER_2:-}" CLUSTER_3="${CLUSTER_3:-}"
+KUBECONFIG_1="${KUBECONFIG_1:-}" KUBECONFIG_2="${KUBECONFIG_2:-}" KUBECONFIG_3="${KUBECONFIG_3:-}"
+TMPDIR_RUN="${TMPDIR_RUN:-}"
+CALLER_KUBECONFIG="${CALLER_KUBECONFIG:-}" CALLER_KUBECONFIG_HASH="${CALLER_KUBECONFIG_HASH:-}"
+ACTIVE_KUBECONFIG="${ACTIVE_KUBECONFIG:-}"
+CLUSTER_1_CREATED="${CLUSTER_1_CREATED:-false}" CLUSTER_2_CREATED="${CLUSTER_2_CREATED:-false}" CLUSTER_3_CREATED="${CLUSTER_3_CREATED:-false}"
+CLUSTER_1_DELETED="${CLUSTER_1_DELETED:-false}" CLUSTER_2_DELETED="${CLUSTER_2_DELETED:-false}" CLUSTER_3_DELETED="${CLUSTER_3_DELETED:-false}"
+FAILED_DELETES="${FAILED_DELETES:-}"
 
 # Constants (safe to set at source time).
 CHART_OLD="0.4.1"
@@ -257,6 +258,20 @@ get_observed_generation() {
 get_generation() {
   local name="$1"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get agent "${name}" -o jsonpath='{.metadata.generation}' --request-timeout=10s 2>/dev/null || echo ""
+}
+
+# assert_ungated_agent verifies an Agent has GatesSkipped=True/NoGatesDeclared.
+# Used in TEST 4 (smoke upgrade) and exposed for unit testing.
+assert_ungated_agent() {
+  local name="$1"
+  local gs_status gs_reason
+  gs_status="$(get_condition "${name}" "GatesSkipped" "status")"
+  gs_reason="$(get_condition "${name}" "GatesSkipped" "reason")"
+  if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
+    echo "ungated Agent ${name} should have GatesSkipped=True/NoGatesDeclared, got status=${gs_status}, reason=${gs_reason}" >&2
+    return 1
+  fi
+  return 0
 }
 
 # wait_for_condition_reason waits for a condition to reach expected status AND reason.
@@ -761,10 +776,8 @@ log "  PASS: Agent not reporting RunNamespaceUnavailable"
 # This is a WORKLOAD smoke test, not a gate test. The agent is ungated
 # (no spec.gates), so it gets GatesSkipped=True/NoGatesDeclared per
 # internal/controller/agent_controller.go:~2121. Verify the expected condition.
-gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
-gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
-if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
-  die "TEST 4 FAIL: ungated Agent should have GatesSkipped=True/NoGatesDeclared, got status=${gs_status}, reason=${gs_reason}"
+if ! assert_ungated_agent "test-smoke"; then
+  die "TEST 4 FAIL: $(assert_ungated_agent "test-smoke" 2>&1)"
 fi
 log "  PASS: GatesSkipped=True/NoGatesDeclared (ungated agent)"
 

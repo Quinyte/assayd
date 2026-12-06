@@ -160,9 +160,11 @@ kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 
 An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is served under API keys. Callers send `Authorization: Bearer <key>`. The operator writes the policy; you write the keys.
 
-**Who may write keys:** identities in `admission.apiKeyWriters` (default: `system:masters`). On kind, the admin is in `kubeadm:cluster-admins`. Check with `kubectl auth whoami`.
+**Two layers of access control:**
 
-**RBAC for api-key.sh:** The [examples/api-key.sh](../examples/api-key.sh) helper discovers the run namespace by label (the operator hashes long names). This requires cluster-scoped namespace list permission in addition to the ConfigMap write permission noted above.
+1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy rejects writes to any `ConfigMap` with the `assayd.dev/api-keys: "true"` label unless the caller is in a listed user or group. Default: `system:masters`. On kind, the admin is in `kubeadm:cluster-admins`. Check with `kubectl auth whoami`.
+
+2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md](../examples/README.md#rbac-for-api-keys) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get.
 
 **Where to write them:** a `ConfigMap` in the run namespace (`assayd-run-<agent-namespace>`), labelled `assayd.dev/api-keys: "true"`. Each `data` entry is JSON:
 

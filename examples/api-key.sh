@@ -260,5 +260,6 @@ echo "    -H 'Authorization: Bearer $KEY' \\"
 echo "    -d '{\"message\":{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"hello\"}]}}'"
 echo ""
 echo "To revoke this key (removes only this entry, not other keys):"
-echo "  kubectl --context $CONTEXT -n $RUN_NAMESPACE patch configmap $CONFIGMAP_NAME \\"
-echo "    --type=json -p '[{\"op\":\"remove\",\"path\":\"/data/$ENTRY_NAME\"}]'"
+printf '  kubectl --context %q -n %q patch configmap %q \\
+' "$CONTEXT" "$RUN_NAMESPACE" "$CONFIGMAP_NAME"
+printf '    --type=json -p '\''[{"op":"remove","path":"/data/%s"}]'\''\n' "$ENTRY_NAME"

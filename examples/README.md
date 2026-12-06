@@ -18,6 +18,7 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
 2. **ConfigMap get** in the run namespace: to check if the key set exists and read its label.
 3. **ConfigMap create** in the run namespace: to create the key set on first use.
 4. **ConfigMap patch** in the run namespace: to append keys to an existing key set.
+5. **HTTPRoute get** in the run namespace: to read the hostname from the Agent's HTTPRoute.
 
 **Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The Path B command in `docs/install.md` lists both `system:masters` and `kubeadm:cluster-admins`; the quickstart lists `kubeadm:cluster-admins`. For a custom install, pass the full list you intend, because the flag replaces it: `--set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}'`.
 

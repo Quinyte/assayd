@@ -283,9 +283,9 @@ cleanup
 	})
 }
 
-// TestGatesSkippedAssertion verifies the ungated agent condition check in TEST 4.
-// This is a stubbed run that verifies an ABSENT GatesSkipped fails the test.
-func TestGatesSkippedAssertion(t *testing.T) {
+// TestAssertUngatedAgent verifies the assert_ungated_agent function in TEST 4.
+// Uses the REAL function from the script, not duplicated logic.
+func TestAssertUngatedAgent(t *testing.T) {
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
 
@@ -297,7 +297,6 @@ func TestGatesSkippedAssertion(t *testing.T) {
 	tempDir := t.TempDir()
 
 	// Create stub kubectl that returns conditions.
-	// We'll test that an ABSENT GatesSkipped condition fails.
 	writeKubectl := func(gsStatus, gsReason string) {
 		stubScript := `#!/bin/bash
 # get_condition extracts conditions via jsonpath
@@ -326,19 +325,19 @@ exit 0
 		// Return empty status and reason (condition absent)
 		writeKubectl("", "")
 
+		// Use the REAL assert_ungated_agent function from the script.
 		cmd := exec.Command(bashPath, "-c", `
 set -euo pipefail
 export ACTIVE_KUBECONFIG="/fake"
 source "`+scriptPath+`"
 
-# Simulate the TEST 4 assertion for an ungated agent
-gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
-gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
-if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
-  echo "FAIL: ungated Agent should have GatesSkipped=True/NoGatesDeclared, got status=${gs_status}, reason=${gs_reason}"
+if assert_ungated_agent "test-smoke"; then
+  echo "PASS (unexpected)"
+  exit 0
+else
+  echo "FAIL (expected): $(assert_ungated_agent "test-smoke" 2>&1)"
   exit 1
 fi
-echo "PASS"
 `)
 		cmd.Env = []string{
 			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
@@ -364,13 +363,13 @@ set -euo pipefail
 export ACTIVE_KUBECONFIG="/fake"
 source "`+scriptPath+`"
 
-gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
-gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
-if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
-  echo "FAIL: got status=${gs_status}, reason=${gs_reason}"
+if assert_ungated_agent "test-smoke"; then
+  echo "PASS (unexpected)"
+  exit 0
+else
+  echo "FAIL (expected)"
   exit 1
 fi
-echo "PASS"
 `)
 		cmd.Env = []string{
 			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
@@ -392,13 +391,12 @@ set -euo pipefail
 export ACTIVE_KUBECONFIG="/fake"
 source "`+scriptPath+`"
 
-gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
-gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
-if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
-  echo "FAIL: got status=${gs_status}, reason=${gs_reason}"
+if assert_ungated_agent "test-smoke"; then
+  echo "PASS"
+else
+  echo "FAIL"
   exit 1
 fi
-echo "PASS"
 `)
 		cmd.Env = []string{
 			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
@@ -413,6 +411,92 @@ echo "PASS"
 			t.Errorf("should output PASS; got:\n%s", out)
 		}
 	})
+}
+
+// TestSourceOnlyDoesNotExecute verifies that sourcing upgrade-test.sh does not
+// execute main() or modify caller state. This kills M23 (init and traps moved
+// back to source time).
+func TestSourceOnlyDoesNotExecute(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "upgrade-test.sh")
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	tempDir := t.TempDir()
+
+	// Link system utilities
+	for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "seq", "shasum", "date"} {
+		realPath, _ := exec.LookPath(util)
+		if realPath != "" {
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+		}
+	}
+
+	// Set sentinel values BEFORE sourcing.
+	// If sourcing executes init_config or trap, these will change.
+	cmd := exec.Command(bashPath, "-c", `
+set -euo pipefail
+
+# Set sentinels
+export CALLER_KUBECONFIG="/sentinel/kubeconfig"
+export TMPDIR_RUN="/sentinel/tmpdir"
+export MY_TRAP="original"
+
+# Record shell options
+opts_before="$-"
+
+# Set a custom EXIT trap to detect if sourcing overwrites it
+trap 'MY_TRAP=fired' EXIT
+
+# Source the script (should only define functions, not execute anything)
+source "`+scriptPath+`"
+
+# Verify sentinels unchanged
+if [ "${CALLER_KUBECONFIG}" != "/sentinel/kubeconfig" ]; then
+  echo "FAIL: CALLER_KUBECONFIG changed from /sentinel/kubeconfig to ${CALLER_KUBECONFIG}"
+  exit 1
+fi
+if [ "${TMPDIR_RUN}" != "/sentinel/tmpdir" ]; then
+  echo "FAIL: TMPDIR_RUN changed from /sentinel/tmpdir to ${TMPDIR_RUN}"
+  exit 1
+fi
+
+# Verify shell options unchanged (allowing pipefail to be set)
+if [ "$-" != "${opts_before}" ]; then
+  echo "FAIL: shell options changed from ${opts_before} to $-"
+  exit 1
+fi
+
+# Verify EXIT trap was not overwritten by sourcing
+if [ "${MY_TRAP}" != "original" ]; then
+  echo "FAIL: EXIT trap was fired during source"
+  exit 1
+fi
+
+# Verify no state dir was created
+if [ -d "${TMPDIR:-/tmp}/assayd-upgrade-" ]; then
+  echo "FAIL: state dir was created during source"
+  exit 1
+fi
+
+echo "PASS: sourcing did not execute main or modify caller state"
+`)
+	cmd.Env = []string{
+		"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+		"HOME=" + tempDir,
+		"TMPDIR=" + tempDir,
+	}
+	out, err := cmd.CombinedOutput()
+
+	if err != nil {
+		t.Errorf("source-only test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "PASS") {
+		t.Errorf("expected PASS; got:\n%s", out)
+	}
 }
 
 // TestClusterCreatedTiming verifies CLUSTER_N_CREATED is set inside create_kind_cluster.
