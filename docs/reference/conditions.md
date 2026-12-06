@@ -693,7 +693,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **State:** The card body is over 1 MiB. A card is a small document and the bound is not negotiable: a valid JSON prefix followed by padding could otherwise produce a digest over a truncated body, letting two distinct cards share a prefix and a digest.
 
-**What the operator does:** Sets `Registered=False`, stamps the attempt, and requeues on the card retry interval.
+**What the operator does:** Sets `Registered=False`, stamps the attempt, clears the card digest for this revision (so a gated candidate holds without a card-vs-suite match), and requeues on the card retry interval.
 
 **Traffic:** **not withdrawn** — the route goes on serving; only status changes.
 
@@ -2147,5 +2147,5 @@ their own section above. This page reports them; it does not settle them.
 
 **Every reason set is closed.** Each struct reason field the page reads had all of its writes folded, so a `field` row lists every reason that field can hold.
 
-**Coverage of the test reference scan.** 83 of 92 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
+**Coverage of the test reference scan.** 83 of 92 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
 

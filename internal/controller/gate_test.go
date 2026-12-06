@@ -428,16 +428,19 @@ func TestTheSchemaCheckCachesItsAnswerAndKeepsItOnAFailedRead(t *testing.T) {
 
 // A cold failure (nothing cached) must respect evalRecordFailureBackoff: without
 // it, every reconcile on a cold start repeats the failed GET while holding the
-// mutex.
+// mutex. The returned error must be the REAL error (preserving the class) so
+// the condition message names the class, not a synthetic one (design 16 §1.1).
 //
-// Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{}.
+// Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{};
+// return a synthetic error instead of c.lastErr.
 func TestTheSchemaCheckRespectsBackoffOnColdFailure(t *testing.T) {
 	ctx := context.Background()
 	f := &flakyCRDReader{crd: generatedAgentCRD(t), fail: true}
 	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: time.Nanosecond}
 
 	// First call: hits the reader.
-	if _, err := r.evalRecordMissing(ctx); err == nil {
+	_, firstErr := r.evalRecordMissing(ctx)
+	if firstErr == nil {
 		t.Fatal("a failed read with nothing cached gave an answer")
 	}
 	readsAfterFirst := f.reads
@@ -445,10 +448,16 @@ func TestTheSchemaCheckRespectsBackoffOnColdFailure(t *testing.T) {
 		t.Fatalf("first call: %d reads, want 1", readsAfterFirst)
 	}
 
-	// Second through sixth calls: should NOT hit the reader (within the backoff).
+	// Second through sixth calls: should NOT hit the reader (within the backoff),
+	// and must return the SAME error so the error class is preserved.
 	for i := 0; i < 5; i++ {
-		if _, err := r.evalRecordMissing(ctx); err == nil {
+		_, err := r.evalRecordMissing(ctx)
+		if err == nil {
 			t.Fatal("a failed read with nothing cached gave an answer")
+		}
+		if err != firstErr {
+			t.Fatalf("call %d returned a different error; the error class is lost. "+
+				"First: %v; this: %v", i+2, firstErr, err)
 		}
 	}
 	if f.reads != readsAfterFirst {

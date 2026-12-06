@@ -491,7 +491,7 @@ WERE folded and not necessarily all of them. Every such site says so where it ap
 		}
 	}
 	sb.WriteString(fmt.Sprintf("**Coverage of the test reference scan.** %d of %d reasons are named by at least one "+
-		"test file. The scan matches the reason string or its `Reason*` identifier on a word boundary, "+
+		"test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, "+
 		"across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. "+
 		"`internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves "+
 		"them, and counting those would let this page shrink its own unpinned list.\n\n",

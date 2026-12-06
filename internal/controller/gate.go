@@ -677,6 +677,9 @@ type evalRecordCheck struct {
 	// failing is whether the last read failed, so that a cached answer kept
 	// over a failed read is logged once per transition, not once per pass.
 	failing bool
+	// lastErr is the last real error from the CRD read, returned during backoff
+	// so the error class is preserved (design 16 §1.1).
+	lastErr error
 }
 
 // DefaultEvalRecordFailureBackoff is how long a failed CRD read is not retried.
@@ -702,9 +705,9 @@ func (r *AgentReconciler) evalRecordMissing(ctx context.Context) ([]string, erro
 		if c.warmed {
 			return c.missing, nil
 		}
-		// Cold failure: return an error so gated candidates hold.
-		return nil, fmt.Errorf("the Agent CRD could not be read; retrying in %s",
-			time.Until(c.retryAfter).Truncate(time.Millisecond))
+		// Cold failure: return the cached real error so the error class is
+		// preserved (design 16 §1.1).
+		return nil, c.lastErr
 	}
 
 	if c.warmed && time.Since(c.checked) < ttl {
@@ -713,6 +716,7 @@ func (r *AgentReconciler) evalRecordMissing(ctx context.Context) ([]string, erro
 	var crd apiextensionsv1.CustomResourceDefinition
 	if err := r.reader().Get(ctx, types.NamespacedName{Name: agentCRDName}, &crd); err != nil {
 		c.retryAfter = time.Now().Add(backoff)
+		c.lastErr = err
 		if !c.failing {
 			log.FromContext(ctx).Error(err, "could not read the Agent CRD to check that it keeps "+
 				"status.eval's record; the last answer stands, or, with none, gated candidates hold "+
@@ -729,6 +733,7 @@ func (r *AgentReconciler) evalRecordMissing(ctx context.Context) ([]string, erro
 		log.FromContext(ctx).Info("the Agent CRD can be read again for the eval-record check",
 			"crd", agentCRDName)
 		c.failing = false
+		c.lastErr = nil
 	}
 	c.warmed, c.checked, c.missing = true, time.Now(), evalRecordMissingFrom(&crd)
 	return c.missing, nil

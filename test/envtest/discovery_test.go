@@ -5,12 +5,16 @@ package envtest
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 
 	"github.com/Quinyte/assayd/internal/controller"
 )
@@ -82,38 +86,45 @@ func TestEvalSuiteDetectorHoldsWhenDiscoveryFails(t *testing.T) {
 //
 // Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{}.
 func TestEvalSuiteDetectorColdFailureRespectsBackoff(t *testing.T) {
-	// Use a non-routable address that times out rather than immediately refusing.
-	// 10.255.255.1 is RFC 5737 "TEST-NET-3" and should not be routed.
-	broken := *cfg
-	broken.Host = "https://10.255.255.1:1"
-	broken.Timeout = 50 * time.Millisecond
+	// Count requests to a stub server that always fails.
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "injected failure", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	broken := rest.Config{
+		Host: srv.URL,
+		TLSClientConfig: rest.TLSClientConfig{
+			Insecure: true, // accept the test server's self-signed cert
+		},
+		Timeout: time.Second,
+	}
 
 	d, err := controller.NewEvalSuiteDetector(&broken, time.Millisecond)
 	if err != nil {
 		t.Fatalf("build detector: %v", err)
 	}
 
-	// First call: hits the network, waits the connect timeout.
-	start := time.Now()
+	// First call: hits the stub server.
 	got := d.Installed()
-	first := time.Since(start)
 	// On a cold failure the fallback is "installed" (true) so agents hold.
 	if !got {
 		t.Error("cold failure should return true (hold), not false (promote ungated)")
 	}
+	callsAfterFirst := calls.Load()
+	if callsAfterFirst == 0 {
+		t.Fatal("first call did not reach the server")
+	}
 
-	// Second through sixth calls: should NOT hit the network (within the backoff).
-	// If backoff is not respected, each would wait another 50ms.
-	start = time.Now()
+	// Second through sixth calls: should NOT hit the server (within the backoff).
 	for i := 0; i < 5; i++ {
 		_ = d.Installed()
 	}
-	rest := time.Since(start)
-	// 5 calls × 50ms timeout = 250ms if backoff is broken; <10ms if respected.
-	// Allow some slack for slow CI.
-	if rest > 100*time.Millisecond {
-		t.Errorf("5 calls after the first took %v; the backoff is not respected on a cold failure. "+
-			"Every reconcile would pay the discovery timeout. First call took %v", rest, first)
+	if c := calls.Load(); c != callsAfterFirst {
+		t.Errorf("5 calls after the first made %d extra requests; the backoff is not respected "+
+			"on a cold failure. Every reconcile would retry the discovery call", c-callsAfterFirst)
 	}
 }
 

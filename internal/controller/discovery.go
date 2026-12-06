@@ -100,13 +100,17 @@ func (d *EvalSuiteDetector) Installed() bool {
 		// reconcile pay the discovery timeout.
 		d.retryAfter = time.Now().Add(failureBackoff)
 		fallback := true
+		source := "cold default"
 		if d.warmed {
 			fallback = d.cached
+			source = "cache"
 		}
 		log.Log.Error(err, "eval-suite detection failed",
-			"fallback", map[bool]string{
-				true:  "assuming the CRD is present so gated agents hold rather than promoting ungated",
-				false: "holding the previous answer (not installed)",
+			"source", source,
+			"evalSuiteCRDInstalled", fallback,
+			"consequence", map[bool]string{
+				true:  "gating applies: declared gates must pass before promotion",
+				false: "gating does not apply: agents with declared gates proceed ungated",
 			}[fallback],
 			"retryIn", failureBackoff)
 		return fallback

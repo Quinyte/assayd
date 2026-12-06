@@ -308,20 +308,11 @@ func (r *AgentReconciler) fetchOnce(ctx context.Context, url string) ([]byte, er
 		if err != nil {
 			return nil, err
 		}
-		// Bounded: a card is a small document and an agent that streams gigabytes
-		// at this path should fail rather than exhaust the operator's memory.
-		// Read limit+1 to detect overflow before parsing or hashing.
-		body, overflowed, rerr := readBoundedBody(resp.Body, MaxCardBytes)
-		resp.Body.Close()
-		if rerr != nil {
-			return nil, rerr
-		}
-		if overflowed {
-			return nil, &cardError{reason: "CardOversized", msg: fmt.Sprintf(
-				"the agent card at %s is over 1 MiB; a card is a small document and this "+
-					"bound is not negotiable. Retrying every %s; this does not withhold traffic",
-				url, CardRetryInterval)}
-		}
+		defer resp.Body.Close()
+		// Check the status BEFORE reading the body. A redirect or non-200 must
+		// be classified by its status code, not masked by CardOversized if the
+		// body happens to be large (design 02 §3.4).
+		//
 		// Named, not "status 302": the agent answered, so CardUnreachable would
 		// send its owner looking for a network fault. Location is not quoted —
 		// it is the agent's choice of address, and status is no place to echo it.
@@ -334,10 +325,23 @@ func (r *AgentReconciler) fetchOnce(ctx context.Context, url string) ([]byte, er
 				"the card path %s answered %d, a redirect, and redirects are not followed: the "+
 					"operator reads the card only from the revision's own Service, never from an "+
 					"address the agent names. Serve the card at the path itself. Retrying every %s; "+
-					"this does not withhold traffic", url, resp.StatusCode, CardRetryInterval)}
+					"this does not withdraw existing traffic", url, resp.StatusCode, CardRetryInterval)}
 		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("status %d", resp.StatusCode)
+		}
+		// Bounded: a card is a small document and an agent that streams gigabytes
+		// at this path should fail rather than exhaust the operator's memory.
+		// Read limit+1 to detect overflow before parsing or hashing.
+		body, overflowed, rerr := readBoundedBody(resp.Body, MaxCardBytes)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if overflowed {
+			return nil, &cardError{reason: "CardOversized", msg: fmt.Sprintf(
+				"the agent card at %s is over 1 MiB; a card is a small document and this "+
+					"bound is not negotiable. Retrying every %s; this does not withdraw existing traffic",
+				url, CardRetryInterval)}
 		}
 		return body, nil
 	}
