@@ -6,6 +6,40 @@ ADR-0019 says agent images must be cosign-signed and design 07 §4 says the plat
 
 So read what follows as a claim about **assayd's own released artifacts**, which are signed and verifiable, and not as a claim about what assayd enforces on yours.
 
+## Verify a release
+
+Substitute your release's tag and digest (from `helm show values` or the release notes):
+
+```bash
+TAG=v0.5.0   # the release you are verifying
+DIGEST=sha256:...   # from `helm show values oci://ghcr.io/quinyte/charts/assayd --version ${TAG#v}` or the release notes
+
+IMAGE=ghcr.io/quinyte/assayd-operator
+IDENTITY="https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG}"
+ISSUER=https://token.actions.githubusercontent.com
+
+# 1. Signature
+cosign verify "${IMAGE}@${DIGEST}" \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER"
+
+# 2. SBOM attestation
+cosign verify-attestation --type spdxjson "${IMAGE}@${DIGEST}" \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER"
+
+# 3. SLSA provenance
+cosign verify-attestation --type slsaprovenance1 "${IMAGE}@${DIGEST}" \
+  --certificate-identity "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER"
+
+# 4. GitHub attestation (alternative provenance check)
+#    Requires `gh` to be authenticated: `gh auth status`
+gh attestation verify "oci://${IMAGE}@${DIGEST}" --owner Quinyte
+```
+
+The exact `--certificate-identity` names the release workflow at that tag's ref. Any deviation — wrong tag, wrong workflow path, `main` instead of the tag — fails verification.
+
 ## What is published, and where
 
 | Artifact | Location | State, as verified from outside at v0.4.0 |
@@ -34,7 +68,11 @@ What the guard does **not** do:
 
 **The certificate can tell you, and the default verification command does not ask.** An earlier version of this paragraph said "nothing downstream can tell" and then told you to check the certificate's `Subject` for the commit. Both were wrong, and the second more dangerously: the **Subject (SAN) is the workflow identity, and it ends in a `ref`, not a commit** — `https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.4.1` for a tag build, `…@refs/heads/main` for a dispatch from `main`. Someone following that instruction would read a ref and believe they had checked a commit. The **commit** lives in a different claim, which cosign exposes as its own flag.
 
-Two claims, two flags — ask for the one you mean. The block runs as written against v0.4.0, whose digest is recorded below; for another release, substitute its tag and its digest from `helm show values` or the release notes:
+Two claims, two flags — ask for the one you mean.
+
+### Historical: v0.4.0 measurements (2026-09-23)
+
+The block below was checked against v0.4.0 on 2026-09-23. For newer releases, use the parameterized recipe at the top of this page.
 
 ```bash
 IMAGE=ghcr.io/quinyte/assayd-operator
@@ -54,7 +92,7 @@ cosign verify "${IMAGE}@${DIGEST}" \
   --certificate-github-workflow-sha "$(git rev-parse v0.4.0^{commit})"
 ```
 
-Both were run against v0.4.0 on 2026-09-23 and both pass. The same identity with `…@refs/heads/main` fails, and so does the sha check with a wrong commit. The second command needs a clone that has the tag; `v0.4.0^{commit}` is `e061faca8863dabae4b475717a60db0175e9557d`. `--certificate-github-workflow-trigger push` also passes for v0.4.0, and `workflow_dispatch` fails.
+Both pass. The same identity with `…@refs/heads/main` fails, and so does the sha check with a wrong commit. The second command needs a clone that has the tag; `v0.4.0^{commit}` is `e061faca8863dabae4b475717a60db0175e9557d`. `--certificate-github-workflow-trigger push` also passes for v0.4.0, and `workflow_dispatch` fails.
 
 **Tightening the workflow's own verification is still owed, and is not made here.** Replacing its regexp with an exact `--certificate-identity …@refs/tags/v${version}`, or adding `--certificate-github-workflow-ref refs/tags/v${version}`, would make the release refuse a wrong ref from the outside as well. It alters release behaviour and cannot be exercised without cutting a release. And it runs *after* the artifact has been pushed and signed, so a wrong claim string would fail a release half-published — precisely the v0.2.0 shape this page documents below. The guard above covers the same wrong-ref case *before* anything is published, for runs of a workflow that contains it.
 
@@ -113,7 +151,7 @@ cosign verify-attestation --type slsaprovenance1 "${IMAGE}@${DIGEST}" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`gh attestation verify oci://ghcr.io/quinyte/assayd-operator:0.4.0 --owner Quinyte` reads the same provenance, and needs no credentials now that the package is public. Checked on 2026-09-15: it verified one `https://slsa.dev/provenance/v1` attestation, signed by `.github/workflows/release.yml@refs/tags/v0.4.0`.
+`gh attestation verify oci://ghcr.io/quinyte/assayd-operator:0.4.0 --owner Quinyte` reads the same provenance. The command requires `gh` authentication (`gh auth status`); without it, the API returns `401`. Checked on 2026-09-15: it verified one `https://slsa.dev/provenance/v1` attestation, signed by `.github/workflows/release.yml@refs/tags/v0.4.0`.
 
 ## Digests, not tags
 

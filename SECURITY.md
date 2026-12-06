@@ -32,12 +32,12 @@ The operator, its CRDs, the admission policies and the Helm chart in this reposi
 
 assayd is pre-1.0 and a number of things it is *designed* to do are not implemented. Reporting one of these as a vulnerability is welcome but will be answered with "known, and here is the record":
 
-- **The policy compiler is one slice deep.** With `gateway.enabled`, the operator emits one `AgentgatewayPolicy` per API-key Agent, `<agent>-auth`: API-key authentication and one authorization rule admitting the group named for the Agent's namespace. It emits no `AgentgatewayBackend`, so token budgets, rate limits and tool filtering are **not enforced** for any agent. API keys are shared bearer secrets: an administrator writes and rotates them by hand, and nothing binds one to a workload or expires it (design 03 §3.4.4).
-- **The chart ships no gateway.** `gateway.enabled` defaults to `false`; agents run ungoverned and the chart's `NOTES.txt` says so on install.
+- **The policy compiler is one slice deep.** With `gateway.enabled`, the operator emits one `AgentgatewayPolicy` per API-key Agent, `<agent>-auth`: API-key authentication and one authorization rule admitting the group named for the Agent's namespace. It emits no `AgentgatewayBackend`, so token budgets and rate limits are not enforced by operator-generated policy. A hand-authored MCP allowlist is tested and enforced; the operator does not emit it. API keys are shared bearer secrets: an administrator writes and rotates them by hand, and nothing binds one to a workload or expires it (design 03 §3.4.4).
+- **The gateway is optional.** `gateway.enabled` defaults to `false`; without it, agents run ungoverned. With `gateway.managed: true` (checkout chart only, not 0.5.0), the chart renders a Gateway.
 - **No NetworkPolicy is materialized**, in any namespace, so an agent Pod is reachable directly and any control a gateway would apply is bypassable.
 - **Agent Card signatures are not verified**, advertised skills are not cross-checked against the CR's grants, and the registration deadline is not counted.
 
-`docs/designs/02-agent-crd-operator.md` §5 is the authoritative list, and `CLAUDE.md` states the current position in a paragraph maintained for exactly this purpose. A guarantee this project states in the present tense and does not enforce is a documentation bug, and **we do want those reported** — quietly shipping an unenforced promise is the failure mode this project has already paid for once.
+`docs/designs/02-agent-crd-operator.md` §5 is the authoritative list, and `docs/status.md` carries the detailed status narrative. A guarantee this project states in the present tense and does not enforce is a documentation bug, and **we do want those reported** — quietly shipping an unenforced promise is the failure mode this project has already paid for once.
 
 ## Supply chain
 

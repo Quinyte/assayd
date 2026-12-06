@@ -218,7 +218,9 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 
 ## Appendix: Publishing MCP tools manually
 
-The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlists—that is WS-2b scope. You can publish them manually today.
+**Prerequisite:** a working Gateway. This appendix assumes you have completed [install.md](install.md) Path A or Path B with `gateway.enabled: true`. If you installed from a checkout with `gateway.managed: true`, the Gateway already exists in `assayd-gateway`; otherwise, you must have created one yourself.
+
+The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlists. WS-2b adds native tool allowlist and rate-limit objects emitted from `spec.tools` (see [roadmap/v0.6.md](roadmap/v0.6.md)); today you publish them manually.
 
 **What the gateway does here is route and filter, not authenticate:**
 - The tool call is unauthenticated. No identity is attached to an agent's outbound traffic.

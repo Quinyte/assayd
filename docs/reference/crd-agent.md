@@ -183,8 +183,10 @@ blocks, so the operator writes its finalizer with a metadata patch.<br/>
         <td><b><a href="#agentspecexternal">external</a></b></td>
         <td>object</td>
         <td>
-          External registers an agent that runs outside this cluster. It receives no
-SVID; it authenticates to the gateway with OAuth client credentials.<br/>
+          External declares an agent that runs outside this cluster. External
+registration is not implemented: the reconciler reports Ready=False,
+reason ExternalRegistrationUnimplemented. The field exists so the CRD
+surface is complete; implementation is planned.<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -514,8 +516,10 @@ chose it: removing a default migrates nothing.<br/>
 
 
 
-External registers an agent that runs outside this cluster. It receives no
-SVID; it authenticates to the gateway with OAuth client credentials.
+External declares an agent that runs outside this cluster. External
+registration is not implemented: the reconciler reports Ready=False,
+reason ExternalRegistrationUnimplemented. The field exists so the CRD
+surface is complete; implementation is planned.
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.external. Scroll or use the arrow keys to pan.">
 <table>

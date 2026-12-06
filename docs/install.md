@@ -2,7 +2,7 @@
 
 This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md).
 
-**What you get:** authentication and the eval gate. The operator emits each Agent's route and, for API-key agents, an `AgentgatewayPolicy` that checks the caller's key and group. Revisions that declare an `EvalSuite` gate are held until they pass. No budget, rate limit or tool allowlist is enforced, and no NetworkPolicy is created. See [Not shipped today](#9-not-shipped-today).
+**What you get:** authentication and the eval gate. The operator emits each Agent's route and, for API-key agents, an `AgentgatewayPolicy` that checks the caller's key and group. Revisions that declare an `EvalSuite` gate are held until they pass, with exceptions: an Agent with no gate, a pinned rollback the gate admits, or an install without the EvalSuite CRD all promote without evaluation (`GatesSkipped=True`). Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). No budget, rate limit or tool allowlist is enforced, and no NetworkPolicy is created. See [Not shipped today](#9-not-shipped-today).
 
 ## Prerequisites
 
@@ -13,7 +13,9 @@ This guide takes a fresh cluster to a working assayd install with the gateway en
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The gateway e2e tests run on k3d; on kind they skip because kind's default CNI does not enforce NetworkPolicy. The responder tests skip on kind for lack of a wired registry.
+The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's transition rules (`optionalOldSelf=true`) require CRDValidationRatcheting, which is on by default and GA from 1.33.
+
+**CI lanes:** `e2e (k3d)` installs Gateway API and agentgateway and runs the full gateway tests; `e2e (kind)` installs no gateway, so it skips gateway-dependent tests (and the NetworkPolicy check, which kind's default CNI does not enforce); `quickstart (kind)` does install the gateway stack on kind through `hack/quickstart.sh`; and `upgrade (kind)` tests CRD upgrades from prior releases. For the full matrix, see [status.md § Build state](status.md#detailed-status-moved-from-agentsmd-on-2026-12-06).
 
 ## 1. Install Gateway API CRDs
 
@@ -116,6 +118,8 @@ kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-oper
 ### Path B: From a checkout (managed Gateway)
 
 The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image and pushing it to a registry your cluster can pull from.
+
+**CRDValidationRatcheting prerequisite:** the Agent CRD's transition rules (`optionalOldSelf=true`) require the `CRDValidationRatcheting` feature gate, which is on by default and GA from 1.33. On Kubernetes 1.30–1.32, verify it is enabled; without it, the API server rejects the CRD itself, and an unchanged legacy `spec.knowledge`, `spec.llm` or `spec.loop` value is refused on the first edit rather than ratcheted.
 
 **On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
 
@@ -373,19 +377,30 @@ kubectl annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" -
 
 ## 7. Uninstalling
 
-**Delete Agents first** while the operator is running—it clears finalizers and collects cross-namespace workloads:
+Set the context you intend to uninstall from:
 
 ```bash
-kubectl delete agents --all-namespaces --all
-kubectl delete evalsuites --all-namespaces --all
+export CONTEXT=<your-context>
 ```
 
-**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
+**Delete Agents and EvalSuites first** while the operator is running—it clears finalizers and collects cross-namespace workloads. Scope the deletion to the namespaces you intend:
+
+```bash
+# Delete from specific namespaces:
+kubectl --context "$CONTEXT" delete agents -n <namespace> --all
+kubectl --context "$CONTEXT" delete evalsuites -n <namespace> --all
+
+# Or delete from all namespaces (affects every Agent and EvalSuite in the cluster):
+kubectl --context "$CONTEXT" delete agents --all-namespaces --all
+kubectl --context "$CONTEXT" delete evalsuites --all-namespaces --all
+```
+
+**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm --kube-context "$CONTEXT" get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
 
 Then uninstall:
 
 ```bash
-helm uninstall assayd -n <release-namespace>
+helm --kube-context "$CONTEXT" uninstall assayd -n <release-namespace>
 ```
 
 Use the same `-n <release-namespace>` as the manifest check. This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
@@ -393,19 +408,21 @@ Use the same `-n <release-namespace>` as the manifest check. This removes the op
 To delete retained namespaces intentionally:
 
 ```bash
-kubectl delete namespace assayd-system   # operator namespace
-kubectl delete namespace assayd-gateway  # only if gateway.managed was true
+kubectl --context "$CONTEXT" delete namespace assayd-system   # operator namespace
+kubectl --context "$CONTEXT" delete namespace assayd-gateway  # only if gateway.managed was true
 ```
 
 **`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace. On an existing release, follow [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release) first.
 
-CRDs remain:
+### Whole-cluster CRD purge
+
+CRDs remain after `helm uninstall`. To remove them:
 
 ```bash
-kubectl delete crd agents.assayd.dev evalsuites.assayd.dev
+kubectl --context "$CONTEXT" delete crd agents.assayd.dev evalsuites.assayd.dev
 ```
 
-Deleting the CRDs deletes all stored Agents and EvalSuites. Run namespaces (`assayd-run-*`) remain and must be deleted manually.
+**This deletes all stored Agents and EvalSuites cluster-wide.** Run namespaces (`assayd-run-*`) remain and must be deleted manually.
 
 ## 8. Verifying artifacts
 
