@@ -262,7 +262,8 @@ var frozenAllowlist = map[string]map[string]string{}
 type checkResult struct {
 	broken       []string
 	linkCount    int
-	checkedCount int
+	checkedCount int // every local link checked, same-page included
+	crossFile    int // local links that name another file
 }
 
 // checkLinks checks all links in an inventory.
@@ -295,6 +296,7 @@ func checkLinks(inv fileInventory, allowlist map[string]map[string]string) check
 				continue
 			}
 			result.checkedCount++
+			result.crossFile++
 			fullLink := link.dest
 			if link.fragment != "" {
 				fullLink += "#" + link.fragment
@@ -367,12 +369,15 @@ func TestEveryCrossFileLinkLands(t *testing.T) {
 		t.Fatalf("only %d Markdown files; scan is broken", len(inv.files))
 	}
 	result := checkLinks(inv, frozenAllowlist)
-	const minParsed, minChecked = 100, 30
+	// Floors catch a checker that silently stops extracting a kind of link.
+	// Same-page fragments are counted apart from cross-file links, so losing
+	// the cross-file path cannot hide behind hundreds of same-page links.
+	const minParsed, minCrossFile = 100, 30
 	if result.linkCount < minParsed {
 		t.Errorf("only %d links parsed; expected ≥%d", result.linkCount, minParsed)
 	}
-	if result.checkedCount < minChecked {
-		t.Errorf("only %d links checked; expected ≥%d", result.checkedCount, minChecked)
+	if result.crossFile < minCrossFile {
+		t.Errorf("only %d cross-file links checked; expected ≥%d", result.crossFile, minCrossFile)
 	}
 	if len(result.broken) > 0 {
 		sort.Strings(result.broken)
