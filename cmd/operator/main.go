@@ -98,8 +98,8 @@ func run() error {
 		"emit each Agent's serving HTTPRoute into its run namespace, attached to the Gateway named "+
 			"by --gateway-name/--gateway-namespace. False — the default and what P1 ships — emits "+
 			"NOTHING and puts GovernanceSkipped=GatewayDisabled on every Agent (design 03 §3.1). "+
-			"True emits the route and STILL enforces no budget, rate limit, authentication or tool "+
-			"allowlist: no policy compiler exists, so this publishes a path, not a guarantee")
+			"True emits the route and the API-key slice's <agent>-auth policy but STILL enforces no "+
+			"budget, rate limit or tool allowlist; authentication exists, the rest does not")
 	flag.StringVar(&gateway.Name, "gateway-name", "",
 		"the Gateway an emitted route's parentRef names. Required when --gateway-enabled is set; "+
 			"design 07 A5.9's admission policy reserves route authorship by comparing this name")
@@ -116,10 +116,10 @@ func run() error {
 	flag.StringVar(&gateway.ServingURL, "gateway-serving-url", "",
 		"base URL of the Gateway's SERVING listener, the one each Agent's <agent>-serving route "+
 			"attaches to -- not --gateway-url, which names the egress listener. Design 03 §3.3.3 "+
-			"sends the policy compiler's anonymous 401 probe here. NOT USED and NOT REQUIRED yet: no "+
-			"compiler runs in this build, so nothing probes, and the design requires the flag only "+
-			"once one does. When set it must be an absolute http(s) URL naming a host and port and "+
-			"nothing else, or the operator refuses to start")
+			"sends the policy compiler's anonymous 401 probe here. Required when --gateway-enabled "+
+			"is set; without it the probe cannot run and no new Agent could be published. When set "+
+			"it must be an absolute http(s) URL naming a host and port and nothing else, or the "+
+			"operator refuses to start")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "address the metric endpoint binds to")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "address the probe endpoint binds to")
 	flag.BoolVar(&leaderElect, "leader-elect", true,

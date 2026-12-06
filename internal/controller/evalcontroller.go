@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"sort"
@@ -777,7 +776,7 @@ func (r *EvalReconciler) fetchCard(ctx context.Context, addr, path string) ([]by
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Sprintf("the card path answered status %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, evalclient.MaxBodyBytes+1))
+	body, overflowed, err := readBoundedBody(resp.Body, evalclient.MaxBodyBytes)
 	switch {
 	case err != nil && errors.Is(fctx.Err(), context.DeadlineExceeded):
 		// The bound, as step 6 counts a send's mid-body timeout as a
@@ -785,7 +784,7 @@ func (r *EvalReconciler) fetchCard(ctx context.Context, addr, path string) ([]by
 		return nil, fmt.Sprintf("the body was still arriving after %s", timeout)
 	case err != nil:
 		return nil, "the body was cut short"
-	case len(body) > evalclient.MaxBodyBytes:
+	case overflowed:
 		return nil, "the body is over 1 MiB"
 	}
 	return body, ""

@@ -120,8 +120,9 @@ func TestEvalRecordUnverifiableNamesTheClassNotTheText(t *testing.T) {
 		apierrors.NewInternalError(errors.New("etcdserver: leader changed (term 42)"))}
 	rd := &scriptedReader{crd: generatedAgentCRD(t), crdErrs: errs[:]}
 	// One nanosecond makes every call read; with nothing cached, each failed
-	// read is the answer.
-	r := &AgentReconciler{Reader: rd, EvalRecordCheckTTL: time.Nanosecond}
+	// read is the answer. Use a very short backoff so the test doesn't block.
+	r := &AgentReconciler{Reader: rd, EvalRecordCheckTTL: time.Nanosecond,
+		EvalRecordFailureBackoff: time.Nanosecond}
 	agent, status := gatedAgent(), &assaydv1alpha1.AgentStatus{}
 	sameClassTwice(t, errs, "could not be read to check that it keeps status.eval's eval record (a server error). revision",
 		func() string {

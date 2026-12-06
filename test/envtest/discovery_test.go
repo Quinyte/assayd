@@ -76,6 +76,47 @@ func TestEvalSuiteDetectorHoldsWhenDiscoveryFails(t *testing.T) {
 	}
 }
 
+// A cold failure must respect failureBackoff: without it, every reconcile on a
+// cold start repeats the failed discovery call while holding the mutex, turning
+// the promised 5 s cooldown into a lie.
+//
+// Mutation (#237 A3): remove the retryAfter check; set retryAfter to time.Time{}.
+func TestEvalSuiteDetectorColdFailureRespectsBackoff(t *testing.T) {
+	// Use a non-routable address that times out rather than immediately refusing.
+	// 10.255.255.1 is RFC 5737 "TEST-NET-3" and should not be routed.
+	broken := *cfg
+	broken.Host = "https://10.255.255.1:1"
+	broken.Timeout = 50 * time.Millisecond
+
+	d, err := controller.NewEvalSuiteDetector(&broken, time.Millisecond)
+	if err != nil {
+		t.Fatalf("build detector: %v", err)
+	}
+
+	// First call: hits the network, waits the connect timeout.
+	start := time.Now()
+	got := d.Installed()
+	first := time.Since(start)
+	// On a cold failure the fallback is "installed" (true) so agents hold.
+	if !got {
+		t.Error("cold failure should return true (hold), not false (promote ungated)")
+	}
+
+	// Second through sixth calls: should NOT hit the network (within the backoff).
+	// If backoff is not respected, each would wait another 50ms.
+	start = time.Now()
+	for i := 0; i < 5; i++ {
+		_ = d.Installed()
+	}
+	rest := time.Since(start)
+	// 5 calls × 50ms timeout = 250ms if backoff is broken; <10ms if respected.
+	// Allow some slack for slow CI.
+	if rest > 100*time.Millisecond {
+		t.Errorf("5 calls after the first took %v; the backoff is not respected on a cold failure. "+
+			"Every reconcile would pay the discovery timeout. First call took %v", rest, first)
+	}
+}
+
 func evalSuiteCRD(version string) *apiextensionsv1.CustomResourceDefinition {
 	preserve := true
 	return &apiextensionsv1.CustomResourceDefinition{

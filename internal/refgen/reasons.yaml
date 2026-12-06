@@ -422,6 +422,17 @@ reasons:
       interval.
     traffic: not-withdrawn
 
+  - reason: CardOversized
+    state: >-
+      The card body is over 1 MiB. A card is a small document and the bound is
+      not negotiable: a valid JSON prefix followed by padding could otherwise
+      produce a digest over a truncated body, letting two distinct cards share
+      a prefix and a digest.
+    operator: >-
+      Sets `Registered=False`, stamps the attempt, and requeues on the card retry
+      interval.
+    traffic: not-withdrawn
+
   - reason: CardProtocolUnsupported
     state: >-
       Every interface the card declares names an A2A protocol version this
