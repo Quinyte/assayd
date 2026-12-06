@@ -753,12 +753,96 @@ func TestCancellationClearsHeldState(t *testing.T) {
 		t.Fatal("SendMessage did not exit after cancel")
 	}
 
-	// /held should now return 204 because the waiter was cleared
-	resp, _ = http.Get(srv.URL + "/held")
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Errorf("/held after cancellation: %d, want 204", resp.StatusCode)
+	// Poll /held for 204 with a deadline; cancellation may take a moment to clear.
+	deadline := time.Now().Add(2 * time.Second)
+	var lastStatus int
+	for time.Now().Before(deadline) {
+		resp, _ := http.Get(srv.URL + "/held")
+		lastStatus = resp.StatusCode
+		resp.Body.Close()
+		if lastStatus == http.StatusNoContent {
+			return // success
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	t.Errorf("/held after cancellation: %d, want 204", lastStatus)
+}
+
+// Exactly ONE request may own the hold. Two concurrent requests: only one
+// blocks, cancelling it clears held, and the other completes immediately.
+func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
+	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// Start two concurrent SendMessages
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		req, _ := http.NewRequestWithContext(ctx1, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"first"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		_, _ = http.DefaultClient.Do(req)
+	}()
+
+	// Give the first request a moment to take ownership
+	time.Sleep(50 * time.Millisecond)
+
+	// Second concurrent request should NOT block (ownership already taken)
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"second"}]}}`)
+		_ = resp.Body.Close()
+	}()
+
+	// Second should complete immediately (not blocked)
+	select {
+	case <-done2:
+		// Good: second request was not held
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("concurrent request blocked; only one request should own the hold")
+	}
+
+	// First should still be blocked
+	select {
+	case <-done1:
+		t.Fatal("first request completed without release")
+	default:
+	}
+
+	// /held should return 200 (first owns the hold)
+	resp, _ := http.Get(srv.URL + "/held")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("/held while first owns: %d, want 200", resp.StatusCode)
+	}
+
+	// Cancel the first (owner) request
+	cancel1()
+
+	// Wait for first to exit
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first SendMessage did not exit after cancel")
+	}
+
+	// Poll /held for 204 (ownership cleared)
+	deadline := time.Now().Add(2 * time.Second)
+	var lastStatus int
+	for time.Now().Before(deadline) {
+		resp, _ := http.Get(srv.URL + "/held")
+		lastStatus = resp.StatusCode
+		resp.Body.Close()
+		if lastStatus == http.StatusNoContent {
+			return // success
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("/held after owner cancelled: %d, want 204", lastStatus)
 }
 
 // /held and /release are registered only when ASSAYD_RESPONDER_HOLD=true.

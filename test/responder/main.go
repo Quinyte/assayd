@@ -133,13 +133,15 @@ func handler() http.Handler {
 	// blocks until POST /release is called. GET /held returns 200 when a request
 	// is waiting. This lets a test prove the gate held BEFORE the eval completed.
 	//
-	// The hold is ONE-SHOT: only the first SendMessage blocks. After release,
-	// subsequent SendMessages proceed immediately. This prevents R2 from blocking
-	// when it inherits HOLD=true from the Agent spec.
+	// Exactly ONE request may own the hold. The first SendMessage takes ownership
+	// atomically; any concurrent or later SendMessage is never held. Cancelling
+	// the owner releases ownership and clears /held; a non-owner never touches
+	// the state. After release, no future request blocks (ONE-SHOT).
 	holdEnabled := os.Getenv("ASSAYD_RESPONDER_HOLD") == "true"
+	var ownerCounter uint64 // atomic counter for owner IDs
 	var (
 		holdMu       sync.Mutex
-		holdWaiting  bool          // true when a SendMessage is blocked
+		holdOwnerID  uint64        // non-zero when a request owns the hold
 		holdReleased bool          // true after POST /release; never hold again
 		holdRelease  chan struct{} // closed by POST /release to unblock
 	)
@@ -259,33 +261,42 @@ func handler() http.Handler {
 
 		// Hold mechanism: block until POST /release when holding is enabled.
 		// This lets the e2e test prove the gate held before the eval completed.
-		// ONE-SHOT: only the first SendMessage blocks; after release, never again.
+		// Exactly ONE request may own the hold. The first takes ownership atomically;
+		// concurrent or later requests proceed without blocking. ONE-SHOT: after
+		// release, no future request blocks.
 		if holdEnabled {
 			holdMu.Lock()
-			if holdReleased {
-				// Already released; proceed without blocking.
+			if holdReleased || holdOwnerID != 0 {
+				// Already released OR another request owns the hold; proceed.
 				holdMu.Unlock()
 			} else {
+				// Take ownership atomically.
+				ownerCounter++
+				myID := ownerCounter
+				holdOwnerID = myID
 				if holdRelease == nil {
 					holdRelease = make(chan struct{})
 				}
 				releaseCh := holdRelease
-				holdWaiting = true
 				holdMu.Unlock()
-				log.Printf("SendMessage held; waiting for POST /release")
+				log.Printf("SendMessage held (owner=%d); waiting for POST /release", myID)
 				select {
 				case <-releaseCh:
-					log.Printf("SendMessage released")
+					log.Printf("SendMessage released (owner=%d)", myID)
 				case <-r.Context().Done():
-					log.Printf("SendMessage cancelled while held")
-					// Clear waiting state so /held stops returning 200.
+					log.Printf("SendMessage cancelled while held (owner=%d)", myID)
+					// Only the owner clears ownership.
 					holdMu.Lock()
-					holdWaiting = false
+					if holdOwnerID == myID {
+						holdOwnerID = 0
+					}
 					holdMu.Unlock()
 					return
 				}
 				holdMu.Lock()
-				holdWaiting = false
+				if holdOwnerID == myID {
+					holdOwnerID = 0
+				}
 				holdMu.Unlock()
 			}
 		}
@@ -363,9 +374,9 @@ func handler() http.Handler {
 				return
 			}
 			holdMu.Lock()
-			waiting := holdWaiting
+			hasOwner := holdOwnerID != 0
 			holdMu.Unlock()
-			if waiting {
+			if hasOwner {
 				w.WriteHeader(http.StatusOK)
 				fmt.Fprintln(w, "held")
 			} else {
@@ -386,8 +397,9 @@ func handler() http.Handler {
 					close(holdRelease)
 				}
 			}
-			// ONE-SHOT: mark as released so no future SendMessage blocks.
+			// ONE-SHOT: mark as released and clear ownership.
 			holdReleased = true
+			holdOwnerID = 0
 			holdMu.Unlock()
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprintln(w, "released")

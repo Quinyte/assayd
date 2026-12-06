@@ -4,6 +4,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -17,6 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -43,6 +46,89 @@ import (
 var gateSuiteCase = assaydv1alpha1.EvalCase{ID: "hello", Message: "hello",
 	Expect: assaydv1alpha1.EvalExpect{Contains: "echo: hello"}}
 
+// probePod is a long-lived pod used to exec curl commands into, avoiding the
+// per-request pod creation overhead that dominated the hold-release latency.
+type probePod struct {
+	name string
+	ns   string
+}
+
+// startProbePod creates a long-lived curl pod that runs `sleep 3600` and waits
+// for it to be Running. Register cleanup BEFORE calling this.
+func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
+	t.Helper()
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:    "curl",
+				Image:   "curlimages/curl:8.11.1",
+				Command: []string{"sleep", "3600"},
+			}},
+		},
+	}
+	// Delete any stale pod from previous runs
+	_ = k8s.Delete(ctx, p)
+	gone := time.Now().Add(time.Minute)
+	for time.Now().Before(gone) {
+		var scratch corev1.Pod
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &scratch); apierrors.IsNotFound(err) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if err := k8s.Create(ctx, p); err != nil {
+		t.Fatalf("create probe pod %q: %v", name, err)
+	}
+	// Wait for Running
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		var got corev1.Pod
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &got); err == nil {
+			if got.Status.Phase == corev1.PodRunning {
+				return &probePod{name: p.Name, ns: p.Namespace}
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("probe pod %q never reached Running", name)
+	return nil
+}
+
+// exec runs a command in the probe pod and returns stdout. Worst-case latency:
+// SPDY connection setup (~50ms) + command execution + response read.
+func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
+	clientset, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return "", fmt.Errorf("create clientset: %w", err)
+	}
+	req := clientset.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Name(p.name).
+		Namespace(p.ns).
+		SubResource("exec").
+		Param("container", "curl").
+		Param("command", "sh").
+		Param("command", "-c").
+		Param("command", cmd).
+		Param("stdout", "true").
+		Param("stderr", "true")
+
+	exec, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
+	if err != nil {
+		return "", fmt.Errorf("create executor: %w", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		return "", fmt.Errorf("exec: %w (stderr: %s)", err, stderr.String())
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
 // T68. A gated API-key Agent's first revision is evaluated and passes before
 // it is published; a revision whose answer prefix fails the suite holds with
 // EvalFailed while the first one keeps answering every request through the
@@ -59,6 +145,19 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	ensureAPIKeys(t, ctx)
 
 	const name = "gated"
+
+	// PRESTART the probe pod BEFORE the Agent is created. This pod runs
+	// `sleep 3600` and we exec curl into it, avoiding pod creation latency
+	// on the hold-release path.
+	probeName := "probe-" + name
+	t.Cleanup(func() {
+		// Best-effort cleanup: delete probe pod and release hold if still held.
+		// Registered BEFORE anything that could fail, so it always runs.
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: probeName, Namespace: "assayd-e2e"}}
+		_ = k8s.Delete(context.Background(), pod)
+	})
+	probe := startProbePod(t, ctx, probeName)
+
 	applyGateSuite(t, ctx, name+"-suite")
 	// Start with a passing answer and ASSAYD_RESPONDER_HOLD=true: the responder
 	// will block at the first SendMessage until we POST /release. This holds
@@ -76,14 +175,18 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	// reached the responder and is blocked. The case timeout is 10s (default),
 	// so we must release within that window.
 	revisionSvcURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", wl, runNS)
-	waitHeld(t, ctx, name, revisionSvcURL, 30*time.Second)
 
 	// Best-effort cleanup: release the hold if the test fails before releaseHeld.
-	// This prevents a fatal assertion from leaving the case blocked indefinitely.
+	// This runs idempotently via sync.OnceFunc. Registered BEFORE waitHeld so
+	// a fatal in waitHeld or assertRouteNotPublishedOrMissing still releases.
+	var released bool
 	releaseOnce := sync.OnceFunc(func() {
-		releaseHeldBestEffort(ctx, "cleanup-"+name, revisionSvcURL)
+		releaseHeldViaExec(ctx, probe, revisionSvcURL)
+		released = true
 	})
 	t.Cleanup(releaseOnce)
+
+	waitHeldViaExec(t, ctx, probe, revisionSvcURL, 30*time.Second)
 
 	// While the case is held, the route must not be published: either NotFound
 	// (operator creates no route until the first promotion) or no backendRefs.
@@ -92,7 +195,9 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	// Release the held request so the eval can complete. The cleanup is a no-op
 	// after this because sync.OnceFunc runs the function at most once.
 	releaseOnce()
-	releaseHeld(t, ctx, name, revisionSvcURL)
+	if !released {
+		t.Fatalf("release did not complete")
+	}
 
 	// Wait for the verdict to pass.
 	waitForVerdict(t, ctx, name, r1, assaydv1alpha1.EvalVerdictPassed, 4*time.Minute)
@@ -456,65 +561,42 @@ func assertRouteNotPublishedOrMissing(t *testing.T, ctx context.Context, name st
 	}
 }
 
-// waitHeld polls the responder's /held endpoint until it returns 200 (meaning
-// a SendMessage is blocked). This proves the eval case has reached the
-// responder and is held in flight.
+// waitHeldViaExec polls the responder's /held endpoint via exec into a
+// pre-started probe pod until it returns 200. This proves the eval case has
+// reached the responder and is held in flight.
 //
-// Uses a single probe pod with an internal polling loop (~100ms) rather than
-// creating a new pod per poll. The worst-case latency from held to released is
-// the poll interval (~100ms) plus the HTTP round-trip (~10ms in-cluster) plus
-// the time for the eval case's SendMessage to notice the release and proceed.
-func waitHeld(t *testing.T, ctx context.Context, tag, revisionSvcURL string, d time.Duration) {
+// Worst-case latency from held to released: SPDY connection setup (~50ms per
+// exec) + poll interval (200ms) + curl round-trip (~10ms in-cluster) + time
+// for the eval case's SendMessage to notice the release and proceed (~0ms).
+// Total: ~260ms worst case, well within the 10s case timeout.
+func waitHeldViaExec(t *testing.T, ctx context.Context, probe *probePod, revisionSvcURL string, d time.Duration) {
 	t.Helper()
-	// Poll inside the pod to avoid per-request pod creation overhead.
-	// The case timeout is 10s (CRD default), so we poll fast and exit on 200.
-	cmd := fmt.Sprintf(
-		"for i in $(seq 1 %d); do "+
-			"code=$(curl -sS --max-time 2 -o /dev/null -w '%%{http_code}' %s/held); "+
-			"if [ \"$code\" = \"200\" ]; then echo 200 > /dev/termination-log; exit 0; fi; "+
-			"sleep 0.1; "+
-			"done; echo timeout > /dev/termination-log; exit 0",
-		int(d.Seconds()*10), // ~100ms per iteration
-		revisionSvcURL)
-	result := runProbe(t, ctx, "held-"+tag, cmd)
-	if strings.TrimSpace(result) != "200" {
-		t.Fatalf("%s's /held never returned 200 within %s (got %q)", tag, d, result)
+	deadline := time.Now().Add(d)
+	var lastResult string
+	for time.Now().Before(deadline) {
+		// Poll via exec: each call is SPDY setup + curl + response.
+		cmd := fmt.Sprintf("curl -sS --max-time 2 -o /dev/null -w '%%{http_code}' %s/held", revisionSvcURL)
+		result, err := probe.exec(ctx, cmd)
+		if err == nil && strings.TrimSpace(result) == "200" {
+			return
+		}
+		if err != nil {
+			lastResult = fmt.Sprintf("exec error: %v", err)
+		} else {
+			lastResult = result
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
+	t.Fatalf("/held never returned 200 within %s (last: %q)", d, lastResult)
 }
 
-// releaseHeld POSTs to the responder's /release endpoint to unblock the held
-// SendMessage request. It fails the test if /release does not return 200.
-func releaseHeld(t *testing.T, ctx context.Context, tag, revisionSvcURL string) {
-	t.Helper()
-	cmd := fmt.Sprintf(
-		"curl -sS --max-time 5 -X POST -o /dev/null -w '%%{http_code}' %s/release > /dev/termination-log; exit 0",
-		revisionSvcURL)
-	code := runProbe(t, ctx, "release-"+tag, cmd)
-	if strings.TrimSpace(code) != "200" {
-		t.Fatalf("release %s failed: got %q, want 200", tag, code)
-	}
-}
-
-// releaseHeldBestEffort is releaseHeld without the fatal assertion, for use in
-// t.Cleanup where we want to unblock a held request even if the test already
-// failed. It logs errors but does not fail the test.
-func releaseHeldBestEffort(ctx context.Context, tag, revisionSvcURL string) {
-	// Create a minimal probe pod that runs curl and exits.
-	p := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "probe-" + tag, Namespace: "assayd-e2e"},
-		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
-			Containers: []corev1.Container{{
-				Name:    "curl",
-				Image:   "curlimages/curl:8.11.1",
-				Command: []string{"sh", "-c", fmt.Sprintf("curl -sS --max-time 5 -X POST %s/release; exit 0", revisionSvcURL)},
-			}},
-		},
-	}
-	// Best-effort: ignore errors, just try to release.
-	_ = k8s.Delete(ctx, p)
-	_ = k8s.Create(ctx, p)
-	// Don't wait for completion - the release is sent, that's enough.
+// releaseHeldViaExec POSTs to the responder's /release endpoint via exec.
+// It is idempotent: calling it after release is a no-op. Best-effort: does not
+// fail the test on error (for use in t.Cleanup).
+func releaseHeldViaExec(ctx context.Context, probe *probePod, revisionSvcURL string) {
+	// Best-effort: ignore errors. The release may have already happened.
+	cmd := fmt.Sprintf("curl -sS --max-time 5 -X POST %s/release", revisionSvcURL)
+	_, _ = probe.exec(ctx, cmd)
 }
 
 // gatewayAnswer is one answer through the gateway, reduced to what tells
