@@ -468,11 +468,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **State:** The operator wrote `status.auth` and it did not come back — an Agent CRD that predates the field prunes it silently, so the operator could not keep the record of what it is about to do at the gateway.
 
-**What the operator does:** Refuses to write to the gateway at all. Sets `PolicyApplyIncomplete=True`, `Ready=False`, phase `Degraded` or `Pending`, and returns the error so the queue retries.
+**What the operator does:** Refuses any further gateway write on the pass. Sets `PolicyApplyIncomplete=True`, `Ready=False`, phase `Degraded` or `Pending`, and returns the error so the queue retries.
 
 **Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. The note below says which.
 
-**Note:** The failed status write blocks the next gateway write, not one already made on the pass. `PreparingRoute` updates the route before it persists the move to `ApplyingPolicies`, so a published route re-prepared on this pass stays stripped. Otherwise no route write happens on the pass. The check is reached only from the persist path, which a served Agent in steady state never calls.
+**Note:** The failed status write stops further gateway writes; route writes made earlier on the same pass stay in place. For example, `PreparingRoute` updates the route before it persists the move to `ApplyingPolicies`, so a published route re-prepared on this pass stays stripped, and a refused `Adopt` may already have repointed a legacy route. The check is reached only from the persist path, which a served Agent in steady state never calls.
 
 ### `AuthTargetUnrenderable`
 
@@ -1607,7 +1607,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. The note below says which.
 
-**Note:** Withdrawn where the pass stripped a published route before the policy write that failed: abandoning a `Create` that had published (the strip precedes the policy delete), and a `Create` still at `Publishing` whose policy went missing or changed (it returns to `PreparingRoute`, which strips the route before `ApplyingPolicies` writes the policy). Not withdrawn on the other arms: no route write follows this reason on the same pass.
+**Note:** This reason writes no route itself, but a route stripped earlier on the same pass stays stripped. For example: abandoning a `Create` that had published strips its route first, and the failure may then come from the policy delete or from the successor `Create`'s policy write; and a `Create` still at `Publishing` whose policy went missing or changed returns to `PreparingRoute`, which strips the route before `ApplyingPolicies` writes the policy.
 
 ### `ProtocolHasNoDeclaration`
 
