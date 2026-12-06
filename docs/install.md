@@ -2,7 +2,7 @@
 
 This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md).
 
-**What you get:** authentication and the eval gate. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, keeps no policy and is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
+**What you get:** authentication and the eval gate. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
 
 - **No gate declared** (or the gate removed): `GatesSkipped=True/NoGatesDeclared`.
 - **EvalSuite CRD absent**: `GatesSkipped=True/EvalSuiteCRDAbsent`.
@@ -91,10 +91,14 @@ kubectl -n assayd-gateway wait --for=condition=Programmed gateway/assayd --timeo
 kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
 
-**Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`:
+**Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`. The chart renders the operator namespace (`assayd-system` by default), so no `--create-namespace` is needed; the `-n` flag sets where Helm stores the **release record**:
 
 ```bash
+RELEASE_NS=assayd-system  # where Helm stores the release record
+OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
+
 helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
+  -n "${RELEASE_NS:?set RELEASE_NS}" \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
   --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
@@ -109,14 +113,14 @@ helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 ```bash
 ready=""
 for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+  if kubectl -n "${OPERATOR_NS:?}" get pods -l app.kubernetes.io/component=agent-operator \
       -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
       | grep -qx True; then ready=1; break; fi
   sleep 2
 done
 if [ -n "$ready" ]; then echo "Operator ready"; else
   echo "No operator pod became Ready within 5 minutes:"
-  kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
+  kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator | tail -30
 fi
 ```
 
@@ -125,7 +129,7 @@ fi
 If it hangs, check pod events:
 
 ```bash
-kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator
+kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator
 ```
 
 ### Path B: From a checkout (managed Gateway)
@@ -145,10 +149,14 @@ The chart in this repository adds `gateway.managed: true`, which renders the Gat
    docker push "your-registry/assayd-operator:${IMAGE_TAG}"
    ```
 
-2. Apply CRDs and install:
+2. Apply CRDs and install. The chart renders the operator namespace, so no `--create-namespace` is needed:
    ```bash
+   RELEASE_NS=assayd-system  # where Helm stores the release record
+   OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace)
+
    kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
    helm install assayd charts/assayd \
+     -n "${RELEASE_NS:?set RELEASE_NS}" \
      -f charts/assayd/values-quickstart.yaml \
      --set operator.image.repository=your-registry/assayd-operator \
      --set "operator.image.tag=${IMAGE_TAG}" \
@@ -161,7 +169,7 @@ The chart in this repository adds `gateway.managed: true`, which renders the Gat
 **Wait for the operator** (profile local runs one replica):
 
 ```bash
-kubectl -n assayd-system wait pod \
+kubectl -n "${OPERATOR_NS:?}" wait pod \
   -l app.kubernetes.io/component=agent-operator \
   --for=condition=Ready --timeout=120s
 ```
@@ -284,8 +292,17 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 
 ```bash
 CONTEXT=my-cluster       # your kube context
-RELEASE_NS=assayd-system # namespace of the Helm release
+RELEASE_NS=assayd-system # namespace where Helm stores the release record
+OPERATOR_NS=assayd-system # namespace where the operator runs (.Values.namespace)
 ```
+
+**Find your existing release namespace** if you are unsure where it was installed:
+
+```bash
+helm list -A --kube-context "${CONTEXT:?}" | grep assayd
+```
+
+The NAMESPACE column is `RELEASE_NS`. If the release is in `default` but `OPERATOR_NS` is `assayd-system`, use both values as shown.
 
 ### Path A: Upgrading from the published chart
 
@@ -326,14 +343,33 @@ On an upgrade, Helm deletes every object the previous release revision rendered 
 
 Before you set `createNamespace=false`, change `namespace` or `gateway.namespace`, or turn `gateway.managed` off on an existing release:
 
-1. Find the revision Helm compares against. `helm --kube-context "${CONTEXT:?}" history assayd -n "${RELEASE_NS:?}"` lists revisions; the upgrade baseline is the latest one whose status is `deployed`. If none is `deployed`, stop: the baseline is not clear, and this procedure does not cover it.
-2. List the Namespaces that revision rendered:
-   `helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}" --revision <N> | grep -A2 '^kind: Namespace'`.
+1. Find the revision Helm compares against:
+   ```bash
+   helm --kube-context "${CONTEXT:?}" history assayd -n "${RELEASE_NS:?}"
+   ```
+   The upgrade baseline is the latest revision whose status is `deployed`. If none is `deployed`, stop: the baseline is not clear, and this procedure does not cover it.
+
+2. List the Namespaces that revision rendered (the manifest read must succeed):
+   ```bash
+   REV=1  # the deployed revision from step 1
+   manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}" --revision "${REV:?}") || exit 1
+   echo "$manifest" | grep -A2 '^kind: Namespace'
+   ```
    A Namespace that is not listed is not at risk.
+
 3. Mark every listed Namespace that your change stops rendering, directly on the cluster:
-   `kubectl --context "${CONTEXT:?}" annotate namespace <ns> helm.sh/resource-policy=keep --overwrite`.
+   ```bash
+   NS=assayd-system  # each namespace from step 2
+   kubectl --context "${CONTEXT:?}" annotate namespace "${NS:?}" helm.sh/resource-policy=keep --overwrite
+   ```
    Helm checks the live object, so this is enough; no extra upgrade is needed. If you are unsure which Namespaces the change stops rendering, mark every listed one: `keep` only stops Helm deleting it.
-4. Check each one: `kubectl --context "${CONTEXT:?}" get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep`.
+
+4. Check each one:
+   ```bash
+   kubectl --context "${CONTEXT:?}" get namespace "${NS:?}" -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
+   # Expected: keep
+   ```
+
 5. Then upgrade with the change.
 
 A listed Namespace without a live `keep` is deleted, with everything in it, by the upgrade that stops rendering it.
@@ -349,14 +385,14 @@ Under the `prod` profile, the upgrade can stall with the OLD leader still runnin
 DEPLOY=assayd-agent-operator
 observed=""
 for _ in $(seq 1 30); do
-  gen=$(kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
-  obs=$(kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
+  gen=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
+  obs=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
   if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then observed=1; break; fi
   sleep 2
 done
-REV=$(kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" get deploy "$DEPLOY" \
+REV=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" \
   -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
-NEW_HASH=$(kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" get rs -l app.kubernetes.io/component=agent-operator \
+NEW_HASH=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get rs -l app.kubernetes.io/component=agent-operator \
   -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
 
 ready=""
@@ -364,7 +400,7 @@ if [ -z "$observed" ]; then
   echo "The Deployment did not observe the upgrade within 60 seconds; not checking readiness."
 else
 for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" get pods \
+  if kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get pods \
       -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
       -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
       | grep -qx True; then ready=1; break; fi
@@ -379,9 +415,9 @@ fi
 **If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
 
 ```bash
-REPLICAS=$(kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
-kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" scale deploy assayd-agent-operator --replicas=0
-kubectl --context "${CONTEXT:?}" -n "${RELEASE_NS:?}" scale deploy assayd-agent-operator --replicas="$REPLICAS"
+REPLICAS=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas=0
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas="$REPLICAS"
 # Then re-run the wait loop above
 ```
 
@@ -399,7 +435,14 @@ kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-
 
 ```bash
 CONTEXT=my-cluster       # your kube context
-RELEASE_NS=assayd-system # namespace of the Helm release
+RELEASE_NS=assayd-system # namespace where Helm stores the release record
+OPERATOR_NS=assayd-system # namespace where the operator runs
+```
+
+**Find your existing release namespace** if you are unsure:
+
+```bash
+helm list -A --kube-context "${CONTEXT:?}" | grep assayd
 ```
 
 **Take a cluster-wide inventory first** (this command must succeed):
@@ -410,7 +453,9 @@ kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" get agents,eval
 
 If any Agent or EvalSuite you are **not** deleting still needs this operator, stop: its workloads will lose reconciliation, its finalizer will block the CRD purge, and leftover run namespaces will stay orphaned. Uninstall only after every resource you intend to remove is deleted **and gone** (no finalizers pending).
 
-### Scoped deletion (specific namespaces)
+**Choose exactly ONE path below.** After a scoped deletion, skip to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).
+
+### Path A: Scoped deletion (specific namespaces, then skip to uninstall)
 
 Delete Agents and EvalSuites from chosen namespaces while the operator is running—it clears finalizers and collects cross-namespace workloads:
 
@@ -426,9 +471,11 @@ Repeat for each namespace. Wait until gone:
 kubectl --context "${CONTEXT:?}" get agents,evalsuites -n "${NS:?}" 2>&1 | grep -q 'No resources'
 ```
 
-### Whole-cluster deletion (all Agents and EvalSuites, then uninstall)
+**After scoped deletion, skip Path B and proceed to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).**
 
-**This deletes every Agent and EvalSuite in the cluster.** Run only if you intend to remove the operator entirely:
+### Path B: Whole-cluster deletion (all Agents and EvalSuites, then uninstall)
+
+**This deletes every Agent and EvalSuite in the cluster.** Run only if you intend to remove the operator entirely and have no other Agents to keep:
 
 ```bash
 kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" delete agents --all-namespaces --all
@@ -442,7 +489,9 @@ kubectl --context "${CONTEXT:?}" get agents,evalsuites -A
 # Expected: No resources found
 ```
 
-**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}"` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
+### Before uninstalling, check which Namespaces will survive
+
+`helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}"` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
 
 Then uninstall:
 
