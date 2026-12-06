@@ -88,8 +88,7 @@ func TestOnlyADigestPinnedImageIsAdmitted(t *testing.T) {
 				t.Errorf("a digest-pinned image was rejected — %s: %v", tc.why, err)
 			case !tc.admit && err == nil:
 				t.Errorf("%q was admitted — %s", tc.image, tc.why)
-			case !tc.admit && err != nil && !strings.Contains(err.Error(), "@sha256:"):
-				// Design 28: message shortened; "@sha256:" is still the key fact.
+			case !tc.admit && err != nil && !strings.Contains(err.Error(), "sha256 digest"):
 				t.Errorf("rejected, but not by the digest rule, so this proves nothing about it: %v", err)
 			}
 		})
@@ -109,9 +108,7 @@ func TestTheDigestRejectionNamesTheFix(t *testing.T) {
 	if err == nil {
 		t.Fatal("a tagged image was admitted")
 	}
-	// Design 28: message shortened. "64 hex" (not "64 lowercase hex") and
-	// "imagetools" remain the fix facts; the doc comment has the full detail.
-	for _, want := range []string{"@sha256:", "64 hex", "imagetools"} {
+	for _, want := range []string{"sha256 digest", "64 lowercase hex", "imagetools"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the rejection does not mention %q, so it names the violation without "+
 				"naming the fix:\n%s", want, err.Error())

@@ -25,9 +25,9 @@ const (
 	authRequiredMessage = "spec.expose.a2a.auth is required and has no default: set apikey " +
 		"(keys in the group named for this namespace), none (an unauthenticated route), or " +
 		"oauth (not compilable until design 06 ships)"
-	// Design 28: message shortened; this checks the same facts.
-	budgetRefusedMessage = "spec.budget is not enforced yet: no gateway rate limit or spend backstop exists. " +
-		"Remove it; accepted again when -ratelimit and spend aggregation ship (ADR-0030 step 1)."
+	budgetRefusedMessage = "spec.budget is not enforced yet: no gateway rate limit and no spend " +
+		"backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design " +
+		"03's -ratelimit and design 04's spend aggregation ship."
 )
 
 const admissionImage = "ghcr.io/acme/a@sha256:3bda1c750240ee09000000000000000000000000000000000000000000000000"

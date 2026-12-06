@@ -15,7 +15,7 @@ import (
 // Design 02 §3.1 (r3, integrated). Exactly one of Runtime or External is set.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.runtime) != has(self.external)",message="set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)"
-// +kubebuilder:validation:XValidation:rule="!has(self.budget)",message="spec.budget is not enforced yet: no gateway rate limit or spend backstop exists. Remove it; accepted again when -ratelimit and spend aggregation ship (ADR-0030 step 1)."
+// +kubebuilder:validation:XValidation:rule="!has(self.budget)",message="spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's -ratelimit and design 04's spend aggregation ship."
 // WS-4a: refuse spec.knowledge and spec.llm while nothing enforces them.
 // These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents stored
 // before the rule was added to continue working. The spec.loop rule is on the Loop
@@ -110,8 +110,8 @@ type AgentSpec struct {
 //
 // +kubebuilder:validation:XValidation:rule="!(has(self.sandbox) && self.replicas > 1)",message="spec.runtime.sandbox is a stateful singleton: set replicas to 1, or drop sandbox to scale out"
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef))",message="resourceFieldRef is not supported: it reads resources editable without minting a revision, so a capacity edit could change behaviour under an unchanged digest. Pass the value literally (ADR-0031)."
-// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))",message="env names may not begin with ASSAYD_: that prefix is operator-injected, and a container keeps the last duplicate, so a collision would redirect egress off the gateway. Choose another name."
-// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))",message="spec.runtime.envFrom may not use a prefix beginning with ASSAYD_: it is the operator's injected contract, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL. See design 02 A65."
+// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))",message="env names may not begin with ASSAYD_: that prefix is reserved, and a collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the gateway. Choose another name."
+// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))",message="envFrom prefixes may not begin with ASSAYD_: that prefix is reserved, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL."
 type AgentRuntime struct {
 	// Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
 	// followed by 64 lowercase hex characters — <registry>[:port]/<repo>[:tag]@sha256:<64 hex>
@@ -134,7 +134,7 @@ type AgentRuntime struct {
 	// cluster-wide and CEL has no profile in its evaluation context, so an
 	// alternative permitting `:dev` would permit a mutable tag in production.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')",message="must be a digest-pinned OCI reference: <registry>/<repo>@sha256:<64 hex>. A tag can be repointed after the revision is gated. Resolve with `docker buildx imagetools inspect`."
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')",message="must be pinned by a sha256 digest (64 lowercase hex). Tags can be repointed after gating. Use `docker buildx imagetools inspect` to resolve a tag."
 	Image string `json:"image"`
 
 	// Replicas >1 requires the card to assert shared task state, else the
@@ -159,8 +159,21 @@ type AgentRuntime struct {
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 	// Env carries non-secret values only; secrets arrive via EnvFrom.
+	// resourceFieldRef is not supported (ADR-0031): it reads a resource limit or
+	// request, and spec.runtime.resources is editable without minting a revision,
+	// so a capacity edit could change behaviour under an unchanged digest. The
+	// selector is hashed; the value it resolves to is not. Pass the value
+	// literally, or read from the downward API in a way that does not affect
+	// behaviour. Names beginning with ASSAYD_ are reserved: the operator appends
+	// its own variables last, and a container keeps the last duplicate, so a
+	// collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the
+	// gateway.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
+	// EnvFrom maps whole ConfigMaps or Secrets into the environment. Prefixes
+	// beginning with ASSAYD_ are reserved: the operator appends its own variables
+	// last, and a ConfigMap or Secret mapped under ASSAYD_ could shadow
+	// ASSAYD_GATEWAY_URL (design 02 A65).
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 }
@@ -220,7 +233,7 @@ type CardSpec struct {
 	// measured at Kubernetes 1.36.2).
 	// +kubebuilder:default=/.well-known/agent-card.json
 	// +kubebuilder:validation:MaxLength=1024
-	// +kubebuilder:validation:XValidation:rule=`self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")`,message="spec.card.path is a decoded path, not a URL: start with '/', use pchar minus '%'. A '?', '#' or '%' is refused because this field cannot express a query, a fragment or a pre-encoded byte."
+	// +kubebuilder:validation:XValidation:rule=`self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")`,message="spec.card.path is not a URL: start with '/', use only letters, digits, '-._~!$&'()*+,;=:@'. '?'/'#' would never be read as a query or a fragment; /card%20.json is a path whose name contains '%20'."
 	// +optional
 	Path string `json:"path,omitempty"`
 }
@@ -334,7 +347,7 @@ type CustomInstance struct {
 // resources share the arm and a model name while differing in endpoint,
 // deployment, region and BAA posture, so the instance block is what
 // distinguishes them.
-// +kubebuilder:validation:XValidation:rule="(self.arm == 'azureopenai') == has(self.azureopenai)",message="arm azureopenai requires an azureopenai block (endpoint, deploymentName); no other arm may set it. Two Azure resources can share arm and model while differing in endpoint."
+// +kubebuilder:validation:XValidation:rule="(self.arm == 'azureopenai') == has(self.azureopenai)",message="arm azureopenai requires an azureopenai block (endpoint; deploymentName where the model is pinned); no other arm may set it. Two Azure resources share arm and model while differing in endpoint."
 // +kubebuilder:validation:XValidation:rule="(self.arm == 'vertexai') == has(self.vertexai)",message="arm vertexai requires spec.llm…vertexai (projectId, region), and no other arm may set it"
 // +kubebuilder:validation:XValidation:rule="(self.arm == 'bedrock') == has(self.bedrock)",message="arm bedrock requires spec.llm…bedrock (region), and no other arm may set it"
 // +kubebuilder:validation:XValidation:rule="(self.arm == 'custom') == has(self.custom)",message="arm custom requires spec.llm…custom (host), and no other arm may set it"

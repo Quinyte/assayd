@@ -23,6 +23,8 @@ A test in `test/docs/` (reached by `make test` and CI):
 
 **Existing fact assertions on messages stay.** Tests that assert message substrings (`strings.Contains`) are not removed; they pin the content, not the length.
 
+**Exception.** The `spec.budget` refusal message (210 chars) is specified verbatim in frozen design 03 §3.1 (ADR-0036 froze designs 03 and 16), so the enforcement test excepts it by its exact text.
+
 ## Measurements
 
 In each generated CRD set (`config/crd/`, and the byte-identical copy `make verify` places in `charts/assayd/crds/`), 8 of 37 `x-kubernetes-validations` messages exceed 200 characters today (max 537; the 7 of 32 Go markers expand to 8 of 37 because one 239-character rule appears twice). See `docs/research/message-lengths-2026-12.md` for the full table.

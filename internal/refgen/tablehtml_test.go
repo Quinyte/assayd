@@ -44,9 +44,10 @@ func TestTheCRDTablesPublishValidHTML(t *testing.T) {
 				"tag: %q", m[1])
 		}
 	}
-	// Design 28: message shortened; still checks that placeholders escape to text.
-	if !strings.Contains(page, "&lt;registry&gt;/&lt;repo&gt;@sha256:") {
-		t.Error("the image rule's placeholders are not published as text")
+	// The image rule's message renders correctly (no angle brackets to escape
+	// since design 28 shortened the message).
+	if !strings.Contains(page, "sha256 digest (64 lowercase hex)") {
+		t.Error("the image rule's key phrase is not published")
 	}
 
 	// Every table sits in a focusable, labelled region.

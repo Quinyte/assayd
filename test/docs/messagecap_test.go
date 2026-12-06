@@ -19,16 +19,25 @@ import (
 // rule in both generated CRD sets. 200 characters is a readability choice.
 const messageCapRunes = 200
 
+// budgetMessageException is the one message that may exceed the cap. It is
+// specified verbatim in frozen design 03 §3.1 (ADR-0036 froze designs 03 and
+// 16), so it cannot be shortened without amending a frozen design.
+const budgetMessageException = "spec.budget is not enforced yet: no gateway rate limit and no spend backstop " +
+	"exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's " +
+	"-ratelimit and design 04's spend aggregation ship."
+
 // TestXValidationMessagesAreWithinCap parses both CRD sets and fails on any
-// x-kubernetes-validations message over 200 Unicode characters.
+// x-kubernetes-validations message over 200 Unicode characters, except for
+// the budget message which is verbatim in frozen design 03 §3.1.
 func TestXValidationMessagesAreWithinCap(t *testing.T) {
 	crdDirs := []string{
 		filepath.Join(repoRoot, "config", "crd"),
 		filepath.Join(repoRoot, "charts", "assayd", "crds"),
 	}
 
-	var total int
 	var violations []string
+	exceptionMatched := false
+	dirCounts := make(map[string]int)
 
 	for _, dir := range crdDirs {
 		files, err := os.ReadDir(dir)
@@ -51,10 +60,15 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 			}
 
 			msgs := extractValidationMessages(&doc, "")
-			total += len(msgs)
+			dirCounts[dir] += len(msgs)
 			for _, m := range msgs {
 				runeCount := utf8.RuneCountInString(m.message)
 				if runeCount > messageCapRunes {
+					// Check if this is the excepted budget message.
+					if m.message == budgetMessageException {
+						exceptionMatched = true
+						continue
+					}
 					violations = append(violations, m.path+": "+
 						strings.TrimPrefix(path, repoRoot+"/")+
 						" ("+strconv.Itoa(runeCount)+" chars)")
@@ -63,11 +77,25 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 		}
 	}
 
-	// Vacuity guard: fail if no rules were found, so a broken parser cannot pass.
-	if total == 0 {
-		t.Fatal("no x-kubernetes-validations rules found in any CRD; the walker is broken")
+	// Per-directory vacuity guard: fail if no rules were found in either
+	// directory, so a broken parser cannot pass.
+	for _, dir := range crdDirs {
+		if dirCounts[dir] == 0 {
+			t.Fatalf("no x-kubernetes-validations rules found in %s; the walker is broken", dir)
+		}
+	}
+
+	var total int
+	for _, c := range dirCounts {
+		total += c
 	}
 	t.Logf("checked %d x-kubernetes-validations messages across both CRD sets", total)
+
+	// Stale exception guard: the exception must match at least one rule.
+	if !exceptionMatched {
+		t.Error("budgetMessageException matches no rule; the exception is stale and must be " +
+			"removed or updated")
+	}
 
 	if len(violations) > 0 {
 		t.Errorf("%d x-kubernetes-validations messages exceed %d chars (design 28):\n  %s",
