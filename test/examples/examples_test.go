@@ -629,7 +629,7 @@ printf '"%s"' "$escaped"
 		nsDiscoveryError          string   // "Forbidden", "" (success), etc.
 		createAlreadyExists       bool
 		cmGetForbidden            bool
-		alreadyExistsGetForbidden bool     // GET after AlreadyExists returns Forbidden
+		alreadyExistsGetForbidden bool // GET after AlreadyExists returns Forbidden
 		stderrWarning             string
 	}
 
@@ -1122,10 +1122,10 @@ printf '"%s"' "$escaped"
 		// Configure unified stub: ConfigMap does not exist initially, create returns AlreadyExists.
 		// After AlreadyExists, the stub auto-updates state so reread returns exists with label.
 		opts := fakeKubectlOpts{
-			configMapExists:     false,                      // Initial state: NotFound
-			labelValue:          "true",                     // Label value for reread
+			configMapExists:     false,  // Initial state: NotFound
+			labelValue:          "true", // Label value for reread
 			runNamespaces:       []string{"assayd-run-default"},
-			createAlreadyExists: true,                       // Create fails with AlreadyExists
+			createAlreadyExists: true, // Create fails with AlreadyExists
 		}
 		writeFakeKubectl(opts)
 
@@ -1181,10 +1181,10 @@ printf '"%s"' "$escaped"
 	t.Run("already exists forbidden reread fails with diagnostic", func(t *testing.T) {
 		// Configure: create returns AlreadyExists, then reread returns Forbidden.
 		opts := fakeKubectlOpts{
-			configMapExists:         false,                      // Initial: NotFound
-			runNamespaces:           []string{"assayd-run-default"},
-			createAlreadyExists:     true,                       // Create fails with AlreadyExists
-			alreadyExistsGetForbidden: true,                     // Reread after AlreadyExists returns Forbidden
+			configMapExists:           false, // Initial: NotFound
+			runNamespaces:             []string{"assayd-run-default"},
+			createAlreadyExists:       true, // Create fails with AlreadyExists
+			alreadyExistsGetForbidden: true, // Reread after AlreadyExists returns Forbidden
 		}
 		writeFakeKubectl(opts)
 
@@ -1353,10 +1353,10 @@ printf '"%s"' "$escaped"
 	// T30. Forbidden on ConfigMap GET fails with real error and no writes.
 	t.Run("forbidden configmap get fails with error", func(t *testing.T) {
 		opts := fakeKubectlOpts{
-			configMapExists: true,  // We want the GET to happen
+			configMapExists: true, // We want the GET to happen
 			labelValue:      "true",
 			runNamespaces:   []string{"assayd-run-default"},
-			cmGetForbidden:  true,  // GET returns Forbidden
+			cmGetForbidden:  true, // GET returns Forbidden
 		}
 		writeFakeKubectl(opts)
 

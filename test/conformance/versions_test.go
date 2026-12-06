@@ -97,3 +97,32 @@ func TestTheGatewayVersionsArePinnedOnlyInLib(t *testing.T) {
 		}
 	}
 }
+
+// TestGoModGatewayAPIMatchesLib ensures the sigs.k8s.io/gateway-api Go types
+// in go.mod match the Gateway API CRDs installed by hack/lib.sh (GWAPI_VERSION).
+// The operator must talk to the CRDs the e2e and quickstart install; a mismatch
+// causes drift between compiled types and runtime schema.
+func TestGoModGatewayAPIMatchesLib(t *testing.T) {
+	// Read GWAPI_VERSION from lib.sh (e.g. "v1.6.0").
+	gwapiVersion := libPin(t, "GWAPI_VERSION")
+
+	// Parse go.mod for sigs.k8s.io/gateway-api version.
+	gomod, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	// Match "sigs.k8s.io/gateway-api v1.6.0" (require line).
+	re := regexp.MustCompile(`sigs\.k8s\.io/gateway-api\s+(v[0-9]+\.[0-9]+\.[0-9]+)`)
+	m := re.FindStringSubmatch(string(gomod))
+	if m == nil {
+		t.Fatal("go.mod does not declare sigs.k8s.io/gateway-api")
+	}
+	gomodVersion := m[1]
+
+	if gomodVersion != gwapiVersion {
+		t.Errorf("go.mod declares sigs.k8s.io/gateway-api %s but hack/lib.sh pins GWAPI_VERSION=%s; "+
+			"the Go types must match the CRDs the e2e and quickstart install. Update both together, "+
+			"and check .github/dependabot.yml ignores gateway-api minor/major bumps",
+			gomodVersion, gwapiVersion)
+	}
+}
