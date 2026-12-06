@@ -5,8 +5,6 @@ package controller
 
 import (
 	corev1 "k8s.io/api/core/v1"
-
-	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 )
 
 // InjectedEnvPrefix is reserved to the operator. Design 02 §11 has always said
@@ -80,24 +78,4 @@ func withInjectedEnv(user []corev1.EnvVar, cfg InjectedEnvConfig) []corev1.EnvVa
 		return user
 	}
 	return append(append(make([]corev1.EnvVar, 0, len(user)+len(inj)), user...), inj...)
-}
-
-// UsesReservedEnvPrefix reports the first reserved name an Agent sets itself.
-// Admission rejects these, so this is the operator-side belt to that braces —
-// and the path that reports it on an object admitted before the rule existed.
-func UsesReservedEnvPrefix(spec assaydv1alpha1.AgentSpec) string {
-	if spec.Runtime == nil {
-		return ""
-	}
-	for _, e := range spec.Runtime.Env {
-		if len(e.Name) >= len(InjectedEnvPrefix) && e.Name[:len(InjectedEnvPrefix)] == InjectedEnvPrefix {
-			return e.Name
-		}
-	}
-	for _, f := range spec.Runtime.EnvFrom {
-		if len(f.Prefix) >= len(InjectedEnvPrefix) && f.Prefix[:len(InjectedEnvPrefix)] == InjectedEnvPrefix {
-			return f.Prefix
-		}
-	}
-	return ""
 }

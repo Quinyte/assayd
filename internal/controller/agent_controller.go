@@ -438,9 +438,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// `desired` NAMES the revision; `desiredDigest` IDENTIFIES it. Every equality
 	// test below is on the digest, because the name is 40 bits and a chosen
 	// collision against it takes about a second (A37).
-	desired, herr := revision.Hash(agent.Spec, resolved)
-	desiredDigest, derr := revision.Digest(agent.Spec, resolved)
-	if herr != nil || derr != nil {
+	desiredDigest, err := revision.Digest(agent.Spec, resolved)
+	if err != nil {
 		// No revision is minted and no workload is created. A missing referent is
 		// UNRESOLVED, never a zero digest: a zero would let deleting an object
 		// mint the same hash as never having referenced it.
@@ -454,8 +453,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if len(unresolved) > 0 {
 			res = ctrl.Result{RequeueAfter: CardDriftInterval}
 		}
-		return res, r.reportUnresolvedSources(ctx, &agent, unresolved, cmp.Or(herr, derr))
+		return res, r.reportUnresolvedSources(ctx, &agent, unresolved, err)
 	}
+	desired := desiredDigest[:revision.HashLength]
 	// The digest the current spec mints, kept after a pin puts the pinned
 	// revision's digest in desiredDigest: a pin refusal's message judges the
 	// pinned-rollback hold against it (design 16 A26.3).
@@ -1786,7 +1786,7 @@ func resolveEnvSourcesFrom(ctx context.Context, reader client.Reader, agent *ass
 			}
 			d := revision.ContentDigest(cm.Data, cm.BinaryData)
 			out[ref] = d
-			buffers[ref] = &sourceBuffer{kind: ref.Kind, data: cm.Data, binary: cm.BinaryData, digest: d}
+			buffers[ref] = &sourceBuffer{data: cm.Data, binary: cm.BinaryData, digest: d}
 		case "Secret":
 			var sec corev1.Secret
 			if err := reader.Get(ctx, key, &sec); err != nil {
@@ -1800,7 +1800,7 @@ func resolveEnvSourcesFrom(ctx context.Context, reader client.Reader, agent *ass
 			// Data, so reading Data alone is complete.
 			d := revision.ContentDigest(nil, sec.Data)
 			out[ref] = d
-			buffers[ref] = &sourceBuffer{kind: ref.Kind, binary: sec.Data, digest: d}
+			buffers[ref] = &sourceBuffer{binary: sec.Data, digest: d}
 		}
 	}
 	return out, buffers, unresolved, nil

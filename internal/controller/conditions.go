@@ -5,6 +5,7 @@ package controller
 
 import (
 	"reflect"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -192,20 +193,12 @@ func sortedConditions(m map[string]metav1.Condition) []metav1.Condition {
 	for t := range m {
 		types = append(types, t)
 	}
-	sortStrings(types)
+	slices.Sort(types)
 	out := make([]metav1.Condition, 0, len(types))
 	for _, t := range types {
 		out = append(out, m[t])
 	}
 	return out
-}
-
-func sortStrings(xs []string) {
-	for i := 1; i < len(xs); i++ {
-		for j := i; j > 0 && xs[j] < xs[j-1]; j-- {
-			xs[j], xs[j-1] = xs[j-1], xs[j]
-		}
-	}
 }
 
 // equalStatus reports whether a status write would be a no-op. Conditions are

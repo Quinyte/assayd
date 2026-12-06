@@ -112,10 +112,10 @@ type envVar struct {
 	// environment for envFrom/valueFrom anyway, so the no-re-gate property the
 	// old rule protected did not exist.
 	//
-	// A20 and A35 are implemented — content is hashed and the workload reads an
-	// immutable copy. What remains is A42: the copies live in the Agent's own
-	// namespace, so a principal with create/delete can still replace one under
-	// the same name.
+	// A20, A35 and A42 are implemented: content is hashed, the workload reads an
+	// immutable copy, and that copy lives in the operator-owned run namespace
+	// (see runnamespace.go), so a principal with create/delete on ConfigMaps in
+	// the Agent's namespace cannot reach it.
 	Value     string     `json:"value,omitempty"`
 	ValueFrom *envSource `json:"valueFrom,omitempty"`
 }

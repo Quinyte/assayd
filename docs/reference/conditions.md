@@ -343,7 +343,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/authtxn.go:2089` in `runLock()` — constant at the call site
-- `internal/controller/httproute.go:725` in `assessGovernance()` — constant at the call site
+- `internal/controller/httproute.go:727` in `assessGovernance()` — constant at the call site
 
 **Referenced by a test:** `test/e2e/auth_helpers_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authlockreview_test.go`, `test/envtest/authreview4_test.go`
 
@@ -365,7 +365,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:1324` in `withholdReady()` — from `w.reason`, one of the 13 reasons that field can hold
 - `internal/controller/authtxn.go:2094` in `runLock()` — constant at the call site
-- `internal/controller/httproute.go:727` in `assessGovernance()` — constant at the call site
+- `internal/controller/httproute.go:729` in `assessGovernance()` — constant at the call site
 - `internal/controller/agent_controller.go:1322` in `withholdReady()` — from `w.reason`, one of the 13 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_cluster_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authlockrace_test.go`, `test/envtest/authlockreview_test.go`, `test/envtest/authreview4_test.go`, `test/envtest/exemption_test.go`
@@ -390,7 +390,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/authtxn.go:1611` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/authtxn.go:1707` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/authtxn.go:2305` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/httproute.go:750` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/httproute.go:752` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authserved_test.go`
 
@@ -410,9 +410,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:1324` in `withholdReady()` — from `w.reason`, one of the 13 reasons that field can hold
 - `internal/controller/authtxn.go:2077` in `runLock()` — constant at the call site
-- `internal/controller/httproute.go:739` in `assessGovernance()` — constant at the call site
+- `internal/controller/httproute.go:741` in `assessGovernance()` — constant at the call site
 - `internal/controller/authtxn.go:2082` in `runLock()` — constant at the call site
-- `internal/controller/httproute.go:740` in `assessGovernance()` — constant at the call site
+- `internal/controller/httproute.go:742` in `assessGovernance()` — constant at the call site
 - `internal/controller/agent_controller.go:1322` in `withholdReady()` — from `w.reason`, one of the 13 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/admission_reservation_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authrace_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/authtransient_test.go`, `test/envtest/exemption_test.go`, `test/envtest/service_test.go`
@@ -530,7 +530,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/authtxn.go:1611` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/authtxn.go:1707` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/authtxn.go:2305` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/httproute.go:750` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/httproute.go:752` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`, `internal/controller/httproute_unit_test.go`, `test/e2e/auth_helpers_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/exemption_test.go`, `test/envtest/varyingreaderror_test.go`
 
@@ -1292,13 +1292,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `GovernanceSkipped=True`
 
-**Constant:** `ReasonGatewayDisabled` (`internal/controller/httproute.go:693`)
+**Constant:** `ReasonGatewayDisabled` (`internal/controller/httproute.go:695`)
 
 > ReasonGatewayDisabled is GovernanceSkipped's reason on design 03 §3.1's declared-ungoverned tier — the row P1 ships and `local` uses. The reasons for the enabled tier are in authtxn.go.
 
 **Set at:**
 
-- `internal/controller/httproute.go:710` in `assessGovernance()` — constant at the call site
+- `internal/controller/httproute.go:712` in `assessGovernance()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/httproute_unit_test.go`, `test/e2e/gateway_test.go`, `test/envtest/httproute_test.go`, `test/envtest/service_test.go`
 
@@ -1325,9 +1325,9 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/authtxn.go:1611` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/authtxn.go:1707` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/authtxn.go:2305` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/httproute.go:745` in `assessGovernance()` — from the local `reason`, which folds to this one reason
-- `internal/controller/httproute.go:750` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/httproute.go:760` in `assessGovernance()` — from the local `reason`, which folds to this one reason
+- `internal/controller/httproute.go:747` in `assessGovernance()` — from the local `reason`, which folds to this one reason
+- `internal/controller/httproute.go:752` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/httproute.go:762` in `assessGovernance()` — from the local `reason`, which folds to this one reason
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `internal/controller/authtxn_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/authabove_test.go`
 

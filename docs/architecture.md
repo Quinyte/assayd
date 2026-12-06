@@ -2,7 +2,7 @@
 
 > **assayd** is the project's permanent name, not a codename — ADR-0001 Amendment 1 records the rename from the "plume" working title (and "graphene" before that) as **done**, with `assayd.dev` authoritative and the API group. An earlier version of this line still called it "a neutral internal codename … rename before any public release is a tracked task", which was true when written and is now the first thing a reader of this document would get wrong. A rendered version with figures lives at `docs/architecture.html`; the plates live in `docs/diagrams/`.
 
-- **Status**: **superseded in part — read §18 before relying on this document.** Its original header said "design phase complete · 27/27 component designs approved, each through independent adversarial critique; 26 ADRs recorded. Implementation may begin." **Two of those are now false.** Design **02** is not approved, and no critique of it has returned PASS. Design **03** is approved only in part: its thirteenth critique passed its first slice, which the human approved on 2026-09-12; the human has since approved some of its amendments (`docs/designs/README.md` lists which); the rest of design 03 is not approved. And there are **34 ADRs**, not 26 (`docs/decisions/` holds 0001–0034; two of them, 0020 and 0033, are themselves superseded). ADR-0030 narrowed delivery to one end-to-end slice and demoted five designs to hypotheses. A design's own Status line is the source of truth for its status and beats any summary, including this one; `docs/designs/README.md` summarises it (ADR-0030 Amendment 1, which corrects ADR-0030's "the README arbitrates"). The human's approvals, by design and part, are listed in `docs/designs/README.md`; no design is approved whole.
+- **Status**: **superseded in part — read §18 before relying on this document.** Its original header said "design phase complete · 27/27 component designs approved, each through independent adversarial critique; 26 ADRs recorded. Implementation may begin." **Two of those are now false.** Design **02** is not approved, and no critique of it has returned PASS. Design **03** is approved only in part: its thirteenth critique passed its first slice, which the human approved on 2026-09-12; the human has since approved some of its amendments (`docs/designs/README.md` lists which); the rest of design 03 is not approved. The ADRs live in [`docs/decisions/`](decisions/); 0020 and 0033 are superseded. ADR-0030 narrowed delivery to one end-to-end slice and demoted five designs to hypotheses. A design's own Status line is the source of truth for its status and beats any summary, including this one; `docs/designs/README.md` summarises it (ADR-0030 Amendment 1, which corrects ADR-0030's "the README arbitrates"). The human's approvals, by design and part, are listed in `docs/designs/README.md`; no design is approved whole.
 - **Thesis**: A radically lightweight, Kubernetes-native agent platform. The domain is a pluggable knowledge graph; everything else is an open standard with a thin binding.
 
 ## 00 · What v1.0 incorporates
@@ -492,13 +492,11 @@ Discipline: the differentiation only exists once P2/P3 ship — never polish the
 
 ## 20 · The decision record
 
-Most claims above are backed by an ADR and a design that survived adversarial critique — but **"critique-passed" is not "approved", and no central design is approved whole**: 02 is not approved, and 03 and 16 are approved only in part (`docs/designs/README.md` lists which parts). Surviving a review is evidence about the prose, not about the component. The corpus lives in the repo: `docs/decisions/` (**34 ADRs**, 0001–0034, of which 0020 and 0033 are superseded), `docs/designs/` (27 designs + `reviews/`), `docs/research/` (**33 dated notes** plus the `paper/` set). Those counts were last printed as 32 and 12; both were stale, and a count nobody recomputes is the cheapest thing in this document to get wrong.
+Most claims above are backed by an ADR and a design that survived adversarial critique — but **"critique-passed" is not "approved", and no central design is approved whole**: 02 is not approved, and 03 and 16 are approved only in part (`docs/designs/README.md` lists which parts). Surviving a review is evidence about the prose, not about the component. The corpus lives in the repo: [`docs/decisions/`](decisions/) (ADRs; 0020 and 0033 are superseded), [`docs/designs/`](designs/) (component designs, indexed by [`README.md`](designs/README.md), plus `reviews/`) and [`docs/research/`](research/) (dated notes plus the `paper/` set).
 
 ### ADRs
 
-Rebuilt from `docs/decisions/` rather than patched, because the version this replaced **stopped at 0027** — it omitted **seven** ADRs, 0028 through 0034, and went on listing 0020 as live while 0028 had superseded it since 2026-08-27. An earlier version of this note said it omitted three, naming only the ones cited elsewhere in this document; it omitted every ADR recorded after it was last touched. An index that names a superseded decision and not the one that replaced it is worse than no index: it answers the question, wrongly.
-
-Every file in `docs/decisions/` has a row. Status is read from each ADR's own `Status` line.
+Every file in `docs/decisions/` has a row; `test/docs` enforces that. Status is read from each ADR's own `Status` line.
 
 | # | Decision | Status |
 |---|---|---|
@@ -531,11 +529,13 @@ Every file in `docs/decisions/` has a row. Status is read from each ADR's own `S
 | 0027 | CRD ergonomics: nesting must discriminate | accepted, r2 after an independent critique returned REVISE |
 | 0028 | The policy compiler binds agentgateway v1.4.1, proves convergence rather than enforcement, and publishes no budget bound | accepted 2026-08-27, **supersedes ADR-0020**; Amendment 1 the same day — decision 3 was written before the execution spike and the spike refuted it |
 | 0029 | An Agent's workload and revision material live in an operator-owned run namespace | accepted 2026-09-04 |
-| 0030 | Narrow delivery to one end-to-end slice; the other designs become hypotheses | accepted 2026-09-05. **This is the ADR that governs what may be claimed anywhere in this document**; **Amendment 1 (2026-09-23)** — a design's own Status line, not the README, is the source of truth for its status |
+| 0030 | Narrow delivery to one end-to-end slice; the other designs become hypotheses | accepted 2026-09-05. **This is the ADR that governs what may be claimed anywhere in this document**; **Amendment 1 (2026-09-23)** — a design's own Status line, not the README, is the source of truth for its status; **build steps (5) and (6) superseded by ADR-0036** |
 | 0031 | Gate surface — resources, rollback, and where external Agents' resources live | accepted 2026-09-05; two of its three are contracts design 02 still owes |
 | 0032 | A tool allowlist is required, not optional — the mistake is rejected at apply time | accepted 2026-09-10 |
 | 0033 | Slice auth: API keys per Agent, no live tightening | **superseded by ADR-0034** (2026-09-11). Content frozen |
 | 0034 | Slice auth follows the current spec and narrows in place only on a probe | accepted 2026-09-11, **supersedes ADR-0033**; Amendments 1–6 (2026-09-11 → 2026-09-15) |
+| 0035 | NFR-2 allowlist: two substrates, one sink, one set of keys | accepted 2026-09-29; Amendment 1 (2026-09-30) |
+| 0036 | assayd is the gate and policy layer; lightweight design track; designs 03 and 16 frozen | accepted 2026-12-05; **supersedes ADR-0030's build steps (5) and (6)** |
 
 ### Designs by phase
 
