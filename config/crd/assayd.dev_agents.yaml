@@ -159,7 +159,7 @@ spec:
                     type: string
                     x-kubernetes-validations:
                     - message: 'spec.card.path is not a URL: start with ''/'', use
-                        only letters, digits, ''-._~!$&''()*+,;=:@''. ''?''/''#''
+                        only letters, digits, ''-._~!$&''()*+,;=:@/''. ''?''/''#''
                         would never be read as a query or a fragment; /card%20.json
                         is a path whose name contains ''%20''.'
                       rule: self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")
@@ -692,10 +692,8 @@ spec:
                       so a capacity edit could change behaviour under an unchanged digest. The
                       selector is hashed; the value it resolves to is not. Pass the value
                       literally, or read from the downward API in a way that does not affect
-                      behaviour. Names beginning with ASSAYD_ are reserved: the operator appends
-                      its own variables last, and a container keeps the last duplicate, so a
-                      collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the
-                      gateway.
+                      behaviour. Names beginning with ASSAYD_ are reserved for operator-injected
+                      variables; the operator appends its own values last.
                     items:
                       description: EnvVar represents an environment variable present
                         in a Container.
@@ -855,9 +853,8 @@ spec:
                   envFrom:
                     description: |-
                       EnvFrom maps whole ConfigMaps or Secrets into the environment. Prefixes
-                      beginning with ASSAYD_ are reserved: the operator appends its own variables
-                      last, and a ConfigMap or Secret mapped under ASSAYD_ could shadow
-                      ASSAYD_GATEWAY_URL (design 02 A65).
+                      beginning with ASSAYD_ are reserved for operator-injected variables; the
+                      operator appends its own values last (design 02 A65).
                     items:
                       description: EnvFromSource represents the source of a set of
                         ConfigMaps or Secrets
@@ -906,7 +903,7 @@ spec:
                   image:
                     description: |-
                       Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
-                      followed by 64 lowercase hex characters — <registry>[:port]/<repo>[:tag]@sha256:<64 hex>
+                      followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
                       (A21). A tag can be repointed at other bytes after a revision is gated —
                       retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
                       the new image while the spec, the revision digest and the gate result all
@@ -928,9 +925,9 @@ spec:
                     minLength: 1
                     type: string
                     x-kubernetes-validations:
-                    - message: must be pinned by a sha256 digest (64 lowercase hex).
-                        Tags can be repointed after gating. Use `docker buildx imagetools
-                        inspect` to resolve a tag.
+                    - message: must be a lowercase OCI ref ending @sha256:64 lowercase
+                        hex. This sha256 digest pins the image. Use `docker buildx
+                        imagetools inspect`.
                       rule: self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')
                   port:
                     default: 8080
@@ -1032,13 +1029,11 @@ spec:
                     change behaviour under an unchanged digest. Pass the value literally
                     (ADR-0031).'
                   rule: '!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef))'
-                - message: 'env names may not begin with ASSAYD_: that prefix is reserved,
-                    and a collision would shadow ASSAYD_GATEWAY_URL and redirect egress
-                    off the gateway. Choose another name.'
+                - message: 'env names may not begin with ASSAYD_: that prefix is reserved
+                    for operator-injected variables. Choose another name.'
                   rule: '!has(self.env) || self.env.all(e, !e.name.startsWith(''ASSAYD_''))'
                 - message: 'envFrom prefixes may not begin with ASSAYD_: that prefix
-                    is reserved, and a ConfigMap or Secret mapped under it could shadow
-                    ASSAYD_GATEWAY_URL.'
+                    is reserved for operator-injected variables.'
                   rule: '!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix)
                     || !f.prefix.startsWith(''ASSAYD_''))'
               tools:

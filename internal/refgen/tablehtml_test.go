@@ -45,8 +45,8 @@ func TestTheCRDTablesPublishValidHTML(t *testing.T) {
 		}
 	}
 	// The image rule's message renders correctly (no angle brackets to escape
-	// since design 28 shortened the message).
-	if !strings.Contains(page, "sha256 digest (64 lowercase hex)") {
+	// since design 28 uses an angle-bracket-free example).
+	if !strings.Contains(page, "sha256 digest pins the image") {
 		t.Error("the image rule's key phrase is not published")
 	}
 

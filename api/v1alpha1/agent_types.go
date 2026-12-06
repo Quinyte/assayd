@@ -104,17 +104,16 @@ type AgentSpec struct {
 // downward API in a way that does not affect behaviour.
 //
 // Environment variables may not use names or prefixes beginning with ASSAYD_:
-// that is the operator's injected contract (design 02 §11, A65). A container
-// keeps the last duplicate, so setting one here would redirect the agent away
-// from the gateway every budget, tool grant and egress rule is enforced at.
+// that prefix is reserved for operator-injected variables (design 02 §11, A65).
+// The operator appends its own values last, so they win any duplicate.
 //
 // +kubebuilder:validation:XValidation:rule="!(has(self.sandbox) && self.replicas > 1)",message="spec.runtime.sandbox is a stateful singleton: set replicas to 1, or drop sandbox to scale out"
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef))",message="resourceFieldRef is not supported: it reads resources editable without minting a revision, so a capacity edit could change behaviour under an unchanged digest. Pass the value literally (ADR-0031)."
-// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))",message="env names may not begin with ASSAYD_: that prefix is reserved, and a collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the gateway. Choose another name."
-// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))",message="envFrom prefixes may not begin with ASSAYD_: that prefix is reserved, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL."
+// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))",message="env names may not begin with ASSAYD_: that prefix is reserved for operator-injected variables. Choose another name."
+// +kubebuilder:validation:XValidation:rule="!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))",message="envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables."
 type AgentRuntime struct {
 	// Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
-	// followed by 64 lowercase hex characters — <registry>[:port]/<repo>[:tag]@sha256:<64 hex>
+	// followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
 	// (A21). A tag can be repointed at other bytes after a revision is gated —
 	// retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
 	// the new image while the spec, the revision digest and the gate result all
@@ -134,7 +133,7 @@ type AgentRuntime struct {
 	// cluster-wide and CEL has no profile in its evaluation context, so an
 	// alternative permitting `:dev` would permit a mutable tag in production.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')",message="must be pinned by a sha256 digest (64 lowercase hex). Tags can be repointed after gating. Use `docker buildx imagetools inspect` to resolve a tag."
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')",message="must be a lowercase OCI ref ending @sha256:64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`."
 	Image string `json:"image"`
 
 	// Replicas >1 requires the card to assert shared task state, else the
@@ -164,16 +163,13 @@ type AgentRuntime struct {
 	// so a capacity edit could change behaviour under an unchanged digest. The
 	// selector is hashed; the value it resolves to is not. Pass the value
 	// literally, or read from the downward API in a way that does not affect
-	// behaviour. Names beginning with ASSAYD_ are reserved: the operator appends
-	// its own variables last, and a container keeps the last duplicate, so a
-	// collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the
-	// gateway.
+	// behaviour. Names beginning with ASSAYD_ are reserved for operator-injected
+	// variables; the operator appends its own values last.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 	// EnvFrom maps whole ConfigMaps or Secrets into the environment. Prefixes
-	// beginning with ASSAYD_ are reserved: the operator appends its own variables
-	// last, and a ConfigMap or Secret mapped under ASSAYD_ could shadow
-	// ASSAYD_GATEWAY_URL (design 02 A65).
+	// beginning with ASSAYD_ are reserved for operator-injected variables; the
+	// operator appends its own values last (design 02 A65).
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 }
@@ -233,7 +229,7 @@ type CardSpec struct {
 	// measured at Kubernetes 1.36.2).
 	// +kubebuilder:default=/.well-known/agent-card.json
 	// +kubebuilder:validation:MaxLength=1024
-	// +kubebuilder:validation:XValidation:rule=`self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")`,message="spec.card.path is not a URL: start with '/', use only letters, digits, '-._~!$&'()*+,;=:@'. '?'/'#' would never be read as a query or a fragment; /card%20.json is a path whose name contains '%20'."
+	// +kubebuilder:validation:XValidation:rule=`self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")`,message="spec.card.path is not a URL: start with '/', use only letters, digits, '-._~!$&'()*+,;=:@/'. '?'/'#' would never be read as a query or a fragment; /card%20.json is a path whose name contains '%20'."
 	// +optional
 	Path string `json:"path,omitempty"`
 }

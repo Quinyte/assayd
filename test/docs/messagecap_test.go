@@ -19,12 +19,21 @@ import (
 // rule in both generated CRD sets. 200 characters is a readability choice.
 const messageCapRunes = 200
 
-// budgetMessageException is the one message that may exceed the cap. It is
-// specified verbatim in frozen design 03 §3.1 (ADR-0036 froze designs 03 and
-// 16), so it cannot be shortened without amending a frozen design.
-const budgetMessageException = "spec.budget is not enforced yet: no gateway rate limit and no spend backstop " +
-	"exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's " +
-	"-ratelimit and design 04's spend aggregation ship."
+// budgetException defines the one rule that may exceed the cap. It is specified
+// verbatim in frozen design 03 §3.1 (ADR-0036 froze designs 03 and 16), so it
+// cannot be shortened without amending a frozen design. The exception is keyed
+// on the Agent CRD's spec schema location, the CEL rule, and the exact message.
+var budgetException = struct {
+	pathContains string // must be in path
+	rule         string // CEL rule
+	message      string // exact message
+}{
+	pathContains: "spec.versions[0].schema.openAPIV3Schema.properties.spec",
+	rule:         "!has(self.budget)",
+	message: "spec.budget is not enforced yet: no gateway rate limit and no spend backstop " +
+		"exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03's " +
+		"-ratelimit and design 04's spend aggregation ship.",
+}
 
 // TestXValidationMessagesAreWithinCap parses both CRD sets and fails on any
 // x-kubernetes-validations message over 200 Unicode characters, except for
@@ -36,8 +45,8 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 	}
 
 	var violations []string
-	exceptionMatched := false
 	dirCounts := make(map[string]int)
+	exceptionMatchesPerDir := make(map[string]int)
 
 	for _, dir := range crdDirs {
 		files, err := os.ReadDir(dir)
@@ -59,17 +68,19 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 				t.Fatalf("parse %s: %v", path, err)
 			}
 
-			msgs := extractValidationMessages(&doc, "")
-			dirCounts[dir] += len(msgs)
-			for _, m := range msgs {
-				runeCount := utf8.RuneCountInString(m.message)
+			rules := extractValidationRules(&doc, "")
+			dirCounts[dir] += len(rules)
+			for _, r := range rules {
+				runeCount := utf8.RuneCountInString(r.message)
 				if runeCount > messageCapRunes {
-					// Check if this is the excepted budget message.
-					if m.message == budgetMessageException {
-						exceptionMatched = true
+					// Check if this is the excepted budget rule: path, rule, AND message must match.
+					if strings.Contains(r.path, budgetException.pathContains) &&
+						r.rule == budgetException.rule &&
+						r.message == budgetException.message {
+						exceptionMatchesPerDir[dir]++
 						continue
 					}
-					violations = append(violations, m.path+": "+
+					violations = append(violations, r.path+": "+
 						strings.TrimPrefix(path, repoRoot+"/")+
 						" ("+strconv.Itoa(runeCount)+" chars)")
 				}
@@ -89,12 +100,21 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 	for _, c := range dirCounts {
 		total += c
 	}
-	t.Logf("checked %d x-kubernetes-validations messages across both CRD sets", total)
+	t.Logf("checked %d x-kubernetes-validations rules across both CRD sets", total)
 
-	// Stale exception guard: the exception must match at least one rule.
-	if !exceptionMatched {
-		t.Error("budgetMessageException matches no rule; the exception is stale and must be " +
-			"removed or updated")
+	// Exception guard: the exception must match exactly once per CRD set (two total).
+	// Matching text alone would let the budget message on another rule pass.
+	var totalExceptionMatches int
+	for _, dir := range crdDirs {
+		matches := exceptionMatchesPerDir[dir]
+		totalExceptionMatches += matches
+		if matches != 1 {
+			t.Errorf("budgetException matched %d rules in %s; want exactly 1 "+
+				"(keyed on path+rule+message)", matches, dir)
+		}
+	}
+	if totalExceptionMatches == 0 {
+		t.Error("budgetException matches no rule; the exception is stale")
 	}
 
 	if len(violations) > 0 {
@@ -103,37 +123,43 @@ func TestXValidationMessagesAreWithinCap(t *testing.T) {
 	}
 }
 
-type validationMessage struct {
+type validationRule struct {
 	path    string
+	rule    string
 	message string
 }
 
-// extractValidationMessages walks a YAML node tree and returns every
-// x-kubernetes-validations[].message it finds.
-func extractValidationMessages(node *yaml.Node, path string) []validationMessage {
-	var out []validationMessage
+// extractValidationRules walks a YAML node tree and returns every
+// x-kubernetes-validations[] entry with its rule and message.
+func extractValidationRules(node *yaml.Node, path string) []validationRule {
+	var out []validationRule
 
 	switch node.Kind {
 	case yaml.DocumentNode:
 		for _, child := range node.Content {
-			out = append(out, extractValidationMessages(child, path)...)
+			out = append(out, extractValidationRules(child, path)...)
 		}
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			key := node.Content[i]
 			val := node.Content[i+1]
 			if key.Value == "x-kubernetes-validations" && val.Kind == yaml.SequenceNode {
-				for j, rule := range val.Content {
-					if rule.Kind == yaml.MappingNode {
-						for k := 0; k+1 < len(rule.Content); k += 2 {
-							if rule.Content[k].Value == "message" {
-								msg := rule.Content[k+1].Value
-								out = append(out, validationMessage{
-									path:    path + ".x-kubernetes-validations[" + strconv.Itoa(j) + "]",
-									message: msg,
-								})
+				for j, ruleNode := range val.Content {
+					if ruleNode.Kind == yaml.MappingNode {
+						var rule, msg string
+						for k := 0; k+1 < len(ruleNode.Content); k += 2 {
+							switch ruleNode.Content[k].Value {
+							case "rule":
+								rule = ruleNode.Content[k+1].Value
+							case "message":
+								msg = ruleNode.Content[k+1].Value
 							}
 						}
+						out = append(out, validationRule{
+							path:    path + ".x-kubernetes-validations[" + strconv.Itoa(j) + "]",
+							rule:    rule,
+							message: msg,
+						})
 					}
 				}
 			}
@@ -144,11 +170,11 @@ func extractValidationMessages(node *yaml.Node, path string) []validationMessage
 				}
 				childPath += key.Value
 			}
-			out = append(out, extractValidationMessages(val, childPath)...)
+			out = append(out, extractValidationRules(val, childPath)...)
 		}
 	case yaml.SequenceNode:
 		for i, child := range node.Content {
-			out = append(out, extractValidationMessages(child, path+"["+strconv.Itoa(i)+"]")...)
+			out = append(out, extractValidationRules(child, path+"["+strconv.Itoa(i)+"]")...)
 		}
 	}
 	return out

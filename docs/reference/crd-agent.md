@@ -240,7 +240,7 @@ this spec computes to (ADR-0031 decision 2).<br/>
         <td>
           Runtime describes an in-cluster agent workload.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>!(has(self.sandbox) &amp;&amp; self.replicas &gt; 1): spec.runtime.sandbox is a stateful singleton: set replicas to 1, or drop sandbox to scale out</li><li>!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef)): resourceFieldRef is not supported: it reads resources editable without minting a revision, so a capacity edit could change behaviour under an unchanged digest. Pass the value literally (ADR-0031).</li><li>!has(self.env) || self.env.all(e, !e.name.startsWith(&#39;ASSAYD_&#39;)): env names may not begin with ASSAYD_: that prefix is reserved, and a collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the gateway. Choose another name.</li><li>!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith(&#39;ASSAYD_&#39;)): envFrom prefixes may not begin with ASSAYD_: that prefix is reserved, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL.</li></ul>
+            <i>Validations</i>:<ul><li>!(has(self.sandbox) &amp;&amp; self.replicas &gt; 1): spec.runtime.sandbox is a stateful singleton: set replicas to 1, or drop sandbox to scale out</li><li>!has(self.env) || self.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.resourceFieldRef)): resourceFieldRef is not supported: it reads resources editable without minting a revision, so a capacity edit could change behaviour under an unchanged digest. Pass the value literally (ADR-0031).</li><li>!has(self.env) || self.env.all(e, !e.name.startsWith(&#39;ASSAYD_&#39;)): env names may not begin with ASSAYD_: that prefix is reserved for operator-injected variables. Choose another name.</li><li>!has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith(&#39;ASSAYD_&#39;)): envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables.</li></ul>
         </td>
         <td>false</td>
       </tr><tr>
@@ -394,7 +394,7 @@ its status is writable and an unrelated spec field can be edited, while a
 newly invalid path is still refused (TestAStoredCardPathStaysEditable,
 measured at Kubernetes 1.36.2).<br/>
           <br/>
-            <i>Validations</i>:<ul><li>self.matches(&#34;^/[A-Za-z0-9._~!$&amp;&#39;()*+,;=:@/-]*$&#34;): spec.card.path is not a URL: start with &#39;/&#39;, use only letters, digits, &#39;-._~!$&amp;&#39;()*+,;=:@&#39;. &#39;?&#39;/&#39;#&#39; would never be read as a query or a fragment; /card%20.json is a path whose name contains &#39;%20&#39;.</li></ul>
+            <i>Validations</i>:<ul><li>self.matches(&#34;^/[A-Za-z0-9._~!$&amp;&#39;()*+,;=:@/-]*$&#34;): spec.card.path is not a URL: start with &#39;/&#39;, use only letters, digits, &#39;-._~!$&amp;&#39;()*+,;=:@/&#39;. &#39;?&#39;/&#39;#&#39; would never be read as a query or a fragment; /card%20.json is a path whose name contains &#39;%20&#39;.</li></ul>
             <i>Default</i>: /.well-known/agent-card.json<br/>
         </td>
         <td>false</td>
@@ -1558,7 +1558,7 @@ Runtime describes an in-cluster agent workload.
         <td>string</td>
         <td>
           Image is digest-pinned: a lowercase OCI reference with exactly one "@sha256:"
-followed by 64 lowercase hex characters — <registry>[:port]/<repo>[:tag]@sha256:<64 hex>
+followed by 64 lowercase hex characters, e.g. ghcr.io/org/repo@sha256:abc123...
 (A21). A tag can be repointed at other bytes after a revision is gated —
 retag while `agent:prod` is serving, let a node drain, and Kubernetes pulls
 the new image while the spec, the revision digest and the gate result all
@@ -1578,7 +1578,7 @@ Unconditional, with no local-profile relaxation: one schema applies
 cluster-wide and CEL has no profile in its evaluation context, so an
 alternative permitting `:dev` would permit a mutable tag in production.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>self.matches(&#39;^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$&#39;): must be pinned by a sha256 digest (64 lowercase hex). Tags can be repointed after gating. Use `docker buildx imagetools inspect` to resolve a tag.</li></ul>
+            <i>Validations</i>:<ul><li>self.matches(&#39;^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$&#39;): must be a lowercase OCI ref ending @sha256:64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
@@ -1591,10 +1591,8 @@ request, and spec.runtime.resources is editable without minting a revision,
 so a capacity edit could change behaviour under an unchanged digest. The
 selector is hashed; the value it resolves to is not. Pass the value
 literally, or read from the downward API in a way that does not affect
-behaviour. Names beginning with ASSAYD_ are reserved: the operator appends
-its own variables last, and a container keeps the last duplicate, so a
-collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the
-gateway.<br/>
+behaviour. Names beginning with ASSAYD_ are reserved for operator-injected
+variables; the operator appends its own values last.<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -1602,9 +1600,8 @@ gateway.<br/>
         <td>[]object</td>
         <td>
           EnvFrom maps whole ConfigMaps or Secrets into the environment. Prefixes
-beginning with ASSAYD_ are reserved: the operator appends its own variables
-last, and a ConfigMap or Secret mapped under ASSAYD_ could shadow
-ASSAYD_GATEWAY_URL (design 02 A65).<br/>
+beginning with ASSAYD_ are reserved for operator-injected variables; the
+operator appends its own values last (design 02 A65).<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -3590,13 +3587,13 @@ oldSelf.hasValue()
 !has(self.env) || self.env.all(e, !e.name.startsWith('ASSAYD_'))
 ```
 
-> env names may not begin with ASSAYD_: that prefix is reserved, and a collision would shadow ASSAYD_GATEWAY_URL and redirect egress off the gateway. Choose another name.
+> env names may not begin with ASSAYD_: that prefix is reserved for operator-injected variables. Choose another name.
 
 ```cel
 !has(self.envFrom) || self.envFrom.all(f, !has(f.prefix) || !f.prefix.startsWith('ASSAYD_'))
 ```
 
-> envFrom prefixes may not begin with ASSAYD_: that prefix is reserved, and a ConfigMap or Secret mapped under it could shadow ASSAYD_GATEWAY_URL.
+> envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables.
 
 ### Rules on `Agent.spec.card.path`
 
@@ -3606,7 +3603,7 @@ oldSelf.hasValue()
 self.matches("^/[A-Za-z0-9._~!$&'()*+,;=:@/-]*$")
 ```
 
-> spec.card.path is not a URL: start with '/', use only letters, digits, '-._~!$&amp;'()*+,;=:@'. '?'/'#' would never be read as a query or a fragment; /card%20.json is a path whose name contains '%20'.
+> spec.card.path is not a URL: start with '/', use only letters, digits, '-._~!$&amp;'()*+,;=:@/'. '?'/'#' would never be read as a query or a fragment; /card%20.json is a path whose name contains '%20'.
 
 ### Rules on `Agent.spec.expose.a2a`
 
@@ -3728,5 +3725,5 @@ self.arm != 'azureopenai' || !has(self.model)
 self.matches('^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)+(:[a-zA-Z0-9._-]+)?@sha256:[0-9a-f]{64}$')
 ```
 
-> must be pinned by a sha256 digest (64 lowercase hex). Tags can be repointed after gating. Use `docker buildx imagetools inspect` to resolve a tag.
+> must be a lowercase OCI ref ending @sha256:64 lowercase hex. This sha256 digest pins the image. Use `docker buildx imagetools inspect`.
 
