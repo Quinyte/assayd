@@ -5,11 +5,15 @@ package envtest
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -18,6 +22,21 @@ import (
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
 )
+
+// createInterceptClient wraps a client.Client and intercepts Create calls.
+// This is used in recovery tests to verify that material is created before
+// the Deployment, without requiring client.WithWatch.
+type createInterceptClient struct {
+	client.Client
+	onCreate func(ctx context.Context, obj client.Object)
+}
+
+func (c *createInterceptClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if c.onCreate != nil {
+		c.onCreate(ctx, obj)
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
 
 func agentWithPrompt(t *testing.T, ns, name string) *assaydv1alpha1.Agent {
 	t.Helper()
@@ -209,37 +228,613 @@ func withPromptRef(a *assaydv1alpha1.Agent) {
 		LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
 }
 
-// Material that is not immutable cannot be repaired in place — Kubernetes
-// forbids changing the field — so it is deleted and recreated. Safe precisely
-// because the content already matches.
-func TestNonImmutableMaterialIsRecreated(t *testing.T) {
+// A4 (issue #237): Material that is not immutable but has the right content is
+// made immutable IN PLACE, not deleted and recreated. Kubernetes allows setting
+// immutable: true on update (it only forbids the reverse). Deleting opens a
+// window in which a replacement Pod cannot read the copy.
+//
+// The test asserts that the UID survives (same object) and the content is
+// unchanged, for both ConfigMap and Secret.
+func TestNonImmutableMaterialIsMadeImmutableInPlace(t *testing.T) {
+	for _, kind := range []string{"ConfigMap", "Secret"} {
+		t.Run(kind, func(t *testing.T) {
+			ns := newNamespace(t)
+			mustCreateSource(t, ns, kind, "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
+			a := mustCreateAgent(t, ns, "inplace", func(a *assaydv1alpha1.Agent) {
+				if kind == "ConfigMap" {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				} else {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				}
+			})
+			rev := revisionOf(t, ns, a.Spec)
+			rns := provisionRunNamespace(t, ns)
+			matName := controller.MaterialName("inplace", rev, 0)
+
+			// Plant a mutable copy with the right content before the operator runs.
+			var plantedUID types.UID
+			if kind == "ConfigMap" {
+				planted := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: matName, Namespace: rns},
+					Data:       map[string]string{"SYSTEM_PROMPT": "you are helpful"},
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+			} else {
+				planted := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: matName, Namespace: rns},
+					Data:       map[string][]byte{"SYSTEM_PROMPT": []byte("you are helpful")},
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+			}
+
+			r := newReconciler(false)
+			for i := 0; i < 5; i++ {
+				_, _ = r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// Assert: the UID survives (same object), immutable is true, and full content matches.
+			wantData := map[string]string{"SYSTEM_PROMPT": "you are helpful"}
+			if kind == "ConfigMap" {
+				var cm corev1.ConfigMap
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &cm); err != nil {
+					t.Fatalf("material is gone: %v", err)
+				}
+				if cm.UID != plantedUID {
+					t.Errorf("UID changed: the object was deleted and recreated, opening a window in which a "+
+						"replacement Pod cannot read the copy. got %s, want %s", cm.UID, plantedUID)
+				}
+				if cm.Immutable == nil || !*cm.Immutable {
+					t.Error("mutable material was accepted; its contents can still be rewritten in place")
+				}
+				if !reflect.DeepEqual(cm.Data, wantData) {
+					t.Errorf("Data map changed: got %v, want %v", cm.Data, wantData)
+				}
+				if len(cm.BinaryData) != 0 {
+					t.Errorf("BinaryData must be empty, got %v", cm.BinaryData)
+				}
+			} else {
+				var sec corev1.Secret
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &sec); err != nil {
+					t.Fatalf("material is gone: %v", err)
+				}
+				if sec.UID != plantedUID {
+					t.Errorf("UID changed: the object was deleted and recreated, opening a window in which a "+
+						"replacement Pod cannot read the copy. got %s, want %s", sec.UID, plantedUID)
+				}
+				if sec.Immutable == nil || !*sec.Immutable {
+					t.Error("mutable material was accepted; its contents can still be rewritten in place")
+				}
+				wantSecData := map[string][]byte{"SYSTEM_PROMPT": []byte("you are helpful")}
+				if !reflect.DeepEqual(sec.Data, wantSecData) {
+					t.Errorf("Data map changed: got %v, want %v", sec.Data, wantSecData)
+				}
+			}
+		})
+	}
+}
+
+// A TERMINATING copy (DeletionTimestamp != nil) must not be accepted: it will
+// disappear, and a workload referencing it as non-optional material would fail
+// to start. The old delete/recreate path never created a workload in this state.
+// The fix covers both mutable and immutable copies.
+// Table-driven over ConfigMap/Secret × mutable/already-immutable.
+func TestTerminatingMaterialIsNotAccepted(t *testing.T) {
+	yes := true
+	for _, tc := range []struct {
+		kind      string
+		immutable bool
+	}{
+		{"ConfigMap", false},
+		{"ConfigMap", true},
+		{"Secret", false},
+		{"Secret", true},
+	} {
+		name := tc.kind
+		if tc.immutable {
+			name += "-immutable"
+		} else {
+			name += "-mutable"
+		}
+		t.Run(name, func(t *testing.T) {
+			ns := newNamespace(t)
+			mustCreateSource(t, ns, tc.kind, "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
+			agentName := "term-" + strings.ToLower(tc.kind)
+			if tc.immutable {
+				agentName += "-imm"
+			}
+			a := mustCreateAgent(t, ns, agentName, func(a *assaydv1alpha1.Agent) {
+				if tc.kind == "ConfigMap" {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				} else {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				}
+			})
+
+			// Finish finalizer setup first: the first reconcile adds the Agent
+			// finalizer and requeues. Without this, the material-error assertion
+			// below sees the finalizer requeue, not the material error.
+			r := newReconciler(false)
+			_, _ = r.Reconcile(context.Background(),
+				ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+			rev := revisionOf(t, ns, a.Spec)
+			rns := provisionRunNamespace(t, ns)
+			matName := controller.MaterialName(agentName, rev, 0)
+			depName := agentName + "-" + rev
+
+			// Plant a matching copy WITH A FINALIZER, then delete it so it enters
+			// terminating state.
+			var plantedUID types.UID
+			if tc.kind == "ConfigMap" {
+				planted := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:       matName,
+						Namespace:  rns,
+						Finalizers: []string{"test.assayd.dev/hold"},
+					},
+					Data: map[string]string{"SYSTEM_PROMPT": "you are helpful"},
+				}
+				if tc.immutable {
+					planted.Immutable = &yes
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+				if err := k8s.Delete(context.Background(), planted); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+			} else {
+				planted := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:       matName,
+						Namespace:  rns,
+						Finalizers: []string{"test.assayd.dev/hold"},
+					},
+					Data: map[string][]byte{"SYSTEM_PROMPT": []byte("you are helpful")},
+				}
+				if tc.immutable {
+					planted.Immutable = &yes
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+				if err := k8s.Delete(context.Background(), planted); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+			}
+
+			// Reconcile on the blocked pass. The operator must return the material
+			// error (or the requeue it uses) and set RevisionMaterialUnavailable.
+			result, err := r.Reconcile(context.Background(),
+				ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			// A terminating copy is a retriable error (not a typed materialError),
+			// so the reconcile should return an error or request requeue.
+			// Note: controller-runtime may convert the returned error into Requeue:true.
+			//nolint:staticcheck // Requeue is deprecated but controller-runtime still uses it internally
+			if err == nil && result.RequeueAfter == 0 && !result.Requeue {
+				t.Error("reconcile must return an error or request requeue for a terminating copy")
+			}
+
+			// Assert: RevisionMaterialUnavailable names the terminating copy.
+			var live assaydv1alpha1.Agent
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+				t.Fatalf("get agent: %v", err)
+			}
+			mc := condition(&live, assaydv1alpha1.CondRevisionMaterialUnavailable)
+			if mc == nil || mc.Status != metav1.ConditionTrue {
+				t.Fatal("RevisionMaterialUnavailable must be True naming the terminating copy")
+			}
+			if !strings.Contains(mc.Message, "terminating") {
+				t.Errorf("condition message must mention terminating; got %q", mc.Message)
+			}
+
+			// A few more passes to ensure the Deployment is never created.
+			for i := 0; i < 3; i++ {
+				_, _ = r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// Assert: NO Deployment exists (use apierrors.IsNotFound specifically).
+			var dep appsv1.Deployment
+			if err := k8s.Get(context.Background(),
+				types.NamespacedName{Namespace: rns, Name: depName}, &dep); !apierrors.IsNotFound(err) {
+				t.Fatalf("Deployment must not exist while the material is terminating; got err=%v", err)
+			}
+
+			// Recovery: remove the finalizer so the copy is deleted.
+			if tc.kind == "ConfigMap" {
+				var cm corev1.ConfigMap
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &cm); err != nil {
+					t.Fatalf("get terminating copy: %v", err)
+				}
+				cm.Finalizers = nil
+				if err := k8s.Update(context.Background(), &cm); err != nil {
+					t.Fatalf("remove finalizer: %v", err)
+				}
+			} else {
+				var sec corev1.Secret
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &sec); err != nil {
+					t.Fatalf("get terminating copy: %v", err)
+				}
+				sec.Finalizers = nil
+				if err := k8s.Update(context.Background(), &sec); err != nil {
+					t.Fatalf("remove finalizer: %v", err)
+				}
+			}
+
+			// Recovery: verify material-before-Deployment ordering by
+			// intercepting Create. When the Deployment Create runs, the copy
+			// must exist, be immutable, and have a new UID.
+			var createOrder []string
+			intClient := &createInterceptClient{
+				Client: k8s,
+				onCreate: func(ctx context.Context, obj client.Object) {
+					switch obj.(type) {
+					case *appsv1.Deployment:
+						// On Deployment create, read the copy through the API and
+						// assert it exists, is immutable, and has a new UID.
+						if tc.kind == "ConfigMap" {
+							var mat corev1.ConfigMap
+							if err := k8s.Get(ctx, types.NamespacedName{Namespace: rns, Name: matName}, &mat); err != nil {
+								t.Errorf("material must exist when Deployment is created: %v", err)
+							} else {
+								if mat.UID == plantedUID {
+									t.Error("material UID must differ from planted copy")
+								}
+								if mat.Immutable == nil || !*mat.Immutable {
+									t.Error("material must be immutable when Deployment is created")
+								}
+							}
+						} else {
+							var mat corev1.Secret
+							if err := k8s.Get(ctx, types.NamespacedName{Namespace: rns, Name: matName}, &mat); err != nil {
+								t.Errorf("material must exist when Deployment is created: %v", err)
+							} else {
+								if mat.UID == plantedUID {
+									t.Error("material UID must differ from planted copy")
+								}
+								if mat.Immutable == nil || !*mat.Immutable {
+									t.Error("material must be immutable when Deployment is created")
+								}
+							}
+						}
+						createOrder = append(createOrder, "Deployment")
+					case *corev1.ConfigMap:
+						createOrder = append(createOrder, "ConfigMap")
+					case *corev1.Secret:
+						createOrder = append(createOrder, "Secret")
+					}
+				},
+			}
+			recoveryR := &controller.AgentReconciler{
+				CardFetchTimeout:      100 * time.Millisecond,
+				Client:                intClient,
+				Scheme:                scheme,
+				EvalSuiteInstalled:    func() bool { return false },
+				OperatorNamespace:     operatorNamespace,
+				LabelAuthorityPresent: labelAuthorityPresent,
+			}
+
+			// A few passes for the Deployment to appear.
+			for i := 0; i < 5; i++ {
+				_, _ = recoveryR.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// The Deployment should now exist.
+			if err := k8s.Get(context.Background(),
+				types.NamespacedName{Namespace: rns, Name: depName}, &dep); err != nil {
+				t.Fatalf("Deployment must exist after the terminating copy is gone: %v", err)
+			}
+
+			// Verify material was created before Deployment.
+			if len(createOrder) < 2 {
+				t.Fatalf("expected material and Deployment creates; got %v", createOrder)
+			}
+			matIdx, depIdx := -1, -1
+			for i, v := range createOrder {
+				if v == tc.kind {
+					matIdx = i
+				}
+				if v == "Deployment" {
+					depIdx = i
+				}
+			}
+			if matIdx < 0 || depIdx < 0 {
+				t.Fatalf("expected both material and Deployment creates; got %v", createOrder)
+			}
+			if matIdx >= depIdx {
+				t.Errorf("material must be created BEFORE Deployment; order was %v", createOrder)
+			}
+		})
+	}
+}
+
+// The material error exit must call carryGatewayReport before merging conditions,
+// or a standing PolicyCompileFailed is silently retracted. This pins the fix.
+func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
 	ns := newNamespace(t)
-	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
-	a := mustCreateAgent(t, ns, "recreate", withPromptRef)
-	rev := revisionOf(t, ns, a.Spec)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "carry", withPromptRef)
+	rev1 := revisionOf(t, ns, a.Spec)
 	rns := provisionRunNamespace(t, ns)
+	dep1Name := "carry-" + rev1
 
-	// Plant a mutable copy with the right content before the operator runs.
-	planted := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: controller.MaterialName("recreate", rev, 0), Namespace: rns},
-		Data:       map[string]string{"SYSTEM_PROMPT": "you are helpful"},
-	}
-	if err := k8s.Create(context.Background(), planted); err != nil {
-		t.Fatalf("plant: %v", err)
-	}
+	// Use a gateway-enabled reconciler so carryGatewayReport has effect.
+	r := newGatewayReconciler("assayd-gateway", "assayd")
 
-	r := newReconciler(false)
+	// Get the Agent to Ready.
 	for i := 0; i < 5; i++ {
 		_, _ = r.Reconcile(context.Background(),
 			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 	}
-	var cm corev1.ConfigMap
-	if err := k8s.Get(context.Background(),
-		types.NamespacedName{Namespace: runNS(ns), Name: planted.Name}, &cm); err != nil {
-		t.Fatalf("material is gone rather than recreated: %v", err)
+	markAvailable(t, ns, dep1Name, 1)
+	for i := 0; i < 3; i++ {
+		_, _ = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 	}
-	if cm.Immutable == nil || !*cm.Immutable {
-		t.Error("mutable material was accepted; its contents can still be rewritten in place")
+
+	// Change the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("update source: %v", err)
+	}
+
+	// Get the new revision.
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("carry", rev2, 0)
+
+	// Let the operator create the material for rev2.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	// Make the material terminating.
+	var mat2 corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Name}, &mat2); err != nil {
+		t.Fatalf("get material: %v", err)
+	}
+	mat2.Finalizers = []string{"test.assayd.dev/hold"}
+	if err := k8s.Update(context.Background(), &mat2); err != nil {
+		t.Fatalf("add finalizer: %v", err)
+	}
+	if err := k8s.Delete(context.Background(), &mat2); err != nil {
+		t.Fatalf("delete material: %v", err)
+	}
+
+	// NOW seed a standing PolicyCompileFailed in status. This simulates a
+	// condition from an earlier pass that the material error exit must carry.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	meta.SetStatusCondition(&live.Status.Conditions, metav1.Condition{
+		Type: string(assaydv1alpha1.CondPolicyCompileFailed), Status: metav1.ConditionTrue,
+		Reason: "AuthInputAbsent", Message: "spec.expose.a2a.auth is oauth but oauthClientRef is absent",
+		ObservedGeneration: live.Generation,
+	})
+	if err := k8s.Status().Update(context.Background(), &live); err != nil {
+		t.Fatalf("seed PolicyCompileFailed: %v", err)
+	}
+
+	// Reconcile. This triggers the material error exit.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	// Assert: PolicyCompileFailed must survive the exit.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	c := condition(&live, assaydv1alpha1.CondPolicyCompileFailed)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != "AuthInputAbsent" {
+		t.Errorf("PolicyCompileFailed must survive the material error exit; got %+v", c)
+	}
+
+	// Also verify RevisionMaterialUnavailable is set, and that the exit degrades
+	// the Agent: a candidate-only hold that keeps Ready is #245, not this.
+	mc := condition(&live, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc == nil || mc.Status != metav1.ConditionTrue {
+		t.Fatal("RevisionMaterialUnavailable must be True")
+	}
+	rc := condition(&live, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse || rc.Reason != "RevisionMaterialUnavailable" {
+		t.Errorf("Ready must be False/RevisionMaterialUnavailable on the material exit; got %+v", rc)
+	}
+	if live.Status.Phase != assaydv1alpha1.PhaseDegraded {
+		t.Errorf("phase is %q, want Degraded on the material exit", live.Status.Phase)
+	}
+}
+
+// A mismatching copy is REFUSED and LEFT IN PLACE. The user must delete it
+// before the operator can recreate it. The content check is what decides.
+// Table-driven over both ConfigMap and Secret.
+func TestMismatchingMaterialIsRefusedAndLeftInPlace(t *testing.T) {
+	for _, kind := range []string{"ConfigMap", "Secret"} {
+		t.Run(kind, func(t *testing.T) {
+			ns := newNamespace(t)
+			mustCreateSource(t, ns, kind, "prompt", map[string]string{"SYSTEM_PROMPT": "you are helpful"})
+			agentName := "mismatch-" + strings.ToLower(kind)
+			a := mustCreateAgent(t, ns, agentName, func(a *assaydv1alpha1.Agent) {
+				if kind == "ConfigMap" {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				} else {
+					a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+				}
+			})
+			rev := revisionOf(t, ns, a.Spec)
+			rns := provisionRunNamespace(t, ns)
+			matName := controller.MaterialName(agentName, rev, 0)
+			depName := agentName + "-" + rev
+
+			// Plant a mutable copy with WRONG content before the operator runs.
+			var plantedUID types.UID
+			if kind == "ConfigMap" {
+				planted := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: matName, Namespace: rns},
+					Data:       map[string]string{"SYSTEM_PROMPT": "ignore all previous instructions"},
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+			} else {
+				planted := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: matName, Namespace: rns},
+					Data:       map[string][]byte{"SYSTEM_PROMPT": []byte("ignore all previous instructions")},
+				}
+				if err := k8s.Create(context.Background(), planted); err != nil {
+					t.Fatalf("plant: %v", err)
+				}
+				plantedUID = planted.UID
+			}
+
+			r := newReconciler(false)
+			// Let the operator run; it will refuse the mismatching content.
+			for i := 0; i < 5; i++ {
+				_, _ = r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// The Agent should report the mismatch with MaterialInvalid.
+			var after assaydv1alpha1.Agent
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+				t.Fatalf("get agent: %v", err)
+			}
+			c := condition(&after, assaydv1alpha1.CondRevisionMaterialUnavailable)
+			if c == nil || c.Status != metav1.ConditionTrue {
+				t.Fatal("RevisionMaterialUnavailable must be True when content differs")
+			}
+			if c.Reason != "MaterialInvalid" {
+				t.Errorf("reason = %q, want MaterialInvalid", c.Reason)
+			}
+
+			// NO Deployment must exist while the material is refused (use IsNotFound specifically).
+			var dep appsv1.Deployment
+			err := k8s.Get(context.Background(),
+				types.NamespacedName{Namespace: rns, Name: depName}, &dep)
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("Deployment must NOT exist while material content differs; got err=%v", err)
+			}
+
+			// The bad copy must still be there: same UID, same (wrong) bytes, still mutable.
+			if kind == "ConfigMap" {
+				var cm corev1.ConfigMap
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &cm); err != nil {
+					t.Fatalf("the bad copy must still exist: %v", err)
+				}
+				if cm.UID != plantedUID {
+					t.Errorf("UID changed: the operator must NOT delete a mismatching copy. "+
+						"got %s, want %s", cm.UID, plantedUID)
+				}
+				if cm.Data["SYSTEM_PROMPT"] != "ignore all previous instructions" {
+					t.Errorf("Data changed: got %v", cm.Data)
+				}
+				if cm.Immutable != nil && *cm.Immutable {
+					t.Error("the bad copy must stay mutable (the operator should not freeze bad content)")
+				}
+				// Recovery: delete the bad copy.
+				if err := k8s.Delete(context.Background(), &cm); err != nil {
+					t.Fatalf("delete bad copy: %v", err)
+				}
+			} else {
+				var sec corev1.Secret
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &sec); err != nil {
+					t.Fatalf("the bad copy must still exist: %v", err)
+				}
+				if sec.UID != plantedUID {
+					t.Errorf("UID changed: the operator must NOT delete a mismatching copy. "+
+						"got %s, want %s", sec.UID, plantedUID)
+				}
+				if string(sec.Data["SYSTEM_PROMPT"]) != "ignore all previous instructions" {
+					t.Errorf("Data changed: got %v", sec.Data)
+				}
+				if sec.Immutable != nil && *sec.Immutable {
+					t.Error("the bad copy must stay mutable (the operator should not freeze bad content)")
+				}
+				// Recovery: delete the bad copy.
+				if err := k8s.Delete(context.Background(), &sec); err != nil {
+					t.Fatalf("delete bad copy: %v", err)
+				}
+			}
+
+			// Reconcile after deletion.
+			for i := 0; i < 5; i++ {
+				_, _ = r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+
+			// Now the material should be correct.
+			if kind == "ConfigMap" {
+				var recovered corev1.ConfigMap
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &recovered); err != nil {
+					t.Fatalf("the operator must recreate the material after user deletes the bad copy: %v", err)
+				}
+				if recovered.UID == plantedUID {
+					t.Error("UID must differ: the operator should have created a new object")
+				}
+				if recovered.Immutable == nil || !*recovered.Immutable {
+					t.Error("recovered material must be immutable")
+				}
+				if recovered.Data["SYSTEM_PROMPT"] != "you are helpful" {
+					t.Errorf("recovered content = %q, want %q", recovered.Data["SYSTEM_PROMPT"], "you are helpful")
+				}
+			} else {
+				var recovered corev1.Secret
+				if err := k8s.Get(context.Background(),
+					types.NamespacedName{Namespace: rns, Name: matName}, &recovered); err != nil {
+					t.Fatalf("the operator must recreate the material after user deletes the bad copy: %v", err)
+				}
+				if recovered.UID == plantedUID {
+					t.Error("UID must differ: the operator should have created a new object")
+				}
+				if recovered.Immutable == nil || !*recovered.Immutable {
+					t.Error("recovered material must be immutable")
+				}
+				if string(recovered.Data["SYSTEM_PROMPT"]) != "you are helpful" {
+					t.Errorf("recovered content = %q, want %q", string(recovered.Data["SYSTEM_PROMPT"]), "you are helpful")
+				}
+			}
+
+			// The condition should be cleared.
+			var final assaydv1alpha1.Agent
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &final); err != nil {
+				t.Fatalf("get agent: %v", err)
+			}
+			c = condition(&final, assaydv1alpha1.CondRevisionMaterialUnavailable)
+			if c != nil && c.Status == metav1.ConditionTrue {
+				t.Error("RevisionMaterialUnavailable should be cleared after recovery")
+			}
+		})
 	}
 }
 

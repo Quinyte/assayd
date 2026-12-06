@@ -1170,6 +1170,15 @@ type AuthProbe struct {
 // + 10 = 63 exactly. Without this an agent could be created and then fail at
 // reconcile with an error about a name the user never wrote.
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 52",message="an Agent name must be at most 52 characters: the operator appends a 10-character revision suffix to derive workload names, which must fit the 63-character Kubernetes label limit"
+//
+// The name must also be a DNS-1035 label (lowercase letters, digits and hyphens,
+// starting with a letter and ending alphanumeric), because a Service name is a
+// DNS-1035 label. See RFC 1035 §2.3.1. A DNS-subdomain name like `example.agent`
+// is legal for a custom resource but would make the derived Service name invalid.
+// This is a TRANSITION rule (optionalOldSelf=true) so an Agent stored before A83
+// can still be finalized and deleted — metadata.name is immutable, so only
+// creates are checked.
+// +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')",message="Agent name must be a DNS-1035 label (lowercase, starts with letter, ends alphanumeric)",optionalOldSelf=true
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=ag

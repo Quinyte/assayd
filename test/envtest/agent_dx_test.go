@@ -244,11 +244,47 @@ spec:
 			doc: `
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
-metadata: {name: this-agent-name-is-deliberately-far-too-long-to-fit-a-label}
+metadata: {name: this-agent-name-is-exactly-fifty-three-characters-abc}
 spec:
   runtime: {image: ghcr.io/acme/a@sha256:3bda1c750240ee09000000000000000000000000000000000000000000000000}
 `,
 			expect: "at most 52 characters",
+		},
+		// A1 (issue #237): The agent name must be a DNS-1035 label, not just
+		// a DNS subdomain. A Service name is a DNS-1035 label, so a dotted
+		// agent name would make the derived Service name invalid.
+		{
+			name: "dotted name is refused (DNS-subdomain, not DNS-1035 label)",
+			doc: `
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata: {name: example.agent}
+spec:
+  runtime: {image: ghcr.io/acme/a@sha256:3bda1c750240ee09000000000000000000000000000000000000000000000000}
+`,
+			expect: "DNS-1035 label",
+		},
+		{
+			name: "uppercase name is refused (not DNS-1035)",
+			doc: `
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata: {name: MyAgent}
+spec:
+  runtime: {image: ghcr.io/acme/a@sha256:3bda1c750240ee09000000000000000000000000000000000000000000000000}
+`,
+			expect: "DNS-1035 label",
+		},
+		{
+			name: "name starting with digit is refused (not DNS-1035)",
+			doc: `
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata: {name: 0agent}
+spec:
+  runtime: {image: ghcr.io/acme/a@sha256:3bda1c750240ee09000000000000000000000000000000000000000000000000}
+`,
+			expect: "starts with letter",
 		},
 		{
 			name: "plaintext external endpoint",
@@ -317,6 +353,27 @@ func TestTheCardPathGrammarAndBoundAdmitWhatTheySay(t *testing.T) {
 				t.Errorf("the stored path is %q, not the one written, %q", got.Spec.Card.Path, tc.path)
 			}
 		})
+	}
+}
+
+// A1 (issue #237): The agent name bound is 52 characters, so a name of exactly
+// 52 characters must be accepted. The derived workload name `<name>-<revision>`
+// is then 63 characters, which is exactly the DNS-1123 label limit.
+func TestAFiftyTwoCharacterAgentNameIsAccepted(t *testing.T) {
+	ns := newNamespace(t)
+	// 52 characters exactly: starts with letter, ends alphanumeric, lowercase
+	name := "a" + strings.Repeat("b", 50) + "c"
+	if len(name) != 52 {
+		t.Fatalf("fixture error: name is %d characters, want 52", len(name))
+	}
+	a := &assaydv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec: assaydv1alpha1.AgentSpec{
+			Runtime: &assaydv1alpha1.AgentRuntime{Image: admissionImage},
+		},
+	}
+	if err := k8s.Create(context.Background(), a); err != nil {
+		t.Fatalf("a 52-character name must be accepted — the rule says 1-52:\n%v", err)
 	}
 }
 
