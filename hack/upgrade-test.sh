@@ -26,50 +26,80 @@
 # SAFETY: This script uses private kubeconfigs for each cluster and passes
 # --kubeconfig to EVERY kind and kubectl call. It records the caller's default
 # kubeconfig hash at start and fails if it changed at the end.
-set -euo pipefail
 
-# --- Configuration -----------------------------------------------------------
-RUN_ID="$(date +%s)-$$"
-CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
-CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
-CLUSTER_3="assayd-upgrade-${RUN_ID}-3"
-TMPDIR_RUN="/tmp/assayd-upgrade-${RUN_ID}"
+# --- Globals (declared here, initialized by init_config inside main) --------
+# When sourcing for tests, callers may pre-set these before calling helpers.
+# Use ${VAR:-default} to avoid overwriting caller values on source.
+RUN_ID="${RUN_ID:-}"
+CLUSTER_1="${CLUSTER_1:-}" CLUSTER_2="${CLUSTER_2:-}" CLUSTER_3="${CLUSTER_3:-}"
+KUBECONFIG_1="${KUBECONFIG_1:-}" KUBECONFIG_2="${KUBECONFIG_2:-}" KUBECONFIG_3="${KUBECONFIG_3:-}"
+TMPDIR_RUN="${TMPDIR_RUN:-}"
+CALLER_KUBECONFIG="${CALLER_KUBECONFIG:-}" CALLER_KUBECONFIG_HASH="${CALLER_KUBECONFIG_HASH:-}"
+ACTIVE_KUBECONFIG="${ACTIVE_KUBECONFIG:-}"
+CLUSTER_1_CREATED="${CLUSTER_1_CREATED:-false}" CLUSTER_2_CREATED="${CLUSTER_2_CREATED:-false}" CLUSTER_3_CREATED="${CLUSTER_3_CREATED:-false}"
+CLUSTER_1_DELETED="${CLUSTER_1_DELETED:-false}" CLUSTER_2_DELETED="${CLUSTER_2_DELETED:-false}" CLUSTER_3_DELETED="${CLUSTER_3_DELETED:-false}"
+FAILED_DELETES="${FAILED_DELETES:-}"
 
-# Chart versions. 0.4.1 has status.auth and status.eval, but lacks the newer
-# status.eval subfields (passed[], blocked, blockedFor, etc.). It has no
-# EvalSuite CRD. 0.5.0 has both CRDs with all current fields.
+# Constants (safe to set at source time).
 CHART_OLD="0.4.1"
 CHART_SMOKE="0.5.0"
 CHART_REPO="oci://ghcr.io/quinyte/charts/assayd"
-
-# TTL for the EvalSuite detector cache (matches DefaultEvalRecordCheckTTL).
-# The detector refreshes on a CALL after this TTL, not on a timer.
 EVAL_SUITE_TTL=30
 
-# Kubeconfigs, isolated from the shared default. Create the temp directory first.
-mkdir -p "${TMPDIR_RUN}"
-KUBECONFIG_1="${TMPDIR_RUN}/kubeconfig-1"
-KUBECONFIG_2="${TMPDIR_RUN}/kubeconfig-2"
-KUBECONFIG_3="${TMPDIR_RUN}/kubeconfig-3"
+# init_config initializes run-specific state. Called by main(), not at source.
+init_config() {
+  RUN_ID="$(date +%s)-$$"
+  CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
+  CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
+  CLUSTER_3="assayd-upgrade-${RUN_ID}-3"
 
-# Record the caller's default kubeconfig hash/mtime for safety check.
-CALLER_KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}"
-CALLER_KUBECONFIG_HASH=""
-if [ -f "${CALLER_KUBECONFIG}" ]; then
-  CALLER_KUBECONFIG_HASH=$(shasum -a 256 "${CALLER_KUBECONFIG}" | awk '{print $1}')
-fi
+  # B6c: Create the state directory atomically with mktemp -d to prevent symlink
+  # attacks. The fixed path was racy: a symlink at the target could redirect
+  # writes to an attacker-controlled location.
+  TMPDIR_RUN=$(mktemp -d "${TMPDIR:-/tmp}/assayd-upgrade-${RUN_ID}-XXXXXX")
+  KUBECONFIG_1="${TMPDIR_RUN}/kubeconfig-1"
+  KUBECONFIG_2="${TMPDIR_RUN}/kubeconfig-2"
+  KUBECONFIG_3="${TMPDIR_RUN}/kubeconfig-3"
 
-# Active kubeconfig for kubectl/helm calls.
-ACTIVE_KUBECONFIG=""
+  # Record the caller's default kubeconfig hash/mtime for safety check.
+  CALLER_KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}"
+  CALLER_KUBECONFIG_HASH=""
+  if [ -f "${CALLER_KUBECONFIG}" ]; then
+    CALLER_KUBECONFIG_HASH=$(shasum -a 256 "${CALLER_KUBECONFIG}" | awk '{print $1}')
+  fi
+
+  ACTIVE_KUBECONFIG=""
+  CLUSTER_1_CREATED=false CLUSTER_2_CREATED=false CLUSTER_3_CREATED=false
+  CLUSTER_1_DELETED=false CLUSTER_2_DELETED=false CLUSTER_3_DELETED=false
+  FAILED_DELETES=""
+}
 
 # --- Cleanup -----------------------------------------------------------------
 cleanup() {
   local exit_code=$?
   if [ "${KEEP:-0}" = "1" ]; then
-    echo "==> KEEP=1: clusters and kubeconfigs kept"
-    echo "    CLUSTER_1=${CLUSTER_1} KUBECONFIG_1=${KUBECONFIG_1}"
-    echo "    CLUSTER_2=${CLUSTER_2} KUBECONFIG_2=${KUBECONFIG_2}"
-    echo "    CLUSTER_3=${CLUSTER_3} KUBECONFIG_3=${KUBECONFIG_3}"
+    # Report only clusters that were created and not deleted.
+    local survivors=""
+    if $CLUSTER_1_CREATED && ! $CLUSTER_1_DELETED; then
+      survivors+="    CLUSTER_1=${CLUSTER_1} KUBECONFIG_1=${KUBECONFIG_1}\n"
+    fi
+    if $CLUSTER_2_CREATED && ! $CLUSTER_2_DELETED; then
+      survivors+="    CLUSTER_2=${CLUSTER_2} KUBECONFIG_2=${KUBECONFIG_2}\n"
+    fi
+    if $CLUSTER_3_CREATED && ! $CLUSTER_3_DELETED; then
+      survivors+="    CLUSTER_3=${CLUSTER_3} KUBECONFIG_3=${KUBECONFIG_3}\n"
+    fi
+    if [ -n "${survivors}" ]; then
+      echo "==> KEEP=1: surviving clusters and kubeconfigs kept"
+      printf "%b" "${survivors}"
+    else
+      echo "==> KEEP=1: no clusters survived to keep"
+    fi
+    if [ -n "${FAILED_DELETES}" ]; then
+      echo "    WARNING: these deletes failed during the run:"
+      printf "%b" "${FAILED_DELETES}"
+    fi
+    echo "    State dir: ${TMPDIR_RUN}"
     return
   fi
   echo "==> cleanup: deleting clusters"
@@ -99,9 +129,6 @@ cleanup() {
 
   exit "${exit_code}"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 # --- Helpers -----------------------------------------------------------------
 log() { echo "==> $*"; }
@@ -150,13 +177,34 @@ crd_exists() {
 
 # crd_has_field checks if a CRD's schema has a specific field path.
 # Usage: crd_has_field agents.assayd.dev status.eval.passed
+# B6a: Read the CRD once and fail on API errors, then inspect. Stderr is
+# captured separately so a warning on stderr with empty stdout does not
+# count as field-present. A NotFound for the CRD is an error (use crd_exists
+# for optional CRDs).
 crd_has_field() {
   local crd="$1" field_path="$2"
-  local jq_path
+  local jq_path stdout_out stderr_out exit_code
   # Convert dotted path to jsonpath: status.eval.passed -> .properties.status.properties.eval.properties.passed
   jq_path="${field_path//./.properties.}"
   jq_path=".properties.${jq_path}"
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get "crd/${crd}" -o jsonpath="{.spec.versions[0].schema.openAPIV3Schema${jq_path}}" --request-timeout=10s 2>/dev/null | grep -q .
+
+  # Read the CRD once. Capture stdout and stderr separately so a warning
+  # on stderr with empty stdout does not count as field-present.
+  stderr_out=$(mktemp)
+  stdout_out=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get "crd/${crd}" \
+    -o jsonpath="{.spec.versions[0].schema.openAPIV3Schema${jq_path}}" \
+    --request-timeout=10s 2>"${stderr_out}") && exit_code=0 || exit_code=$?
+  local stderr_content
+  stderr_content=$(cat "${stderr_out}")
+  rm -f "${stderr_out}"
+
+  if [ $exit_code -ne 0 ]; then
+    # NotFound for a required CRD (this function is for required CRDs) is an error.
+    die "API error reading CRD ${crd}: ${stderr_content}"
+  fi
+
+  # Field exists if the jsonpath returned any output on STDOUT (not stderr).
+  [ -n "${stdout_out}" ]
 }
 
 # create_gated_agent creates a GATED Agent (with spec.gates) for testing conditions.
@@ -209,6 +257,20 @@ get_observed_generation() {
 get_generation() {
   local name="$1"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get agent "${name}" -o jsonpath='{.metadata.generation}' --request-timeout=10s 2>/dev/null || echo ""
+}
+
+# assert_ungated_agent verifies an Agent has GatesSkipped=True/NoGatesDeclared.
+# Used in TEST 4 (smoke upgrade) and exposed for unit testing.
+assert_ungated_agent() {
+  local name="$1"
+  local gs_status gs_reason
+  gs_status="$(get_condition "${name}" "GatesSkipped" "status")"
+  gs_reason="$(get_condition "${name}" "GatesSkipped" "reason")"
+  if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
+    echo "ungated Agent ${name} should have GatesSkipped=True/NoGatesDeclared, got status=${gs_status}, reason=${gs_reason}" >&2
+    return 1
+  fi
+  return 0
 }
 
 # wait_for_condition_reason waits for a condition to reach expected status AND reason.
@@ -309,11 +371,15 @@ wait_for_workload() {
 
 # create_kind_cluster creates a kind cluster with the given name and kubeconfig.
 # IMPORTANT: Passes --kubeconfig to kind create to avoid writing to caller's config.
+# Arguments: $1=cluster, $2=kubeconfig, $3=created_flag_var (name of variable to set)
 create_kind_cluster() {
-  local cluster="$1" kubeconfig="$2"
+  local cluster="$1" kubeconfig="$2" created_var="$3"
   log "creating kind cluster ${cluster}"
   # Pass --kubeconfig to kind create cluster to write directly to our private file.
   kind create cluster --name "${cluster}" --kubeconfig "${kubeconfig}" --wait 120s >/dev/null
+  # Mark creation immediately after kind create succeeds, before any check that
+  # might fail. This ensures KEEP=1 reports the cluster even if cluster-info fails.
+  printf -v "${created_var}" '%s' 'true'
   # Set the active kubeconfig for subsequent kubectl/helm calls.
   ACTIVE_KUBECONFIG="${kubeconfig}"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" cluster-info >/dev/null 2>&1 || die "cluster ${cluster} is not reachable"
@@ -331,6 +397,19 @@ load_head_image() {
   kind load docker-image "${image}" --name "${cluster}" >/dev/null
 }
 
+# --- Main --------------------------------------------------------------------
+main() {
+# Enable strict mode inside main, not at source time.
+set -euo pipefail
+
+# Initialize configuration (creates state dir, records caller's kubeconfig).
+init_config
+
+# Arm cleanup trap. Done inside main() so sourcing for tests doesn't trigger it.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # --- Check prerequisites -----------------------------------------------------
 command -v kind >/dev/null || die "kind is not installed"
 command -v helm >/dev/null || die "helm is not installed"
@@ -347,7 +426,7 @@ helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
 # CLUSTER 1: TEST 1 (stale state) and TEST 2 (recovery)
 # =============================================================================
 
-create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}"
+create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}" CLUSTER_1_CREATED
 
 IMAGE_TAG_1="upgrade-${RUN_ID}-1"
 load_head_image "${CLUSTER_1}" "${IMAGE_TAG_1}"
@@ -479,8 +558,12 @@ log "creating second cluster for documented upgrade path test"
 # One cluster at a time: three concurrent kind clusters starve a CI runner
 # (measured: chart 0.5.0's operator never became Available on cluster 3).
 log "deleting ${CLUSTER_1} (TESTs 1 and 2 are done)"
-kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true
-create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}"
+if kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1; then
+  CLUSTER_1_DELETED=true
+else
+  FAILED_DELETES+="      ${CLUSTER_1}\n"
+fi
+create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}" CLUSTER_2_CREATED
 
 IMAGE_TAG_2="upgrade-${RUN_ID}-2"
 load_head_image "${CLUSTER_2}" "${IMAGE_TAG_2}"
@@ -594,8 +677,12 @@ log "  TEST 3 PASS: documented upgrade path works correctly"
 
 log "creating third cluster for smoke upgrade test"
 log "deleting ${CLUSTER_2} (TEST 3 is done)"
-kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true
-create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}"
+if kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1; then
+  CLUSTER_2_DELETED=true
+else
+  FAILED_DELETES+="      ${CLUSTER_2}\n"
+fi
+create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_CREATED
 
 IMAGE_TAG_3="upgrade-${RUN_ID}-3"
 load_head_image "${CLUSTER_3}" "${IMAGE_TAG_3}"
@@ -688,12 +775,17 @@ if [ "${ready_reason}" = "RunNamespaceUnavailable" ]; then
 fi
 log "  PASS: Agent not reporting RunNamespaceUnavailable"
 
-# Verify no CRD-related issues
-reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
-if [ "${reason}" = "EvalSuiteCRDAbsent" ] || [ "${reason}" = "EvalRecordNotKept" ] || [ "${reason}" = "EvalRecordUnverifiable" ]; then
-  die "TEST 4 FAIL: Agent shows CRD-stale condition after smoke upgrade: ${reason}"
+# This is a WORKLOAD smoke test, not a gate test. The agent is ungated
+# (no spec.gates), so it gets GatesSkipped=True/NoGatesDeclared per
+# internal/controller/agent_controller.go:~2121. Verify the expected condition.
+if ! assert_ungated_agent "test-smoke"; then
+  die "TEST 4 FAIL: $(assert_ungated_agent "test-smoke" 2>&1)"
 fi
-log "  PASS: smoke upgrade completed without CRD-stale conditions (GatesSkipped reason=${reason})"
+log "  PASS: GatesSkipped=True/NoGatesDeclared (ungated agent)"
+
+# The workload test above (spec.replicas=2 propagates to the Deployment) is
+# what this test verifies. The gated upgrade path is exercised by TESTs 1-3.
+log "  PASS: workload smoke upgrade completed"
 
 # Clean up
 kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" delete agent test-smoke --ignore-not-found --timeout=30s --wait=false >/dev/null 2>&1
@@ -727,5 +819,13 @@ echo "  - Fresh cluster with clean install"
 echo "  - Created agent AFTER upgrade"
 echo "  - observedGeneration matched generation after spec edit"
 echo "  - Workload created, not RunNamespaceUnavailable"
-echo "  - No CRD-stale conditions"
+echo "  - spec.replicas=2 propagated to Deployment"
+echo "  - GatesSkipped=True/NoGatesDeclared (ungated agent)"
 echo ""
+}
+
+# Source guard: when sourced for testing, only define functions; when run
+# directly, execute main.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

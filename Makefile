@@ -122,9 +122,9 @@ vuln: ## reachable vulnerabilities in dependencies
 # fixtures, but runs none of their tests. test/docs fails on a tested package
 # that `make test` or CI does not reach.
 unit: ## pure logic, no cluster
-	go test ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... -count=1
+	go test ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... ./test/hack/... -count=1
 race: ## unit tests under the race detector (required evidence for review)
-	go test -race ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... -count=1
+	go test -race ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... ./test/hack/... -count=1
 envtest: $(SETUP_ENVTEST) ## reconcile behaviour against a real API server
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path)" go test ./test/envtest/... -count=$(ENVTEST_COUNT) -timeout=$(ENVTEST_TIMEOUT)
 cover: ## coverage over changed packages

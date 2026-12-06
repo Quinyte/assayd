@@ -96,8 +96,46 @@ if [[ -z "$AGENT" ]]; then
   exit 1
 fi
 
-# The run namespace where workloads and policies live (design 02 A42).
-RUN_NAMESPACE="assayd-run-${NAMESPACE}"
+# Discover the run namespace from the cluster. The operator labels run
+# namespaces with assayd.dev/agent-namespace=<agent-namespace>. This is safer
+# than concatenating "assayd-run-" + NAMESPACE because long namespace names are
+# hashed by the operator (internal/controller/runnamespace.go:~113-137).
+#
+# This requires cluster-scoped namespace list permission. See docs/install.md
+# and examples/README.md for the required RBAC.
+# Capture stdout and stderr separately so a kubectl warning on stderr
+# does not corrupt the namespace list.
+RUN_NS_STDERR=$(mktemp)
+RUN_NS_OUTPUT=""
+if ! RUN_NS_OUTPUT=$(kubectl --context "$CONTEXT" get namespace \
+  -l "assayd.dev/agent-namespace=$NAMESPACE" \
+  -o jsonpath='{.items[*].metadata.name}' 2>"$RUN_NS_STDERR"); then
+  echo "error: failed to list namespaces with label assayd.dev/agent-namespace=$NAMESPACE:" >&2
+  cat "$RUN_NS_STDERR" >&2
+  rm -f "$RUN_NS_STDERR"
+  exit 1
+fi
+rm -f "$RUN_NS_STDERR"
+RUN_NAMESPACES="$RUN_NS_OUTPUT"
+
+# Count matches (space-separated names become newline-separated for wc).
+RUN_NS_COUNT=0
+if [[ -n "$RUN_NAMESPACES" ]]; then
+  RUN_NS_COUNT=$(echo "$RUN_NAMESPACES" | tr ' ' '\n' | grep -c .)
+fi
+
+if [[ $RUN_NS_COUNT -eq 0 ]]; then
+  echo "error: no run namespace found with label assayd.dev/agent-namespace=$NAMESPACE." >&2
+  echo "       The Agent may not have been reconciled yet. Create the Agent first." >&2
+  exit 1
+elif [[ $RUN_NS_COUNT -gt 1 ]]; then
+  echo "error: found $RUN_NS_COUNT run namespaces for agent-namespace=$NAMESPACE:" >&2
+  echo "       $RUN_NAMESPACES" >&2
+  echo "       Expected exactly one. This is an operator bug; report it." >&2
+  exit 1
+fi
+
+RUN_NAMESPACE="$RUN_NAMESPACES"
 
 # Generate a random key (32 bytes, hex-encoded = 64 characters).
 KEY=$(openssl rand -hex 32)
@@ -109,6 +147,13 @@ HASH="sha256:$(echo -n "$KEY" | openssl dgst -sha256 | awk '{print $NF}')"
 # (not the run namespace). The entry value must be a JSON string.
 ENTRY_JSON=$(printf '{"keyHash":"%s","metadata":{"group":"%s"}}' "$HASH" "$NAMESPACE")
 
+# Pre-encode the entry as a YAML-safe JSON string. This catches jq failures
+# BEFORE any write, so we don't create/patch a ConfigMap with an empty value.
+ENTRY_ENCODED=$(printf '%s' "$ENTRY_JSON" | jq -Rs .) || {
+  echo "error: failed to JSON-encode the key entry (is jq installed and working?)" >&2
+  exit 1
+}
+
 # A unique entry name based on the first 8 hex of the hash.
 ENTRY_NAME="key-${HASH:7:8}"
 
@@ -116,19 +161,84 @@ ENTRY_NAME="key-${HASH:7:8}"
 # the same key set can hold several keys.
 CONFIGMAP_NAME="assayd-api-keys"
 
-# Check if the ConfigMap exists in the RUN namespace.
-if kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" &>/dev/null; then
-  # Patch to add the new entry. The entry value must be JSON-encoded as a string.
+# Check if the ConfigMap exists in the RUN namespace. Distinguish NotFound
+# from other errors (e.g. Forbidden) so we don't silently create when we lack
+# read permission. Capture stderr separately so warnings don't corrupt output.
+CM_STDERR=$(mktemp)
+CM_OUTPUT=""
+CM_EXISTS=false
+if CM_OUTPUT=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}' 2>"$CM_STDERR"); then
+  CM_EXISTS=true
+  HAS_LABEL="$CM_OUTPUT"
+  rm -f "$CM_STDERR"
+elif grep -q "NotFound" "$CM_STDERR"; then
+  CM_EXISTS=false
+  rm -f "$CM_STDERR"
+else
+  # Forbidden, network error, etc. — surface the real error.
+  echo "error: failed to read ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE:" >&2
+  cat "$CM_STDERR" >&2
+  rm -f "$CM_STDERR"
+  exit 1
+fi
+
+if $CM_EXISTS; then
+  # Verify the existing ConfigMap has the required label. A map without
+  # assayd.dev/api-keys=true is ignored by agentgateway; writing to it would
+  # silently fail to authorize the key.
+  if [[ "$HAS_LABEL" != "true" ]]; then
+    echo "error: ConfigMap $CONFIGMAP_NAME exists in $RUN_NAMESPACE but lacks the" >&2
+    echo "       assayd.dev/api-keys=true label. Keys written to it will not be read" >&2
+    echo "       by agentgateway. Either add the label or delete the ConfigMap and retry." >&2
+    exit 1
+  fi
+  # Patch to add the new entry. Use the pre-encoded value.
   kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" patch configmap "$CONFIGMAP_NAME" \
-    --type merge -p "{\"data\":{\"$ENTRY_NAME\":$(printf '%s' "$ENTRY_JSON" | jq -Rs .)}}"
+    --type merge -p "{\"data\":{\"$ENTRY_NAME\":$ENTRY_ENCODED}}"
   echo "Added key to existing ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE"
 else
-  # Create a new ConfigMap with the label agentgateway requires.
-  kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" create configmap "$CONFIGMAP_NAME" \
-    --from-literal="$ENTRY_NAME=$ENTRY_JSON"
-  kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" label configmap "$CONFIGMAP_NAME" \
-    assayd.dev/api-keys=true
-  echo "Created ConfigMap $CONFIGMAP_NAME with the assayd.dev/api-keys=true label in $RUN_NAMESPACE"
+  # Create a new ConfigMap with the label agentgateway requires, in one write.
+  # Use create (not apply) so a concurrent second invocation gets AlreadyExists
+  # and re-reads rather than overwriting the first key.
+  CREATE_OUTPUT=""
+  if CREATE_OUTPUT=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" create -f - 2>&1 <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: $CONFIGMAP_NAME
+  labels:
+    assayd.dev/api-keys: "true"
+data:
+  "$ENTRY_NAME": $ENTRY_ENCODED
+EOF
+); then
+    echo "Created ConfigMap $CONFIGMAP_NAME with the assayd.dev/api-keys=true label in $RUN_NAMESPACE"
+  elif echo "$CREATE_OUTPUT" | grep -q "AlreadyExists"; then
+    # Race: another invocation created the map between our read and write.
+    # Re-read to verify the label, then patch to append our key.
+    REREAD_STDERR=$(mktemp)
+    if ! HAS_LABEL=$(kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" get configmap "$CONFIGMAP_NAME" \
+      -o jsonpath='{.metadata.labels.assayd\.dev/api-keys}' 2>"$REREAD_STDERR"); then
+      echo "error: failed to re-read ConfigMap $CONFIGMAP_NAME after AlreadyExists:" >&2
+      cat "$REREAD_STDERR" >&2
+      rm -f "$REREAD_STDERR"
+      exit 1
+    fi
+    rm -f "$REREAD_STDERR"
+    if [[ "$HAS_LABEL" != "true" ]]; then
+      echo "error: ConfigMap $CONFIGMAP_NAME exists in $RUN_NAMESPACE but lacks the" >&2
+      echo "       assayd.dev/api-keys=true label. Keys written to it will not be read" >&2
+      echo "       by agentgateway. Either add the label or delete the ConfigMap and retry." >&2
+      exit 1
+    fi
+    kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" patch configmap "$CONFIGMAP_NAME" \
+      --type merge -p "{\"data\":{\"$ENTRY_NAME\":$ENTRY_ENCODED}}"
+    echo "Added key to existing ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE"
+  else
+    echo "error: failed to create ConfigMap $CONFIGMAP_NAME in $RUN_NAMESPACE:" >&2
+    echo "       $CREATE_OUTPUT" >&2
+    exit 1
+  fi
 fi
 
 # Read the hostname from the emitted HTTPRoute (the route name is <agent>-serving).
@@ -156,5 +266,7 @@ echo "    -H 'A2A-Version: 1.0' \\"
 echo "    -H 'Authorization: Bearer $KEY' \\"
 echo "    -d '{\"message\":{\"messageId\":\"1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"hello\"}]}}'"
 echo ""
-echo "To clean up:"
-echo "  kubectl --context $CONTEXT -n $RUN_NAMESPACE delete configmap $CONFIGMAP_NAME"
+echo "To revoke this key (removes only this entry, not other keys):"
+printf '  kubectl --context %q -n %q patch configmap %q \\
+' "$CONTEXT" "$RUN_NAMESPACE" "$CONFIGMAP_NAME"
+printf '    --type=json -p '\''[{"op":"remove","path":"/data/%s"}]'\''\n' "$ENTRY_NAME"
