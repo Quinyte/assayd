@@ -27,8 +27,8 @@ env:
   K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  # kind-action verifies kind against upstream's checksum file.
   KIND_VERSION: v0.31.0
-  KIND_SHA256: eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa
   RUNNER_ARCH_SUFFIX: amd64
 
 jobs:

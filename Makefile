@@ -145,9 +145,9 @@ chart: ## render the chart and hold it to the doctrine (pods, stateful deps, RBA
 release-workflow: ## a dispatch publishes only the tag it was started from; nothing publishes after a refusal
 	go test ./test/release/... -count=1
 
-# CRD schemas for kubeconform: datreeio/CRDs-catalog covers Gateway API and other CRDs.
-# The Gateway API version tested matches hack/lib.sh's GWAPI_VERSION (v1.6.0).
-CRD_CATALOG := https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+# Vendored CRD schemas for kubeconform (see test/chart/testdata/schemas/README.md).
+# Gateway API v1.6.0 is pinned to match hack/lib.sh GWAPI_VERSION.
+CRD_SCHEMA_DIR := test/chart/testdata/schemas
 
 chart-conform: ## validate rendered manifests against the k8s schemas we support
 	@set -euo pipefail; \
@@ -174,7 +174,7 @@ chart-conform: ## validate rendered manifests against the k8s schemas we support
 			echo "    kubeconform k8s=$$v"; \
 			kubeconform -strict -summary -kubernetes-version $$v \
 				-schema-location default \
-				-schema-location '$(CRD_CATALOG)' \
+				-schema-location '$(CRD_SCHEMA_DIR)/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
 				< "$$tmpfile" || exit 1; \
 		done; \
 	done; \
