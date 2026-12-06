@@ -391,3 +391,42 @@ jobs:
 
       - name: upgrade test
         run: make upgrade-test
+
+  # Quickstart: runs hack/quickstart.sh on kind and asserts both outcomes.
+  # Non-required: demonstrates the user path but does not block merge.
+  quickstart:
+    name: quickstart (kind)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: install kind
+        run: |
+          set -euo pipefail
+          curl -sSLo /tmp/kind "https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64"
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: quickstart
+        run: make quickstart
+
+      - name: diagnostics on failure
+        if: failure()
+        run: |
+          # hack/quickstart.sh keeps its kubeconfig to itself; export from kind.
+          KUBECONFIG="$(mktemp)"
+          export KUBECONFIG
+          kind export kubeconfig --name assayd-quickstart 2>/dev/null || true
+          echo "==> Agent conditions:"
+          kubectl describe agent echo 2>/dev/null || true
+          echo ""
+          echo "==> Operator logs:"
+          kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 2>/dev/null || true
