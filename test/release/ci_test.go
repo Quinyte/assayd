@@ -564,9 +564,12 @@ func TestE2EJobSkipsStepsNotJob(t *testing.T) {
 	codeCheck := "needs.changes.outputs.code != 'false'"
 	wantIf := map[string]string{
 		// Steps with only the code check
-		"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": codeCheck,
-		"actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e": codeCheck,
-		"e2e": codeCheck,
+		// Actions are keyed by name, without the pinned ref, so a Dependabot
+		// bump of the SHA does not fail this test;
+		// TestEveryActionIsPinnedToACommitSHA owns the pinning.
+		"actions/checkout": codeCheck,
+		"actions/setup-go": codeCheck,
+		"e2e":              codeCheck,
 		// Distro-specific steps
 		"install k3d":              codeCheck + " && matrix.distro == 'k3d'",
 		"create kind cluster":      codeCheck + " && matrix.distro == 'kind'",
@@ -577,7 +580,7 @@ func TestE2EJobSkipsStepsNotJob(t *testing.T) {
 	for _, step := range e2eJob.Steps {
 		label := step.Name
 		if label == "" {
-			label = step.Uses
+			label, _, _ = strings.Cut(step.Uses, "@")
 		}
 		if label == "" {
 			continue // skip unlabeled steps
@@ -756,5 +759,37 @@ func TestTheClassifierFixtureLeavesAnInheritedGitDirAlone(t *testing.T) {
 	TestTheClassifierStep(t)
 	if after := snapshot(); after != before {
 		t.Errorf("the classifier fixture changed the repository GIT_DIR named:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// TestEveryActionIsPinnedToACommitSHA requires every `uses:` in every workflow
+// to name a full 40-hex commit SHA (a local `./` action excepted), so a tag
+// that is later repointed cannot change what CI runs.
+func TestEveryActionIsPinnedToACommitSHA(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(ciWorkflowPath), "*.yml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows found: %v", err)
+	}
+	uses := regexp.MustCompile(`(?m)^\s*-?\s*uses:\s*([^\s#]+)`)
+	pinned := regexp.MustCompile(`@[0-9a-f]{40}$`)
+	n := 0
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range uses.FindAllStringSubmatch(string(b), -1) {
+			n++
+			ref := m[1]
+			if strings.HasPrefix(ref, "./") {
+				continue
+			}
+			if !pinned.MatchString(ref) {
+				t.Errorf("%s: `uses: %s` is not pinned to a full commit SHA", filepath.Base(f), ref)
+			}
+		}
+	}
+	if n == 0 {
+		t.Fatal("found no `uses:` lines; the pattern no longer matches the workflows")
 	}
 }
