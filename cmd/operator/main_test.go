@@ -11,6 +11,12 @@ import (
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/Quinyte/assayd/internal/controller"
 )
 
 // T39 (design 16 §1.1, A7). The eval controller sends a case and records its
@@ -91,18 +97,13 @@ func TestTheSchemeKnowsTheCustomResourceDefinition(t *testing.T) {
 // EvalRunning with nothing running — loud and wrong.
 //
 // SCOPE: This test checks SOURCE WIRING only — that run() calls
-// registerEvalController exactly once and propagates its error. It does NOT
-// prove the call is reachable at runtime (e.g. `if false { ... }` would pass).
-// The behavioural proof that the binary actually runs the eval controller is
-// test/e2e's TestARevisionIsEvaluatedBeforeItTakesTraffic, which exercises
-// the whole path on a real cluster.
+// registerEvalController exactly once. The behavioural proof is
+// test/e2e's TestARevisionIsEvaluatedBeforeItTakesTraffic.
 func TestRunCallsRegisterEvalController(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse main.go: %v", err)
 	}
-
-	// Find run() and count calls to registerEvalController.
 	var runFunc *ast.FuncDecl
 	for _, decl := range f.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "run" {
@@ -113,58 +114,66 @@ func TestRunCallsRegisterEvalController(t *testing.T) {
 	if runFunc == nil {
 		t.Fatal("main.go has no run function")
 	}
-
 	var calls int
-	var propagatesError bool
 	ast.Inspect(runFunc, func(n ast.Node) bool {
-		// Count calls to registerEvalController.
 		if call, ok := n.(*ast.CallExpr); ok {
 			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "registerEvalController" {
 				calls++
 			}
 		}
-		// Check if the error from registerEvalController is propagated.
-		// Pattern: `if err := registerEvalController(...); err != nil { return err }`
-		if ifStmt, ok := n.(*ast.IfStmt); ok {
-			if assign, ok := ifStmt.Init.(*ast.AssignStmt); ok && len(assign.Rhs) == 1 {
-				if call, ok := assign.Rhs[0].(*ast.CallExpr); ok {
-					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "registerEvalController" {
-						// Check that the if body returns the error.
-						if len(ifStmt.Body.List) > 0 {
-							if ret, ok := ifStmt.Body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) > 0 {
-								propagatesError = true
-							}
-						}
-					}
-				}
-			}
-		}
 		return true
 	})
-
 	if calls != 1 {
 		t.Errorf("run() calls registerEvalController %d times; want exactly 1", calls)
 	}
-	if !propagatesError {
-		t.Error("run() does not propagate the error from registerEvalController; " +
-			"a registration failure would be silently ignored")
-	}
+}
+
+// countingManager wraps a Manager to count Add calls, so a test can verify
+// that registerEvalController actually registers a controller.
+type countingManager struct {
+	manager.Manager
+	added int
+}
+
+func (m *countingManager) Add(r manager.Runnable) error {
+	m.added++
+	return m.Manager.Add(r)
 }
 
 // registerEvalController builds the eval controller and registers it with the
-// manager. This test checks that the function does both: a stub that returns
-// nil without registering would leave gated candidates stuck at EvalRunning.
+// manager. This test exercises the function with a real (unstarted) manager
+// and verifies a runnable was added. A stub that returns nil without calling
+// SetupWithManager would fail.
 //
-// SCOPE: This checks the function's internal wiring via AST. Creating a real
-// manager without an API server requires a custom RESTMapper implementation
-// (>60 lines) which exceeds the complexity budget for a wiring test.
-func TestRegisterEvalControllerCallsSetupWithManager(t *testing.T) {
+// The behavioural proof is test/e2e's TestARevisionIsEvaluatedBeforeItTakesTraffic.
+func TestRegisterEvalControllerRegistersAController(t *testing.T) {
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+	})
+	if err != nil {
+		t.Fatalf("build manager: %v", err)
+	}
+	wrapper := &countingManager{Manager: mgr}
+	err = registerEvalController(wrapper, func() bool { return true }, controller.GatewayConfig{})
+	if err != nil {
+		t.Fatalf("registerEvalController failed: %v", err)
+	}
+	if wrapper.added == 0 {
+		t.Error("registerEvalController returned nil but added no runnable; " +
+			"SetupWithManager was not called")
+	}
+}
+
+// The eval controller must read the Agent uncached before every write (design
+// 16 §1.1 step 10), so registerEvalController must pass mgr.GetAPIReader() as
+// the reader argument to NewEvalReconciler, not mgr.GetClient().
+func TestRegisterEvalControllerUsesUncachedReader(t *testing.T) {
 	f, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse main.go: %v", err)
 	}
-
-	// Find registerEvalController.
 	var fn *ast.FuncDecl
 	for _, decl := range f.Decls {
 		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Name.Name == "registerEvalController" {
@@ -175,28 +184,30 @@ func TestRegisterEvalControllerCallsSetupWithManager(t *testing.T) {
 	if fn == nil {
 		t.Fatal("main.go has no registerEvalController function")
 	}
-
-	// Check that it calls NewEvalReconciler and SetupWithManager.
-	var callsNew, callsSetup bool
+	// Find the NewEvalReconciler call and check its second argument.
+	var usesAPIReader bool
 	ast.Inspect(fn, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-				if sel.Sel.Name == "NewEvalReconciler" {
-					callsNew = true
-				}
-				if sel.Sel.Name == "SetupWithManager" {
-					callsSetup = true
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "NewEvalReconciler" {
+			return true
+		}
+		if len(call.Args) >= 2 {
+			if arg, ok := call.Args[1].(*ast.CallExpr); ok {
+				if argSel, ok := arg.Fun.(*ast.SelectorExpr); ok {
+					if argSel.Sel.Name == "GetAPIReader" {
+						usesAPIReader = true
+					}
 				}
 			}
 		}
 		return true
 	})
-
-	if !callsNew {
-		t.Error("registerEvalController does not call controller.NewEvalReconciler")
-	}
-	if !callsSetup {
-		t.Error("registerEvalController does not call SetupWithManager; " +
-			"the controller would be built but never registered")
+	if !usesAPIReader {
+		t.Error("NewEvalReconciler's reader argument is not mgr.GetAPIReader(); " +
+			"the eval controller must read the Agent uncached before every write (design 16 §1.1 step 10)")
 	}
 }

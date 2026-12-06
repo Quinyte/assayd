@@ -465,17 +465,26 @@ func waitGone(t *testing.T, ctx context.Context, key client.ObjectKey, d time.Du
 	t.Helper()
 	deadline := time.Now().Add(d)
 	var lastErr error
+	var lastObj client.Object
 	for time.Now().Before(deadline) {
-		if err := k8s.Get(ctx, key, newObject()); err != nil {
+		obj := newObject()
+		if err := k8s.Get(ctx, key, obj); err != nil {
 			if apierrors.IsNotFound(err) {
 				return true
 			}
 			lastErr = err
+			lastObj = nil // read failed, don't report its state
+		} else {
+			lastErr = nil // successful read, object still exists
+			lastObj = obj
 		}
 		time.Sleep(2 * time.Second)
 	}
 	if lastErr != nil {
-		t.Logf("waitGone %s/%s: last error was not NotFound: %v", key.Namespace, key.Name, lastErr)
+		t.Logf("waitGone %s/%s: could not confirm deletion: %v", key.Namespace, key.Name, lastErr)
+	} else if lastObj != nil {
+		t.Logf("waitGone %s/%s: object still exists, finalizers=%v",
+			key.Namespace, key.Name, lastObj.GetFinalizers())
 	}
 	return false
 }

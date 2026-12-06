@@ -6,6 +6,7 @@ package chart
 import (
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -52,44 +53,47 @@ func TestRuntimeImageRunsAsNonRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Dockerfile: %v", err)
 	}
-	content := string(b)
-
-	// Split by FROM to find stages. The final stage is after the last FROM.
-	fromRe := regexp.MustCompile(`(?m)^FROM\s+`)
-	locs := fromRe.FindAllStringIndex(content, -1)
-	if len(locs) == 0 {
-		t.Fatal("no FROM line found in Dockerfile")
-	}
-	// The final stage starts at the last FROM.
-	finalStage := content[locs[len(locs)-1][0]:]
-
-	// Find all USER instructions in the final stage. The effective user is
-	// the LAST one.
-	userRe := regexp.MustCompile(`(?m)^USER\s+(\S+)`)
-	matches := userRe.FindAllStringSubmatch(finalStage, -1)
-	if len(matches) == 0 {
+	user := finalStageUser(string(b))
+	if user == "" {
 		t.Fatal("the final stage declares no USER. runAsNonRoot is enforced by comparing " +
 			"the image's user to root, and a missing USER defaults to root.")
 	}
-
-	// The effective user is the last USER instruction.
-	effective := matches[len(matches)-1][1]
-
-	// Extract UID (before any colon for group).
-	uid := strings.Split(effective, ":")[0]
-
-	// Reject the name "root" or UID 0.
-	if uid == "root" {
-		t.Error("the final stage's USER is 'root'. runAsNonRoot will reject this image at admission.")
+	uid := strings.Split(user, ":")[0]
+	if strings.EqualFold(uid, "root") {
+		t.Errorf("the final stage's USER is %q. runAsNonRoot will reject this image at admission.", uid)
 	}
-	if uid == "0" {
-		t.Error("the final stage's USER is UID 0 (root). runAsNonRoot will reject this image at admission.")
-	}
-
-	// The UID should be numeric so the kubelet can verify it's not 0.
-	if !regexp.MustCompile(`^\d+$`).MatchString(uid) {
+	n, err := strconv.ParseUint(uid, 10, 32)
+	if err != nil {
 		t.Errorf("the final stage's USER %q is not numeric. runAsNonRoot is enforced by "+
 			"comparing the image's user to root, and a username the kubelet cannot resolve "+
 			"to a UID fails at admission rather than at build.", uid)
+	} else if n == 0 {
+		t.Error("the final stage's USER is UID 0 (root). runAsNonRoot will reject this image at admission.")
 	}
+}
+
+// finalStageUser parses a Dockerfile at instruction level and returns the
+// effective USER of the final stage, or "" if none. It joins backslash
+// continuations, drops full-line comments, and treats keywords case-insensitively.
+func finalStageUser(content string) string {
+	// Join backslash continuations.
+	content = strings.ReplaceAll(content, "\\\n", "")
+	var user string
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		kw := strings.ToUpper(fields[0])
+		if kw == "FROM" {
+			user = "" // new stage, reset
+		} else if kw == "USER" && len(fields) >= 2 {
+			user = fields[1]
+		}
+	}
+	return user
 }

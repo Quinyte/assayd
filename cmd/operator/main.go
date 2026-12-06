@@ -240,8 +240,7 @@ func run() error {
 }
 
 // registerEvalController builds and registers the eval controller on the
-// manager. Extracted so the test can verify the registration is wired in and
-// reachable (design 16 §1.1). A binary that built only the Agent reconciler
+// manager (design 16 §1.1). A binary that built only the Agent reconciler
 // would hold every gated candidate at EvalRunning with nothing running.
 func registerEvalController(mgr ctrl.Manager, evalSuiteInstalled func() bool, gateway controller.GatewayConfig) error {
 	evals, err := controller.NewEvalReconciler(mgr.GetClient(), mgr.GetAPIReader(),

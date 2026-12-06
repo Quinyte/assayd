@@ -539,21 +539,13 @@ func TestTheDriftCheckIsWiredIntoVerify(t *testing.T) {
 	if len(recipe) == 0 {
 		t.Fatal("no recipe lines found under `verify:`; this test is reading the wrong block")
 	}
-	// The reference must be REGENERATED, not just mentioned. A recipe line that
-	// echoes `$(MAKE) reference` instead of running it passed the original test.
-	// Match `$(MAKE) reference` at the start of a command (after tab and optional
-	// `@`), and reject it inside echo/printf/a comment.
-	runsMakeRef := regexp.MustCompile(`(?m)^\t@?\$\(MAKE\) reference\b`)
+	// SOURCE WIRING CHECK: The reference must be REGENERATED, not just mentioned.
+	// Match the exact standalone recipe line: tab, optional @, $(MAKE) reference,
+	// optional trailing whitespace, end of line. "-n" or other flags fail.
+	runsMakeRef := regexp.MustCompile(`(?m)^\t@?\$\(MAKE\) reference\s*$`)
 	if !runsMakeRef.MatchString(body) {
-		// Check if it's being echoed instead of run.
-		echoed := regexp.MustCompile(`(?m)^\t.*(?:echo|printf)[^\n]*\$\(MAKE\) reference`)
-		if echoed.MatchString(body) {
-			t.Error("`make verify` echoes '$(MAKE) reference' instead of running it, so a stale " +
-				"docs/reference/ would pass CI")
-		} else {
-			t.Error("no recipe line of `make verify` regenerates the reference (runs '$(MAKE) reference'), " +
-				"so a stale docs/reference/ would pass CI")
-		}
+		t.Error("`make verify` does not contain the exact recipe line `@$(MAKE) reference` " +
+			"(optional @ and trailing whitespace); docs/reference/ would not regenerate")
 	}
 	// The path must be in the argument list of the porcelain comparison, not
 	// merely somewhere in the block. crd-agent.md is covered by NOTHING else:
