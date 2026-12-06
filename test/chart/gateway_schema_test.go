@@ -38,7 +38,7 @@ func TestVendoredGatewaySchemaVersion(t *testing.T) {
 		t.Fatalf("parse schema: %v", err)
 	}
 
-	// The schema must NOT have spec.defaultScope (v1.7.0+ EXPERIMENTAL).
+	// The schema must NOT have spec.defaultScope: it is in the EXPERIMENTAL channel (v1.6.0 included), not in the v1.6.0 STANDARD CRD we install.
 	// This is the structural check: if someone updates to a newer schema
 	// that includes defaultScope, this fails.
 	specProps, ok := navigateSchema(schema, "properties", "spec", "properties")
