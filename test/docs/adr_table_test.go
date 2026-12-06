@@ -4,6 +4,7 @@
 package docs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,9 +20,8 @@ import (
 // document to get wrong; this test makes the table a checked index rather than
 // stale history.
 //
-// The test scans ONLY the contiguous Markdown table under the `### ADRs`
-// heading and stops at the first non-table line, so a row moved into a fenced
-// block fails.
+// The test reads ONLY the first real table under the `### ADRs` heading
+// (parseADRTable), so a row or the whole table moved into a fence fails.
 func TestEveryADRHasARowInArchitectureMd(t *testing.T) {
 	decisionsDir := filepath.Join(docsRoot, "decisions")
 	entries, err := os.ReadDir(decisionsDir)
@@ -64,156 +64,116 @@ func TestEveryADRHasARowInArchitectureMd(t *testing.T) {
 	}
 }
 
-// adrTableNumbers extracts ADR numbers from the contiguous table under the
-// `### ADRs` heading, stopping at the first non-table line after the table starts.
+// adrTableNumbers reads architecture.md and returns the ADR numbers in its
+// table under `### ADRs`, failing the test if no such table exists.
 func adrTableNumbers(t *testing.T, path string) map[string]bool {
 	t.Helper()
-	archBytes, err := os.ReadFile(path)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	arch := string(archBytes)
-
-	// Find the ### ADRs heading.
-	headingRe := regexp.MustCompile(`(?m)^### ADRs\s*$`)
-	loc := headingRe.FindStringIndex(arch)
-	if loc == nil {
-		t.Fatalf("%s has no `### ADRs` heading", path)
+	nums, err := parseADRTable(string(b))
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
-	afterHeading := arch[loc[1]:]
-
-	// Find the table: skip prose until the table header, then read contiguous rows.
-	lines := strings.Split(afterHeading, "\n")
-	tableRowRe := regexp.MustCompile(`^\|.*\|`)
-	delimiterRe := regexp.MustCompile(`^\|[-:|]+\|`)
-	rowRe := regexp.MustCompile(`^\|\s*(\d{4})\s*\|`)
-
-	tableNumbers := make(map[string]bool)
-	inTable := false
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			if inTable {
-				// Blank line inside table ends it.
-				break
-			}
-			continue
-		}
-		if !tableRowRe.MatchString(line) {
-			if inTable {
-				// Non-table line after table starts ends scanning.
-				break
-			}
-			// Non-table line before table (prose paragraph) is skipped.
-			continue
-		}
-		if delimiterRe.MatchString(line) {
-			inTable = true
-			continue
-		}
-		inTable = true
-		if m := rowRe.FindStringSubmatch(line); m != nil {
-			tableNumbers[m[1]] = true
-		}
-	}
-
-	if len(tableNumbers) < 30 {
+	if len(nums) < 30 {
 		t.Fatalf("found only %d ADR rows in %s's table; there are at least 30, so the parser is broken",
-			len(tableNumbers), path)
+			len(nums), path)
 	}
-	return tableNumbers
+	return nums
 }
 
-// TestADRTableReaderRejectsFencedRows verifies that a row moved into a fenced
-// block fails the test (mutation-check).
-func TestADRTableReaderRejectsFencedRows(t *testing.T) {
-	doc := `### ADRs
-
-| # | Decision | Status |
-|---|---|---|
-| 0001 | Codename | accepted |
-| 0002 | Doctrine | accepted |
-
-` + "```" + `
-| 0003 | In a fence | accepted |
-` + "```" + `
-`
-	numbers := testADRTableNumbers(t, doc)
-	if numbers["0003"] {
-		t.Error("a row in a fenced block should not be counted, but 0003 was found")
-	}
-	if !numbers["0001"] || !numbers["0002"] {
-		t.Error("rows before the fence should be counted")
-	}
-}
-
-// TestADRTableReaderDetectsMissingRow verifies that a removed row fails (mutation-check).
-func TestADRTableReaderDetectsMissingRow(t *testing.T) {
-	docWithRow := `### ADRs
-
-| # | Decision | Status |
-|---|---|---|
-| 0001 | Codename | accepted |
-| 0002 | Doctrine | accepted |
-`
-	docWithoutRow := `### ADRs
-
-| # | Decision | Status |
-|---|---|---|
-| 0001 | Codename | accepted |
-`
-	withRow := testADRTableNumbers(t, docWithRow)
-	withoutRow := testADRTableNumbers(t, docWithoutRow)
-
-	if !withRow["0002"] {
-		t.Error("0002 should be present in the full doc")
-	}
-	if withoutRow["0002"] {
-		t.Error("0002 should NOT be present when the row is removed")
-	}
-}
-
-// testADRTableNumbers is a test helper that parses a string doc instead of a file.
-func testADRTableNumbers(t *testing.T, doc string) map[string]bool {
-	t.Helper()
-
-	// Find the ### ADRs heading.
-	headingRe := regexp.MustCompile(`(?m)^### ADRs\s*$`)
-	loc := headingRe.FindStringIndex(doc)
+// parseADRTable returns the ADR numbers in the first real Markdown table
+// under the `### ADRs` heading: a header row immediately followed by a
+// delimiter row, outside any fenced block, read until the first non-table
+// line. Content inside ``` or ~~~ fences is never a table, so fencing a row
+// or the whole table removes it from the rendered index and from this result.
+func parseADRTable(doc string) (map[string]bool, error) {
+	loc := regexp.MustCompile(`(?m)^### ADRs\s*$`).FindStringIndex(doc)
 	if loc == nil {
-		t.Fatalf("doc has no `### ADRs` heading")
+		return nil, errors.New("no `### ADRs` heading")
 	}
-	afterHeading := doc[loc[1]:]
-
-	lines := strings.Split(afterHeading, "\n")
-	tableRowRe := regexp.MustCompile(`^\|.*\|`)
-	delimiterRe := regexp.MustCompile(`^\|[-:|]+\|`)
-	rowRe := regexp.MustCompile(`^\|\s*(\d{4})\s*\|`)
-
-	tableNumbers := make(map[string]bool)
-	inTable := false
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			if inTable {
-				break
+	lines := strings.Split(doc[loc[1]:], "\n")
+	isRow := func(l string) bool { return strings.HasPrefix(l, "|") && strings.HasSuffix(l, "|") }
+	delim := regexp.MustCompile(`^\|(\s*:?-+:?\s*\|)+$`)
+	rowNum := regexp.MustCompile(`^\|\s*(\d{4})\s*\|`)
+	fence := ""
+	for i := 0; i < len(lines); i++ {
+		l := strings.TrimSpace(lines[i])
+		if fence != "" {
+			if strings.HasPrefix(l, fence) {
+				fence = ""
 			}
 			continue
 		}
-		if !tableRowRe.MatchString(line) {
-			if inTable {
+		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
+			fence = l[:3]
+			continue
+		}
+		if strings.HasPrefix(l, "#") {
+			return nil, errors.New("no table under `### ADRs` before the next heading")
+		}
+		if !isRow(l) || i+1 >= len(lines) || !delim.MatchString(strings.TrimSpace(lines[i+1])) {
+			continue
+		}
+		nums := map[string]bool{}
+		for _, r := range lines[i+2:] {
+			r = strings.TrimSpace(r)
+			if !isRow(r) {
 				break
 			}
-			continue
+			if m := rowNum.FindStringSubmatch(r); m != nil {
+				nums[m[1]] = true
+			}
 		}
-		if delimiterRe.MatchString(line) {
-			inTable = true
-			continue
-		}
-		inTable = true
-		if m := rowRe.FindStringSubmatch(line); m != nil {
-			tableNumbers[m[1]] = true
-		}
+		return nums, nil
 	}
-	return tableNumbers
+	return nil, errors.New("no table under `### ADRs`")
+}
+
+// The parser the real test uses, on fixtures: a fenced row or a fenced table
+// is not the index, a removed row is missing, and a header without a
+// delimiter row is not a table.
+func TestTheADRTableParser(t *testing.T) {
+	table := "| # | Decision | Status |\n|---|---|---|\n| 0001 | Codename | accepted |\n| 0002 | Doctrine | accepted |\n"
+	fenced := func(body string) string { return "```\n" + body + "```\n" }
+	cases := []struct {
+		name    string
+		doc     string
+		want    []string
+		absent  []string
+		wantErr bool
+	}{
+		{name: "table", doc: "### ADRs\n\n" + table, want: []string{"0001", "0002"}},
+		{name: "row after the table in a fence", doc: "### ADRs\n\n" + table + "\n" + fenced("| 0003 | x | y |\n"),
+			want: []string{"0001", "0002"}, absent: []string{"0003"}},
+		{name: "whole table fenced", doc: "### ADRs\n\n" + fenced(table) + "\n## Next\n", wantErr: true},
+		{name: "row removed", doc: "### ADRs\n\n| # | D | S |\n|---|---|---|\n| 0001 | C | a |\n",
+			want: []string{"0001"}, absent: []string{"0002"}},
+		{name: "header without delimiter", doc: "### ADRs\n\n| # | D | S |\n| 0001 | C | a |\n", wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := parseADRTable(c.doc)
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("want an error, got rows %v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range c.want {
+				if !got[n] {
+					t.Errorf("%s missing", n)
+				}
+			}
+			for _, n := range c.absent {
+				if got[n] {
+					t.Errorf("%s counted, want absent", n)
+				}
+			}
+		})
+	}
 }
