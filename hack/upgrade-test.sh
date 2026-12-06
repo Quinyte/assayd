@@ -102,11 +102,13 @@ cleanup() {
     echo "    State dir: ${TMPDIR_RUN}"
     return
   fi
-  echo "==> cleanup: deleting clusters"
-  # Pass --kubeconfig to each delete to avoid touching caller's config.
-  kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true
-  kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true
-  kind delete cluster --name "${CLUSTER_3}" --kubeconfig "${KUBECONFIG_3}" >/dev/null 2>&1 || true
+  echo "==> cleanup: deleting clusters this run created"
+  # Only clusters this run created are deleted, so a failure before
+  # provisioning (e.g. the image build) touches no cluster. Pass --kubeconfig
+  # to each delete to avoid touching the caller's config.
+  if $CLUSTER_1_CREATED; then kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true; fi
+  if $CLUSTER_2_CREATED; then kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true; fi
+  if $CLUSTER_3_CREATED; then kind delete cluster --name "${CLUSTER_3}" --kubeconfig "${KUBECONFIG_3}" >/dev/null 2>&1 || true; fi
   rm -rf "${TMPDIR_RUN}"
 
   # Safety check: verify caller's kubeconfig was not touched.
