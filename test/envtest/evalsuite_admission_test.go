@@ -5,8 +5,6 @@ package envtest
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,28 +14,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/yaml"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
+	"github.com/Quinyte/assayd/internal/testkit"
 )
 
-// generatedEvalSuiteCRDPath is controller-gen's output, which these tests
-// install and refuse through. The chart does not ship it yet (design 16 §1.1
-// build step 6 adds it to charts/assayd/crds/).
-var generatedEvalSuiteCRDPath = filepath.Join("..", "..", "config", "crd", "assayd.dev_evalsuites.yaml")
-
-func readGeneratedEvalSuiteCRD(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
-	t.Helper()
-	b, err := os.ReadFile(generatedEvalSuiteCRDPath)
-	if err != nil {
-		t.Fatalf("read the generated EvalSuite CRD (run `make manifests`): %v", err)
-	}
-	var crd apiextensionsv1.CustomResourceDefinition
-	if err := yaml.Unmarshal(b, &crd); err != nil {
-		t.Fatalf("parse the generated EvalSuite CRD: %v", err)
-	}
-	return &crd
-}
+const evalSuiteCRDFile = "assayd.dev_evalsuites.yaml"
 
 // installGeneratedEvalSuiteCRD makes the API server serve the generated
 // EvalSuite CRD, whatever an earlier test left. Envtest loads config/crd at
@@ -48,7 +30,7 @@ func readGeneratedEvalSuiteCRD(t *testing.T) *apiextensionsv1.CustomResourceDefi
 func installGeneratedEvalSuiteCRD(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	want := readGeneratedEvalSuiteCRD(t)
+	want := testkit.GeneratedCRD(t, evalSuiteCRDFile)
 
 	var have apiextensionsv1.CustomResourceDefinition
 	err := k8s.Get(ctx, client.ObjectKey{Name: want.Name}, &have)

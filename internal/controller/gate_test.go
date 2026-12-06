@@ -6,8 +6,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -20,9 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/yaml"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
+	"github.com/Quinyte/assayd/internal/testkit"
 )
 
 const (
@@ -323,24 +321,13 @@ func TestEvalFailedNamesTheCasesTheScoreAndThePair(t *testing.T) {
 	}
 }
 
-func generatedAgentCRD(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "assayd.dev_agents.yaml"))
-	if err != nil {
-		t.Fatalf("read the generated Agent CRD: %v", err)
-	}
-	var crd apiextensionsv1.CustomResourceDefinition
-	if err := yaml.Unmarshal(b, &crd); err != nil {
-		t.Fatalf("parse the generated Agent CRD: %v", err)
-	}
-	return &crd
-}
+const agentCRDFile = "assayd.dev_agents.yaml"
 
 // The schema check against the GENERATED Agent CRD: it finds nothing missing
 // there, and names each of the nine fields, and cases' claim, when the CRD
 // lacks it. passed is the ninth (design 16 A25.6).
 func TestTheSchemaCheckReadsTheGeneratedAgentCRD(t *testing.T) {
-	if missing := evalRecordMissingFrom(generatedAgentCRD(t)); len(missing) != 0 {
+	if missing := evalRecordMissingFrom(testkit.GeneratedCRD(t, agentCRDFile)); len(missing) != 0 {
 		t.Fatalf("the generated Agent CRD reads as missing %v; it carries every eval-record field", missing)
 	}
 	evalOf := func(crd *apiextensionsv1.CustomResourceDefinition) apiextensionsv1.JSONSchemaProps {
@@ -354,7 +341,7 @@ func TestTheSchemaCheckReadsTheGeneratedAgentCRD(t *testing.T) {
 	}
 	for _, f := range []string{"suiteDigest", "endpointPath", "cardDigest", "blocked", "blockedFor",
 		"verdict", "cases", "failed", "passed"} {
-		crd := generatedAgentCRD(t)
+		crd := testkit.GeneratedCRD(t, agentCRDFile)
 		ev := evalOf(crd)
 		delete(ev.Properties, f)
 		setEval(crd, ev)
@@ -362,7 +349,7 @@ func TestTheSchemaCheckReadsTheGeneratedAgentCRD(t *testing.T) {
 			t.Errorf("a CRD without status.eval.%s reads as missing %v", f, got)
 		}
 	}
-	crd := generatedAgentCRD(t)
+	crd := testkit.GeneratedCRD(t, agentCRDFile)
 	ev := evalOf(crd)
 	cases := ev.Properties["cases"]
 	delete(cases.Items.Schema.Properties, "claim")
@@ -371,7 +358,7 @@ func TestTheSchemaCheckReadsTheGeneratedAgentCRD(t *testing.T) {
 	if got := evalRecordMissingFrom(crd); len(got) != 1 || got[0] != "cases[].claim" {
 		t.Errorf("a CRD whose cases carry no claim reads as missing %v", got)
 	}
-	crd = generatedAgentCRD(t)
+	crd = testkit.GeneratedCRD(t, agentCRDFile)
 	crd.Spec.Versions[0].Name = "v1beta1"
 	if got := evalRecordMissingFrom(crd); len(got) != 9 {
 		t.Errorf("a CRD with no v1alpha1 version reads as missing %v; want all nine", got)
@@ -400,7 +387,7 @@ func (f *flakyCRDReader) Get(_ context.Context, _ client.ObjectKey, obj client.O
 // leaves that answer standing, however old, as the EvalSuite detector does.
 func TestTheSchemaCheckCachesItsAnswerAndKeepsItOnAFailedRead(t *testing.T) {
 	ctx := context.Background()
-	f := &flakyCRDReader{crd: generatedAgentCRD(t), fail: true}
+	f := &flakyCRDReader{crd: testkit.GeneratedCRD(t, agentCRDFile), fail: true}
 	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: 50 * time.Millisecond}
 	if _, err := r.evalRecordMissing(ctx); err == nil {
 		t.Fatal("a failed read with nothing cached gave an answer")
@@ -530,7 +517,7 @@ func (c *countingSink) counts() (info, error int) {
 func TestTheSchemaCheckLogsOncePerTransition(t *testing.T) {
 	sink := &countingSink{}
 	ctx := log.IntoContext(context.Background(), logr.New(sink))
-	f := &flakyCRDReader{crd: generatedAgentCRD(t), fail: true}
+	f := &flakyCRDReader{crd: testkit.GeneratedCRD(t, agentCRDFile), fail: true}
 	// A zero TTL is the default, 30 s; one nanosecond makes every call read.
 	r := &AgentReconciler{Reader: f, EvalRecordCheckTTL: time.Nanosecond}
 	expect := func(when string, wantInfo, wantError int) {
