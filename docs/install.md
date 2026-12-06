@@ -117,7 +117,7 @@ kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-oper
 
 The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image and pushing it to a registry your cluster can pull from.
 
-**On kind:** use `hack/quickstart.sh` (issue #193), which builds the image, loads it into kind, and installs the chart with quickstart values. See `hack/quickstart.sh --help`.
+**On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
 
 **On any cluster:**
 
