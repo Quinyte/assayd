@@ -82,7 +82,11 @@ print_delete_instructions() {
   fi
 }
 
-# Cleanup: stop port-forward, optionally print delete instructions.
+# Temp files to clean up on exit. These are curl response files and the auth
+# header file. We preserve the kubeconfig and owner records that --delete needs.
+CLEANUP_FILES=()
+
+# Cleanup: stop port-forward, remove temp files, optionally print delete instructions.
 # Called on EXIT, INT, TERM. Preserves the original exit code.
 cleanup() {
   local exit_code=$?
@@ -92,6 +96,14 @@ cleanup() {
     kill "${PF_PID}" 2>/dev/null || true
     wait "${PF_PID}" 2>/dev/null || true
     PF_PID=""
+  fi
+
+  # Clean up temp files (response files, auth header). These are not needed
+  # for --delete and should not leak credentials or partial responses.
+  if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
+    for f in "${CLEANUP_FILES[@]}"; do
+      rm -f "$f" 2>/dev/null || true
+    done
   fi
 
   # On failure, print instructions. Do NOT delete anything automatically on
@@ -223,16 +235,10 @@ delete_cluster() {
   exit 0
 }
 
-# Parse arguments. Only no arguments, --delete, -h and --help are accepted.
-case "${1:-}" in
-  "")
-    # No arguments: proceed with provisioning.
-    ;;
-  --delete)
-    delete_cluster
-    ;;
-  -h|--help)
-    cat <<EOF
+# Parse arguments. Exactly 0 args provisions, exactly 1 arg must be
+# --delete/-h/--help, anything else (including an empty string) is usage + exit 2.
+usage_quickstart() {
+  cat <<EOF
 Usage: $0 [--delete | -h | --help]
 
   (no args)   Run the quickstart: create a kind cluster, install assayd,
@@ -244,14 +250,31 @@ Usage: $0 [--delete | -h | --help]
 Environment:
   CLUSTER     Kind cluster name (default: assayd-quickstart).
 EOF
-    exit 0
-    ;;
-  *)
-    echo "error: unknown argument: $1" >&2
-    echo "       Run '$0 --help' for usage." >&2
-    exit 1
-    ;;
-esac
+}
+
+if [[ $# -eq 0 ]]; then
+  # No arguments: proceed with provisioning.
+  :
+elif [[ $# -eq 1 ]]; then
+  case "$1" in
+    --delete)
+      delete_cluster
+      ;;
+    -h|--help)
+      usage_quickstart
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      usage_quickstart >&2
+      exit 2
+      ;;
+  esac
+else
+  echo "error: too many arguments: $*" >&2
+  usage_quickstart >&2
+  exit 2
+fi
 
 check_tools
 
@@ -289,7 +312,9 @@ export KUBECONFIG="${KCFG}"
 send_a2a_request() {
   local msg_id="$1" msg_text="$2"
   local resp_file="${STATE_DIR}/response-${msg_id}.json"
-  local headers_file="${STATE_DIR}/headers-${msg_id}.txt"
+
+  # Register for cleanup on any exit (timeout, signal, error).
+  CLEANUP_FILES+=("${resp_file}")
 
   # Build the request body.
   local body
@@ -305,7 +330,7 @@ send_a2a_request() {
     -H @"${API_KEY_FILE}" \
     -d "${body}")
   RESPONSE=$(cat "${resp_file}")
-  rm -f "${resp_file}" "${headers_file}"
+  rm -f "${resp_file}"
 
   # Parse the response.
   TASK_STATE=$(echo "${RESPONSE}" | jq -r '.task.status.state // empty' 2>/dev/null || true)
@@ -403,10 +428,11 @@ if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   echo "::add-mask::${API_KEY}"
 fi
 # Write the API key to a header file (mode 600) so curl reads it from there
-# instead of from argv, where `ps` would expose it.
+# instead of from argv, where `ps` would expose it. Register for cleanup.
 API_KEY_FILE="${STATE_DIR}/auth-header"
 printf 'Authorization: Bearer %s' "${API_KEY}" > "${API_KEY_FILE}"
 chmod 600 "${API_KEY_FILE}"
+CLEANUP_FILES+=("${API_KEY_FILE}")
 echo "    API key created; its hash is in the run namespace's key set"
 
 # Wait for the Agent to become Ready.

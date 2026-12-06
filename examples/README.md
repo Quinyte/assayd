@@ -12,6 +12,11 @@ A minimal example that shows assayd's core loop: a revision passes its EvalSuite
 - `kubectl` configured with an explicit context (this example never uses the ambient context)
 - `jq` (the api-key.sh script uses it to JSON-encode the key entry)
 
+**RBAC for API keys:** The `api-key.sh` script needs two permissions beyond what a plain user has:
+
+1. **Namespace list** (cluster-scoped): to discover the run namespace (`assayd-run-<ns>`) by label. The operator hashes long namespace names, so the script cannot concatenate the name.
+2. **ConfigMap write** in the run namespace: to create or patch the key set.
+
 **Admission for API keys:** On stock kind, the admin is `kubernetes-admin` in group `kubeadm:cluster-admins`, not `system:masters`, so the chart's `assayd-api-keys` admission policy denies writes to the key ConfigMap. The Path B command in `docs/install.md` lists both `system:masters` and `kubeadm:cluster-admins`; the quickstart lists `kubeadm:cluster-admins`. For a custom install, pass the full list you intend, because the flag replaces it: `--set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}'`.
 
 ## Files
@@ -135,8 +140,18 @@ Meanwhile, the first revision keeps serving every request through the gateway â€
 
 ## Cleanup
 
+To revoke the key you created (without affecting other keys in the shared ConfigMap), use the JSON patch command the script printed. For example:
+
+```bash
+# Revoke a specific key (the entry name is printed by api-key.sh)
+kubectl --context "$CONTEXT" -n "assayd-run-$NAMESPACE" patch configmap assayd-api-keys \
+  --type=json -p '[{"op":"remove","path":"/data/key-<hash>"}]'
+```
+
+To remove the resources entirely:
+
 ```bash
 kubectl --context "$CONTEXT" -n "$NAMESPACE" delete agent echo
 kubectl --context "$CONTEXT" -n "$NAMESPACE" delete evalsuite echo-suite
-kubectl --context "$CONTEXT" -n "assayd-run-$NAMESPACE" delete configmap assayd-api-keys
+# The run namespace and its contents are deleted by the operator when no Agents reference it.
 ```

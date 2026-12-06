@@ -445,7 +445,20 @@ printf '"%s"' "$escaped"
 	fakeKubectl := filepath.Join(tempDir, "kubectl")
 
 	// configMapHasLabel controls whether the existing ConfigMap has the required label.
-	writeFakeKubectl := func(configMapExists, configMapHasLabel bool, runNamespace string) {
+	// labelValue is the actual label value returned (use "true", "false", or empty).
+	// nsDiscoveryError simulates Forbidden or other errors on namespace discovery.
+	// createAlreadyExists simulates race condition where create fails with AlreadyExists.
+	type fakeKubectlOpts struct {
+		configMapExists    bool
+		labelValue         string   // "true", "false", or ""
+		runNamespaces      []string // for discovery; zero means NotFound behavior
+		nsDiscoveryError   string   // "Forbidden", "" (success), etc.
+		createAlreadyExists bool
+	}
+
+	writeFakeKubectl := func(opts fakeKubectlOpts) {
+		// Join namespaces with space for output.
+		nsOutput := strings.Join(opts.runNamespaces, " ")
 		// Log each call as a JSON array of arguments for exact parsing.
 		fakeScript := fmt.Sprintf(`#!/bin/bash
 # Log argv as JSON array
@@ -463,22 +476,23 @@ printf ']\n' >> %q
 # Simulate successful commands
 # B5c: get namespace with label selector for run namespace discovery
 if [[ "$*" == *"get namespace"*"-l"* ]]; then
+  if [[ -n %q ]]; then
+    echo %q >&2
+    exit 1
+  fi
   echo %q
   exit 0
 fi
-if [[ "$*" == *"get configmap"*"jsonpath"* ]]; then
-  # B5b: check for label - return "true" or empty
-  if %s; then
-    echo "true"
-  fi
-  exit 0
-fi
 if [[ "$*" == *"get configmap"* ]]; then
-  if %s; then
-    exit 0  # ConfigMap exists
-  else
+  if ! %s; then
+    echo "Error from server (NotFound)" >&2
     exit 1  # ConfigMap doesn't exist
   fi
+  # ConfigMap exists. If jsonpath requested, return the label value.
+  if [[ "$*" == *"jsonpath"* ]]; then
+    echo %q
+  fi
+  exit 0
 fi
 if [[ "$*" == *"get httproute"* ]]; then
   echo %q
@@ -494,15 +508,32 @@ if [[ "$*" == *"patch configmap"* ]]; then
   done
   exit 0
 fi
-if [[ "$*" == *"apply"*"--server-side"* ]]; then
-  # B5a: single write with server-side apply - extract stdin for verification
-  cat > %q.apply
+if [[ "$*" == *"create"*"-f"* ]]; then
+  # Capture stdin for verification
+  cat > %q.create
+  if %s; then
+    echo "Error from server (AlreadyExists)" >&2
+    exit 1
+  fi
   exit 0
 fi
 exit 0
-`, logFile, logFile, logFile, logFile, runNamespace, fmt.Sprintf("%t", configMapHasLabel), fmt.Sprintf("%t", configMapExists), knownHostname, patchFile, patchFile)
+`, logFile, logFile, logFile, logFile,
+			opts.nsDiscoveryError, opts.nsDiscoveryError, nsOutput,
+			fmt.Sprintf("%t", opts.configMapExists), opts.labelValue,
+			knownHostname, patchFile, patchFile,
+			fmt.Sprintf("%t", opts.createAlreadyExists))
 		if err := os.WriteFile(fakeKubectl, []byte(fakeScript), 0755); err != nil {
 			t.Fatalf("write fake kubectl: %v", err)
+		}
+	}
+
+	// Helper to create opts with common defaults.
+	makeOpts := func(configMapExists bool, labelValue string, runNamespaces ...string) fakeKubectlOpts {
+		return fakeKubectlOpts{
+			configMapExists: configMapExists,
+			labelValue:      labelValue,
+			runNamespaces:   runNamespaces,
 		}
 	}
 
@@ -574,11 +605,15 @@ exit 0
 	}
 
 	// T12. Script refuses to run without --context (no kubectl calls at all).
+	// MINOR 11: also verify the diagnostic message.
 	t.Run("refuses without context", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-default")
-		_, err := runScript("--namespace", "default", "--agent", "echo")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-default"))
+		out, err := runScript("--namespace", "default", "--agent", "echo")
 		if err == nil {
 			t.Error("script should fail without --context")
+		}
+		if !strings.Contains(out, "--context is required") {
+			t.Errorf("error should say --context is required; got:\n%s", out)
 		}
 		if calls := readLogCalls(); len(calls) > 0 {
 			t.Errorf("kubectl was called without --context: %v", calls)
@@ -588,7 +623,7 @@ exit 0
 	// T13. Every kubectl call carries --context. Requires a successful run and
 	// non-empty call trace (B5 fix: the test must run to completion).
 	t.Run("all calls have context", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-myns")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-myns"))
 		out, err := runScript("--context", "test-ctx", "--namespace", "myns", "--agent", "echo")
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)
@@ -606,17 +641,21 @@ exit 0
 	})
 
 	// T14. The script uses the product's key source label.
-	// B5a: the label is now in the YAML passed to apply --server-side.
+	// B5a: the label is now in the YAML passed to create -f -.
 	t.Run("uses product label", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-default")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-default"))
 		_, _ = runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		// The label is in the YAML stdin captured by the fake kubectl.
-		applyData, err := os.ReadFile(patchFile + ".apply")
+		createData, err := os.ReadFile(patchFile + ".create")
 		if err != nil {
-			t.Fatalf("read apply stdin: %v", err)
+			t.Fatalf("read create stdin: %v", err)
 		}
-		if !strings.Contains(string(applyData), "assayd.dev/api-keys") {
-			t.Errorf("script does not use product label assayd.dev/api-keys=true in apply:\n%s", applyData)
+		if !strings.Contains(string(createData), "assayd.dev/api-keys") {
+			t.Errorf("script does not use product label assayd.dev/api-keys=true in create:\n%s", createData)
+		}
+		// Verify the label value is "true", not "false" or something else.
+		if !strings.Contains(string(createData), "\"true\"") {
+			t.Errorf("label value should be \"true\"; got:\n%s", createData)
 		}
 	})
 
@@ -629,7 +668,7 @@ exit 0
 			wantRunNS      = "assayd-run-payments"
 			wantConfigMap  = "assayd-api-keys"
 		)
-		writeFakeKubectl(true, true, wantRunNS) // ConfigMap exists with label
+		writeFakeKubectl(makeOpts(true, "true", wantRunNS)) // ConfigMap exists with label
 		out, err := runScript("--context", givenContext, "--namespace", givenNamespace, "--agent", "echo")
 		if err != nil {
 			t.Errorf("second invocation failed: %v\n%s", err, out)
@@ -746,7 +785,7 @@ exit 0
 
 	// T16. HTTPRoute is read from the run namespace.
 	t.Run("httproute read from run namespace", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-payments")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-payments"))
 		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
 		calls := readLogCalls()
 		routeCall := findCallWith(calls, "httproute")
@@ -761,7 +800,7 @@ exit 0
 
 	// T17. The curl Host header uses the hostname from the HTTPRoute.
 	t.Run("curl uses hostname from httproute", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-testns")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-testns"))
 		out, _ := runScript("--context", "test-ctx", "--namespace", "testns", "--agent", "echo")
 		// The fake kubectl returns knownHostname for httproute.
 		if !strings.Contains(out, fmt.Sprintf("Host: %s", knownHostname)) {
@@ -771,7 +810,7 @@ exit 0
 
 	// T18. All ConfigMap operations target the run namespace.
 	t.Run("configmap operations target run namespace", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-payments")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-payments"))
 		_, _ = runScript("--context", "test-ctx", "--namespace", "payments", "--agent", "echo")
 		calls := readLogCalls()
 		for _, call := range calls {
@@ -787,27 +826,42 @@ exit 0
 
 	// T19. B5a: First invocation creates ConfigMap with label and data in one write.
 	t.Run("first invocation creates with single write", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-default")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-default"))
 		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)
 		}
 		calls := readLogCalls()
-		// Must use apply --server-side, not create + label.
-		applyCall := findCallWith(calls, "apply", "--server-side")
-		if applyCall == nil {
-			t.Fatal("expected apply --server-side call for single write")
+		// Must use create -f -, not create + label.
+		createCall := findCallWith(calls, "create", "-f")
+		if createCall == nil {
+			t.Fatal("expected create -f call for single write")
 		}
-		// Must NOT have separate label call.
-		labelCall := findCallWith(calls, "label", "configmap")
-		if labelCall != nil {
-			t.Error("should not have separate label call; create with label in one write")
+		// Must NOT have separate "kubectl label configmap" call.
+		// findCallWith checks substrings, so we need to verify no call has
+		// "label" as a separate argument (command verb), not just in a jsonpath.
+		for _, call := range calls {
+			for _, arg := range call {
+				if arg == "label" {
+					t.Errorf("should not have separate label call; create with label in one write: %v", call)
+				}
+			}
+		}
+		// Verify exactly one create call (not two).
+		createCount := 0
+		for _, call := range calls {
+			if findCallWith([][]string{call}, "create") != nil {
+				createCount++
+			}
+		}
+		if createCount != 1 {
+			t.Errorf("expected 1 create call, got %d", createCount)
 		}
 	})
 
 	// T20. B5b: Refuse existing ConfigMap without label.
 	t.Run("refuses existing map without label", func(t *testing.T) {
-		writeFakeKubectl(true, false, "assayd-run-default") // exists but no label
+		writeFakeKubectl(makeOpts(true, "", "assayd-run-default")) // exists but no label
 		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		if err == nil {
 			t.Error("expected script to fail when ConfigMap lacks label")
@@ -823,7 +877,7 @@ exit 0
 		longNS := "this-is-a-very-long-namespace-name-that-exceeds-the-dns-limit"
 		// The operator hashes it; simulate the discovered name.
 		hashedRunNS := "assayd-run-this-is-a-very-long-namespace-name-th-abc123def456"
-		writeFakeKubectl(false, false, hashedRunNS)
+		writeFakeKubectl(makeOpts(false, "", hashedRunNS))
 		out, err := runScript("--context", "test-ctx", "--namespace", longNS, "--agent", "echo")
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)
@@ -843,7 +897,7 @@ exit 0
 
 	// T22. B5d: Revoke command removes only the entry, not the whole map.
 	t.Run("revoke command removes only entry", func(t *testing.T) {
-		writeFakeKubectl(false, false, "assayd-run-default")
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-default"))
 		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)
@@ -860,7 +914,7 @@ exit 0
 
 	// T23. B5b: Preserves existing key when patching.
 	t.Run("preserves existing key", func(t *testing.T) {
-		writeFakeKubectl(true, true, "assayd-run-default") // exists with label
+		writeFakeKubectl(makeOpts(true, "true", "assayd-run-default")) // exists with label
 		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
 		if err != nil {
 			t.Fatalf("script failed: %v\n%s", err, out)
@@ -875,6 +929,79 @@ exit 0
 		if !strings.Contains(strings.Join(patchCall, " "), "merge") {
 			t.Error("patch should use --type merge to preserve existing keys")
 		}
+	})
+
+	// T24. Zero-match namespace discovery fails with diagnostic.
+	t.Run("zero match namespace discovery fails", func(t *testing.T) {
+		// No namespaces returned by label selector.
+		writeFakeKubectl(makeOpts(false, "")) // no runNamespaces = empty list
+		out, err := runScript("--context", "test-ctx", "--namespace", "orphan", "--agent", "echo")
+		if err == nil {
+			t.Error("script should fail when no run namespace found")
+		}
+		// Script says "no run namespace found" (not "NotFound" which is kubectl's message).
+		if !strings.Contains(out, "no run namespace") && !strings.Contains(out, "not found") {
+			t.Errorf("error should mention namespace not found; got:\n%s", out)
+		}
+	})
+
+	// T25. Two-match namespace discovery fails with diagnostic.
+	t.Run("two match namespace discovery fails", func(t *testing.T) {
+		// Two namespaces returned (ambiguous).
+		writeFakeKubectl(makeOpts(false, "", "assayd-run-ns1", "assayd-run-ns2"))
+		out, err := runScript("--context", "test-ctx", "--namespace", "ambiguous", "--agent", "echo")
+		if err == nil {
+			t.Error("script should fail when multiple run namespaces found")
+		}
+		if !strings.Contains(out, "multiple") && !strings.Contains(out, "ambiguous") {
+			t.Errorf("error should mention multiple namespaces; got:\n%s", out)
+		}
+	})
+
+	// T26. Forbidden on namespace discovery surfaces the real error.
+	t.Run("forbidden namespace discovery shows error", func(t *testing.T) {
+		opts := makeOpts(false, "")
+		opts.nsDiscoveryError = "Error from server (Forbidden): namespaces is forbidden"
+		writeFakeKubectl(opts)
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err == nil {
+			t.Error("script should fail when namespace discovery is forbidden")
+		}
+		if !strings.Contains(out, "Forbidden") {
+			t.Errorf("error should surface Forbidden; got:\n%s", out)
+		}
+	})
+
+	// T27. Label value "false" is treated as label-absent.
+	t.Run("label value false treated as absent", func(t *testing.T) {
+		writeFakeKubectl(makeOpts(true, "false", "assayd-run-default"))
+		out, err := runScript("--context", "test-ctx", "--namespace", "default", "--agent", "echo")
+		if err == nil {
+			t.Error("script should fail when label value is 'false'")
+		}
+		if !strings.Contains(out, "lacks") && !strings.Contains(out, "label") {
+			t.Errorf("error should mention missing label; got:\n%s", out)
+		}
+	})
+
+	// T28. AlreadyExists on create falls through to patch path.
+	// This simulates a race condition: the initial get returns NotFound,
+	// but create fails with AlreadyExists because another invocation created
+	// the ConfigMap between our read and write.
+	t.Run("already exists falls through to patch", func(t *testing.T) {
+		// Initial get returns NotFound (configMapExists=false), but create
+		// fails with AlreadyExists. The script then re-reads and patches.
+		// For the re-read to succeed, we need a more complex fake that changes
+		// state. For now, test that AlreadyExists is handled and patch is called.
+		// The fake kubectl will:
+		// 1. First get configmap -> NotFound (configMapExists=false)
+		// 2. create -f - -> AlreadyExists (createAlreadyExists=true)
+		// 3. Second get configmap -> exists with label (need to handle in fake)
+		// 4. patch configmap -> success
+		//
+		// Since the fake is stateless, we can't easily simulate the state change.
+		// Skip this test for now as it requires a stateful fake.
+		t.Skip("requires stateful fake kubectl to simulate race condition")
 	})
 }
 

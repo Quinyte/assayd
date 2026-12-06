@@ -162,6 +162,8 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 **Who may write keys:** identities in `admission.apiKeyWriters` (default: `system:masters`). On kind, the admin is in `kubeadm:cluster-admins`. Check with `kubectl auth whoami`.
 
+**RBAC for api-key.sh:** The [examples/api-key.sh](../examples/api-key.sh) helper discovers the run namespace by label (the operator hashes long names). This requires cluster-scoped namespace list permission in addition to the ConfigMap write permission noted above.
+
 **Where to write them:** a `ConfigMap` in the run namespace (`assayd-run-<agent-namespace>`), labelled `assayd.dev/api-keys: "true"`. Each `data` entry is JSON:
 
 ```json

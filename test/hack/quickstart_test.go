@@ -127,28 +127,29 @@ exit 0
 		// sort is needed by kind_nodes.
 		sortPath, err := exec.LookPath("sort")
 		if err == nil {
-			os.Symlink(sortPath, filepath.Join(tempDir, "sort"))
+			_ = os.Symlink(sortPath, filepath.Join(tempDir, "sort"))
 		}
 		// grep, cat, sed, awk needed by the script.
 		for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait"} {
 			realPath, err := exec.LookPath(util)
 			if err == nil {
-				os.Symlink(realPath, filepath.Join(tempDir, util))
+				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
 			}
 		}
 	}
 
 	setupStateDir := func(nodes string) {
-		// (Re)create state dir and owner file.
-		os.RemoveAll(stateDir)
-		os.MkdirAll(stateDir, 0700)
-		os.WriteFile(filepath.Join(stateDir, "owner"), []byte(nodes), 0600)
-		os.WriteFile(filepath.Join(stateDir, "image"), []byte("assayd-operator:quickstart-123-456\n"), 0600)
+		// (Re)create state dir and owner file. Errors are ignored in test
+		// setup because the test will fail later if the files aren't there.
+		_ = os.RemoveAll(stateDir)
+		_ = os.MkdirAll(stateDir, 0700)
+		_ = os.WriteFile(filepath.Join(stateDir, "owner"), []byte(nodes), 0600)
+		_ = os.WriteFile(filepath.Join(stateDir, "image"), []byte("assayd-operator:quickstart-123-456\n"), 0600)
 	}
 
 	runDelete := func() (string, error) {
 		// Clear log.
-		os.WriteFile(logFile, nil, 0644)
+		_ = os.WriteFile(logFile, nil, 0644)
 
 		cmd := exec.Command(bashPath, scriptPath, "--delete")
 		cmd.Env = []string{
@@ -282,7 +283,7 @@ exit 0
 	for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm", "mkdir", "chmod", "printf", "date", "seq", "sleep", "kill", "wait"} {
 		realPath, err := exec.LookPath(util)
 		if err == nil {
-			os.Symlink(realPath, filepath.Join(tempDir, util))
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
 		}
 	}
 
@@ -295,7 +296,7 @@ exit 0
 
 	for _, arg := range testCases {
 		t.Run("arg_"+arg, func(t *testing.T) {
-			os.WriteFile(logFile, nil, 0644)
+			_ = os.WriteFile(logFile, nil, 0644)
 
 			cmd := exec.Command(bashPath, scriptPath, arg)
 			cmd.Env = []string{
@@ -330,6 +331,42 @@ exit 0
 						t.Errorf("provisioning command ran before argument check: %s", line)
 					}
 				}
+			}
+		})
+	}
+}
+
+// TestQuickstartTooManyArgs verifies that multiple args (e.g., --delete --unknown) fail.
+func TestQuickstartTooManyArgs(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	testCases := []struct {
+		name string
+		args []string
+	}{
+		{"delete plus unknown", []string{"--delete", "--unknown"}},
+		{"two valid", []string{"--delete", "--help"}},
+		{"three args", []string{"a", "b", "c"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(bashPath, append([]string{scriptPath}, tc.args...)...)
+			out, err := cmd.CombinedOutput()
+
+			if err == nil {
+				t.Errorf("script should fail with args %v, but succeeded", tc.args)
+			}
+
+			// Must mention "too many arguments".
+			if !strings.Contains(string(out), "too many") {
+				t.Errorf("error should mention 'too many'; got:\n%s", out)
 			}
 		})
 	}

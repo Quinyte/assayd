@@ -63,14 +63,41 @@ fi
 # Active kubeconfig for kubectl/helm calls.
 ACTIVE_KUBECONFIG=""
 
+# Track which clusters were created and which were deleted.
+# Used by KEEP=1 to report only observed survivors.
+CLUSTER_1_CREATED=false
+CLUSTER_2_CREATED=false
+CLUSTER_3_CREATED=false
+CLUSTER_1_DELETED=false
+CLUSTER_2_DELETED=false
+CLUSTER_3_DELETED=false
+FAILED_DELETES=""
+
 # --- Cleanup -----------------------------------------------------------------
 cleanup() {
   local exit_code=$?
   if [ "${KEEP:-0}" = "1" ]; then
-    # B6c: Only cluster 3 survives to this point. Clusters 1 and 2 are deleted
-    # between phases, so reporting them here was misleading.
-    echo "==> KEEP=1: surviving cluster and kubeconfig kept"
-    echo "    CLUSTER_3=${CLUSTER_3} KUBECONFIG_3=${KUBECONFIG_3}"
+    # Report only clusters that were created and not deleted.
+    local survivors=""
+    if $CLUSTER_1_CREATED && ! $CLUSTER_1_DELETED; then
+      survivors+="    CLUSTER_1=${CLUSTER_1} KUBECONFIG_1=${KUBECONFIG_1}\n"
+    fi
+    if $CLUSTER_2_CREATED && ! $CLUSTER_2_DELETED; then
+      survivors+="    CLUSTER_2=${CLUSTER_2} KUBECONFIG_2=${KUBECONFIG_2}\n"
+    fi
+    if $CLUSTER_3_CREATED && ! $CLUSTER_3_DELETED; then
+      survivors+="    CLUSTER_3=${CLUSTER_3} KUBECONFIG_3=${KUBECONFIG_3}\n"
+    fi
+    if [ -n "${survivors}" ]; then
+      echo "==> KEEP=1: surviving clusters and kubeconfigs kept"
+      printf "%b" "${survivors}"
+    else
+      echo "==> KEEP=1: no clusters survived to keep"
+    fi
+    if [ -n "${FAILED_DELETES}" ]; then
+      echo "    WARNING: these deletes failed during the run:"
+      printf "%b" "${FAILED_DELETES}"
+    fi
     echo "    State dir: ${TMPDIR_RUN}"
     return
   fi
@@ -152,25 +179,34 @@ crd_exists() {
 
 # crd_has_field checks if a CRD's schema has a specific field path.
 # Usage: crd_has_field agents.assayd.dev status.eval.passed
-# B6a: Read the CRD once and fail on API errors, then inspect. The old code
-# suppressed stderr and treated any failure (including API errors) as "field
-# absent", which masked real failures.
+# B6a: Read the CRD once and fail on API errors, then inspect. Stderr is
+# captured separately so a warning on stderr with empty stdout does not
+# count as field-present. A NotFound for the CRD is an error (use crd_exists
+# for optional CRDs).
 crd_has_field() {
   local crd="$1" field_path="$2"
-  local jq_path output
+  local jq_path stdout_out stderr_out exit_code
   # Convert dotted path to jsonpath: status.eval.passed -> .properties.status.properties.eval.properties.passed
   jq_path="${field_path//./.properties.}"
   jq_path=".properties.${jq_path}"
-  # Read the CRD once, fail on API error.
-  if ! output=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get "crd/${crd}" -o jsonpath="{.spec.versions[0].schema.openAPIV3Schema${jq_path}}" --request-timeout=10s 2>&1); then
-    # Distinguish NotFound from API errors.
-    if echo "${output}" | grep -q "NotFound"; then
-      return 1  # CRD not found, field absent
-    fi
-    die "API error reading CRD ${crd}: ${output}"
+
+  # Read the CRD once. Capture stdout and stderr separately so a warning
+  # on stderr with empty stdout does not count as field-present.
+  stderr_out=$(mktemp)
+  stdout_out=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" get "crd/${crd}" \
+    -o jsonpath="{.spec.versions[0].schema.openAPIV3Schema${jq_path}}" \
+    --request-timeout=10s 2>"${stderr_out}") && exit_code=0 || exit_code=$?
+  local stderr_content
+  stderr_content=$(cat "${stderr_out}")
+  rm -f "${stderr_out}"
+
+  if [ $exit_code -ne 0 ]; then
+    # NotFound for a required CRD (this function is for required CRDs) is an error.
+    die "API error reading CRD ${crd}: ${stderr_content}"
   fi
-  # Field exists if the jsonpath returned any output.
-  [ -n "${output}" ]
+
+  # Field exists if the jsonpath returned any output on STDOUT (not stderr).
+  [ -n "${stdout_out}" ]
 }
 
 # create_gated_agent creates a GATED Agent (with spec.gates) for testing conditions.
@@ -362,6 +398,7 @@ helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
 # =============================================================================
 
 create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}"
+CLUSTER_1_CREATED=true
 
 IMAGE_TAG_1="upgrade-${RUN_ID}-1"
 load_head_image "${CLUSTER_1}" "${IMAGE_TAG_1}"
@@ -493,8 +530,13 @@ log "creating second cluster for documented upgrade path test"
 # One cluster at a time: three concurrent kind clusters starve a CI runner
 # (measured: chart 0.5.0's operator never became Available on cluster 3).
 log "deleting ${CLUSTER_1} (TESTs 1 and 2 are done)"
-kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true
+if kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1; then
+  CLUSTER_1_DELETED=true
+else
+  FAILED_DELETES+="      ${CLUSTER_1}\n"
+fi
 create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}"
+CLUSTER_2_CREATED=true
 
 IMAGE_TAG_2="upgrade-${RUN_ID}-2"
 load_head_image "${CLUSTER_2}" "${IMAGE_TAG_2}"
@@ -608,8 +650,13 @@ log "  TEST 3 PASS: documented upgrade path works correctly"
 
 log "creating third cluster for smoke upgrade test"
 log "deleting ${CLUSTER_2} (TEST 3 is done)"
-kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true
+if kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1; then
+  CLUSTER_2_DELETED=true
+else
+  FAILED_DELETES+="      ${CLUSTER_2}\n"
+fi
 create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}"
+CLUSTER_3_CREATED=true
 
 IMAGE_TAG_3="upgrade-${RUN_ID}-3"
 load_head_image "${CLUSTER_3}" "${IMAGE_TAG_3}"
@@ -702,14 +749,18 @@ if [ "${ready_reason}" = "RunNamespaceUnavailable" ]; then
 fi
 log "  PASS: Agent not reporting RunNamespaceUnavailable"
 
-# B6b: This is a WORKLOAD smoke test, not a gate test. The agent is ungated
-# (no spec.gates), so GatesSkipped is never set — the controller takes the
-# NoGatesDeclared branch. The earlier check for EvalRecordNotKept under
-# GatesSkipped was misleading: it could never trigger on an ungated agent.
-#
+# This is a WORKLOAD smoke test, not a gate test. The agent is ungated
+# (no spec.gates), so it gets GatesSkipped=True/NoGatesDeclared per
+# internal/controller/agent_controller.go:~2121. Verify the expected condition.
+gs_status="$(get_condition "test-smoke" "GatesSkipped" "status")"
+gs_reason="$(get_condition "test-smoke" "GatesSkipped" "reason")"
+if [ "${gs_status}" != "True" ] || [ "${gs_reason}" != "NoGatesDeclared" ]; then
+  die "TEST 4 FAIL: ungated Agent should have GatesSkipped=True/NoGatesDeclared, got status=${gs_status}, reason=${gs_reason}"
+fi
+log "  PASS: GatesSkipped=True/NoGatesDeclared (ungated agent)"
+
 # The workload test above (spec.replicas=2 propagates to the Deployment) is
-# what this test actually verifies. The gated upgrade path is exercised by
-# TESTs 1-3.
+# what this test verifies. The gated upgrade path is exercised by TESTs 1-3.
 log "  PASS: workload smoke upgrade completed"
 
 # Clean up
@@ -744,5 +795,6 @@ echo "  - Fresh cluster with clean install"
 echo "  - Created agent AFTER upgrade"
 echo "  - observedGeneration matched generation after spec edit"
 echo "  - Workload created, not RunNamespaceUnavailable"
-echo "  - No CRD-stale conditions"
+echo "  - spec.replicas=2 propagated to Deployment"
+echo "  - GatesSkipped=True/NoGatesDeclared (ungated agent)"
 echo ""
