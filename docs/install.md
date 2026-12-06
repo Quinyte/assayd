@@ -191,6 +191,10 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get.
 
+### Admission identities
+
+**Never list a broad group** (such as `system:authenticated` or `system:serviceaccounts`) in `admission.apiKeyWriters` or `admission.toolRouteWriters`. Doing so defeats the admission policy's identity restriction: any identity with RBAC on the resource could then write key sets or attach tool routes. Keep these lists to explicit administrators and automation identities.
+
 **Where to write them:** a `ConfigMap` in the run namespace (`assayd-run-<agent-namespace>`), labelled `assayd.dev/api-keys: "true"`. Each `data` entry is JSON:
 
 ```json

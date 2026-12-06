@@ -8,26 +8,33 @@ deploy: `kubectl get agents -A`.
   YOUR AGENTS RUN UNGOVERNED.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-`gateway.enabled` is false. No traffic passes through a gateway and nothing
-below is enforced:
+`gateway.enabled` is false. The operator stops reconciling gateway routes and
+does not remove any left by an earlier install. Nothing below is enforced:
 
   * no authentication at the gateway
   * no token budgets or rate limits
   * no tool filtering
-  * no NetworkPolicy (agent Pods are reachable directly)
+  * no NetworkPolicy (agent Pods are reachable directly in-cluster)
 
 Every Agent carries `GovernanceSkipped=GatewayDisabled`.
 
-To enable the gateway, install Gateway API and agentgateway CRDs first, then
-set `gateway.enabled: true` and `gateway.servingUrl`. See docs/install.md.
+To enable the gateway, install Gateway API CRDs, agentgateway CRDs and the
+agentgateway controller, then set `gateway.enabled: true` and
+`gateway.servingUrl`. See https://github.com/Quinyte/assayd/blob/main/docs/install.md
 {{- else -}}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  YOUR AGENTS ARE REACHABLE AND AUTHENTICATED. No budgets or tool filtering.
+  GATEWAY IS ENABLED. No budgets or tool filtering.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 The operator emits an HTTPRoute and AgentgatewayPolicy per API-key Agent.
-Routes are published only after an anonymous request gets 401, confirming the
-policy is enforced. `auth: none` Agents are published at once, unauthenticated.
+Before crediting a 401, the operator reads the Gateway: a Gateway-level policy,
+admitted ListenerSets, or `allowedListeners.namespaces.from` other than `None`
+holds Create/Lock under `GatewayAuthPolicy`. Agents with `auth: none` are
+published at once, unauthenticated. Legacy routes (`CompilerUpgradeUnsupported`)
+and held Agents are not covered by authentication until they advance.
+
+No NetworkPolicy is materialized, so agent Pods are reachable directly
+in-cluster, bypassing anything the gateway would apply.
 
 {{- if .Values.gateway.managed }}
 This chart rendered the Gateway in {{ .Values.gateway.namespace }} with
@@ -43,15 +50,9 @@ Check agent status:
 
   kubectl get agent <name> -o jsonpath='{.status.auth}{"\n"}{.status.conditions}'
 
-{{- if .Values.gateway.servingUrl }}
-`gateway.servingUrl` is {{ .Values.gateway.servingUrl }}. If this does not
-reach the `http` listener, or if a Gateway-level policy answers 401, the
-per-Agent check cannot distinguish it and may credit the wrong source.
-{{- end }}
-{{- end }}
-
 **API keys**: write key hashes in a ConfigMap labelled `assayd.dev/api-keys: "true"`
 in the Agent's run namespace. See docs/install.md for the format.
+{{- end }}
 
 **Before every upgrade**, apply the CRDs of the version you are upgrading to:
 
