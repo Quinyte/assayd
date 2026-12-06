@@ -12,8 +12,9 @@ import (
 )
 
 // assignments returns every non-comment line of hack/<script> that assigns
-// name: `name=…` with optional leading whitespace and an optional export,
-// readonly, local or declare, and any `${name:=…}` expansion. It is a line
+// name: `name=…` anywhere a word can start (after whitespace, `;`, `&`, `|`
+// or `(`, so `then name=…`, `export a=1 name=…` and an env prefix count), and
+// any `${name:=…}` or `${name=…}` expansion. It is a line
 // scanner, not a shell parser: `read name`, eval, and assignments built at
 // run time are not seen.
 func assignments(t *testing.T, script, name string) []string {
@@ -23,7 +24,7 @@ func assignments(t *testing.T, script, name string) []string {
 		t.Fatalf("read hack/%s: %v", script, err)
 	}
 	q := regexp.QuoteMeta(name)
-	assign := regexp.MustCompile(`^[ \t]*(?:(?:export|readonly|local|declare(?:[ \t]+-[A-Za-z]+)*)[ \t]+)?` + q + `=`)
+	assign := regexp.MustCompile(`(?:^|[\s;&|(])` + q + `=`)
 	expand := regexp.MustCompile(`\$\{` + q + `:?=`)
 	var out []string
 	for _, line := range strings.Split(string(body), "\n") {
