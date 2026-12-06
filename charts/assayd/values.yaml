@@ -27,9 +27,9 @@ operator:
     # content after signing; a digest names the content itself, which is the
     # same rule assayd's admission applies to agent images (ADR-0019).
     #
-    # Verify what you are about to run:
+    # Verify what you are about to run (replace <tag> with the release tag):
     #   cosign verify ghcr.io/quinyte/assayd-operator@<digest> \
-    #     --certificate-identity-regexp '^https://github.com/Quinyte/assayd/' \
+    #     --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/<tag>" \
     #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
     digest: ""
     pullPolicy: IfNotPresent

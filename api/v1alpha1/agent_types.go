@@ -27,8 +27,10 @@ type AgentSpec struct {
 	// +optional
 	Runtime *AgentRuntime `json:"runtime,omitempty"`
 
-	// External registers an agent that runs outside this cluster. It receives no
-	// SVID; it authenticates to the gateway with OAuth client credentials.
+	// External declares an agent that runs outside this cluster. External
+	// registration is not implemented: the reconciler reports Ready=False,
+	// reason ExternalRegistrationUnimplemented. The field exists so the CRD
+	// surface is complete; implementation is planned.
 	// +optional
 	External *ExternalAgent `json:"external,omitempty"`
 

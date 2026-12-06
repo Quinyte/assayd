@@ -119,11 +119,11 @@ Pinned, never floating: a rollout that cannot be reproduced is not a rollout. Th
 
 A digest WINS over the tag when set, and the release workflow sets it to the digest it published and cosign-signed. A tag can be repointed at other content after signing; a digest names the content itself, which is the same rule assayd's admission applies to agent images (ADR-0019).
 
-Verify what you are about to run:
+Verify what you are about to run (replace <tag> with the release tag):
 
 ```
  cosign verify ghcr.io/quinyte/assayd-operator@<digest> \
-   --certificate-identity-regexp '^https://github.com/Quinyte/assayd/' \
+   --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/<tag>" \
    --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
