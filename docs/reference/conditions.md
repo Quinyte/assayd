@@ -470,9 +470,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **What the operator does:** Refuses to write to the gateway at all. Sets `PolicyApplyIncomplete=True`, `Ready=False`, phase `Degraded` or `Pending`, and returns the error so the queue retries.
 
-**Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. The note below says which.
 
-**Note:** The status write always precedes the gateway write it authorizes, so no route write happens on the pass that raises this. The check is reached only from the persist path, which a served Agent in steady state never calls.
+**Note:** The failed status write blocks the next gateway write, not one already made on the pass. `PreparingRoute` updates the route before it persists the move to `ApplyingPolicies`, so a published route re-prepared on this pass stays stripped. Otherwise no route write happens on the pass. The check is reached only from the persist path, which a served Agent in steady state never calls.
 
 ### `AuthTargetUnrenderable`
 
@@ -1607,7 +1607,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Traffic:** **depends on the arm** — this reason is raised from more than one state, and traffic stops in some of them. The note below says which.
 
-**Note:** Withdrawn on the abandonment arm of a `Create` that had published: the pass strips the route's `backendRefs` before deleting the policy, so a failed delete leaves the route stripped. Not withdrawn on the other arms: no route write follows this reason on the same pass.
+**Note:** Withdrawn where the pass stripped a published route before the policy write that failed: abandoning a `Create` that had published (the strip precedes the policy delete), and a `Create` still at `Publishing` whose policy went missing or changed (it returns to `PreparingRoute`, which strips the route before `ApplyingPolicies` writes the policy). Not withdrawn on the other arms: no route write follows this reason on the same pass.
 
 ### `ProtocolHasNoDeclaration`
 
