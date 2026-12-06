@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The card must satisfy what design 02 §3.4 validates, and the validation does
@@ -563,5 +564,80 @@ func TestEveryMCPFailureFailsTheTaskAndSaysWhy(t *testing.T) {
 				t.Errorf("%s: task is %+v, want FAILED naming %q", tc.name, out.Task.Status, tc.want)
 			}
 		})
+	}
+}
+
+// The hold mechanism for e2e tests: when ASSAYD_RESPONDER_HOLD=true, SendMessage
+// blocks until POST /release. GET /held returns 200 when blocked, 204 otherwise.
+func TestTheHoldMechanismBlocksUntilReleased(t *testing.T) {
+	t.Setenv("ASSAYD_RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// Initially not held
+	resp, err := http.Get(srv.URL + "/held")
+	if err != nil {
+		t.Fatalf("get /held: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("/held before any request: %d, want 204", resp.StatusCode)
+	}
+
+	// Start a SendMessage that will block
+	done := make(chan struct{})
+	var sendResp *http.Response
+	go func() {
+		defer close(done)
+		sendResp = sendV1(t, srv.URL,
+			`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`)
+	}()
+
+	// Wait for the request to be held
+	for i := 0; i < 50; i++ {
+		time.Sleep(10 * time.Millisecond)
+		resp, err = http.Get(srv.URL + "/held")
+		if err != nil {
+			t.Fatalf("get /held: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/held while request blocked: %d, want 200", resp.StatusCode)
+	}
+
+	// SendMessage should still be blocked
+	select {
+	case <-done:
+		t.Fatal("SendMessage returned before /release")
+	default:
+	}
+
+	// Release the held request
+	resp, err = http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("/release: %d, want 200", resp.StatusCode)
+	}
+
+	// SendMessage should complete
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SendMessage did not complete after /release")
+	}
+
+	if sendResp == nil {
+		t.Fatal("sendResp is nil")
+	}
+	defer sendResp.Body.Close()
+	if sendResp.StatusCode != http.StatusOK {
+		t.Errorf("SendMessage after release: %d, want 200", sendResp.StatusCode)
 	}
 }

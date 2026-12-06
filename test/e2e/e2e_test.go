@@ -238,45 +238,39 @@ func TestOperatorDoesNotChurnAgainstRealAdmission(t *testing.T) {
 		t.Fatalf("the operator never created %s", name)
 	}
 
-	// Record the initial fetchedAt from status.cards[] - this is stamped after
-	// each workload reconciliation, so we can detect when a later reconcile ran.
-	var beforeFetch metav1.Time
+	// Record the Agent's metadata.generation - the operator should maintain
+	// status.observedGeneration equal to it after each reconcile.
+	var wantGen int64
 	{
 		var live assaydv1alpha1.Agent
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
 			t.Fatalf("get agent: %v", err)
 		}
-		if len(live.Status.Cards) > 0 && live.Status.Cards[0].FetchedAt != nil {
-			beforeFetch = *live.Status.Cards[0].FetchedAt
-		}
+		wantGen = live.Generation
 	}
 
-	// Trigger a reconcile by adding a metadata annotation. The operator watches
-	// Agents, so the annotation change fires a reconcile.
+	// Patch the Agent's STATUS subresource to set status.observedGeneration to 0.
+	// The operator will restore it to metadata.generation on the next reconcile,
+	// which proves a reconcile completed.
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var live assaydv1alpha1.Agent
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
 			return err
 		}
-		if live.Annotations == nil {
-			live.Annotations = make(map[string]string)
-		}
-		live.Annotations["assayd.dev/test-trigger"] = "force-reconcile"
-		return k8s.Update(ctx, &live)
+		live.Status.ObservedGeneration = 0
+		return k8s.Status().Update(ctx, &live)
 	}); err != nil {
-		t.Fatalf("add annotation: %v", err)
+		t.Fatalf("patch status.observedGeneration: %v", err)
 	}
 
-	// Wait for status.cards[].fetchedAt to advance - this proves a reconcile
-	// completed after the annotation was added.
+	// Wait for the reconciler to restore status.observedGeneration to
+	// metadata.generation - this proves a reconcile completed.
 	reconcileDeadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(reconcileDeadline) {
 		var live assaydv1alpha1.Agent
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err == nil {
-			if len(live.Status.Cards) > 0 && live.Status.Cards[0].FetchedAt != nil {
-				if live.Status.Cards[0].FetchedAt.After(beforeFetch.Time) {
-					break
-				}
+			if live.Status.ObservedGeneration == wantGen {
+				break
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -287,9 +281,9 @@ func TestOperatorDoesNotChurnAgainstRealAdmission(t *testing.T) {
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
 			t.Fatalf("get agent after reconcile: %v", err)
 		}
-		if len(live.Status.Cards) == 0 || live.Status.Cards[0].FetchedAt == nil ||
-			!live.Status.Cards[0].FetchedAt.After(beforeFetch.Time) {
-			t.Fatalf("status.cards[].fetchedAt did not advance within 30s; reconcile may not have run")
+		if live.Status.ObservedGeneration != wantGen {
+			t.Fatalf("status.observedGeneration=%d, want %d; reconcile may not have run",
+				live.Status.ObservedGeneration, wantGen)
 		}
 	}
 

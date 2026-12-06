@@ -59,19 +59,30 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 
 	const name = "gated"
 	applyGateSuite(t, ctx, name+"-suite")
-	// Start with a passing answer so the eval will pass. We sample the route
-	// BEFORE the verdict completes to prove the gate held.
-	a := gatedAgent(name, img, name+"-suite", corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"})
+	// Start with a passing answer and ASSAYD_RESPONDER_HOLD=true: the responder
+	// will block at the first SendMessage until we POST /release. This holds
+	// the eval case in flight so we can prove the route is not published yet.
+	a := gatedAgent(name, img, name+"-suite",
+		corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"},
+		corev1.EnvVar{Name: "ASSAYD_RESPONDER_HOLD", Value: "true"})
 	createAgent(t, ctx, a)
 
-	// The first revision: wait for the workload to be available, which is when
-	// the eval can start. At this point the route should not exist yet (the
-	// operator creates no route until the first promotion) or have no backends.
 	r1 := a.Spec
-	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r1)), 4*time.Minute)
-	// The eval is now pending or just started. The route should be NotFound or
-	// have no backends - this proves the gate held before the verdict.
+	wl := controller.WorkloadName(name, revision.MustHash(r1))
+	waitAvailable(t, ctx, wl, 4*time.Minute)
+
+	// Wait for the responder's /held to return 200, proving the eval case has
+	// reached the responder and is blocked. The case timeout is 10s (default),
+	// so we must release within that window.
+	revisionSvcURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", wl, runNS)
+	waitHeld(t, ctx, name, revisionSvcURL, 30*time.Second)
+
+	// While the case is held, the route must not be published: either NotFound
+	// (operator creates no route until the first promotion) or no backendRefs.
 	assertRouteNotPublishedOrMissing(t, ctx, name)
+
+	// Release the held request so the eval can complete.
+	releaseHeld(t, ctx, name, revisionSvcURL)
 
 	// Wait for the verdict to pass.
 	waitForVerdict(t, ctx, name, r1, assaydv1alpha1.EvalVerdictPassed, 4*time.Minute)
@@ -424,6 +435,39 @@ func assertRouteNotPublishedOrMissing(t *testing.T, ctx context.Context, name st
 	if len(names) > 0 {
 		t.Fatalf("%s's route has backends before the first verdict: %v", name, names)
 	}
+}
+
+// waitHeld polls the responder's /held endpoint until it returns 200 (meaning
+// a SendMessage is blocked). This proves the eval case has reached the
+// responder and is held in flight.
+func waitHeld(t *testing.T, ctx context.Context, tag, revisionSvcURL string, d time.Duration) {
+	t.Helper()
+	// Issue GET requests to /held via httpInCluster until it returns 200.
+	// The httpInCluster helper creates a throwaway pod per call; we retry
+	// every 2s to avoid pod churn.
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		// Use runProbe to get the HTTP status code for /held
+		cmd := fmt.Sprintf(
+			"curl -sS --max-time 5 -o /dev/null -w '%%{http_code}' %s/held",
+			revisionSvcURL)
+		code := runProbe(t, ctx, "held-"+tag, cmd)
+		if strings.TrimSpace(code) == "200" {
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("%s's /held never returned 200 within %s", tag, d)
+}
+
+// releaseHeld POSTs to the responder's /release endpoint to unblock the held
+// SendMessage request.
+func releaseHeld(t *testing.T, ctx context.Context, tag, revisionSvcURL string) {
+	t.Helper()
+	cmd := fmt.Sprintf(
+		"curl -sS --max-time 5 -X POST -o /dev/termination-log %s/release",
+		revisionSvcURL)
+	runProbe(t, ctx, "release-"+tag, cmd)
 }
 
 // gatewayAnswer is one answer through the gateway, reduced to what tells

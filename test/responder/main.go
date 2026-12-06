@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -127,6 +128,16 @@ func handler() http.Handler {
 		prefix = "echo: "
 	}
 	marker := os.Getenv("ANSWER_MARKER")
+
+	// Hold mechanism for e2e tests: when ASSAYD_RESPONDER_HOLD=true, SendMessage
+	// blocks until POST /release is called. GET /held returns 200 when a request
+	// is waiting. This lets a test prove the gate held BEFORE the eval completed.
+	holdEnabled := os.Getenv("ASSAYD_RESPONDER_HOLD") == "true"
+	var (
+		holdMu      sync.Mutex
+		holdWaiting bool          // true when a SendMessage is blocked
+		holdRelease chan struct{} // closed by POST /release to unblock
+	)
 
 	self := card{
 		Name:        name,
@@ -241,6 +252,29 @@ func handler() http.Handler {
 			contextID = newID("ctx")
 		}
 
+		// Hold mechanism: block until POST /release when holding is enabled.
+		// This lets the e2e test prove the gate held before the eval completed.
+		if holdEnabled {
+			holdMu.Lock()
+			if holdRelease == nil {
+				holdRelease = make(chan struct{})
+			}
+			releaseCh := holdRelease
+			holdWaiting = true
+			holdMu.Unlock()
+			log.Printf("SendMessage held; waiting for POST /release")
+			select {
+			case <-releaseCh:
+				log.Printf("SendMessage released")
+			case <-r.Context().Done():
+				log.Printf("SendMessage cancelled while held")
+				return
+			}
+			holdMu.Lock()
+			holdWaiting = false
+			holdMu.Unlock()
+		}
+
 		// The call_tool skill: the agent completes this task BY making an MCP
 		// tool call, through the gateway the operator told it about. That is
 		// ADR-0030's clause with its subject — "one agent completes one A2A task
@@ -302,6 +336,45 @@ func handler() http.Handler {
 	// FIRST and the card is fetched after.
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
+	})
+
+	// Hold-mechanism endpoints for e2e tests. GET /held returns 200 when a
+	// SendMessage is blocked; POST /release unblocks it. These are no-ops when
+	// ASSAYD_RESPONDER_HOLD is not "true".
+	mux.HandleFunc("/held", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		holdMu.Lock()
+		waiting := holdWaiting
+		holdMu.Unlock()
+		if waiting {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprintln(w, "held")
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	mux.HandleFunc("/release", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		holdMu.Lock()
+		if holdRelease != nil {
+			select {
+			case <-holdRelease:
+				// already closed
+			default:
+				close(holdRelease)
+			}
+			// Reset for the next hold cycle
+			holdRelease = nil
+		}
+		holdMu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintln(w, "released")
 	})
 
 	log.Printf("responder %q ready, card at %s, gateway=%q", name, cardPath, gateway)
