@@ -121,11 +121,15 @@ var humanApprovals = func() map[string]approval {
 // pointer cannot go stale: the list it names is held to humanApprovedParts.
 const approvalPointer = "The human's approvals, by design and part, are listed in `docs/designs/README.md`."
 
-// approvalListAnchor is the phrase the three canonical lists of approvals —
-// docs/designs/README.md's, and the paragraph AGENTS.md and CLAUDE.md share —
-// are written under. TestTheListsOfApprovalsNameEveryApprovedPart finds them by
-// it; every other list is found by its structure.
+// approvalListAnchor is the phrase docs/designs/README.md's list of approvals
+// is written under. TestTheListsOfApprovalsNameEveryApprovedPart finds it by
+// this phrase; every other list is found by its structure.
 const approvalListAnchor = "approvals the human has given"
+
+// approvalIndexPointer is the sentence AGENTS.md and CLAUDE.md carry to point
+// readers to the approval index instead of repeating the list. The test checks
+// that the pointer text exists and that it names docs/designs/README.md.
+const approvalIndexPointer = "`docs/designs/README.md` carries the approval index"
 
 // supersededApprovalLists are lists of approvals kept out of date on purpose,
 // because the document is an ADR and an ADR is amended, never edited. Each
@@ -567,26 +571,46 @@ func TestAPartlyApprovedDesignNamesTheApprovedParts(t *testing.T) {
 	}
 }
 
-// TestTheListsOfApprovalsNameEveryApprovedPart holds the three canonical lists
-// of every approval — docs/designs/README.md's, and the "Do not read approved
-// as settled" paragraph AGENTS.md and CLAUDE.md share — to humanApprovedParts.
-// Each is found by approvalListAnchor and read by listedGrants. A list that
-// drops an approval, adds one, or gives one the wrong day fails; so does a
-// list the phrase no longer finds, rather than passing on nothing.
+// TestTheListsOfApprovalsNameEveryApprovedPart holds docs/designs/README.md's
+// list of approvals — the approval index — to humanApprovedParts. It is found
+// by approvalListAnchor and read by listedGrants. A list that drops an
+// approval, adds one, or gives one the wrong day fails; so does a list the
+// phrase no longer finds, rather than passing on nothing.
 func TestTheListsOfApprovalsNameEveryApprovedPart(t *testing.T) {
-	for _, rel := range []string{"docs/designs/README.md", "AGENTS.md", "CLAUDE.md"} {
+	rel := "docs/designs/README.md"
+	b, err := os.ReadFile(filepath.Join(repoRoot, rel))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	found := approvalLists(string(b))
+	if len(found) != 1 {
+		t.Errorf("%s: %d paragraphs say %q; this test reads the one list of the human's approvals, so "+
+			"there must be exactly one", rel, len(found), approvalListAnchor)
+		return
+	}
+	for _, d := range grantDiff(rel+"'s list of approvals", listedGrants(found[0]), humanApprovedParts) {
+		t.Error(d)
+	}
+}
+
+// TestAGENTSAndCLAUDEPointToTheApprovalIndex checks that AGENTS.md and
+// CLAUDE.md contain the pointer to the approval index (docs/designs/README.md)
+// rather than repeating the list of approvals. This avoids the triplicate
+// list that went stale when new approvals were added.
+func TestAGENTSAndCLAUDEPointToTheApprovalIndex(t *testing.T) {
+	for _, rel := range []string{"AGENTS.md", "CLAUDE.md"} {
 		b, err := os.ReadFile(filepath.Join(repoRoot, rel))
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		found := approvalLists(string(b))
-		if len(found) != 1 {
-			t.Errorf("%s: %d paragraphs say %q; this test reads the one list of the human's approvals, so "+
-				"there must be exactly one", rel, len(found), approvalListAnchor)
-			continue
+		if !strings.Contains(string(b), approvalIndexPointer) {
+			t.Errorf("%s does not contain the pointer to the approval index. Add a sentence containing: %s",
+				rel, approvalIndexPointer)
 		}
-		for _, d := range grantDiff(rel+"'s list of approvals", listedGrants(found[0]), humanApprovedParts) {
-			t.Error(d)
+		// The file should NOT contain the full list (found by approvalListAnchor)
+		if found := approvalLists(string(b)); len(found) > 0 {
+			t.Errorf("%s contains a full list of approvals (found %q). It should point to the index instead.",
+				rel, approvalListAnchor)
 		}
 	}
 }
@@ -1116,15 +1140,9 @@ func TestADecidedAmendmentIsRecordedAsDecided(t *testing.T) {
 			t.Error(d)
 		}
 	}
-	for _, rel := range []string{"AGENTS.md", "CLAUDE.md"} {
-		b, err := os.ReadFile(filepath.Join(repoRoot, rel))
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		for _, d := range decisionDiff(rel, humanDecisionClaims(string(b), ""), humanDecidedParts) {
-			t.Error(d)
-		}
-	}
+	// AGENTS.md and CLAUDE.md no longer carry the full list of decided
+	// amendments; they point to docs/designs/README.md instead.
+	// TestAGENTSAndCLAUDEPointToTheApprovalIndex checks the pointer.
 }
 
 // TestTheDecisionReaderFindsTheSubject pins humanDecisionClaims on the shapes

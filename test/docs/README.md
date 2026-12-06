@@ -1,0 +1,33 @@
+<!--
+SPDX-FileCopyrightText: 2026 Quinyte
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# test/docs — documentation consistency tests
+
+This package checks that every test directory is named in a Makefile or CI recipe, that links resolve, and that approval status is consistent across documents.
+
+## Test-discovery grammar
+
+`whatruns_test.go` is a change detector over package lists, built on simple text rules, and not a shell or Make parser. Its rules:
+
+- A `#` after the line's start, whitespace or a shell metacharacter ends a recipe, script or ci.yml `run` line.
+- A recipe line that runs `go test` or a hack/ script with make's `-` prefix is refused.
+- A `go test` line with no literal package pattern is refused.
+- A target may have one tab-indented recipe under a `name:` line, and an inline `name: ; cmd` recipe.
+- `name :` and a multi-target rule are not read.
+
+**Not modelled**: shell and Make syntax beyond those rules (quoting, metacharacters, `cd`, `||`, pipes, variables, recursive make, transitive prerequisites, `.IGNORE`, make's flags), test flags, environment variables and CI conditions. Changes to the Makefile, ci.yml and hack/ scripts are reviewed by hand.
+
+## Approval-status tests
+
+`approval_parts_test.go` holds the lists of human approvals and decisions. Any change to these tables records a human decision and must be accompanied by an ADR amendment.
+
+- `humanApprovedParts` — parts the human approved (first slices and amendments).
+- `humanDecidedParts` — amendments decided as recommended but not separately approved.
+
+The tests check:
+1. Each design's Status line agrees with its README row about approval.
+2. The approval index (`docs/designs/README.md`) names every approved part.
+3. AGENTS.md and CLAUDE.md point to the index (they do not carry duplicate lists).
+4. No document carries a stale list of approvals.

@@ -28,7 +28,7 @@ The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's tra
 - `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`
 - `upgrade (kind)` — tests CRD upgrades from prior releases
 
-For the full matrix, see [status.md § Build state](status.md#detailed-status-moved-from-agentsmd-on-2026-12-06).
+For the full matrix, see [status history § Build state](research/status-history-2026-12.md#build-state).
 
 ## 1. Install Gateway API CRDs
 
