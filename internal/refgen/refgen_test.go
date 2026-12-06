@@ -529,22 +529,23 @@ func TestTheDriftCheckIsWiredIntoVerify(t *testing.T) {
 		t.Fatal("no verify: target in Makefile")
 	}
 	var recipe []string
-	var inRecipe bool
 	lines := strings.Split(mk[verifyIdx+1:], "\n")
 	for i, line := range lines {
 		if i == 0 {
 			continue // skip the "verify:" line itself
 		}
 		if strings.HasPrefix(line, "\t") {
-			inRecipe = true
 			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
 				recipe = append(recipe, line)
 			}
 		} else if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			// non-tab comment line: allowed even inside recipe
 			continue
-		} else if inRecipe {
-			break // first non-tab, non-comment line ends the recipe
+		} else {
+			// The first non-tab, non-comment line ends the recipe, even before
+			// any recipe line: a prerequisite-only verify must not borrow the
+			// next target's recipe.
+			break
 		}
 	}
 	if len(recipe) == 0 {

@@ -92,7 +92,6 @@ func finalStageUser(content string) (user string, errMsg string) {
 	// Join backslash continuations.
 	joined := strings.ReplaceAll(strings.Join(nonComment, "\n"), "\\\n", "")
 
-	var inFinalStage bool
 	for _, line := range strings.Split(joined, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -104,13 +103,12 @@ func finalStageUser(content string) (user string, errMsg string) {
 		}
 		kw := strings.ToUpper(fields[0])
 		if kw == "FROM" {
-			user = ""
-			inFinalStage = true // each FROM starts a new stage; last one is final
-		} else if inFinalStage && strings.Contains(line, "<<") {
-			// Heredoc syntax: COPY <<EOF, RUN <<-"EOF", etc.
-			if regexp.MustCompile(`<<-?['"]?\w`).MatchString(line) {
-				return "", "heredoc in the final stage: this check does not parse heredocs"
-			}
+			user = "" // each FROM starts a new stage; the last one is final
+		} else if strings.Contains(line, "<<") {
+			// A heredoc body is not instructions, and recognising every
+			// delimiter form BuildKit accepts is a parser's job. None of our
+			// Dockerfiles use one, so any `<<` in any stage is refused.
+			return "", "`<<` (heredoc) found: this check does not parse heredocs, in any stage"
 		}
 		if kw == "USER" && len(fields) >= 2 {
 			user = fields[1]
