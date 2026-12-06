@@ -85,8 +85,10 @@ func startStoppable(t *testing.T, mgr manager.Manager) (stop func()) {
 		})
 	}
 	t.Cleanup(stop)
-	if !mgr.GetCache().WaitForCacheSync(ctx) {
-		t.Fatal("cache never synced")
+	syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer syncCancel()
+	if !mgr.GetCache().WaitForCacheSync(syncCtx) {
+		t.Fatal("cache never synced within 30s")
 	}
 	return stop
 }
@@ -279,21 +281,19 @@ func TestAGracefulStopFinishesTheCaseInFlightAndClaimsNoMore(t *testing.T) {
 
 	arrived, releaseCase := stub.hold("one")
 	reached, releaseHook := make(chan struct{}), make(chan struct{})
-	cancelObserved := make(chan struct{})
-	var reachOnce, cancelOnce sync.Once
+	var heldCtx context.Context
+	var reachOnce sync.Once
 	heldKey := client.ObjectKeyFromObject(heldpass.a)
 	mgr := newTestManager(t)
 	addEvalController(t, mgr, stub, func() bool { return true }, func(e *controller.EvalReconciler) {
-		e.BeforeClaimCheck = func(key types.NamespacedName) {
+		e.BeforeClaimCheck = func(ctx context.Context, key types.NamespacedName) {
 			if key == heldKey {
 				reachOnce.Do(func() {
+					heldCtx = ctx
 					close(reached)
 					<-releaseHook
 				})
 			}
-		}
-		e.AfterCancelObserved = func(_ types.NamespacedName) {
-			cancelOnce.Do(func() { close(cancelObserved) })
 		}
 	})
 	stop := startStoppable(t, mgr)
@@ -301,19 +301,13 @@ func TestAGracefulStopFinishesTheCaseInFlightAndClaimsNoMore(t *testing.T) {
 	waitFor(t, reached, "the second Agent's pass at the hook")
 
 	// Use a goroutine to call stop(), as the original test did. The cancel()
-	// inside stop() cancels the manager's context. A brief sleep ensures the
-	// cancellation has propagated before we release the hook.
-	//
-	// Design: The first sleep (originally 500ms, now replaced with 50ms) gives
-	// the Go scheduler time to deliver the cancellation signal. The second
-	// sleep is replaced by AfterCancelObserved, which fires when heldpass's
-	// reconciler observes ctx.Err() != nil.
+	// inside stop() cancels the manager's context. We wait for heldCtx.Done()
+	// (the reconcile's context) before releasing the hook, ensuring heldpass
+	// will see ctx.Err() != nil when it continues.
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); stop() }()
-	time.Sleep(50 * time.Millisecond) // minimal sleep for cancellation to propagate
+	<-heldCtx.Done() // wait for cancellation to reach the held reconcile
 	close(releaseHook)
-	// Wait for heldpass's reconciler to observe the cancellation.
-	waitFor(t, cancelObserved, "the cancellation to be observed")
 	releaseCase()
 	<-stopped
 

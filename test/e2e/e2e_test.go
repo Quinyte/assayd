@@ -238,17 +238,21 @@ func TestOperatorDoesNotChurnAgainstRealAdmission(t *testing.T) {
 		t.Fatalf("the operator never created %s", name)
 	}
 
+	// Record the initial fetchedAt from status.cards[] - this is stamped after
+	// each workload reconciliation, so we can detect when a later reconcile ran.
+	var beforeFetch metav1.Time
+	{
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		if len(live.Status.Cards) > 0 && live.Status.Cards[0].FetchedAt != nil {
+			beforeFetch = *live.Status.Cards[0].FetchedAt
+		}
+	}
+
 	// Trigger a reconcile by adding a metadata annotation. The operator watches
-	// Agents, so the annotation change fires a reconcile. We confirm the reconcile
-	// had a chance to run, then verify the Deployment's generation did not change.
-	//
-	// Limitation: the operator writes status only when it differs from before
-	// (equalStatus check), so there is no observable field that proves a later
-	// pass completed when nothing changed. The resourceVersion of the Agent
-	// changes with the annotation, but not again if status stayed the same. We
-	// use a brief sleep after the annotation as a proxy for reconcile completion,
-	// relying on the fact that the watch fires immediately on annotation change.
-	beforeAnnotation := a.ResourceVersion
+	// Agents, so the annotation change fires a reconcile.
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var live assaydv1alpha1.Agent
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
@@ -262,19 +266,32 @@ func TestOperatorDoesNotChurnAgainstRealAdmission(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add annotation: %v", err)
 	}
-	// Wait for the annotation to be persisted (resourceVersion changes).
-	for start := time.Now(); time.Since(start) < 30*time.Second; {
+
+	// Wait for status.cards[].fetchedAt to advance - this proves a reconcile
+	// completed after the annotation was added.
+	reconcileDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(reconcileDeadline) {
 		var live assaydv1alpha1.Agent
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err == nil {
-			if live.ResourceVersion != beforeAnnotation {
-				break
+			if len(live.Status.Cards) > 0 && live.Status.Cards[0].FetchedAt != nil {
+				if live.Status.Cards[0].FetchedAt.After(beforeFetch.Time) {
+					break
+				}
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	// Brief pause for the reconcile triggered by the watch to complete. This is
-	// the proxy for "reconcile completed" since nothing observable proves it.
-	time.Sleep(5 * time.Second)
+	// Check that we didn't timeout
+	{
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent after reconcile: %v", err)
+		}
+		if len(live.Status.Cards) == 0 || live.Status.Cards[0].FetchedAt == nil ||
+			!live.Status.Cards[0].FetchedAt.After(beforeFetch.Time) {
+			t.Fatalf("status.cards[].fetchedAt did not advance within 30s; reconcile may not have run")
+		}
+	}
 
 	var later appsv1.Deployment
 	if err := k8s.Get(ctx, key, &later); err != nil {
