@@ -132,6 +132,14 @@ type EvalReconciler struct {
 	// ctx.Err() check, the last thing before a claim. Only tests set it: it is
 	// how a test holds a pass where a shutdown must stop it (design 16 T35).
 	BeforeClaimCheck func(types.NamespacedName)
+	// AfterFinalVerdictObserved, when set, runs after a pass observes a final
+	// verdict (Passed or Failed) and decides to requeue. Only tests set it:
+	// it is how a test waits for the manager's pass to see a final verdict.
+	AfterFinalVerdictObserved func(types.NamespacedName)
+	// AfterCancelObserved, when set, runs after a pass's ctx.Err() check sees
+	// that the context is cancelled. Only tests set it: it is how a test waits
+	// for a shutdown to reach a held reconcile.
+	AfterCancelObserved func(types.NamespacedName)
 }
 
 // NewEvalReconciler builds the eval controller. The uncached reader is
@@ -314,6 +322,9 @@ func (r *EvalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// this requeue, gives a new pair (A4).
 		if res, done, err := r.syncBlocked(ctx, &run, nil); done || err != nil {
 			return res, err
+		}
+		if r.AfterFinalVerdictObserved != nil {
+			r.AfterFinalVerdictObserved(req.NamespacedName)
 		}
 		return r.wait(waitHeld)
 	case pairFailed(failedOf(e), candDigest, sd):
@@ -878,6 +889,9 @@ func (r *EvalReconciler) nextCase(ctx context.Context, run *evalRun, written boo
 	// completes, because it and everything after it run on a context shutdown
 	// does not cancel.
 	if ctx.Err() != nil {
+		if r.AfterCancelObserved != nil {
+			r.AfterCancelObserved(key)
+		}
 		return ctrl.Result{}, nil
 	}
 	bg := context.WithoutCancel(ctx)

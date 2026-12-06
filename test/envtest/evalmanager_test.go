@@ -101,11 +101,18 @@ func TestASuiteEditUnderAHeldCandidateIsNoticedOnTheRequeue(t *testing.T) {
 	if e := g.eval(t); e.Verdict != assaydv1alpha1.EvalVerdictFailed {
 		t.Fatalf("setup: %+v", e)
 	}
+	verdictObserved := make(chan struct{})
+	var observeOnce sync.Once
 	mgr := newTestManager(t)
 	addEvalController(t, mgr, g.stub, func() bool { return true },
-		func(e *controller.EvalReconciler) { e.RequeueAfter = time.Second })
+		func(e *controller.EvalReconciler) {
+			e.RequeueAfter = time.Second
+			e.AfterFinalVerdictObserved = func(_ types.NamespacedName) {
+				observeOnce.Do(func() { close(verdictObserved) })
+			}
+		})
 	startStoppable(t, mgr)
-	time.Sleep(2 * time.Second) // the manager's first pass finds the verdict final
+	waitFor(t, verdictObserved, "the manager's first pass to observe the final verdict")
 	sd2 := putSuite(t, g.ns, "smoke", echo("a", "one"))
 	eventually(t, "a run for the edited suite", func() bool {
 		e := g.eval(t)
@@ -272,7 +279,8 @@ func TestAGracefulStopFinishesTheCaseInFlightAndClaimsNoMore(t *testing.T) {
 
 	arrived, releaseCase := stub.hold("one")
 	reached, releaseHook := make(chan struct{}), make(chan struct{})
-	var reachOnce sync.Once
+	cancelObserved := make(chan struct{})
+	var reachOnce, cancelOnce sync.Once
 	heldKey := client.ObjectKeyFromObject(heldpass.a)
 	mgr := newTestManager(t)
 	addEvalController(t, mgr, stub, func() bool { return true }, func(e *controller.EvalReconciler) {
@@ -284,16 +292,28 @@ func TestAGracefulStopFinishesTheCaseInFlightAndClaimsNoMore(t *testing.T) {
 				})
 			}
 		}
+		e.AfterCancelObserved = func(_ types.NamespacedName) {
+			cancelOnce.Do(func() { close(cancelObserved) })
+		}
 	})
 	stop := startStoppable(t, mgr)
 	waitFor(t, arrived, "the first Agent's case")
 	waitFor(t, reached, "the second Agent's pass at the hook")
 
+	// Use a goroutine to call stop(), as the original test did. The cancel()
+	// inside stop() cancels the manager's context. A brief sleep ensures the
+	// cancellation has propagated before we release the hook.
+	//
+	// Design: The first sleep (originally 500ms, now replaced with 50ms) gives
+	// the Go scheduler time to deliver the cancellation signal. The second
+	// sleep is replaced by AfterCancelObserved, which fires when heldpass's
+	// reconciler observes ctx.Err() != nil.
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); stop() }()
-	time.Sleep(500 * time.Millisecond) // the cancel lands
+	time.Sleep(50 * time.Millisecond) // minimal sleep for cancellation to propagate
 	close(releaseHook)
-	time.Sleep(2 * time.Second)
+	// Wait for heldpass's reconciler to observe the cancellation.
+	waitFor(t, cancelObserved, "the cancellation to be observed")
 	releaseCase()
 	<-stopped
 

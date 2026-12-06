@@ -20,6 +20,7 @@ import (
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
+	"github.com/Quinyte/assayd/internal/evalsuite"
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
@@ -57,14 +58,37 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 
 	const name = "gated"
 	applyGateSuite(t, ctx, name+"-suite")
-	a := gatedAgent(name, img, name+"-suite", corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"})
+	// Start with an answer that fails the suite to prove the route is
+	// unpublished until the gate passes. The suite expects "echo: hello" but
+	// "fail: " prefix gives "fail: hello" which does not contain "echo: hello".
+	a := gatedAgent(name, img, name+"-suite",
+		corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"},
+		corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "fail: "})
 	createAgent(t, ctx, a)
 
-	// The first revision: evaluated, passed, promoted, and only then published.
-	r1 := a.Spec
+	// The first revision fails its eval and holds with no published route.
+	r0 := a.Spec
+	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r0)), 4*time.Minute)
+	waitForVerdict(t, ctx, name, r0, assaydv1alpha1.EvalVerdictFailed, 4*time.Minute)
+	// The gate is holding and the route has no backend: this proves the gate
+	// prevented publication before a passing verdict.
+	waitForAgent(t, ctx, name, 2*time.Minute, "the failing revision held with EvalFailed", func(a *assaydv1alpha1.Agent) bool {
+		return gatesPassed(a, metav1.ConditionFalse, "EvalFailed") && a.Status.Phase == assaydv1alpha1.PhaseHeld
+	})
+	assertRouteUnpublished(t, ctx, name)
+
+	// Fix the answer so the next revision passes. This creates r1, the first
+	// passing revision.
+	r1 := editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
+		// Remove the failing prefix to restore "echo: " which passes.
+		s.Runtime.Env = []corev1.EnvVar{
+			{Name: "AGENT_NAME", Value: name},
+			{Name: "ANSWER_MARKER", Value: "first"},
+		}
+	})
 	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r1)), 4*time.Minute)
 	waitForVerdict(t, ctx, name, r1, assaydv1alpha1.EvalVerdictPassed, 4*time.Minute)
-	waitForAgent(t, ctx, name, 3*time.Minute, "the first revision promoted with EvalPassed", func(a *assaydv1alpha1.Agent) bool {
+	waitForAgent(t, ctx, name, 3*time.Minute, "the first passing revision promoted with EvalPassed", func(a *assaydv1alpha1.Agent) bool {
 		return a.Status.ActiveRevision == revision.MustHash(r1) && gatesPassed(a, metav1.ConditionTrue, "EvalPassed")
 	})
 	waitForPublishedRoute(t, ctx, name, 3*time.Minute)
@@ -286,19 +310,29 @@ func waitForAgent(t *testing.T, ctx context.Context, name string, d time.Duratio
 	return nil
 }
 
+// gateSuiteSpec is the spec of the suite both rows gate on, used to compute
+// the expected digest.
+var gateSuiteSpec = assaydv1alpha1.EvalSuiteSpec{Dataset: assaydv1alpha1.EvalDataset{
+	Cases: []assaydv1alpha1.EvalCase{gateSuiteCase}}}
+
 // waitForVerdict waits until status.eval records verdict for the revision
-// spec mints, by its full digest and against the suite in force, with every
+// spec mints, by its full digest and against the suite in force (with the
+// exact suite digest, computed the same way the operator does), with every
 // case of the suite recorded. A verdict is the eval controller's alone, so this
 // is where a run that sent no case shows.
 func waitForVerdict(t *testing.T, ctx context.Context, name string, spec assaydv1alpha1.AgentSpec,
 	verdict assaydv1alpha1.EvalVerdict, d time.Duration) *assaydv1alpha1.Agent {
 	t.Helper()
-	digest := revision.MustDigest(spec)
-	return waitForAgent(t, ctx, name, d, fmt.Sprintf("status.eval records %s for revision %s",
-		verdict, revision.MustHash(spec)), func(a *assaydv1alpha1.Agent) bool {
+	revDigest := revision.MustDigest(spec)
+	expectedSuiteDigest, err := evalsuite.Digest(gateSuiteSpec)
+	if err != nil {
+		t.Fatalf("compute expected suite digest: %v", err)
+	}
+	return waitForAgent(t, ctx, name, d, fmt.Sprintf("status.eval records %s for revision %s against suite digest %s",
+		verdict, revision.MustHash(spec), expectedSuiteDigest[:12]), func(a *assaydv1alpha1.Agent) bool {
 		e := a.Status.Eval
-		return e != nil && e.RevisionDigest == digest && e.Verdict == verdict && e.SuiteDigest != "" &&
-			caseOutcome(e, gateSuiteCase.ID) != ""
+		return e != nil && e.RevisionDigest == revDigest && e.Verdict == verdict &&
+			e.SuiteDigest == expectedSuiteDigest && caseOutcome(e, gateSuiteCase.ID) != ""
 	})
 }
 

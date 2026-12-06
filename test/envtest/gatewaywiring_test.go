@@ -762,8 +762,10 @@ func runManager(t *testing.T, mgr manager.Manager) {
 			t.Error("manager did not shut down within 30s")
 		}
 	})
-	if !mgr.GetCache().WaitForCacheSync(ctx) {
-		t.Fatal("cache never synced")
+	syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer syncCancel()
+	if !mgr.GetCache().WaitForCacheSync(syncCtx) {
+		t.Fatal("cache never synced within 30s")
 	}
 }
 
