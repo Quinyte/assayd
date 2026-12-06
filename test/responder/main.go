@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -101,6 +102,11 @@ func main() {
 
 // handler builds the mux. Separated from main so the contract can be tested
 // without a container, a cluster or a port.
+// holdTimerSlack delays the owner's own expiry timer past its deadline. It is
+// zero except in a unit test that needs a release to land after the deadline
+// but before the owner's cleanup, to prove /release judges the deadline itself.
+var holdTimerSlack time.Duration
+
 func handler() http.Handler {
 	port := env("PORT", "8080")
 	name := env("AGENT_NAME", "responder")
@@ -127,6 +133,34 @@ func handler() http.Handler {
 		prefix = "echo: "
 	}
 	marker := os.Getenv("ANSWER_MARKER")
+
+	// Hold mechanism for e2e tests: when RESPONDER_HOLD=true, SendMessage
+	// blocks until POST /release is called. GET /held returns 200 when a request
+	// is waiting. This lets a test prove the gate held BEFORE the eval completed.
+	//
+	// Exactly ONE request may own the hold. The first SendMessage takes ownership
+	// atomically; any concurrent or later SendMessage is never held. Cancelling
+	// the owner releases ownership and clears /held; a non-owner never touches
+	// the state. After release, no future request blocks (ONE-SHOT).
+	holdEnabled := os.Getenv("RESPONDER_HOLD") == "true"
+	// The hold ends on its own after holdMax, which leaves headroom inside the
+	// operator's case timeout (at most 10s) for delivery and the response; it
+	// is headroom, not a guarantee. POST /release answers 200 only if, under
+	// holdMu, the owner's deadline has not passed.
+	holdMax := 5 * time.Second
+	if v := os.Getenv("RESPONDER_HOLD_MAX"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			holdMax = d
+		}
+	}
+	var ownerCounter uint64 // atomic counter for owner IDs
+	var (
+		holdMu       sync.Mutex
+		holdOwnerID  uint64        // non-zero when a request owns the hold
+		holdReleased bool          // true after POST /release; never hold again
+		holdRelease  chan struct{} // closed by POST /release to unblock
+		holdDeadline time.Time     // when the current owner's hold expires
+	)
 
 	self := card{
 		Name:        name,
@@ -241,6 +275,56 @@ func handler() http.Handler {
 			contextID = newID("ctx")
 		}
 
+		// Hold mechanism: block until POST /release when holding is enabled.
+		// This lets the e2e test prove the gate held before the eval completed.
+		// Exactly ONE request may own the hold. The first takes ownership atomically;
+		// concurrent or later requests proceed without blocking. ONE-SHOT: after
+		// release, no future request blocks.
+		if holdEnabled {
+			holdMu.Lock()
+			if holdReleased || holdOwnerID != 0 {
+				// Already released OR another request owns the hold; proceed.
+				holdMu.Unlock()
+			} else {
+				// Take ownership atomically.
+				ownerCounter++
+				myID := ownerCounter
+				holdOwnerID = myID
+				holdDeadline = time.Now().Add(holdMax)
+				if holdRelease == nil {
+					holdRelease = make(chan struct{})
+				}
+				releaseCh := holdRelease
+				holdMu.Unlock()
+				log.Printf("SendMessage held (owner=%d); waiting for POST /release", myID)
+				select {
+				case <-releaseCh:
+					log.Printf("SendMessage released (owner=%d)", myID)
+				case <-time.After(holdMax + holdTimerSlack):
+					log.Printf("SendMessage hold expired after %s (owner=%d)", holdMax, myID)
+					holdMu.Lock()
+					holdReleased = true
+					holdMu.Unlock()
+				case <-r.Context().Done():
+					log.Printf("SendMessage cancelled while held (owner=%d)", myID)
+					// Only the owner clears ownership.
+					holdMu.Lock()
+					if holdOwnerID == myID {
+						holdOwnerID = 0
+					}
+					// Terminal: a cancelled hold is not re-armed by a later request.
+					holdReleased = true
+					holdMu.Unlock()
+					return
+				}
+				holdMu.Lock()
+				if holdOwnerID == myID {
+					holdOwnerID = 0
+				}
+				holdMu.Unlock()
+			}
+		}
+
 		// The call_tool skill: the agent completes this task BY making an MCP
 		// tool call, through the gateway the operator told it about. That is
 		// ADR-0030's clause with its subject — "one agent completes one A2A task
@@ -303,6 +387,63 @@ func handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
+
+	// Hold-mechanism endpoints for e2e tests. GET /held returns 200 when a
+	// SendMessage is blocked; POST /release unblocks it. Registered only when
+	// RESPONDER_HOLD=true, so CARD_PATH=/held does not conflict.
+	if holdEnabled {
+		mux.HandleFunc("/held", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			holdMu.Lock()
+			hasOwner := holdOwnerID != 0
+			holdMu.Unlock()
+			if hasOwner {
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprintln(w, "held")
+			} else {
+				w.WriteHeader(http.StatusNoContent)
+			}
+		})
+		mux.HandleFunc("/release", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			holdMu.Lock()
+			// Active means an owner exists, nothing ended its hold, and its
+			// deadline has not passed, all read under holdMu, so an expiry that
+			// has already happened is never reported as a live hold even before
+			// the owner's own cleanup runs. A cancellation is not checked here: the
+			// operator's 10s case timer starts before delivery and the hold's on
+			// receipt, so a slow delivery could let cancellation come first. The
+			// e2e therefore relies on the release AND a matching Passed verdict,
+			// which a cancelled case cannot produce, not on the 200 alone.
+			active := holdOwnerID != 0 && !holdReleased && time.Now().Before(holdDeadline)
+			if holdRelease != nil {
+				select {
+				case <-holdRelease:
+					// already closed
+				default:
+					close(holdRelease)
+				}
+			}
+			// ONE-SHOT: mark as released and clear ownership.
+			holdReleased = true
+			holdOwnerID = 0
+			holdMu.Unlock()
+			if !active {
+				// Nothing was held: the hold had expired, was cancelled, or
+				// never started. The caller cannot claim it observed a hold.
+				http.Error(w, "no active hold", http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprintln(w, "released")
+		})
+	}
 
 	log.Printf("responder %q ready, card at %s, gateway=%q", name, cardPath, gateway)
 	return mux

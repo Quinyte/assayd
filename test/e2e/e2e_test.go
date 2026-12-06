@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
@@ -237,10 +238,66 @@ func TestOperatorDoesNotChurnAgainstRealAdmission(t *testing.T) {
 		t.Fatalf("the operator never created %s", name)
 	}
 
-	// Let several reconciles happen. A ServiceAccount admission plugin defaulting
-	// a field the operator compares but does not set would show up as a
-	// monotonically climbing generation.
-	time.Sleep(30 * time.Second)
+	// Wait for the INITIAL reconcile to complete: status.observedGeneration must
+	// equal metadata.generation BEFORE we take the baseline. If we reset before
+	// the initial reconcile stamps status, the reset is a no-op on a pass that
+	// has not yet stamped status.
+	var wantGen int64
+	initDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(initDeadline) {
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err == nil {
+			if live.Status.ObservedGeneration == live.Generation {
+				wantGen = live.Generation
+				break
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if wantGen == 0 {
+		var live assaydv1alpha1.Agent
+		_ = k8s.Get(ctx, client.ObjectKeyFromObject(a), &live)
+		t.Fatalf("initial reconcile never completed: observedGeneration=%d, generation=%d",
+			live.Status.ObservedGeneration, live.Generation)
+	}
+
+	// Patch the Agent's STATUS subresource to set status.observedGeneration to 0.
+	// The operator will restore it to metadata.generation on the next reconcile,
+	// which proves a reconcile completed.
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
+			return err
+		}
+		live.Status.ObservedGeneration = 0
+		return k8s.Status().Update(ctx, &live)
+	}); err != nil {
+		t.Fatalf("patch status.observedGeneration: %v", err)
+	}
+
+	// Wait for the reconciler to restore status.observedGeneration to
+	// metadata.generation - this proves a reconcile completed.
+	reconcileDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(reconcileDeadline) {
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err == nil {
+			if live.Status.ObservedGeneration == wantGen {
+				break
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	// Check that we didn't timeout
+	{
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent after reconcile: %v", err)
+		}
+		if live.Status.ObservedGeneration != wantGen {
+			t.Fatalf("status.observedGeneration=%d, want %d; reconcile may not have run",
+				live.Status.ObservedGeneration, wantGen)
+		}
+	}
 
 	var later appsv1.Deployment
 	if err := k8s.Get(ctx, key, &later); err != nil {

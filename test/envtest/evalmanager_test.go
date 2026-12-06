@@ -85,8 +85,10 @@ func startStoppable(t *testing.T, mgr manager.Manager) (stop func()) {
 		})
 	}
 	t.Cleanup(stop)
-	if !mgr.GetCache().WaitForCacheSync(ctx) {
-		t.Fatal("cache never synced")
+	syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer syncCancel()
+	if !mgr.GetCache().WaitForCacheSync(syncCtx) {
+		t.Fatal("cache never synced within 30s")
 	}
 	return stop
 }
@@ -101,11 +103,18 @@ func TestASuiteEditUnderAHeldCandidateIsNoticedOnTheRequeue(t *testing.T) {
 	if e := g.eval(t); e.Verdict != assaydv1alpha1.EvalVerdictFailed {
 		t.Fatalf("setup: %+v", e)
 	}
+	verdictObserved := make(chan struct{})
+	var observeOnce sync.Once
 	mgr := newTestManager(t)
 	addEvalController(t, mgr, g.stub, func() bool { return true },
-		func(e *controller.EvalReconciler) { e.RequeueAfter = time.Second })
+		func(e *controller.EvalReconciler) {
+			e.RequeueAfter = time.Second
+			e.AfterFinalVerdictObserved = func(_ types.NamespacedName) {
+				observeOnce.Do(func() { close(verdictObserved) })
+			}
+		})
 	startStoppable(t, mgr)
-	time.Sleep(2 * time.Second) // the manager's first pass finds the verdict final
+	waitFor(t, verdictObserved, "the manager's first pass to observe the final verdict")
 	sd2 := putSuite(t, g.ns, "smoke", echo("a", "one"))
 	eventually(t, "a run for the edited suite", func() bool {
 		e := g.eval(t)
@@ -272,13 +281,15 @@ func TestAGracefulStopFinishesTheCaseInFlightAndClaimsNoMore(t *testing.T) {
 
 	arrived, releaseCase := stub.hold("one")
 	reached, releaseHook := make(chan struct{}), make(chan struct{})
+	var heldCtx context.Context
 	var reachOnce sync.Once
 	heldKey := client.ObjectKeyFromObject(heldpass.a)
 	mgr := newTestManager(t)
 	addEvalController(t, mgr, stub, func() bool { return true }, func(e *controller.EvalReconciler) {
-		e.BeforeClaimCheck = func(key types.NamespacedName) {
+		e.BeforeClaimCheck = func(ctx context.Context, key types.NamespacedName) {
 			if key == heldKey {
 				reachOnce.Do(func() {
+					heldCtx = ctx
 					close(reached)
 					<-releaseHook
 				})
@@ -289,11 +300,14 @@ func TestAGracefulStopFinishesTheCaseInFlightAndClaimsNoMore(t *testing.T) {
 	waitFor(t, arrived, "the first Agent's case")
 	waitFor(t, reached, "the second Agent's pass at the hook")
 
+	// Use a goroutine to call stop(), as the original test did. The cancel()
+	// inside stop() cancels the manager's context. We wait for heldCtx.Done()
+	// (the reconcile's context) before releasing the hook, ensuring heldpass
+	// will see ctx.Err() != nil when it continues.
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); stop() }()
-	time.Sleep(500 * time.Millisecond) // the cancel lands
+	<-heldCtx.Done() // wait for cancellation to reach the held reconcile
 	close(releaseHook)
-	time.Sleep(2 * time.Second)
 	releaseCase()
 	<-stopped
 
