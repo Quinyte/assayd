@@ -712,10 +712,11 @@ func TestChangesJobOutputsCode(t *testing.T) {
 }
 
 // fixtureGitEnv is the environment for git commands run against a fixture
-// repository: the caller's, minus every GIT_* variable. Run under a hook or a
-// tool that exports GIT_DIR or GIT_WORK_TREE, an inherited variable points git
-// at the enclosing repository, so a fixture's `git init` and commits land
-// there instead of in the temp dir.
+// repository: the caller's, minus every GIT_* variable, with global and system
+// config disabled. Run under a hook or a tool that exports GIT_DIR or
+// GIT_WORK_TREE, an inherited variable points git at the enclosing repository,
+// so a fixture's `git init` and commits land there instead of in the temp dir.
+// A user's own config (commit signing, hooks) must not reach the fixture either.
 func fixtureGitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -723,5 +724,30 @@ func fixtureGitEnv() []string {
 			env = append(env, kv)
 		}
 	}
-	return env
+	return append(env, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+}
+
+// TestTheClassifierFixtureLeavesAnInheritedGitDirAlone runs the classifier
+// cases with GIT_DIR pointing at a scratch repository and requires that
+// repository's refs and config to be unchanged. Without fixtureGitEnv the
+// fixture's commits and identity landed in whatever GIT_DIR named.
+func TestTheClassifierFixtureLeavesAnInheritedGitDirAlone(t *testing.T) {
+	target := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", target).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	snapshot := func() string {
+		cfg, err := os.ReadFile(filepath.Join(target, ".git", "config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs, _ := exec.Command("git", "-C", target, "for-each-ref").Output()
+		return string(cfg) + "\n--\n" + string(refs)
+	}
+	before := snapshot()
+	t.Setenv("GIT_DIR", filepath.Join(target, ".git"))
+	TestTheClassifierStep(t)
+	if after := snapshot(); after != before {
+		t.Errorf("the classifier fixture changed the repository GIT_DIR named:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
 }
