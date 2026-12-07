@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `strategy: Recreate` instead of `RollingUpdate`. All old pods stop before any new one starts, ensuring the new ReplicaSet always takes the lease. Cost: a short reconciliation pause during upgrades; agents keep serving. ([#229](https://github.com/Quinyte/assayd/issues/229))
+
 ### Changed
 
 - **Agent names must now be DNS-1035 labels** (lowercase, starts with letter, ends alphanumeric) in addition to the 52-character length cap. A dotted name like `example.agent` would make the derived Service name invalid. The rule is a transition rule (`optionalOldSelf=true`): an Agent stored before the rule can still be finalized and deleted, since `metadata.name` is immutable and only creates are checked. **Requires CRDValidationRatcheting on Kubernetes 1.30–1.32** (default on; GA from 1.33). ([#237](https://github.com/Quinyte/assayd/issues/237))

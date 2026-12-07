@@ -765,3 +765,25 @@ Each message names the cause and, where applicable, the `kubectl apply` remedy (
 - Any hook or separate chart.
 
 Issue #114 tracks this amendment.
+
+### A7 (2026-12-07, #229) — prod profile uses `strategy: Recreate` to prevent upgrade stalls
+
+**The gap.** Readiness is gated on leader election: the `reconciling` readyz check waits for `mgr.Elected`. With the prod profile's two replicas and a RollingUpdate strategy (`maxSurge: 0, maxUnavailable: 1`), an upgrade can remove the standby first. The new Pod cannot become Ready while the old leader holds the lease, the unavailable budget is spent, and the rollout stalls with the old operator still reconciling. Which Pod goes first is up to the ReplicaSet controller, so some prod upgrades complete and some silently stall. Helm's `--wait` checks `replicas − maxUnavailable` and reports success either way.
+
+**Decision: `strategy: Recreate` for the prod profile.** Every old Pod stops before any new one starts, so the new ReplicaSet always takes the lease, and no rollout can stall with the old leader running.
+
+**Cost:** a short reconciliation pause during an upgrade (typically seconds). Agents keep serving, because the operator is not on the data path.
+
+**Rejected alternatives:**
+
+- **Standby readiness without the lease.** This changes what Ready means: a Ready Pod that is not reconciling. The install docs and wait scripts rely on "Ready = leading and reconciling", and the operator's own liveness/readiness split uses that.
+- **`maxUnavailable: 2`.** Equivalent effect but implicit: the reader has to know that two unavailable at once means both stop together. `Recreate` says what it does.
+- **A pre-upgrade lease handoff.** Adds machinery (a pre-upgrade hook that patches the lease owner to a non-existent identity, or a sidecar that participates in leader election). The benefit over `Recreate` is a shorter pause; the cost is complexity and failure modes.
+
+**Local profile.** Keeps `RollingUpdate` with `maxSurge: 0, maxUnavailable: 1`. Local profile forces `replicas: 1`, so both strategies are equivalent (one Pod stops, then one starts). RollingUpdate is kept for compatibility with existing local installs.
+
+**Measured.** The chart test `TestOperatorDeploymentStrategyPerProfile` asserts `Recreate` for prod and `RollingUpdate` with the correct parameters for local. Mutation: reverting prod to `RollingUpdate` fails the test.
+
+**Live verification.** `hack/upgrade-test.sh` TEST 5 installs the prod profile with two replicas, upgrades to HEAD, and asserts that within a bounded time every operator Pod comes from the new ReplicaSet, exactly one Pod is Ready (the leader), and no Pod from the old ReplicaSet remains.
+
+Issue #229 tracks this amendment.

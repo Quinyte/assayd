@@ -796,6 +796,152 @@ log "  PASS: workload smoke upgrade completed"
 kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" delete agent test-smoke --ignore-not-found --timeout=30s --wait=false >/dev/null 2>&1
 
 # =============================================================================
+# TEST 5: PROD-PROFILE upgrade (2 replicas, Recreate strategy) (#229)
+# Reuses CLUSTER_3 since TEST 4 cleaned up its test resources.
+# =============================================================================
+log "TEST 5: prod-profile upgrade (2 replicas, Recreate strategy)"
+
+# Uninstall the TEST 4 release to start fresh with prod profile
+log "  uninstalling TEST 4 release"
+helm --kubeconfig "${ACTIVE_KUBECONFIG}" uninstall assayd --wait --timeout 2m >/dev/null 2>&1 || true
+
+# Apply CRDs (required for HEAD install)
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+
+# Install HEAD with prod profile (2 replicas) using an OLDER image first.
+# We need something to upgrade FROM. Use a modified tag to simulate old.
+OLD_IMAGE_TAG="upgrade-${RUN_ID}-old"
+OLD_IMAGE="assayd-operator:${OLD_IMAGE_TAG}"
+log "  tagging image as old: ${OLD_IMAGE}"
+docker tag "${IMAGE}" "${OLD_IMAGE}" >/dev/null
+kind load docker-image "${OLD_IMAGE}" --name "${CLUSTER_3}" >/dev/null
+
+log "  installing HEAD with prod profile (2 replicas) using old image"
+helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade --install assayd charts/assayd \
+  --set profile=prod \
+  --set operator.replicas=2 \
+  --set operator.image.repository=assayd-operator \
+  --set operator.image.tag="${OLD_IMAGE_TAG}" \
+  --set operator.image.pullPolicy=Never \
+  --wait --timeout 5m >/dev/null
+
+log "  waiting for deployment to be available"
+wait_for_deployment "assayd-system" "assayd-agent-operator"
+
+# Verify 2 replicas are running and one is Ready (the leader)
+log "  verifying initial state: 2 pods, 1 Ready"
+for _ in $(seq 1 60); do
+  pod_count=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator -o name 2>/dev/null | wc -l | tr -d ' ')
+  ready_count=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
+    | grep -c True || true)
+  if [ "${pod_count}" = "2" ] && [ "${ready_count}" = "1" ]; then
+    break
+  fi
+  sleep 1
+done
+if [ "${pod_count}" != "2" ]; then
+  die "TEST 5 FAIL: expected 2 pods, got ${pod_count}"
+fi
+if [ "${ready_count}" != "1" ]; then
+  die "TEST 5 FAIL: expected 1 Ready pod, got ${ready_count}"
+fi
+log "  PASS: 2 pods running, 1 Ready (leader)"
+
+# Record the CURRENT ReplicaSet's revision
+OLD_REV=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
+  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' --request-timeout=10s)
+log "  old deployment revision: ${OLD_REV}"
+
+# Upgrade to the NEW image (the "real" HEAD image)
+log "  upgrading to HEAD image"
+helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
+  --set profile=prod \
+  --set operator.replicas=2 \
+  --set operator.image.repository=assayd-operator \
+  --set operator.image.tag="${IMAGE_TAG}" \
+  --set operator.image.pullPolicy=Never \
+  --timeout 5m >/dev/null
+
+# Wait for the deployment to observe the upgrade
+log "  waiting for deployment to observe upgrade"
+observed=""
+for _ in $(seq 1 60); do
+  gen=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
+    -o jsonpath='{.metadata.generation}' --request-timeout=10s 2>/dev/null) || true
+  obs=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
+    -o jsonpath='{.status.observedGeneration}' --request-timeout=10s 2>/dev/null) || true
+  if [ -n "${gen}" ] && [ "${gen}" = "${obs}" ]; then
+    observed=1
+    break
+  fi
+  sleep 1
+done
+[ -n "${observed}" ] || die "TEST 5 FAIL: deployment did not observe the upgrade within 60s"
+
+# Get the NEW revision
+NEW_REV=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
+  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' --request-timeout=10s)
+log "  new deployment revision: ${NEW_REV}"
+
+if [ "${NEW_REV}" = "${OLD_REV}" ]; then
+  die "TEST 5 FAIL: revision did not change (old=${OLD_REV}, new=${NEW_REV})"
+fi
+
+# Get the NEW ReplicaSet's pod-template-hash
+NEW_HASH=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get rs \
+  -l app.kubernetes.io/component=agent-operator \
+  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"${NEW_REV}\")]}{.metadata.labels.pod-template-hash}{end}" \
+  --request-timeout=10s)
+log "  new pod-template-hash: ${NEW_HASH}"
+
+# Wait for all pods to come from the NEW ReplicaSet, with exactly 1 Ready
+log "  waiting for upgrade to complete (all pods from new RS, 1 Ready)"
+upgrade_ok=""
+for _ in $(seq 1 180); do  # 3 minutes max
+  # Get pods from the new ReplicaSet only
+  new_pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator,pod-template-hash="${NEW_HASH}" \
+    -o name 2>/dev/null | wc -l | tr -d ' ')
+  # Count Ready pods from the new ReplicaSet
+  new_ready=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator,pod-template-hash="${NEW_HASH}" \
+    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
+    | grep -c True || true)
+  # Check if any old pods remain
+  all_pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator -o name 2>/dev/null | wc -l | tr -d ' ')
+  old_pods=$((all_pods - new_pods))
+  
+  if [ "${new_pods}" = "2" ] && [ "${new_ready}" = "1" ] && [ "${old_pods}" = "0" ]; then
+    upgrade_ok=1
+    break
+  fi
+  sleep 1
+done
+
+if [ -z "${upgrade_ok}" ]; then
+  log "  DEBUG: new_pods=${new_pods}, new_ready=${new_ready}, old_pods=${old_pods}"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods -l app.kubernetes.io/component=agent-operator -o wide 2>/dev/null || true
+  die "TEST 5 FAIL: upgrade did not complete within 3 minutes"
+fi
+log "  PASS: all pods from new ReplicaSet, 1 Ready, no old pods"
+
+# Verify no pod from the old ReplicaSet remains
+old_remaining=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+  -l app.kubernetes.io/component=agent-operator \
+  -o jsonpath="{range .items[*]}{.metadata.labels.pod-template-hash}{' '}{end}" 2>/dev/null \
+  | tr ' ' '\n' | grep -v "^${NEW_HASH}$" | grep -cv '^$')
+if [ "${old_remaining}" != "0" ]; then
+  die "TEST 5 FAIL: ${old_remaining} pod(s) from old ReplicaSet still remain"
+fi
+log "  PASS: no pods from old ReplicaSet remain"
+
+log "  TEST 5 PASS: prod-profile upgrade completed without stall"
+
+# =============================================================================
 # Summary
 # =============================================================================
 echo ""
@@ -826,6 +972,13 @@ echo "  - observedGeneration matched generation after spec edit"
 echo "  - Workload created, not RunNamespaceUnavailable"
 echo "  - spec.replicas=2 propagated to Deployment"
 echo "  - GatesSkipped=True/NoGatesDeclared (ungated agent)"
+echo ""
+echo "TEST 5: Prod-profile upgrade (cluster 3, reused)"
+echo "  - Installed with prod profile (2 replicas) and old image"
+echo "  - Upgraded to HEAD image"
+echo "  - All pods from new ReplicaSet, 1 Ready (leader)"
+echo "  - No pods from old ReplicaSet remain"
+echo "  - Recreate strategy prevents upgrade stall (#229)"
 echo ""
 }
 

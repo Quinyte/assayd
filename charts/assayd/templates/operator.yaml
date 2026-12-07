@@ -20,19 +20,28 @@ metadata:
     app.kubernetes.io/component: agent-operator
 spec:
   replicas: {{ if eq .Values.profile "local" }}1{{ else }}{{ .Values.operator.replicas }}{{ end }}
-  # maxSurge 0 / maxUnavailable 1 — the OLD pod goes away before the new one
-  # starts, and that ordering is required rather than preferred.
-  #
   # Readiness is gated on leader election (cmd/operator: the "reconciling"
-  # readyz check waits for mgr.Elected). With the default RollingUpdate the new
-  # pod is created first and cannot become ready until it holds the lease, while
-  # the old pod holds the lease and cannot be terminated until the new one is
-  # ready. That deadlocks every upgrade until the rollout times out.
+  # readyz check waits for mgr.Elected).
+  #
+  # Prod profile: Recreate. All old Pods stop before any new one starts, so the
+  # new ReplicaSet always acquires the lease. Cost: a short reconciliation pause
+  # during upgrades; agents keep serving because the operator is not on the data
+  # path. (#229, design 07 A7)
+  #
+  # Local profile: RollingUpdate, maxSurge 0 / maxUnavailable 1 — only one
+  # replica, so the same ordering applies (old stops before new starts). Both
+  # strategies are equivalent for replicas=1; RollingUpdate is kept here for
+  # compatibility with existing local installs.
+  {{- if eq .Values.profile "local" }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 0
       maxUnavailable: 1
+  {{- else }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "assayd.operator.selectorLabels" . | nindent 6 }}

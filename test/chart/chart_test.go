@@ -1704,3 +1704,59 @@ func TestEveryRenderedDocumentHasAnAPIVersion(t *testing.T) {
 		}
 	}
 }
+
+// The operator's Deployment strategy differs by profile. With two replicas under
+// the prod profile, a RollingUpdate (even with maxSurge=0) can remove the standby
+// first; the new pod cannot become ready while the old leader holds the lease,
+// and the upgrade stalls. Recreate ensures all old pods stop before any new one
+// starts, so the new ReplicaSet always takes the lease. (#229, design 07 A7)
+//
+// Local profile keeps RollingUpdate with maxSurge=0, maxUnavailable=1 because
+// replicas=1, making both strategies equivalent.
+func TestOperatorDeploymentStrategyPerProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		wantType     string
+		checkRolling bool
+	}{
+		{"prod", nil, "Recreate", false},
+		{"prod explicit", []string{"--set", "profile=prod"}, "Recreate", false},
+		{"local", []string{"-f", filepath.Join(chartPath, "values-local.yaml")}, "RollingUpdate", true},
+		{"local explicit", []string{"--set", "profile=local"}, "RollingUpdate", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := render(t, tc.args...)
+			deploys := kindsOf(docs, "Deployment")
+			if len(deploys) != 1 {
+				t.Fatalf("want 1 Deployment, got %d", len(deploys))
+			}
+			spec := dig(deploys[0], "spec")
+			strat := dig(spec, "strategy")
+			if strat == nil {
+				t.Fatal("Deployment has no strategy")
+			}
+			gotType := toStr(strat["type"])
+			if gotType != tc.wantType {
+				t.Errorf("strategy.type = %q, want %q", gotType, tc.wantType)
+			}
+			if tc.checkRolling {
+				rolling := dig(strat, "rollingUpdate")
+				if rolling == nil {
+					t.Fatal("local profile must have rollingUpdate block")
+				}
+				// maxSurge and maxUnavailable are integers in YAML, not strings
+				if maxSurge := fmt.Sprintf("%v", rolling["maxSurge"]); maxSurge != "0" {
+					t.Errorf("maxSurge = %q, want 0", maxSurge)
+				}
+				if maxUnavail := fmt.Sprintf("%v", rolling["maxUnavailable"]); maxUnavail != "1" {
+					t.Errorf("maxUnavailable = %q, want 1", maxUnavail)
+				}
+			} else {
+				if strat["rollingUpdate"] != nil {
+					t.Error("Recreate strategy must not have rollingUpdate block")
+				}
+			}
+		})
+	}
+}

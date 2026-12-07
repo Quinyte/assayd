@@ -354,7 +354,9 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --timeout 5m
 ```
 
-**Wait for the operator.** Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). Wait for a Ready pod from the NEW ReplicaSet:
+**Wait for the operator.** Under the `prod` profile, the operator uses `strategy: Recreate`: all old pods stop before any new one starts, so the new ReplicaSet always takes the lease. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+
+Wait for a Ready pod from the NEW ReplicaSet:
 
 ```bash
 # The ReplicaSet for the Deployment's CURRENT template: wait until the
@@ -393,17 +395,6 @@ fi
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
-
-**If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
-
-```bash
-REPLICAS=$(kubectl -n assayd-system get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
-kubectl -n assayd-system scale deploy assayd-agent-operator --replicas=0
-kubectl -n assayd-system scale deploy assayd-agent-operator --replicas="$REPLICAS"
-# Then re-run the wait loop above
-```
-
-See #229 for details.
 
 `admission.toolRouteWriters` lifts the admission refusal; it grants no RBAC.
 
