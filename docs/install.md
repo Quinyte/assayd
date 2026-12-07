@@ -468,11 +468,12 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 
 An `AgentgatewayBackend` names an MCP server destination. For the operator to route traffic to it, the Backend must be **approved**: labelled with the current attestation token.
 
-**RBAC fences:**
+**Two RBAC fences, which assayd does not verify.** The approval scheme assumes both; configure them yourself, through install and through any repair:
 
-1. **Admission policy fence:** only `admission.backendWriters` identities may write Backends. The admission policy `assayd-gateway-backends` enforces this for new writes. Configure RBAC so that only trusted administrators can create or update Backends — assayd does not verify the RBAC grants themselves.
+1. **Only reserved writers write Backends in the Gateway namespace.** Grant `create`, `update`, `patch` and `delete` on `agentgatewaybackends` there only to the identities in `admission.backendWriters` (and the operator). The admission policy `assayd-gateway-backends` refuses other identities' new writes, but it cannot take away an RBAC grant, and objects written before it existed are not re-checked.
+2. **Only the operator mutates or deletes the attestation ConfigMaps.** Grant `update`, `patch` and `delete` on `ConfigMap/assayd-tool-attestation` and `ConfigMap/assayd-tool-admission-expected` in the operator namespace to the operator alone. Anyone who can edit the first can mint an approval; anyone who can edit the second can redefine what "effective" admission means.
 
-2. **Token read fence:** `admission.backendWriters` identities need read access to the attestation token (`ConfigMap/assayd-tool-attestation` in the operator namespace). The chart renders a `Role`/`RoleBinding` that grants `get` on this ConfigMap to the groups and users in `backendWriters` (default: `groups: ["system:masters"]`). Without this access, an administrator cannot read the token to label a Backend.
+The chart also grants `get` on `assayd-tool-attestation` to the `backendWriters` users and groups, so they can read the token. That is a convenience for the procedure below, not a fence.
 
 **Procedure:**
 

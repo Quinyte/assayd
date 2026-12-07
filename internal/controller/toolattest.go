@@ -209,8 +209,16 @@ func (r *ToolAttestationRunnable) loadStateFromConfigMap(cm *corev1.ConfigMap) e
 	r.state.mu.Lock()
 	defer r.state.mu.Unlock()
 
+	wasPending := r.state.lossPending
 	r.state.lossPending = cm.Data[ToolAttestationKeyLossPending] == "true"
 	r.state.token = cm.Data[ToolAttestationKeyToken]
+	// withdrawalVerified answers one loss: the one this replica saw begin. A
+	// ConfigMap that is not pending clears it, and so does a loss this replica
+	// first sees in the live object (another replica recorded it), so a flag
+	// left over from an earlier loss cannot authorize recovery from this one.
+	if !r.state.lossPending || !wasPending {
+		r.state.withdrawalVerified = false
+	}
 
 	// Parse token to extract binding UID and epoch if present.
 	if r.state.token != "" {

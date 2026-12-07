@@ -6,6 +6,7 @@ package envtest
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Quinyte/assayd/internal/controller"
 )
@@ -392,7 +394,8 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 	// Use a toggleable verifier
 	verifier := &toggleableVerifier{uid: uid, effective: true}
 
-	runnable := controller.NewToolAttestationRunnable(k8s, k8s, ns,
+	writes := &attestWriteCounter{Client: k8s, name: controller.ToolAttestationConfigMap}
+	runnable := controller.NewToolAttestationRunnable(writes, k8s, ns,
 		controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName},
 		verifier)
 
@@ -429,7 +432,11 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 
 	// STEP 2: Toggle authority to not effective (simulate loss)
 	verifier.effective = false
+	before := writes.count()
 	outcome = runnable.CheckAuthority(ctx)
+	if n := writes.count() - before; n != 1 {
+		t.Errorf("step 2: the loss transition made %d writes to the attestation ConfigMap, want 1", n)
+	}
 	if outcome != controller.OutcomeNotEffective {
 		t.Fatalf("step 2: outcome = %d, want OutcomeNotEffective", outcome)
 	}
@@ -484,7 +491,11 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 
 	// STEP 5: Set withdrawal verified
 	runnable.SetWithdrawalVerified(true)
+	before = writes.count()
 	outcome = runnable.CheckAuthority(ctx)
+	if n := writes.count() - before; n != 1 {
+		t.Errorf("step 5: the recovery transition made %d writes to the attestation ConfigMap, want 1", n)
+	}
 	if outcome != controller.OutcomeEffective {
 		t.Fatalf("step 5: outcome = %d, want OutcomeEffective after withdrawal verified", outcome)
 	}
@@ -578,4 +589,104 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 		t.Errorf("step 7: Backend with new token should be approved: %s: %s", result.Reason, result.Message)
 	}
 	t.Logf("step 7: new token accepted")
+}
+
+// attestWriteCounter counts the writes (Create, Update, Patch, Delete) the
+// attestation runnable makes to one named ConfigMap, so a transition design 30
+// requires to be ONE write is held to one, not to "at least one".
+type attestWriteCounter struct {
+	client.Client
+	name string
+	mu   sync.Mutex
+	n    int
+}
+
+func (c *attestWriteCounter) bump(obj client.Object) {
+	if obj.GetName() == c.name {
+		c.mu.Lock()
+		c.n++
+		c.mu.Unlock()
+	}
+}
+
+func (c *attestWriteCounter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+func (c *attestWriteCounter) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	c.bump(obj)
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c *attestWriteCounter) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	c.bump(obj)
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func (c *attestWriteCounter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	c.bump(obj)
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (c *attestWriteCounter) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	c.bump(obj)
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
+// TestAStaleWithdrawalFlagCannotRecoverAnotherReplicasLoss: two replicas share
+// one attestation ConfigMap (leader election off). B carries a withdrawal flag
+// from an earlier cycle; A then observes a new loss and records it. When B
+// next reads the live object it sees a loss it did not see begin, so its old
+// flag must not authorize recovery: lossPending stays set until B's own
+// withdrawal is verified.
+// MUTATION: keep withdrawalVerified across an observed new loss → this FAILS
+func TestAStaleWithdrawalFlagCannotRecoverAnotherReplicasLoss(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	uid := types.UID("12345678-1234-1234-1234-123456789012")
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	key := types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}
+
+	va := &toggleableVerifier{uid: uid, effective: true}
+	vb := &toggleableVerifier{uid: uid, effective: true}
+	a := controller.NewToolAttestationRunnable(k8s, k8s, ns, gw, va)
+	b := controller.NewToolAttestationRunnable(k8s, k8s, ns, gw, vb)
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	go func() { _ = a.Start(startCtx) }()
+	time.Sleep(500 * time.Millisecond)
+
+	// A recovers from the startup pending state and publishes the first token.
+	a.SetWithdrawalVerified(true)
+	if got := a.CheckAuthority(ctx); got != controller.OutcomeEffective {
+		t.Fatalf("A's first pass = %d, want OutcomeEffective", got)
+	}
+	// B reads the healthy object, then is handed a withdrawal flag, as a
+	// replica would be after verifying a withdrawal in some earlier cycle.
+	if got := b.CheckAuthority(ctx); got != controller.OutcomeEffective {
+		t.Fatalf("B's first pass = %d, want OutcomeEffective", got)
+	}
+	b.SetWithdrawalVerified(true)
+
+	// A observes a new loss and records it.
+	va.effective = false
+	if got := a.CheckAuthority(ctx); got != controller.OutcomeNotEffective {
+		t.Fatalf("A's loss pass = %d, want OutcomeNotEffective", got)
+	}
+
+	// B sees authority effective (repaired) but has not verified withdrawal for
+	// THIS loss: it must hold, not recover.
+	if got := b.CheckAuthority(ctx); got != controller.OutcomeLossPending {
+		t.Fatalf("B's pass after A's loss = %d, want OutcomeLossPending", got)
+	}
+	var cm corev1.ConfigMap
+	if err := k8s.Get(ctx, key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data[controller.ToolAttestationKeyLossPending] != "true" || cm.Data[controller.ToolAttestationKeyToken] != "" {
+		t.Errorf("B cleared A's loss with a stale withdrawal flag: lossPending=%q token=%q",
+			cm.Data[controller.ToolAttestationKeyLossPending], cm.Data[controller.ToolAttestationKeyToken])
+	}
 }
