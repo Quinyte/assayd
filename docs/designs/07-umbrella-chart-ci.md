@@ -1,6 +1,6 @@
 # Design 07: Umbrella chart, profiles, e2e CI
 
-- **Status**: **not approved by the human** — critique PASS at r2 (reviews/07-review.md) · ADR-0022 · amendments A1–A6 below; A5 (2026-09-03), A6 (2026-09-09), A6.10 (2026-09-10), A6.11, A6.12 and A6.13 (2026-09-11), A6.14 (2026-09-12), A6.15 (2026-09-14), A6.16 and A6.17 (2026-12-05), A7 (2026-12-07, decision) not yet critiqued · **Corrected 2026-09-23 by the human's decision**: until then this line opened "approved". The human has not approved any part of this design; a critique PASS is evidence about the prose, not an approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **not approved by the human** — critique PASS at r2 (reviews/07-review.md) · ADR-0022 · amendments A1–A6 below; A5 (2026-09-03), A6 (2026-09-09), A6.10 (2026-09-10), A6.11, A6.12 and A6.13 (2026-09-11), A6.14 (2026-09-12), A6.15 (2026-09-14), A6.16 and A6.17 (2026-12-05), A7 and A8 (2026-12-07), A9 (#79 PR1) not yet critiqued · **Corrected 2026-09-23 by the human's decision**: until then this line opened "approved". The human has not approved any part of this design; a critique PASS is evidence about the prose, not an approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Date**: 2026-08-20
 - **ADRs**: 0002 (rules 5/6), 0012 (ambient profile), NFR-1/3/7/8 · interfaces: every P1 design (it packages them)
 
@@ -837,3 +837,48 @@ Issue #229 tracks this amendment.
 Chart tests (`test/chart`) verify the new value and policies render correctly.
 
 Issue #176 tracks this amendment.
+
+### A9 (#79 PR1) — managed tool routes and policies reserved to operators
+
+**The gap.** Design 30 (native tool policy) emits `HTTPRoute` and `AgentgatewayPolicy` objects in the Gateway namespace for each Agent's tool policy. These follow a managed naming shape (`<prefix>-<hash>-tools`) and carry the `assayd.dev/agent-uid` label. Without reservation, any identity with RBAC could write objects with these shapes.
+
+**The decision (this amendment).** Close the gap with a new admission policy, `assayd-tool-objects`, scoped to the Gateway namespace (using `kubernetes.io/metadata.name` selector). For non-operators, it refuses CREATE and substantive UPDATE when ANY of these holds, on the old OR the new object:
+
+- (a) an HTTPRoute or GRPCRoute hostname ends in `.tools.<suffix>`, where the suffix is `gateway.hostnameSuffix`;
+- (b) an HTTPRoute or AgentgatewayPolicy whose name matches `^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$` (GRPCRoute is covered by the hostname check only);
+- (c) any create, change or removal of the label `assayd.dev/agent-uid` on HTTPRoutes or AgentgatewayPolicies, including key presence vs absence (an empty label value is different from an absent label);
+- (d) an AgentgatewayPolicy whose `targetRefs` name an HTTPRoute matching the managed name shape, checking both old and new objects so retargeting away from a managed route is refused;
+- (e) an AgentgatewayPolicy whose HTTPRoute `targetSelectors` could select managed routes: any `matchLabels` whose keys are all among the managed-route label keys (`assayd.dev/agent-uid`, `assayd.dev/agent-namespace`, `assayd.dev/agent`), or an empty selector; checking both old and new objects so retargeting away is refused.
+
+The touched check is kept, so the garbage collector's finalizer removal and `/status` writes pass, exactly as A8 does. DELETE stays RBAC's. **Residue:** a non-operator with RBAC can still delete a managed route; PR5 recreates it.
+
+**What is closed:**
+
+- Design 30's "Tool hostname reservation (#79 admission)" and "Managed route and policy identity (#79 admission)".
+
+**What is NOT closed:**
+
+- The operator emitting tool routes and policies (design 30 implementation, not this PR).
+- DELETE: still RBAC's, as for all other reservations (A6.10).
+- Existing objects are not re-validated until their next update.
+
+**Tests.** envtest (`test/envtest/admission_toolobjects_test.go`) against the chart's rendered policy. Readiness is established by prepending a test-only SENTINEL validation as the FIRST validation of the SAME policy under test. The sentinel refuses the user `assayd-envtest-sentinel` with the message `sentinel: <policy name> is live`. Each mutation of a rule is killed at an assertion on that rule's outcome.
+
+| Policy | Mutation | Killed by | Kind |
+|--------|----------|-----------|------|
+| `assayd-tool-objects` | Drop managed name check (`isManagedName \|\| wasManagedName`) | `TestToolObjectsManagedNameIsReserved:231`: "intruder created an HTTPRoute with managed name: <nil>" | assertion |
+| `assayd-tool-objects` | Drop tools hostname check (`hasToolsHostname \|\| hadToolsHostname`) | `TestToolObjectsToolsHostnameIsReserved:280`: "intruder created an HTTPRoute with tools hostname: <nil>" | assertion |
+| `assayd-tool-objects` | Drop uid label check (`uidLabelTouched`) | `TestToolObjectsUidLabelIsReserved:321`: "intruder created an HTTPRoute with agent-uid label: <nil>" | assertion |
+| `assayd-tool-objects` | Drop uid label change check (same as above) | `TestToolObjectsUidLabelIsReserved:338`: "intruder changed the agent-uid label: <nil>" | assertion |
+| `assayd-tool-objects` | Drop uid label presence check (compare values only) | `TestToolObjectsUidLabelIsReserved:364`: "intruder created an HTTPRoute with empty agent-uid label: <nil>" | assertion |
+| `assayd-tool-objects` | Drop targetRefs managed name check (`targetsManagedRoute`) | `TestToolObjectsTargetRefsManagedRouteIsReserved:447`: "intruder created an AgentgatewayPolicy targeting a managed route: <nil>" | assertion |
+| `assayd-tool-objects` | Drop targetRefs old-object check (`targetedManagedRoute`) | `TestToolObjectsTargetRefsManagedRouteIsReserved:493`: "intruder retargeted a policy away from a managed route: <nil>" | assertion |
+| `assayd-tool-objects` | Drop targetSelectors check (`selectorCouldMatchManaged`) | `TestToolObjectsTargetSelectorsIsReserved:553`: "intruder created an AgentgatewayPolicy with empty selector: <nil>" | assertion |
+| `assayd-tool-objects` | Drop managed-keys-only selector check (same as above) | `TestToolObjectsTargetSelectorsIsReserved:584`: "intruder created an AgentgatewayPolicy with managed-keys-only selector: <nil>" | assertion |
+| `assayd-tool-objects` | Drop targetSelectors old-object check (`selectorMatchedManaged`) | `TestToolObjectsTargetSelectorsIsReserved:633`: "intruder retargeted a policy away from a managed selector: <nil>" | assertion |
+| `assayd-tool-objects` | Drop touched check (`!variables.touched`) | `TestToolObjectsGCFinalizerRemovalAllowed:795`: "the garbage collector could not finish a foreground delete: ...denied request: managed tool routes..." | assertion |
+| `assayd-tool-objects` | Drop the sentinel (`prependSentinel` not called) | `TestToolObjectsManagedNameIsReserved` (via `waitForToolObjectsSentinel:111`): "sentinel never observed for policy..." | readiness |
+
+Chart tests (`test/chart/whatruns_test.go`) verify the policy and binding render and are listed.
+
+Issue #79 tracks this work (PR1).
