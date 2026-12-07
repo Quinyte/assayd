@@ -71,14 +71,13 @@ func main() {
 
 func run() error {
 	var (
-		gatewayURL          string
-		metricsAddr         string
-		probeAddr           string
-		leaderElect         bool
-		gateCheckTTL        time.Duration
-		operatorNamespace   string
-		gateway             controller.GatewayConfig
-		toolAdmissionDigest string
+		gatewayURL        string
+		metricsAddr       string
+		probeAddr         string
+		leaderElect       bool
+		gateCheckTTL      time.Duration
+		operatorNamespace string
+		gateway           controller.GatewayConfig
 	)
 	// The namespace the operator runs in: where the run-namespace binding
 	// records live (design 02 A60). Defaults to the ServiceAccount namespace
@@ -132,10 +131,6 @@ func run() error {
 			"before the next reconcile re-checks it. This bounds the CACHE, not the "+
 			"agent: an Agent nobody touches is not re-reconciled when the answer flips, "+
 			"so use `kubectl annotate` or wait for the resync period to pick it up.")
-	flag.StringVar(&toolAdmissionDigest, "tool-admission-digest", "",
-		"digest of the rendered validations of the tool admission policies (assayd-gateway-backends "+
-			"and assayd-tool-objects). Computed by the chart template. When set, the operator verifies "+
-			"the live policies match this digest; when empty, tool attestation is not enforced (design 30)")
 
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
@@ -215,7 +210,7 @@ func run() error {
 
 	// Design 30: tool attestation runnable (only when gateway is enabled).
 	if gateway.Enabled {
-		if err := registerToolAttestationRunnable(mgr, operatorNamespace, gateway, toolAdmissionDigest); err != nil {
+		if err := registerToolAttestationRunnable(mgr, operatorNamespace, gateway); err != nil {
 			return err
 		}
 	}
@@ -330,8 +325,8 @@ func utilruntimeMust(err error) {
 // runnable on the manager (design 30). The runnable verifies the tool admission
 // policies and manages the attestation token.
 func registerToolAttestationRunnable(mgr ctrl.Manager, operatorNamespace string,
-	gateway controller.GatewayConfig, expectedDigest string) error {
-	verifier := controller.NewToolAuthorityVerifier(mgr.GetAPIReader(), gateway, expectedDigest)
+	gateway controller.GatewayConfig) error {
+	verifier := controller.NewToolAuthorityVerifier(mgr.GetAPIReader(), gateway, operatorNamespace)
 	attest := controller.NewToolAttestationRunnable(
 		mgr.GetClient(), mgr.GetAPIReader(), operatorNamespace, gateway, verifier)
 	if err := mgr.Add(attest); err != nil {

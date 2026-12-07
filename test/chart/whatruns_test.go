@@ -70,8 +70,10 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 			"--set", "gateway.servingUrl=http://assayd-gateway.agentgateway-system.svc"},
 			// Design 30: tool-attestation Role for the operator is redundant since
 			// the ClusterRole grants configmaps cluster-wide. Only the readers Role
-			// for backendWriters is rendered.
-			with("PodDisruptionBudget/assayd-agent-operator",
+			// for backendWriters is rendered. The expected ConfigMap holds the JSON
+			// specs the operator verifies against the live VAPs.
+			with("ConfigMap/assayd-tool-admission-expected",
+				"PodDisruptionBudget/assayd-agent-operator",
 				"Role/assayd-agent-operator-gateway-backends",
 				"Role/assayd-agent-operator-gateway-events",
 				"Role/assayd-agent-operator-gateway-labels",

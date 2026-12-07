@@ -257,6 +257,14 @@ func (r *ToolAttestationRunnable) recreateWithLossPending(ctx context.Context) e
 	return r.Create(ctx, cm)
 }
 
+// ErrConflict is returned when a ConfigMap update conflicts.
+// The caller should re-read and re-decide.
+var ErrConflict = errors.New("conflict: re-read and re-decide")
+
+// ErrNotFound is returned when the ConfigMap is unexpectedly NotFound during an update.
+// The caller should recreate with lossPending.
+var ErrNotFound = errors.New("not found: recreate pending")
+
 // CheckAuthority verifies the admission authority and updates state accordingly.
 // Called by the reconcile loop on each pass that involves tools.
 func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttestationOutcome {
@@ -320,7 +328,15 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 	if !effective {
 		// Not effective: if not already in lossPending, enter it.
 		if !lossPending {
-			if err := r.enterLossPending(ctx); err != nil {
+			if err := r.enterLossPending(ctx, cm); err != nil {
+				if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
+					// Conflict or NotFound: re-read and re-decide on next pass.
+					log.Info("conflict or not found during enterLossPending, will retry")
+					r.state.mu.Lock()
+					r.state.lastOutcome = OutcomeUnreadable
+					r.state.mu.Unlock()
+					return OutcomeUnreadable
+				}
 				log.Error(err, "failed to enter loss-pending state")
 				r.state.mu.Lock()
 				r.state.lastError = err
@@ -345,7 +361,15 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 			return OutcomeLossPending
 		}
 		// Withdrawal verified: recover with fresh epoch.
-		if err := r.recover(ctx, bindingUID); err != nil {
+		if err := r.recover(ctx, cm, bindingUID); err != nil {
+			if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
+				// Conflict or NotFound: re-read and re-decide on next pass.
+				log.Info("conflict or not found during recover, will retry")
+				r.state.mu.Lock()
+				r.state.lastOutcome = OutcomeUnreadable
+				r.state.mu.Unlock()
+				return OutcomeUnreadable
+			}
 			log.Error(err, "failed to recover from loss-pending")
 			r.state.mu.Lock()
 			r.state.lastError = err
@@ -362,7 +386,15 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 
 		if currentUID != bindingUID || currentToken == "" {
 			// New binding or no token: publish fresh token.
-			if err := r.publishToken(ctx, bindingUID); err != nil {
+			if err := r.publishToken(ctx, cm, bindingUID); err != nil {
+				if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
+					// Conflict or NotFound: re-read and re-decide on next pass.
+					log.Info("conflict or not found during publishToken, will retry")
+					r.state.mu.Lock()
+					r.state.lastOutcome = OutcomeUnreadable
+					r.state.mu.Unlock()
+					return OutcomeUnreadable
+				}
 				log.Error(err, "failed to publish token")
 				r.state.mu.Lock()
 				r.state.lastError = err
@@ -383,31 +415,25 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 // enterLossPending atomically sets lossPending=true and removes the token.
 // Design 30: "in ONE write to the ConfigMap, set data.lossPending: 'true' and
 // remove data.token".
-func (r *ToolAttestationRunnable) enterLossPending(ctx context.Context) error {
+// Takes the ConfigMap that was already read; on conflict returns ErrConflict.
+func (r *ToolAttestationRunnable) enterLossPending(ctx context.Context, cm *corev1.ConfigMap) error {
 	log := log.FromContext(ctx).WithName("tool-attestation")
 
-	// Read current ConfigMap for resourceVersion.
-	cm := &corev1.ConfigMap{}
-	key := types.NamespacedName{
-		Namespace: r.operatorNamespace,
-		Name:      ToolAttestationConfigMap,
-	}
-	if err := r.uncached.Get(ctx, key, cm); err != nil {
-		if apierrors.IsNotFound(err) {
-			return r.recreateWithLossPending(ctx)
-		}
-		return err
-	}
+	// Make a copy to avoid mutating the original.
+	cmCopy := cm.DeepCopy()
 
 	// Prepare the update: set lossPending, remove token.
-	if cm.Data == nil {
-		cm.Data = make(map[string]string)
+	if cmCopy.Data == nil {
+		cmCopy.Data = make(map[string]string)
 	}
-	cm.Data[ToolAttestationKeyLossPending] = "true"
-	delete(cm.Data, ToolAttestationKeyToken)
+	cmCopy.Data[ToolAttestationKeyLossPending] = "true"
+	delete(cmCopy.Data, ToolAttestationKeyToken)
 
 	// Update with resourceVersion precondition.
-	if err := r.Update(ctx, cm); err != nil {
+	if err := r.Update(ctx, cmCopy); err != nil {
+		if apierrors.IsConflict(err) {
+			return ErrConflict
+		}
 		return fmt.Errorf("enter loss-pending: %w", err)
 	}
 
@@ -425,7 +451,8 @@ func (r *ToolAttestationRunnable) enterLossPending(ctx context.Context) error {
 // recover clears lossPending and writes a fresh epoch and token in ONE write.
 // Design 30: "once withdrawal is verified and authority is effective may one
 // write persist a fresh epoch and token and clear lossPending".
-func (r *ToolAttestationRunnable) recover(ctx context.Context, bindingUID types.UID) error {
+// Takes the ConfigMap that was already read; on conflict returns ErrConflict.
+func (r *ToolAttestationRunnable) recover(ctx context.Context, cm *corev1.ConfigMap, bindingUID types.UID) error {
 	log := log.FromContext(ctx).WithName("tool-attestation")
 
 	// Generate fresh epoch.
@@ -435,25 +462,21 @@ func (r *ToolAttestationRunnable) recover(ctx context.Context, bindingUID types.
 	}
 	token := formatToken(bindingUID, epoch)
 
-	// Read current ConfigMap for resourceVersion.
-	cm := &corev1.ConfigMap{}
-	key := types.NamespacedName{
-		Namespace: r.operatorNamespace,
-		Name:      ToolAttestationConfigMap,
-	}
-	if err := r.uncached.Get(ctx, key, cm); err != nil {
-		return err
-	}
+	// Make a copy to avoid mutating the original.
+	cmCopy := cm.DeepCopy()
 
 	// Prepare the update: clear lossPending, set token.
-	if cm.Data == nil {
-		cm.Data = make(map[string]string)
+	if cmCopy.Data == nil {
+		cmCopy.Data = make(map[string]string)
 	}
-	delete(cm.Data, ToolAttestationKeyLossPending)
-	cm.Data[ToolAttestationKeyToken] = token
+	delete(cmCopy.Data, ToolAttestationKeyLossPending)
+	cmCopy.Data[ToolAttestationKeyToken] = token
 
 	// Update with resourceVersion precondition.
-	if err := r.Update(ctx, cm); err != nil {
+	if err := r.Update(ctx, cmCopy); err != nil {
+		if apierrors.IsConflict(err) {
+			return ErrConflict
+		}
 		return fmt.Errorf("recover: %w", err)
 	}
 
@@ -472,7 +495,8 @@ func (r *ToolAttestationRunnable) recover(ctx context.Context, bindingUID types.
 
 // publishToken writes a fresh token for the given binding UID.
 // Called when authority is effective and either the binding UID changed or no token exists.
-func (r *ToolAttestationRunnable) publishToken(ctx context.Context, bindingUID types.UID) error {
+// Takes the ConfigMap that was already read; on conflict returns ErrConflict.
+func (r *ToolAttestationRunnable) publishToken(ctx context.Context, cm *corev1.ConfigMap, bindingUID types.UID) error {
 	log := log.FromContext(ctx).WithName("tool-attestation")
 
 	epoch, err := generateEpoch()
@@ -481,46 +505,20 @@ func (r *ToolAttestationRunnable) publishToken(ctx context.Context, bindingUID t
 	}
 	token := formatToken(bindingUID, epoch)
 
-	// Read current ConfigMap for resourceVersion.
-	cm := &corev1.ConfigMap{}
-	key := types.NamespacedName{
-		Namespace: r.operatorNamespace,
-		Name:      ToolAttestationConfigMap,
-	}
-	if err := r.uncached.Get(ctx, key, cm); err != nil {
-		if apierrors.IsNotFound(err) {
-			// Create the ConfigMap with the token.
-			cm = &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: r.operatorNamespace,
-					Name:      ToolAttestationConfigMap,
-				},
-				Data: map[string]string{
-					ToolAttestationKeyToken: token,
-				},
-			}
-			if err := r.Create(ctx, cm); err != nil {
-				return fmt.Errorf("create attestation ConfigMap: %w", err)
-			}
-			log.Info("published attestation token", "token", token)
-			r.state.mu.Lock()
-			r.state.token = token
-			r.state.bindingUID = bindingUID
-			r.state.epoch = epoch
-			r.state.mu.Unlock()
-			return nil
-		}
-		return err
-	}
+	// Make a copy to avoid mutating the original.
+	cmCopy := cm.DeepCopy()
 
 	// Update existing ConfigMap.
-	if cm.Data == nil {
-		cm.Data = make(map[string]string)
+	if cmCopy.Data == nil {
+		cmCopy.Data = make(map[string]string)
 	}
-	cm.Data[ToolAttestationKeyToken] = token
-	delete(cm.Data, ToolAttestationKeyLossPending)
+	cmCopy.Data[ToolAttestationKeyToken] = token
+	delete(cmCopy.Data, ToolAttestationKeyLossPending)
 
-	if err := r.Update(ctx, cm); err != nil {
+	if err := r.Update(ctx, cmCopy); err != nil {
+		if apierrors.IsConflict(err) {
+			return ErrConflict
+		}
 		return fmt.Errorf("publish token: %w", err)
 	}
 

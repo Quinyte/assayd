@@ -113,12 +113,6 @@ spec:
             # startup.
             - --gateway-serving-url={{ . }}
             {{- end }}
-            {{- if .Values.gateway.enabled }}
-            # Design 30: canonical digest of the tool admission policies. The
-            # operator verifies the live policies match this digest before
-            # publishing attestation tokens.
-            - --tool-admission-digest={{ include "assayd.toolAdmissionDigest" . }}
-            {{- end }}
             - --health-probe-bind-address=:8081
             {{- if .Values.operator.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.operator.metrics.port }}

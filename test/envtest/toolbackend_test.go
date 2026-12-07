@@ -83,6 +83,32 @@ func TestBackendUnlabelledRefused(t *testing.T) {
 	}
 }
 
+// TestBackendUnlabelledWithEmptyCurrentTokenRefused verifies that an unlabelled
+// Backend is STILL refused when the current token is empty.
+// P1 B4: guards against bypassing the label check when lossPending.
+// MUTATION: skip label check when currentToken empty → this FAILS
+func TestBackendUnlabelledWithEmptyCurrentTokenRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+
+	// Create a valid Backend without the label
+	backend := validBackendForTest("unlabelled-empty-token-backend", suiteGatewayNamespace, "")
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	// Verify with empty current token (simulating lossPending state)
+	// The Backend has no label, so it should be refused regardless.
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "unlabelled-empty-token-backend", "")
+	if result.Approved {
+		t.Error("unlabelled Backend should be refused even when current token is empty")
+	}
+	if result.Reason != controller.ReasonToolBackendNotReattested {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotReattested)
+	}
+}
+
 // TestBackendWrongTokenRefused verifies that a Backend with the wrong token is refused.
 // MUTATION: skip token comparison → this FAILS
 func TestBackendWrongTokenRefused(t *testing.T) {
@@ -178,6 +204,7 @@ func TestBackendSelectorRefused(t *testing.T) {
 
 // TestBackendBackendRefRefused verifies that a backendRef target is refused.
 // MUTATION: allow backendRef → this FAILS
+// P1 B5: CRD 1.8.1 has backendRef at spec.mcp.targets[].static.backendRef.
 // Note: This test uses a fake reader since the CRD requires selector or static.
 func TestBackendBackendRefRefused(t *testing.T) {
 	backend := &unstructured.Unstructured{Object: map[string]any{
@@ -194,8 +221,12 @@ func TestBackendBackendRefRefused(t *testing.T) {
 				"targets": []any{
 					map[string]any{
 						"name": "target",
-						"backendRef": map[string]any{
-							"name": "some-service",
+						"static": map[string]any{
+							"host": "example.com",
+							"port": int64(443),
+							"backendRef": map[string]any{
+								"name": "some-service",
+							},
 						},
 					},
 				},

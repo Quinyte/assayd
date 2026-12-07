@@ -220,12 +220,13 @@ func verifyBackendShape(backend *unstructured.Unstructured) ToolBackendResult {
 		}
 	}
 
-	// Check the target does NOT have backendRef.
-	if _, hasBackendRef := target["backendRef"]; hasBackendRef {
+	// Check the static target does NOT have backendRef.
+	// CRD 1.8.1: backendRef is at spec.mcp.targets[].static.backendRef.
+	if _, hasBackendRef := static["backendRef"]; hasBackendRef {
 		return ToolBackendResult{
 			Approved: false,
 			Reason:   ReasonToolBackendNotApproved,
-			Message:  fmt.Sprintf("Backend %s target uses backendRef (not allowed)", name),
+			Message:  fmt.Sprintf("Backend %s static target uses backendRef (not allowed)", name),
 		}
 	}
 

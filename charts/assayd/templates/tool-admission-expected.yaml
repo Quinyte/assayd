@@ -1,0 +1,25 @@
+{{- include "assayd.validate" . -}}
+{{- if .Values.gateway.enabled }}
+# Design 30: the expected specs for tool admission policies and bindings.
+# The operator reads this ConfigMap and verifies the live objects match.
+# The specs are built ONCE in _helpers.tpl and rendered here as JSON;
+# admission.yaml renders the SAME helpers as YAML, so the two cannot drift.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: assayd-tool-admission-expected
+  namespace: {{ .Values.namespace | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+data:
+  # Each key is <policy-or-binding-name>.<type> where type is "policy" or "binding".
+  # The value is the JSON of the spec that admission.yaml renders.
+  assayd-gateway-backends.policy: |
+    {{- include "assayd.gatewayBackendsPolicy.spec" . | fromYaml | toJson | nindent 4 }}
+  assayd-gateway-backends.binding: |
+    {{- include "assayd.gatewayBackendsBinding.spec" . | fromYaml | toJson | nindent 4 }}
+  assayd-tool-objects.policy: |
+    {{- include "assayd.toolObjectsPolicy.spec" . | fromYaml | toJson | nindent 4 }}
+  assayd-tool-objects.binding: |
+    {{- include "assayd.toolObjectsBinding.spec" . | fromYaml | toJson | nindent 4 }}
+{{- end }}
