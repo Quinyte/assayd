@@ -464,9 +464,31 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 
 **Audit existing resources:** these policies do not re-validate existing Backends or routes until their next update, nor do they check whether existing destinations are safe. Before updating hand-authored Backends, ensure the authoring identity is in `backendWriters` or is an operator. Routes in run namespaces by non-operators must be migrated before updating.
 
-## Approving a tool Backend (takes effect when native tool policy ships, #79)
+## Approving a tool Backend
 
 An `AgentgatewayBackend` names an MCP server destination. For the operator to route traffic to it, the Backend must be **approved**: labelled with the current attestation token.
+
+**v0.6 approved Backend shape (design 30):** exactly ONE `static` target with a literal `host` (the MCP server's cluster DNS name) and an explicit `port`. `sessionRouting: Stateless`. No `selector` targets, `backendRef` targets, multiple targets, or Stateful routing. Example:
+
+```yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: my-mcp-backend
+  namespace: assayd-gateway  # the gateway.namespace
+  labels:
+    assayd.dev/tool-backend: "<token>"  # from the approval procedure below
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+    - name: my-mcpserver
+      static:
+        host: mcpserver.my-namespace.svc.cluster.local
+        port: 8080
+```
+
+Backend shapes outside this approval set are refused with `ToolBackendNotApproved`.
 
 **Two RBAC fences, which assayd does not verify.** The approval scheme assumes both; configure them yourself, through install and through any repair:
 

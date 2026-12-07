@@ -16,6 +16,9 @@ source "${SCRIPT_DIR}/lib.sh"
 DISTRO="${DISTRO:-k3d}"
 KEEP="${KEEP:-0}"
 
+# OPERATOR_NS is where the operator runs and where the attestation ConfigMap lives.
+OPERATOR_NS="${OPERATOR_NS:-assayd-system}"
+
 # Everything this run names is keyed off ONE id, so two runs at once cannot
 # share a cluster, an image tag or a kubeconfig by accident.
 #
@@ -161,7 +164,10 @@ MCPSERVER_REPO="assayd-mcpserver"
 # this project rests on, and design 03 is written against a specific release.
 # The versions themselves live in lib.sh (GWAPI_VERSION, AGW_VERSION).
 GATEWAY_NS="${GATEWAY_NS:-assayd-gateway}"
-TOOLS_NS="${TOOLS_NS:-assayd-e2e-tools}"
+# Design 30: the `tools` listener now uses `allowedRoutes.namespaces.from: Same`,
+# so tool routes must be in the Gateway namespace. TOOLS_NS is kept for backward
+# compatibility with existing tests that use it, but it now equals GATEWAY_NS.
+TOOLS_NS="${GATEWAY_NS}"
 # The identity the chart is given as admission.toolRouteWriters (design 07
 # A6.15), and the one the MCP tests author their tool route as. A plain
 # username with no RBAC of its own: the value lifts the admission refusal and
@@ -441,27 +447,19 @@ spec:
         selector:
           matchLabels:
             assayd.dev/run-namespace: "true"
-  # A second listener for the MCP tool server, which is NOT an agent and does
-  # not belong in an operator-owned run namespace. It is selected by the
-  # namespace's own kubernetes.io/metadata.name rather than by an assayd.dev
-  # label: those keys are reserved to the operator by A5.9's admission policy,
-  # and a test that minted one would be forging the very authority that policy
-  # exists to hold. Routes here are authored by TOOL_ROUTE_WRITER, the chart's
-  # admission.toolRouteWriters: assayd-gateway-routes admits it on this
-  # listener and refuses it on `http`, which stays the operator's (design 07
-  # A6.15). Until A6.15 the tests impersonated the operator to write one,
-  # because the policy reserved every route naming this Gateway to it.
+  # A second listener for MCP tool servers (design 30). Routes on this listener
+  # are authored by TOOL_ROUTE_WRITER, the chart's admission.toolRouteWriters:
+  # assayd-gateway-routes admits it on this listener and refuses it on `http`,
+  # which stays the operator's (design 07 A6.15). Design 30 changes this from a
+  # Selector to Same: tool routes now live in the Gateway namespace alongside
+  # the operator-emitted routes.
   - name: tools
     port: 8081
     protocol: HTTP
     allowedRoutes:
       namespaces:
-        from: Selector
-        selector:
-          matchLabels:
-            kubernetes.io/metadata.name: __TOOLS_NS__
+        from: Same
 GWEOF
-  kubectl create ns "${TOOLS_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   # Programmed is NOT enough. The first run of this harness reported a Programmed
   # Gateway whose Service had zero endpoints, and the test then failed on a
   # connection refused that the harness had already called healthy. Wait for the
@@ -548,6 +546,52 @@ helm upgrade --install assayd charts/assayd \
 # look like a passing run.
 export ASSAYD_E2E_IMAGE="${IMAGE}"
 export ASSAYD_E2E_TOOL_ROUTE_WRITER="${TOOL_ROUTE_WRITER}"
+
+# Design 30: wait for the attestation token ConfigMap, then create the Backend.
+if [ "${DISTRO}" = "k3d" ] && [ "${ASSAYD_E2E_GATEWAY:-1}" = "1" ]; then
+  echo "==> waiting for the attestation token ConfigMap"
+  # The operator creates ConfigMap/assayd-tool-attestation with data.token once
+  # the admission policies are verified effective. Wait up to 2 minutes.
+  TOOL_TOKEN=""
+  for _ in $(seq 1 60); do
+    TOOL_TOKEN=$(kubectl -n "${OPERATOR_NS}" get configmap assayd-tool-attestation \
+      -o jsonpath='{.data.token}' 2>/dev/null || true)
+    if [ -n "${TOOL_TOKEN}" ]; then
+      break
+    fi
+    sleep 2
+  done
+  if [ -z "${TOOL_TOKEN}" ]; then
+    echo "ERROR: ConfigMap ${OPERATOR_NS}/assayd-tool-attestation never got a non-empty data.token" >&2
+    kubectl -n "${OPERATOR_NS}" describe configmap assayd-tool-attestation 2>&1 || true
+    exit 1
+  fi
+  echo "    attestation token: ${TOOL_TOKEN:0:20}..."
+  export ASSAYD_E2E_TOOL_TOKEN="${TOOL_TOKEN}"
+
+  echo "==> creating the admin AgentgatewayBackend for the MCP server"
+  # Design 30: the Backend uses a static target with the mcpserver Service's
+  # cluster DNS name. The mcpserver Service is in GATEWAY_NS (same as TOOLS_NS).
+  # sessionRouting: Stateless and the approval label assayd.dev/tool-backend=<token>.
+  kubectl apply -f - <<EOF
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: mcp-tools
+  namespace: ${GATEWAY_NS}
+  labels:
+    assayd.dev/tool-backend: "${TOOL_TOKEN}"
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+    - name: mcpserver
+      static:
+        host: mcpserver.${GATEWAY_NS}.svc.cluster.local
+        port: 8080
+EOF
+  echo "    backend: ${GATEWAY_NS}/mcp-tools"
+fi
 
 echo "==> running e2e suite"
 ASSAYD_E2E=1 go test ./test/e2e/... -count=1 -timeout 20m -v ${E2E_RUN:+-run "${E2E_RUN}"}
