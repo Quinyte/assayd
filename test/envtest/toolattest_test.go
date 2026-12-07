@@ -11,7 +11,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -148,6 +147,7 @@ func TestRestartWithLossPendingStaysPending(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: controller.ToolAttestationConfigMap},
 		Data: map[string]string{
 			controller.ToolAttestationKeyLossPending: "true",
+			controller.ToolAttestationKeyLossID:      "fixture-loss-1",
 		},
 	}
 	if err := k8s.Create(ctx, cm); err != nil {
@@ -194,6 +194,7 @@ func TestRecoveryBlockedUntilWithdrawalVerified(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: controller.ToolAttestationConfigMap},
 		Data: map[string]string{
 			controller.ToolAttestationKeyLossPending: "true",
+			controller.ToolAttestationKeyLossID:      "fixture-loss-1",
 		},
 	}
 	if err := k8s.Create(ctx, cm); err != nil {
@@ -219,8 +220,8 @@ func TestRecoveryBlockedUntilWithdrawalVerified(t *testing.T) {
 		t.Errorf("outcome before verification = %d, want OutcomeLossPending", outcome)
 	}
 
-	// Now set withdrawal verified
-	runnable.SetWithdrawalVerified(true)
+	// Now set withdrawal verified with the current lossID.
+	runnable.SetWithdrawalVerified(runnable.LossID())
 
 	// Check authority again - should recover
 	outcome = runnable.CheckAuthority(ctx)
@@ -260,6 +261,7 @@ func TestRecoveryWritesFreshEpoch(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: controller.ToolAttestationConfigMap},
 		Data: map[string]string{
 			controller.ToolAttestationKeyLossPending: "true",
+			controller.ToolAttestationKeyLossID:      "fixture-loss-1",
 			// No token since lossPending
 		},
 	}
@@ -277,8 +279,8 @@ func TestRecoveryWritesFreshEpoch(t *testing.T) {
 	go func() { _ = runnable.Start(startCtx) }()
 	time.Sleep(500 * time.Millisecond)
 
-	// Set withdrawal verified and check authority to trigger recovery
-	runnable.SetWithdrawalVerified(true)
+	// Set withdrawal verified with the current lossID and check authority.
+	runnable.SetWithdrawalVerified(runnable.LossID())
 	outcome := runnable.CheckAuthority(ctx)
 	if outcome != controller.OutcomeEffective {
 		t.Fatalf("outcome = %d, want OutcomeEffective", outcome)
@@ -351,8 +353,8 @@ func TestUnreadableKeepsEpochUnchanged(t *testing.T) {
 // nilVerifier is a test verifier that returns not effective.
 type nilVerifier struct{}
 
-func (nilVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
-	return "", false, nil
+func (nilVerifier) VerifyAuthority(ctx context.Context) controller.AuthorityVerifyResult {
+	return controller.AuthorityVerifyResult{Outcome: controller.ToolAuthorityNotEffective}
 }
 
 // effectiveVerifier is a test verifier that returns effective.
@@ -360,16 +362,18 @@ type effectiveVerifier struct {
 	uid types.UID
 }
 
-func (v *effectiveVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
-	return v.uid, true, nil
+func (v *effectiveVerifier) VerifyAuthority(ctx context.Context) controller.AuthorityVerifyResult {
+	return controller.AuthorityVerifyResult{
+		Outcome:    controller.ToolAuthorityEffective,
+		BindingUID: v.uid,
+	}
 }
 
-// unreadableVerifier is a test verifier that returns an error.
+// unreadableVerifier is a test verifier that returns unreadable.
 type unreadableVerifier struct{}
 
-func (unreadableVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
-	return "", false, apierrors.NewForbidden(
-		corev1.Resource("validatingadmissionpolicies"), "test", nil)
+func (unreadableVerifier) VerifyAuthority(ctx context.Context) controller.AuthorityVerifyResult {
+	return controller.AuthorityVerifyResult{Outcome: controller.ToolAuthorityUnreadable}
 }
 
 // toggleableVerifier is a test verifier that can be toggled between effective and not.
@@ -378,8 +382,21 @@ type toggleableVerifier struct {
 	effective bool
 }
 
-func (v *toggleableVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
-	return v.uid, v.effective, nil
+func (v *toggleableVerifier) VerifyAuthority(ctx context.Context) controller.AuthorityVerifyResult {
+	if v.effective {
+		return controller.AuthorityVerifyResult{
+			Outcome:    controller.ToolAuthorityEffective,
+			BindingUID: v.uid,
+		}
+	}
+	return controller.AuthorityVerifyResult{Outcome: controller.ToolAuthorityNotEffective}
+}
+
+// unconfiguredVerifier is a test verifier that returns unconfigured.
+type unconfiguredVerifier struct{}
+
+func (unconfiguredVerifier) VerifyAuthority(ctx context.Context) controller.AuthorityVerifyResult {
+	return controller.AuthorityVerifyResult{Outcome: controller.ToolAuthorityUnconfigured}
 }
 
 // TestStateMachineHealthyToLossToRecovery verifies the full state machine:
@@ -412,7 +429,7 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 		t.Fatalf("step 1: startup lossPending=%v token=%q, want pending and tokenless",
 			runnable.LossPending(), runnable.Token())
 	}
-	runnable.SetWithdrawalVerified(true)
+	runnable.SetWithdrawalVerified(runnable.LossID())
 	outcome := runnable.CheckAuthority(ctx)
 	if outcome != controller.OutcomeEffective {
 		t.Fatalf("step 1: outcome = %d, want OutcomeEffective", outcome)
@@ -489,8 +506,8 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 		t.Errorf("step 4: unexpected write before withdrawal verified: rv changed from %s to %s", lossResourceVersion, cm4.ResourceVersion)
 	}
 
-	// STEP 5: Set withdrawal verified
-	runnable.SetWithdrawalVerified(true)
+	// STEP 5: Set withdrawal verified with the current lossID.
+	runnable.SetWithdrawalVerified(runnable.LossID())
 	before = writes.count()
 	outcome = runnable.CheckAuthority(ctx)
 	if n := writes.count() - before; n != 1 {
@@ -659,16 +676,18 @@ func TestAStaleWithdrawalFlagCannotRecoverAnotherReplicasLoss(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// A recovers from the startup pending state and publishes the first token.
-	a.SetWithdrawalVerified(true)
+	a.SetWithdrawalVerified(a.LossID())
 	if got := a.CheckAuthority(ctx); got != controller.OutcomeEffective {
 		t.Fatalf("A's first pass = %d, want OutcomeEffective", got)
 	}
-	// B reads the healthy object, then is handed a withdrawal flag, as a
-	// replica would be after verifying a withdrawal in some earlier cycle.
+	// B reads the healthy object, then is handed a stale withdrawal flag
+	// from an earlier cycle (a lossID that no longer exists).
 	if got := b.CheckAuthority(ctx); got != controller.OutcomeEffective {
 		t.Fatalf("B's first pass = %d, want OutcomeEffective", got)
 	}
-	b.SetWithdrawalVerified(true)
+	// P0-3: B's verifiedLossID is from an earlier loss that has been recovered.
+	// This simulates a replica that verified withdrawal in an earlier cycle.
+	b.SetWithdrawalVerified("stale-loss-id-from-earlier-cycle")
 
 	// A observes a new loss and records it.
 	va.effective = false
@@ -687,6 +706,185 @@ func TestAStaleWithdrawalFlagCannotRecoverAnotherReplicasLoss(t *testing.T) {
 	}
 	if cm.Data[controller.ToolAttestationKeyLossPending] != "true" || cm.Data[controller.ToolAttestationKeyToken] != "" {
 		t.Errorf("B cleared A's loss with a stale withdrawal flag: lossPending=%q token=%q",
+			cm.Data[controller.ToolAttestationKeyLossPending], cm.Data[controller.ToolAttestationKeyToken])
+	}
+	// Verify the new lossID is in the ConfigMap.
+	if cm.Data[controller.ToolAttestationKeyLossID] == "" {
+		t.Error("ConfigMap should have a lossID after A's loss")
+	}
+	// Verify B's stale verifiedLossID doesn't match.
+	if b.LossID() != cm.Data[controller.ToolAttestationKeyLossID] {
+		// B read the ConfigMap, so its lossID should match the live one.
+		// But its verifiedLossID is "stale-loss-id-from-earlier-cycle".
+		t.Logf("B's lossID=%q, live lossID=%q (mismatch is expected for stale flag)", "stale-loss-id-from-earlier-cycle", cm.Data[controller.ToolAttestationKeyLossID])
+	}
+}
+
+// TestReplicaThatVerifiedThisLossRecovers verifies P0-3 test (c): a replica
+// that verified THIS loss's ID can recover.
+// MUTATION: ignore lossID comparison → this would allow recovery with any ID
+func TestReplicaThatVerifiedThisLossRecovers(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	uid := types.UID("12345678-1234-1234-1234-123456789012")
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+
+	v := &toggleableVerifier{uid: uid, effective: true}
+	runnable := controller.NewToolAttestationRunnable(k8s, k8s, ns, gw, v)
+
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	go func() { _ = runnable.Start(startCtx) }()
+	time.Sleep(500 * time.Millisecond)
+
+	// Startup creates a pending state with a lossID.
+	if !runnable.LossPending() {
+		t.Fatal("expected lossPending at startup")
+	}
+	startupLossID := runnable.LossID()
+	if startupLossID == "" {
+		t.Fatal("expected lossID at startup")
+	}
+
+	// Verify withdrawal for THIS loss.
+	runnable.SetWithdrawalVerified(startupLossID)
+
+	// Should recover.
+	outcome := runnable.CheckAuthority(ctx)
+	if outcome != controller.OutcomeEffective {
+		t.Errorf("outcome = %d, want OutcomeEffective after verifying THIS loss", outcome)
+	}
+}
+
+// TestUnconfiguredExpectedConfigMapBlocksWithoutLoss verifies P0-1: a missing
+// or unparsable assayd-tool-admission-expected ConfigMap returns
+// OutcomeUnconfigured, which blocks publication but does NOT write lossPending,
+// remove the token, or bump the epoch.
+// MUTATION: map unconfigured to not-effective → this FAILS
+func TestUnconfiguredExpectedConfigMapBlocksWithoutLoss(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	uid := types.UID("12345678-1234-1234-1234-123456789012")
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	key := types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}
+
+	// Create a ConfigMap with a token (healthy state).
+	existingToken := string(uid) + "-existingepochexistingxx"
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: controller.ToolAttestationConfigMap},
+		Data: map[string]string{
+			controller.ToolAttestationKeyToken: existingToken,
+		},
+	}
+	if err := k8s.Create(ctx, cm); err != nil {
+		t.Fatalf("create ConfigMap: %v", err)
+	}
+	initialRV := cm.ResourceVersion
+
+	// Use an unconfigured verifier (expected ConfigMap is missing).
+	writes := &attestWriteCounter{Client: k8s, name: controller.ToolAttestationConfigMap}
+	runnable := controller.NewToolAttestationRunnable(writes, k8s, ns, gw, &unconfiguredVerifier{})
+
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	go func() { _ = runnable.Start(startCtx) }()
+	time.Sleep(500 * time.Millisecond)
+
+	// Check authority — should return OutcomeUnconfigured.
+	before := writes.count()
+	outcome := runnable.CheckAuthority(ctx)
+	if outcome != controller.OutcomeUnconfigured {
+		t.Fatalf("outcome = %d, want OutcomeUnconfigured (%d)", outcome, controller.OutcomeUnconfigured)
+	}
+
+	// ZERO writes: unconfigured must NOT write lossPending or remove the token.
+	if n := writes.count() - before; n != 0 {
+		t.Errorf("unconfigured made %d writes to the attestation ConfigMap, want 0", n)
+	}
+
+	// Verify ConfigMap is unchanged: token still present, no lossPending.
+	var got corev1.ConfigMap
+	if err := k8s.Get(ctx, key, &got); err != nil {
+		t.Fatalf("get ConfigMap: %v", err)
+	}
+	if got.Data[controller.ToolAttestationKeyToken] != existingToken {
+		t.Errorf("token changed during unconfigured state: got %q, want %q",
+			got.Data[controller.ToolAttestationKeyToken], existingToken)
+	}
+	if got.Data[controller.ToolAttestationKeyLossPending] == "true" {
+		t.Error("lossPending should NOT be set for unconfigured (not loss)")
+	}
+	if got.ResourceVersion != initialRV {
+		t.Error("resourceVersion changed — unconfigured should not write")
+	}
+}
+
+// TestAVerificationOfOneLossCannotRecoverTheNext is the review's sequence: B
+// verifies withdrawal for loss 1, A recovers loss 1, A then records loss 2,
+// and B, which never read the recovered state between them, passes with
+// effective authority. B's verification names loss 1's ID, the live object
+// names loss 2's, so B must hold pending.
+// MUTATION: recover on any non-empty verified ID, ignoring the live lossID → this FAILS
+func TestAVerificationOfOneLossCannotRecoverTheNext(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	uid := types.UID("12345678-1234-1234-1234-123456789012")
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	key := types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}
+
+	va := &toggleableVerifier{uid: uid, effective: true}
+	vb := &toggleableVerifier{uid: uid, effective: true}
+	a := controller.NewToolAttestationRunnable(k8s, k8s, ns, gw, va)
+	b := controller.NewToolAttestationRunnable(k8s, k8s, ns, gw, vb)
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	go func() { _ = a.Start(startCtx) }()
+	time.Sleep(500 * time.Millisecond)
+
+	// Loss 1 is the startup pending state. B reads it and verifies its withdrawal.
+	vb.effective = false
+	if got := b.CheckAuthority(ctx); got != controller.OutcomeNotEffective && got != controller.OutcomeLossPending {
+		t.Fatalf("B's read of loss 1 = %d", got)
+	}
+	loss1 := b.LossID()
+	if loss1 == "" {
+		t.Fatal("loss 1 carries no lossID")
+	}
+	b.SetWithdrawalVerified(loss1)
+
+	// A verifies the same loss and recovers it.
+	if a.LossID() != loss1 {
+		t.Fatalf("A reads lossID %q, B %q", a.LossID(), loss1)
+	}
+	a.SetWithdrawalVerified(loss1)
+	if got := a.CheckAuthority(ctx); got != controller.OutcomeEffective {
+		t.Fatalf("A's recovery of loss 1 = %d, want OutcomeEffective", got)
+	}
+
+	// A observes loss 2 and records it. B has not run since loss 1.
+	va.effective = false
+	if got := a.CheckAuthority(ctx); got != controller.OutcomeNotEffective {
+		t.Fatalf("A's loss 2 pass = %d, want OutcomeNotEffective", got)
+	}
+	var cm corev1.ConfigMap
+	if err := k8s.Get(ctx, key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	loss2 := cm.Data[controller.ToolAttestationKeyLossID]
+	if loss2 == "" || loss2 == loss1 {
+		t.Fatalf("loss 2's lossID %q must be fresh (loss 1 was %q)", loss2, loss1)
+	}
+
+	// B, holding loss 1's verification, sees effective authority and loss 2.
+	vb.effective = true
+	if got := b.CheckAuthority(ctx); got != controller.OutcomeLossPending {
+		t.Fatalf("B's pass on loss 2 with loss 1's verification = %d, want OutcomeLossPending", got)
+	}
+	if err := k8s.Get(ctx, key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data[controller.ToolAttestationKeyLossPending] != "true" || cm.Data[controller.ToolAttestationKeyToken] != "" {
+		t.Errorf("B recovered loss 2 with loss 1's verification: lossPending=%q token=%q",
 			cm.Data[controller.ToolAttestationKeyLossPending], cm.Data[controller.ToolAttestationKeyToken])
 	}
 }

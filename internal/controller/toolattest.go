@@ -44,6 +44,12 @@ const (
 	// ToolAttestationKeyLossPending is the key that marks pending withdrawal.
 	ToolAttestationKeyLossPending = "lossPending"
 
+	// ToolAttestationKeyLossID is the key for the loss ID that binds withdrawal
+	// verification to a specific loss (P0-3). Written in the same update that
+	// sets lossPending and removes the token; recovery requires the verified
+	// ID to equal the live lossID.
+	ToolAttestationKeyLossID = "lossID"
+
 	// epochLength is 26 lowercase unpadded base32 characters from 128 random bits.
 	// 128 bits / 5 bits per base32 char = 25.6, rounded up to 26 characters.
 	epochLength = 26
@@ -86,9 +92,14 @@ type ToolAttestationState struct {
 	// lossPending is true while withdrawal must be verified before recovery.
 	lossPending bool
 
-	// withdrawalVerified is set by the hook PR5 implements; while lossPending,
-	// recovery blocks on this being true.
-	withdrawalVerified bool
+	// lossID is the ID of the current loss, written with lossPending. P0-3:
+	// binds withdrawal verification to a specific loss, so a stale flag from an
+	// earlier cycle cannot authorize recovery from a later loss.
+	lossID string
+
+	// verifiedLossID is the lossID that SetWithdrawalVerified was called with.
+	// Recovery requires verifiedLossID == live lossID.
+	verifiedLossID string
 
 	// lastError is the most recent authority check error, for logging/conditions.
 	lastError error
@@ -112,6 +123,10 @@ const (
 
 	// OutcomeLossPending: an observed loss is pending withdrawal verification.
 	OutcomeLossPending
+
+	// OutcomeUnconfigured: the expected ConfigMap is absent or unparsable.
+	// Blocks publication but does NOT bump epoch or enter loss pending.
+	OutcomeUnconfigured
 )
 
 // ToolAttestationRunnable is a leader-elected runnable that owns the attestation
@@ -133,8 +148,8 @@ type ToolAttestationRunnable struct {
 // Implemented by toolauthority.go.
 type ToolAuthorityVerifier interface {
 	// VerifyAuthority checks whether the tool admission policies and bindings
-	// are effective. Returns the binding UID on success.
-	VerifyAuthority(ctx context.Context) (bindingUID types.UID, effective bool, err error)
+	// are effective. Returns a typed outcome plus the binding UID on success.
+	VerifyAuthority(ctx context.Context) AuthorityVerifyResult
 }
 
 // NewToolAttestationRunnable creates the attestation runnable.
@@ -205,20 +220,15 @@ func (r *ToolAttestationRunnable) initialize(ctx context.Context) error {
 }
 
 // loadStateFromConfigMap parses the ConfigMap and sets state.
+// P0-3: lossID binds withdrawal verification to a specific loss, so we no
+// longer need the in-memory wasPending heuristic.
 func (r *ToolAttestationRunnable) loadStateFromConfigMap(cm *corev1.ConfigMap) error {
 	r.state.mu.Lock()
 	defer r.state.mu.Unlock()
 
-	wasPending := r.state.lossPending
 	r.state.lossPending = cm.Data[ToolAttestationKeyLossPending] == "true"
 	r.state.token = cm.Data[ToolAttestationKeyToken]
-	// withdrawalVerified answers one loss: the one this replica saw begin. A
-	// ConfigMap that is not pending clears it, and so does a loss this replica
-	// first sees in the live object (another replica recorded it), so a flag
-	// left over from an earlier loss cannot authorize recovery from this one.
-	if !r.state.lossPending || !wasPending {
-		r.state.withdrawalVerified = false
-	}
+	r.state.lossID = cm.Data[ToolAttestationKeyLossID]
 
 	// Parse token to extract binding UID and epoch if present.
 	if r.state.token != "" {
@@ -242,13 +252,21 @@ func (r *ToolAttestationRunnable) loadStateFromConfigMap(cm *corev1.ConfigMap) e
 // Design 30: "If a live read returns NotFound for assayd-tool-attestation, discard
 // cached attestation state, recreate it with data.lossPending: 'true' and no
 // data.token, and block publication until the pending-loss recovery sequence completes."
+// P0-3: Also write a fresh lossID to bind withdrawal verification to this loss.
 func (r *ToolAttestationRunnable) recreateWithLossPending(ctx context.Context) error {
+	// Generate fresh lossID.
+	lossID, err := generateLossID()
+	if err != nil {
+		return err
+	}
+
 	r.state.mu.Lock()
 	r.state.token = ""
 	r.state.bindingUID = ""
 	r.state.epoch = ""
 	r.state.lossPending = true
-	r.state.withdrawalVerified = false
+	r.state.lossID = lossID
+	r.state.verifiedLossID = ""
 	r.state.lastOutcome = OutcomeLossPending
 	r.state.mu.Unlock()
 
@@ -259,6 +277,7 @@ func (r *ToolAttestationRunnable) recreateWithLossPending(ctx context.Context) e
 		},
 		Data: map[string]string{
 			ToolAttestationKeyLossPending: "true",
+			ToolAttestationKeyLossID:      lossID,
 		},
 	}
 
@@ -314,26 +333,37 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 	// Update in-memory state from the live ConfigMap.
 	_ = r.loadStateFromConfigMap(cm)
 
-	// If lossPending and not yet verified, check if we can recover.
+	// If lossPending, check if we can recover.
+	// P0-3: Recovery requires verifiedLossID to match the live lossID.
 	r.state.mu.RLock()
 	lossPending := r.state.lossPending
-	withdrawalVerified := r.state.withdrawalVerified
+	lossID := r.state.lossID
+	verifiedLossID := r.state.verifiedLossID
 	r.state.mu.RUnlock()
 
 	// First, verify the authority.
-	bindingUID, effective, err := r.authorityVerifier.VerifyAuthority(ctx)
+	result := r.authorityVerifier.VerifyAuthority(ctx)
 
-	if err != nil {
+	switch result.Outcome {
+	case ToolAuthorityUnreadable:
 		// Unreadable: fail closed, leave epoch unchanged.
-		log.Error(err, "tool admission authority unreadable")
+		log.Info("tool admission authority unreadable")
 		r.state.mu.Lock()
-		r.state.lastError = err
 		r.state.lastOutcome = OutcomeUnreadable
 		r.state.mu.Unlock()
 		return OutcomeUnreadable
-	}
 
-	if !effective {
+	case ToolAuthorityUnconfigured:
+		// P0-1: Unconfigured is distinct from loss. The expected ConfigMap is
+		// absent or unparsable. Block publication but do NOT write lossPending,
+		// do NOT remove token, do NOT bump epoch.
+		log.Info("tool admission expected ConfigMap is unconfigured")
+		r.state.mu.Lock()
+		r.state.lastOutcome = OutcomeUnconfigured
+		r.state.mu.Unlock()
+		return OutcomeUnconfigured
+
+	case ToolAuthorityNotEffective:
 		// Not effective: if not already in lossPending, enter it.
 		if !lossPending {
 			if err := r.enterLossPending(ctx, cm); err != nil {
@@ -359,16 +389,20 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 		return OutcomeNotEffective
 	}
 
+	bindingUID := result.BindingUID
+
 	// Authority is effective. Can we recover from lossPending?
 	if lossPending {
-		if !withdrawalVerified {
-			// Still waiting for PR5's withdrawal verification.
+		// P0-3: Recovery requires verifiedLossID to match the live lossID.
+		// A stale flag from an earlier loss cannot authorize recovery.
+		if verifiedLossID == "" || verifiedLossID != lossID {
+			// Still waiting for PR5's withdrawal verification for THIS loss.
 			r.state.mu.Lock()
 			r.state.lastOutcome = OutcomeLossPending
 			r.state.mu.Unlock()
 			return OutcomeLossPending
 		}
-		// Withdrawal verified: recover with fresh epoch.
+		// Withdrawal verified for this loss: recover with fresh epoch.
 		if err := r.recover(ctx, cm, bindingUID); err != nil {
 			if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
 				// Conflict or NotFound: re-read and re-decide on next pass.
@@ -420,21 +454,30 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 	return OutcomeEffective
 }
 
-// enterLossPending atomically sets lossPending=true and removes the token.
+// enterLossPending atomically sets lossPending=true, removes the token, and
+// writes a fresh lossID.
 // Design 30: "in ONE write to the ConfigMap, set data.lossPending: 'true' and
 // remove data.token".
+// P0-3: Also write data.lossID to bind withdrawal verification to this loss.
 // Takes the ConfigMap that was already read; on conflict returns ErrConflict.
 func (r *ToolAttestationRunnable) enterLossPending(ctx context.Context, cm *corev1.ConfigMap) error {
 	log := log.FromContext(ctx).WithName("tool-attestation")
 
+	// Generate fresh lossID.
+	lossID, err := generateLossID()
+	if err != nil {
+		return err
+	}
+
 	// Make a copy to avoid mutating the original.
 	cmCopy := cm.DeepCopy()
 
-	// Prepare the update: set lossPending, remove token.
+	// Prepare the update: set lossPending and lossID, remove token.
 	if cmCopy.Data == nil {
 		cmCopy.Data = make(map[string]string)
 	}
 	cmCopy.Data[ToolAttestationKeyLossPending] = "true"
+	cmCopy.Data[ToolAttestationKeyLossID] = lossID
 	delete(cmCopy.Data, ToolAttestationKeyToken)
 
 	// Update with resourceVersion precondition.
@@ -445,20 +488,23 @@ func (r *ToolAttestationRunnable) enterLossPending(ctx context.Context, cm *core
 		return fmt.Errorf("enter loss-pending: %w", err)
 	}
 
-	log.Info("entered loss-pending state due to observed authority loss")
+	log.Info("entered loss-pending state due to observed authority loss", "lossID", lossID)
 
 	r.state.mu.Lock()
 	r.state.lossPending = true
+	r.state.lossID = lossID
 	r.state.token = ""
-	r.state.withdrawalVerified = false
+	r.state.verifiedLossID = ""
 	r.state.mu.Unlock()
 
 	return nil
 }
 
-// recover clears lossPending and writes a fresh epoch and token in ONE write.
+// recover clears lossPending and lossID, and writes a fresh epoch and token in
+// ONE write.
 // Design 30: "once withdrawal is verified and authority is effective may one
 // write persist a fresh epoch and token and clear lossPending".
+// P0-3: Recovery's single write also removes lossID.
 // Takes the ConfigMap that was already read; on conflict returns ErrConflict.
 func (r *ToolAttestationRunnable) recover(ctx context.Context, cm *corev1.ConfigMap, bindingUID types.UID) error {
 	log := log.FromContext(ctx).WithName("tool-attestation")
@@ -473,11 +519,12 @@ func (r *ToolAttestationRunnable) recover(ctx context.Context, cm *corev1.Config
 	// Make a copy to avoid mutating the original.
 	cmCopy := cm.DeepCopy()
 
-	// Prepare the update: clear lossPending, set token.
+	// Prepare the update: clear lossPending and lossID, set token.
 	if cmCopy.Data == nil {
 		cmCopy.Data = make(map[string]string)
 	}
 	delete(cmCopy.Data, ToolAttestationKeyLossPending)
+	delete(cmCopy.Data, ToolAttestationKeyLossID)
 	cmCopy.Data[ToolAttestationKeyToken] = token
 
 	// Update with resourceVersion precondition.
@@ -492,10 +539,11 @@ func (r *ToolAttestationRunnable) recover(ctx context.Context, cm *corev1.Config
 
 	r.state.mu.Lock()
 	r.state.lossPending = false
+	r.state.lossID = ""
+	r.state.verifiedLossID = ""
 	r.state.token = token
 	r.state.bindingUID = bindingUID
 	r.state.epoch = epoch
-	r.state.withdrawalVerified = false
 	r.state.mu.Unlock()
 
 	return nil
@@ -542,20 +590,22 @@ func (r *ToolAttestationRunnable) publishToken(ctx context.Context, cm *corev1.C
 	return nil
 }
 
-// SetWithdrawalVerified is the hook PR5 implements to signal that withdrawal is verified.
+// SetWithdrawalVerified is the hook PR5 implements to signal that withdrawal
+// for a specific loss has been verified.
 // Design 30: "expose the state and a hook or interface for 'withdrawal verified'
 // that PR5 implements".
-func (r *ToolAttestationRunnable) SetWithdrawalVerified(verified bool) {
+// P0-3: Takes the lossID it verified; recovery requires verifiedLossID == live lossID.
+func (r *ToolAttestationRunnable) SetWithdrawalVerified(lossID string) {
 	r.state.mu.Lock()
-	r.state.withdrawalVerified = verified
+	r.state.verifiedLossID = lossID
 	r.state.mu.Unlock()
 }
 
-// IsWithdrawalVerified returns whether withdrawal has been verified.
-func (r *ToolAttestationRunnable) IsWithdrawalVerified() bool {
+// LossID returns the current loss ID, or empty if not in lossPending.
+func (r *ToolAttestationRunnable) LossID() string {
 	r.state.mu.RLock()
 	defer r.state.mu.RUnlock()
-	return r.state.withdrawalVerified
+	return r.state.lossID
 }
 
 // Token returns the current attestation token, or empty if lossPending.
@@ -596,6 +646,12 @@ func generateEpoch() (string, error) {
 	// Use lowercase base32 without padding.
 	enc := base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 	return enc.EncodeToString(b[:]), nil
+}
+
+// generateLossID generates a random loss ID using the same format as epoch.
+// P0-3: Written with lossPending to bind withdrawal verification to a specific loss.
+func generateLossID() (string, error) {
+	return generateEpoch()
 }
 
 // formatToken formats the full token: <binding UID>-<epoch>.

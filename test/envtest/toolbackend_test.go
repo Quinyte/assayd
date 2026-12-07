@@ -202,46 +202,30 @@ func TestBackendSelectorRefused(t *testing.T) {
 	}
 }
 
-// TestBackendBackendRefRefused verifies that a backendRef target is refused.
-// MUTATION: allow backendRef → this FAILS
-// P1 B5: CRD 1.8.1 has backendRef at spec.mcp.targets[].static.backendRef.
-// Note: This test uses a fake reader since the CRD requires selector or static.
-func TestBackendBackendRefRefused(t *testing.T) {
-	backend := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": controller.AgentgatewayBackendAPIVersion,
-		"kind":       controller.AgentgatewayBackendKind,
-		"metadata": map[string]any{
-			"name":      "backendref-backend",
-			"namespace": suiteGatewayNamespace,
-			"labels":    map[string]any{controller.LabelToolBackend: "token"},
-		},
-		"spec": map[string]any{
-			"mcp": map[string]any{
-				"sessionRouting": "Stateless",
-				"targets": []any{
-					map[string]any{
-						"name": "target",
-						"static": map[string]any{
-							"host": "example.com",
-							"port": int64(443),
-							"backendRef": map[string]any{
-								"name": "some-service",
-							},
-						},
-					},
-				},
-			},
-		},
-	}}
-	result := controller.VerifyToolBackend(context.Background(), &fakeReader{backend: backend},
-		controller.GatewayConfig{Namespace: suiteGatewayNamespace},
-		"backendref-backend", "token")
-	if result.Approved {
-		t.Error("backendRef target Backend should be refused")
-	}
-	if result.Reason != controller.ReasonToolBackendNotApproved {
-		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
-	}
+// P1-8: TestBackendBackendRefInsideStaticUnreachable documents that the CRD 1.8.1
+// schema for `static` requires EITHER `unixPath` OR both `host` AND `port`.
+// There is NO `backendRef` field inside `static`; the API server rejects such
+// objects before the operator sees them. A runtime check for static.backendRef
+// was removed per AGENTS.md rule 5 ("Defensive code no test can pin is a
+// liability"). This test documents the unreachable shape but does NOT test
+// runtime code.
+func TestBackendBackendRefInsideStaticUnreachable(t *testing.T) {
+	// The CRD validation rule:
+	// - must specify either unixPath or both host and port
+	// - unixPath and host/port are mutually exclusive
+	// There is no backendRef field inside static.
+	//
+	// A Backend with static.backendRef would be refused by CRD validation:
+	// "unknown field 'backendRef' in agentgateway.dev.v1alpha1.Static"
+	//
+	// The design 30 v0.6 shape (literal host+port in static) is enforced by
+	// the host and port checks. backendRef is a different target type at the
+	// top level (spec.mcp.targets[].backendRef), not inside static; that shape
+	// uses `selector` or `backendRef` at target level, not static.backendRef.
+	//
+	// This test passes by documenting the unreachable shape; it does not
+	// exercise any runtime code.
+	t.Log("static.backendRef is unreachable: the CRD rejects it before the operator sees it")
 }
 
 // TestBackendMultipleTargetsRefused verifies that >1 target is refused.

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
@@ -35,6 +34,15 @@ const (
 	// ToolAdmissionExpectedConfigMap is the ConfigMap holding expected specs.
 	ToolAdmissionExpectedConfigMap = "assayd-tool-admission-expected"
 )
+
+// AuthorityVerifyResult is the result of authority verification.
+type AuthorityVerifyResult struct {
+	// Outcome is the authority check outcome.
+	Outcome ToolAuthorityOutcome
+
+	// BindingUID is the UID of the effective binding (only valid when Effective).
+	BindingUID types.UID
+}
 
 // ToolAuthorityOutcome is the result of an authority check.
 type ToolAuthorityOutcome int
@@ -71,45 +79,36 @@ func NewToolAuthorityVerifier(uncached client.Reader, gateway GatewayConfig, ope
 }
 
 // VerifyAuthority checks whether the tool admission policies and bindings are
-// effective. It returns the assayd-gateway-backends binding's UID on success.
+// effective. It returns a typed outcome plus the assayd-gateway-backends
+// binding's UID on success.
 //
 // Design 30: "verify the EXACT supported policy and EFFECTIVE binding:
 // correct policyName, match scope with no matchResources narrowing (a narrowed
 // Deny binding still passes a name-only check), validationActions: [Deny], and
 // the writer-validation expression."
-func (v *ToolAuthorityVerifierImpl) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
+func (v *ToolAuthorityVerifierImpl) VerifyAuthority(ctx context.Context) AuthorityVerifyResult {
 	// Read the expected specs ConfigMap.
 	expected, outcome := v.readExpectedSpecs(ctx)
 	if outcome != ToolAuthorityEffective {
-		switch outcome {
-		case ToolAuthorityUnconfigured:
-			// Return no error for unconfigured - attestation runnable handles it
-			return "", false, nil
-		case ToolAuthorityUnreadable:
-			return "", false, fmt.Errorf("failed to read expected specs ConfigMap")
-		}
-		return "", false, nil
+		return AuthorityVerifyResult{Outcome: outcome}
 	}
 
 	// Verify assayd-gateway-backends.
 	backendBindingUID, outcome := v.verifyPolicyAndBinding(ctx, BackendsPolicyName, expected)
 	if outcome != ToolAuthorityEffective {
-		if outcome == ToolAuthorityUnreadable {
-			return "", false, fmt.Errorf("failed to read %s", BackendsPolicyName)
-		}
-		return "", false, nil
+		return AuthorityVerifyResult{Outcome: outcome}
 	}
 
 	// Verify assayd-tool-objects.
 	_, outcome = v.verifyPolicyAndBinding(ctx, ToolObjectsPolicyName, expected)
 	if outcome != ToolAuthorityEffective {
-		if outcome == ToolAuthorityUnreadable {
-			return "", false, fmt.Errorf("failed to read %s", ToolObjectsPolicyName)
-		}
-		return "", false, nil
+		return AuthorityVerifyResult{Outcome: outcome}
 	}
 
-	return backendBindingUID, true, nil
+	return AuthorityVerifyResult{
+		Outcome:    ToolAuthorityEffective,
+		BindingUID: backendBindingUID,
+	}
 }
 
 // expectedSpecs holds the parsed expected specs from the ConfigMap.
@@ -172,6 +171,7 @@ func (v *ToolAuthorityVerifierImpl) readExpectedSpecs(ctx context.Context) (*exp
 }
 
 // verifyPolicyAndBinding verifies a single policy and its binding.
+// P0-2: Use DEEP EQUALITY, not subset. Normalize only known API server defaults.
 func (v *ToolAuthorityVerifierImpl) verifyPolicyAndBinding(ctx context.Context, policyName string, expected *expectedSpecs) (
 	types.UID, ToolAuthorityOutcome) {
 
@@ -215,56 +215,17 @@ func (v *ToolAuthorityVerifierImpl) verifyPolicyAndBinding(ctx context.Context, 
 		return "", ToolAuthorityNotEffective
 	}
 
-	// SUBSET equality: every field in expected must equal the live field.
-	if !isSubset(expectedPolicy, livePolicy) {
+	// P0-2: DEEP EQUALITY with normalization of known API server defaults.
+	// Normalize removes fields from live that equal their default value AND
+	// are absent from expected. Any extra field in live fails closed.
+	normalizedPolicy := normalizePolicy(livePolicy, expectedPolicy)
+	normalizedBinding := normalizeBinding(liveBinding, expectedBinding)
+
+	if !deepEqual(expectedPolicy, normalizedPolicy) {
 		return "", ToolAuthorityNotEffective
 	}
-	if !isSubset(expectedBinding, liveBinding) {
+	if !deepEqual(expectedBinding, normalizedBinding) {
 		return "", ToolAuthorityNotEffective
-	}
-
-	// Explicit narrowing refusals for binding:
-	// - matchResources present means narrowing
-	if binding.Spec.MatchResources != nil {
-		if hasMatchResourcesNarrowing(binding.Spec.MatchResources) {
-			return "", ToolAuthorityNotEffective
-		}
-	}
-
-	// - validationActions must be exactly [Deny]
-	if !reflect.DeepEqual(binding.Spec.ValidationActions, []admissionv1.ValidationAction{admissionv1.Deny}) {
-		return "", ToolAuthorityNotEffective
-	}
-
-	// Explicit narrowing refusals for policy:
-	// - matchConditions present when expected has none
-	expectedMC, _ := expectedPolicy["matchConditions"]
-	if len(policy.Spec.MatchConditions) > 0 && expectedMC == nil {
-		return "", ToolAuthorityNotEffective
-	}
-
-	// - paramKind present when expected has none (policy-level)
-	expectedPK, _ := expectedPolicy["paramKind"]
-	if policy.Spec.ParamKind != nil && expectedPK == nil {
-		return "", ToolAuthorityNotEffective
-	}
-
-	// - paramRef present when expected has none (binding-level)
-	expectedPR, _ := expectedBinding["paramRef"]
-	if binding.Spec.ParamRef != nil && expectedPR == nil {
-		return "", ToolAuthorityNotEffective
-	}
-
-	// - failurePolicy differs (we keep it explicit in expected)
-	expectedFP, hasFP := expectedPolicy["failurePolicy"]
-	if hasFP {
-		liveFP := "Fail" // default
-		if policy.Spec.FailurePolicy != nil {
-			liveFP = string(*policy.Spec.FailurePolicy)
-		}
-		if expectedFP != liveFP {
-			return "", ToolAuthorityNotEffective
-		}
 	}
 
 	return binding.UID, ToolAuthorityEffective
@@ -298,9 +259,200 @@ func bindingToMap(binding *admissionv1.ValidatingAdmissionPolicyBinding) (map[st
 	return m, nil
 }
 
-// isSubset checks if every field in expected equals the corresponding field in live.
-// API server defaults in live that aren't in expected are ignored.
-func isSubset(expected, live map[string]any) bool {
+// normalizePolicy removes API server defaults from live that are absent from expected.
+// P0-2: Only normalize fields that are ABSENT from expected AND equal their default.
+// Anything extra that is not a known default makes it not effective (fail closed).
+func normalizePolicy(live, expected map[string]any) map[string]any {
+	result := make(map[string]any)
+	for k, v := range live {
+		result[k] = v
+	}
+
+	// Known VAP spec defaults that the API server adds:
+	// - failurePolicy: "Fail"
+	// - matchPolicy: "Equivalent"
+	// - auditAnnotations: [] (empty slice)
+	// - matchConditions: [] (empty slice)
+	// - matchConstraints.namespaceSelector: empty
+	// - matchConstraints.objectSelector: empty
+	// - matchConstraints.resourceRules[].scope: "*"
+
+	if _, inExpected := expected["failurePolicy"]; !inExpected {
+		if fp, ok := result["failurePolicy"].(string); ok && fp == "Fail" {
+			delete(result, "failurePolicy")
+		}
+	}
+
+	if _, inExpected := expected["matchPolicy"]; !inExpected {
+		if mp, ok := result["matchPolicy"].(string); ok && mp == "Equivalent" {
+			delete(result, "matchPolicy")
+		}
+	}
+
+	if _, inExpected := expected["auditAnnotations"]; !inExpected {
+		if aa, ok := result["auditAnnotations"].([]any); ok && len(aa) == 0 {
+			delete(result, "auditAnnotations")
+		}
+	}
+
+	if _, inExpected := expected["matchConditions"]; !inExpected {
+		if mc, ok := result["matchConditions"].([]any); ok && len(mc) == 0 {
+			delete(result, "matchConditions")
+		}
+	}
+
+	// Normalize matchConstraints defaults.
+	if mc, ok := result["matchConstraints"].(map[string]any); ok {
+		expectedMC, _ := expected["matchConstraints"].(map[string]any)
+		result["matchConstraints"] = normalizeMatchConstraints(mc, expectedMC)
+	}
+
+	return result
+}
+
+// normalizeMatchConstraints removes API server defaults from matchConstraints.
+func normalizeMatchConstraints(live, expected map[string]any) map[string]any {
+	if expected == nil {
+		expected = map[string]any{}
+	}
+	result := make(map[string]any)
+	for k, v := range live {
+		result[k] = v
+	}
+
+	// Empty namespaceSelector: remove if not in expected.
+	if _, inExpected := expected["namespaceSelector"]; !inExpected {
+		if ns, ok := result["namespaceSelector"].(map[string]any); ok && isEmptySelector(ns) {
+			delete(result, "namespaceSelector")
+		}
+	}
+
+	// Empty objectSelector: remove if not in expected.
+	if _, inExpected := expected["objectSelector"]; !inExpected {
+		if os, ok := result["objectSelector"].(map[string]any); ok && isEmptySelector(os) {
+			delete(result, "objectSelector")
+		}
+	}
+
+	// matchPolicy defaults to "Equivalent": remove if not in expected.
+	if _, inExpected := expected["matchPolicy"]; !inExpected {
+		if mp, ok := result["matchPolicy"].(string); ok && mp == "Equivalent" {
+			delete(result, "matchPolicy")
+		}
+	}
+
+	// Normalize resourceRules: scope defaults to "*".
+	if rules, ok := result["resourceRules"].([]any); ok {
+		expectedRules, _ := expected["resourceRules"].([]any)
+		result["resourceRules"] = normalizeResourceRules(rules, expectedRules)
+	}
+
+	return result
+}
+
+// normalizeResourceRules removes scope: "*" defaults from resource rules.
+func normalizeResourceRules(live, expected []any) []any {
+	result := make([]any, len(live))
+	for i, rule := range live {
+		var expectedRule map[string]any
+		if i < len(expected) {
+			expectedRule, _ = expected[i].(map[string]any)
+		}
+		if ruleMap, ok := rule.(map[string]any); ok {
+			normalized := make(map[string]any)
+			for k, v := range ruleMap {
+				normalized[k] = v
+			}
+			// scope defaults to "*": remove if not in expected.
+			if expectedRule == nil {
+				expectedRule = map[string]any{}
+			}
+			if _, inExpected := expectedRule["scope"]; !inExpected {
+				if scope, ok := normalized["scope"].(string); ok && scope == "*" {
+					delete(normalized, "scope")
+				}
+			}
+			result[i] = normalized
+		} else {
+			result[i] = rule
+		}
+	}
+	return result
+}
+
+// normalizeBinding removes API server defaults from binding spec.
+func normalizeBinding(live, expected map[string]any) map[string]any {
+	result := make(map[string]any)
+	for k, v := range live {
+		result[k] = v
+	}
+
+	// Known VAP binding spec defaults:
+	// - matchResources: empty
+
+	if _, inExpected := expected["matchResources"]; !inExpected {
+		if mr, ok := result["matchResources"].(map[string]any); ok && isEmptyMatchResources(mr) {
+			delete(result, "matchResources")
+		}
+	}
+
+	return result
+}
+
+// isEmptySelector checks if a label selector is empty (all fields nil or empty).
+func isEmptySelector(s map[string]any) bool {
+	if len(s) == 0 {
+		return true
+	}
+	for k, v := range s {
+		switch k {
+		case "matchLabels":
+			if m, ok := v.(map[string]any); !ok || len(m) > 0 {
+				return false
+			}
+		case "matchExpressions":
+			if a, ok := v.([]any); !ok || len(a) > 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isEmptyMatchResources checks if matchResources is effectively empty.
+func isEmptyMatchResources(mr map[string]any) bool {
+	if len(mr) == 0 {
+		return true
+	}
+	for k, v := range mr {
+		switch k {
+		case "namespaceSelector", "objectSelector":
+			if s, ok := v.(map[string]any); !ok || !isEmptySelector(s) {
+				return false
+			}
+		case "resourceRules", "excludeResourceRules":
+			if a, ok := v.([]any); !ok || len(a) > 0 {
+				return false
+			}
+		case "matchPolicy":
+			if mp, ok := v.(string); !ok || mp != "Equivalent" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// deepEqual compares two maps for exact equality.
+// P0-2: Both must have the same keys with the same values.
+func deepEqual(expected, live map[string]any) bool {
+	if len(expected) != len(live) {
+		return false
+	}
 	for k, ev := range expected {
 		lv, ok := live[k]
 		if !ok {
@@ -314,9 +466,6 @@ func isSubset(expected, live map[string]any) bool {
 }
 
 // valuesEqual recursively compares expected and live values.
-// For maps: every key in expected must equal the corresponding key in live.
-// For slices: must have same length and elements at each index must be equal.
-// For primitives: must be equal (with number type normalization).
 func valuesEqual(expected, live any) bool {
 	if expected == nil && live == nil {
 		return true
@@ -331,7 +480,7 @@ func valuesEqual(expected, live any) bool {
 		if !ok {
 			return false
 		}
-		return isSubset(ev, lv)
+		return deepEqual(ev, lv)
 
 	case []any:
 		lv, ok := live.([]any)
@@ -349,7 +498,7 @@ func valuesEqual(expected, live any) bool {
 		return true
 
 	case float64:
-		// JSON numbers are float64; compare with tolerance for int-like values
+		// JSON numbers are float64; compare with tolerance for int-like values.
 		switch lv := live.(type) {
 		case float64:
 			return ev == lv
@@ -373,35 +522,12 @@ func valuesEqual(expected, live any) bool {
 	}
 }
 
-// hasMatchResourcesNarrowing checks if matchResources contains any narrowing.
-func hasMatchResourcesNarrowing(mr *admissionv1.MatchResources) bool {
-	if mr.NamespaceSelector != nil {
-		if len(mr.NamespaceSelector.MatchLabels) > 0 ||
-			len(mr.NamespaceSelector.MatchExpressions) > 0 {
-			return true
-		}
-	}
-	if mr.ObjectSelector != nil {
-		if len(mr.ObjectSelector.MatchLabels) > 0 ||
-			len(mr.ObjectSelector.MatchExpressions) > 0 {
-			return true
-		}
-	}
-	if len(mr.ResourceRules) > 0 {
-		return true
-	}
-	if len(mr.ExcludeResourceRules) > 0 {
-		return true
-	}
-	return false
-}
-
 // NilAuthorityVerifier is a no-op verifier for when tool admission is not configured.
 type NilAuthorityVerifier struct{}
 
-// VerifyAuthority always returns not effective for the nil verifier.
-func (NilAuthorityVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
-	return "", false, nil
+// VerifyAuthority always returns unconfigured for the nil verifier.
+func (NilAuthorityVerifier) VerifyAuthority(ctx context.Context) AuthorityVerifyResult {
+	return AuthorityVerifyResult{Outcome: ToolAuthorityUnconfigured}
 }
 
 // ErrToolAdmissionForbidden indicates the operator lacks permission to read the policies.

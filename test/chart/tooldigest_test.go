@@ -70,8 +70,10 @@ func TestToolAdmissionExpectedConfigMapNotRenderedWithoutGateway(t *testing.T) {
 }
 
 // TestExpectedSpecMatchesRenderedPolicy verifies that the JSON in the expected
-// ConfigMap matches what admission.yaml renders for the policy.
-// MUTATION: drift between expected and rendered → this FAILS
+// ConfigMap DEEP EQUALS what admission.yaml renders for each policy and binding.
+// P1-6: each of the 2 VAP specs and 2 binding specs rendered equals the JSON
+// for it in the rendered expected ConfigMap.
+// MUTATION: change one rendered field in the VAP template only → this FAILS
 func TestExpectedSpecMatchesRenderedPolicy(t *testing.T) {
 	docs := render(t, "--set", "gateway.enabled=true",
 		"--set", "gateway.name=test-gw",
@@ -85,17 +87,21 @@ func TestExpectedSpecMatchesRenderedPolicy(t *testing.T) {
 	}
 	data := dig(cm, "data")
 
-	// Get the rendered policies
+	// Get the rendered policies and bindings.
 	policies := byName(docs, "ValidatingAdmissionPolicy")
+	bindings := byName(docs, "ValidatingAdmissionPolicyBinding")
 
-	// For each policy, compare expected JSON with rendered spec
+	// For each policy and binding, compare expected JSON with rendered spec.
 	testCases := []struct {
-		name           string
-		expectedKey    string
-		renderedPolicy string
+		name        string
+		expectedKey string
+		kind        string
+		objectName  string
 	}{
-		{"backends", "assayd-gateway-backends.policy", "assayd-gateway-backends"},
-		{"toolobjects", "assayd-tool-objects.policy", "assayd-tool-objects"},
+		{"backends-policy", "assayd-gateway-backends.policy", "Policy", "assayd-gateway-backends"},
+		{"backends-binding", "assayd-gateway-backends.binding", "Binding", "assayd-gateway-backends"},
+		{"toolobjects-policy", "assayd-tool-objects.policy", "Policy", "assayd-tool-objects"},
+		{"toolobjects-binding", "assayd-tool-objects.binding", "Binding", "assayd-tool-objects"},
 	}
 
 	for _, tc := range testCases {
@@ -106,23 +112,88 @@ func TestExpectedSpecMatchesRenderedPolicy(t *testing.T) {
 				t.Fatalf("parse expected JSON: %v", err)
 			}
 
-			rendered := policies[tc.renderedPolicy]
+			var rendered map[string]any
+			if tc.kind == "Policy" {
+				rendered = policies[tc.objectName]
+			} else {
+				rendered = bindings[tc.objectName]
+			}
 			if rendered == nil {
-				t.Fatalf("policy %s not rendered", tc.renderedPolicy)
+				t.Fatalf("%s %s not rendered", tc.kind, tc.objectName)
 			}
 			renderedSpec := dig(rendered, "spec")
 
-			// Compare key fields (subset check - expected must be in rendered)
-			for key := range expected {
-				renderedVal := renderedSpec[key]
-				if renderedVal == nil {
-					t.Errorf("rendered policy missing expected field %q", key)
-					continue
-				}
-				// Deep compare would be complex; just verify field presence
-				// The actual subset comparison is done by the operator
+			// Deep equality: normalized JSON comparison.
+			renderedJSON, err := json.Marshal(renderedSpec)
+			if err != nil {
+				t.Fatalf("marshal rendered spec: %v", err)
+			}
+			var renderedParsed map[string]any
+			if err := json.Unmarshal(renderedJSON, &renderedParsed); err != nil {
+				t.Fatalf("re-parse rendered spec: %v", err)
+			}
+
+			if !deepEqualMaps(expected, renderedParsed) {
+				expectedPretty, _ := json.MarshalIndent(expected, "", "  ")
+				renderedPretty, _ := json.MarshalIndent(renderedParsed, "", "  ")
+				t.Errorf("expected ConfigMap JSON does not deep-equal rendered %s spec:\nexpected:\n%s\nrendered:\n%s",
+					tc.kind, expectedPretty, renderedPretty)
 			}
 		})
+	}
+}
+
+// deepEqualMaps compares two maps for deep equality.
+func deepEqualMaps(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, av := range a {
+		bv, ok := b[k]
+		if !ok {
+			return false
+		}
+		if !deepEqualValues(av, bv) {
+			return false
+		}
+	}
+	return true
+}
+
+// deepEqualValues compares two values for deep equality.
+func deepEqualValues(a, b any) bool {
+	switch av := a.(type) {
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		if !ok {
+			return false
+		}
+		return deepEqualMaps(av, bv)
+	case []any:
+		bv, ok := b.([]any)
+		if !ok || len(av) != len(bv) {
+			return false
+		}
+		for i := range av {
+			if !deepEqualValues(av[i], bv[i]) {
+				return false
+			}
+		}
+		return true
+	case float64:
+		// JSON numbers are float64.
+		bv, ok := b.(float64)
+		return ok && av == bv
+	case string:
+		bv, ok := b.(string)
+		return ok && av == bv
+	case bool:
+		bv, ok := b.(bool)
+		return ok && av == bv
+	case nil:
+		return b == nil
+	default:
+		return false
 	}
 }
 
@@ -278,5 +349,103 @@ func TestDefaultBackendWritersGroupsIncludesSystemMasters(t *testing.T) {
 
 	if !strings.Contains(specJSON, "system:masters") {
 		t.Error("default backendWriters.groups should include system:masters")
+	}
+}
+
+// P1-4: TestToolAttestationReadersRoleBindingSubjects verifies the tool-attestation-readers
+// RoleBinding subjects for the default, a custom, and an empty groups list.
+func TestToolAttestationReadersRoleBindingSubjects(t *testing.T) {
+	testCases := []struct {
+		name             string
+		args             []string
+		wantGroupSubject bool
+		wantGroup        string
+	}{
+		{
+			name: "default groups",
+			args: []string{"--set", "gateway.enabled=true",
+				"--set", "gateway.name=test-gw",
+				"--set", "gateway.servingUrl=http://test.local"},
+			wantGroupSubject: true,
+			wantGroup:        "system:masters",
+		},
+		{
+			name: "custom group",
+			args: []string{"--set", "gateway.enabled=true",
+				"--set", "gateway.name=test-gw",
+				"--set", "gateway.servingUrl=http://test.local",
+				"--set", "admission.backendWriters.groups={custom-group}"},
+			wantGroupSubject: true,
+			wantGroup:        "custom-group",
+		},
+		{
+			name: "empty groups",
+			args: []string{"--set", "gateway.enabled=true",
+				"--set", "gateway.name=test-gw",
+				"--set", "gateway.servingUrl=http://test.local",
+				"--set-json", `admission.backendWriters.groups=[]`},
+			wantGroupSubject: false,
+			wantGroup:        "",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := render(t, tc.args...)
+			roleBindings := byName(docs, "RoleBinding")
+			rb := roleBindings["assayd-agent-operator-tool-attestation-readers"]
+			if rb == nil {
+				if tc.wantGroupSubject {
+					t.Fatal("tool-attestation-readers RoleBinding not rendered but expected")
+				}
+				return // With no subjects, the whole Role+RoleBinding is not rendered.
+			}
+
+			subjects := rb["subjects"]
+			if subjects == nil {
+				if tc.wantGroupSubject {
+					t.Error("RoleBinding has no subjects but expected one")
+				}
+				return
+			}
+
+			subList, ok := subjects.([]any)
+			if !ok {
+				t.Fatalf("subjects is not a slice: %T", subjects)
+			}
+
+			// Check for group subjects.
+			var foundGroups []string
+			for _, s := range subList {
+				subj, ok := s.(map[string]any)
+				if !ok {
+					continue
+				}
+				if subj["kind"] == "Group" {
+					foundGroups = append(foundGroups, subj["name"].(string))
+				}
+			}
+
+			if tc.wantGroupSubject {
+				if len(foundGroups) == 0 {
+					t.Errorf("expected group subject %q, got none", tc.wantGroup)
+				} else if foundGroups[0] != tc.wantGroup {
+					t.Errorf("group = %q, want %q", foundGroups[0], tc.wantGroup)
+				}
+				// Should NOT have system:masters if custom group is set.
+				if tc.wantGroup != "system:masters" {
+					for _, g := range foundGroups {
+						if g == "system:masters" {
+							t.Error("system:masters should not be present when custom group is set")
+						}
+					}
+				}
+			} else {
+				// Should have NO group subjects.
+				if len(foundGroups) > 0 {
+					t.Errorf("expected no group subjects, got %v", foundGroups)
+				}
+			}
+		})
 	}
 }

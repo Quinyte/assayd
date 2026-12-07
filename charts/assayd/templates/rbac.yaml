@@ -113,8 +113,14 @@ read the current token for label validation.
 */ -}}
 {{- $backendWriters := .Values.admission.backendWriters | default dict -}}
 {{- $backendUsers := $backendWriters.users | default list -}}
-{{- /* Use values.yaml default groups directly; system:masters is the default in values.yaml */ -}}
-{{- $backendGroups := $backendWriters.groups | default (list "system:masters") -}}
+{{- /* P1-4: With an explicit empty groups list, do NOT default to system:masters.
+       Mirror how admission treats an explicit empty list vs an absent key. */ -}}
+{{- $backendGroups := list -}}
+{{- if hasKey $backendWriters "groups" -}}
+{{- $backendGroups = $backendWriters.groups -}}
+{{- else -}}
+{{- $backendGroups = list "system:masters" -}}
+{{- end -}}
 {{- if or (gt (len $backendUsers) 0) (gt (len $backendGroups) 0) }}
 ---
 # Design 30: tool attestation ConfigMap — backendWriters can read it.

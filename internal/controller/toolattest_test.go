@@ -139,8 +139,10 @@ func TestToolAttestationStateThreadSafe(t *testing.T) {
 	}()
 
 	for i := 0; i < 100; i++ {
-		r.SetWithdrawalVerified(true)
-		r.SetWithdrawalVerified(false)
+		// P0-3: SetWithdrawalVerified now takes a lossID string.
+		// Use an empty string for "not verified" (which will never match a real lossID).
+		r.SetWithdrawalVerified("test-loss-id")
+		r.SetWithdrawalVerified("")
 	}
 	<-done
 }

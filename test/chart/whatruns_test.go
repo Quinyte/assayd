@@ -135,11 +135,10 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		"at two replicas", // the default profile, as rendered above
 		"at one replica",  // the local profile
 		"eight `ValidatingAdmissionPolicy` objects",
-		// gateway.enabled adds Roles: gateway-events, gateway-labels, gateway-backends,
-		// tool-attestation, tool-attestation-readers (5 total; 5 RoleBindings too).
-		// The website's "two Roles and two RoleBindings" was for the original gateway
-		// only; design 30's PR3 adds three more. The website is not updated here (PR5);
-		// for now, the check is relaxed to look for "Roles and" which covers both.
+		// P1-9: gateway.enabled adds Roles: gateway-events, gateway-labels,
+		// gateway-backends, tool-attestation-readers (4 Roles, 4 RoleBindings).
+		// Pin the website claim exactly.
+		"four Roles and four RoleBindings",
 	} {
 		if !strings.Contains(prose, phrase) {
 			t.Errorf("what-runs-today.mdx does not say %q; the rendered chart above does", phrase)
