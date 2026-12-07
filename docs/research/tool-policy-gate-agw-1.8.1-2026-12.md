@@ -1,7 +1,7 @@
 # Tool policy gate measurements — agentgateway 1.8.1
 
 **Date:** 2026-12-07  
-**Head SHA tested:** `de822fc`  
+**Code tested:** the test and harness committed as `7e5f25b`, run uncommitted from a working tree whose HEAD was `de822fc` (which is why the log's first line names `de822fc`). Evidence: every `tool_policy_cluster_test.go:<line>` the log cites (66 lines) is a `t.Log`/`t.Logf` call in `7e5f25b`'s file, or, for 5 of them, a call to the `t.Helper` fixture `tpFixture`, whose log lines Go attributes to the caller; `de822fc`'s file differs. A rerun at a clean `7e5f25b` was not done.  
 **agentgateway chart version:** 1.8.1  
 **Proxy image ID:** `sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8`  
 **Gateway API version:** v1.6.0  
