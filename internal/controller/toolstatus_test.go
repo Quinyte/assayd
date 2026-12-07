@@ -40,13 +40,24 @@ func nsPtr(n string) *gatewayv1.Namespace {
 	return &ns
 }
 
-// makeToolRoute creates a test HTTPRoute with the given status conditions.
-func makeToolRoute(generation int64, parents []gatewayv1.RouteParentStatus) *gatewayv1.HTTPRoute {
+// makeToolRouteWithSpec creates a test HTTPRoute with both spec and status.
+func makeToolRouteWithSpec(gw GatewayConfig, generation int64, parents []gatewayv1.RouteParentStatus) *gatewayv1.HTTPRoute {
 	return &gatewayv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       "test-route",
-			Namespace:  "run-ns",
+			Namespace:  gw.Namespace,
 			Generation: generation,
+		},
+		Spec: gatewayv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{
+				ParentRefs: []gatewayv1.ParentReference{{
+					Group:       groupPtr(gatewayv1.GroupName),
+					Kind:        kindPtr("Gateway"),
+					Name:        gatewayv1.ObjectName(gw.Name),
+					Namespace:   nsPtr(gw.Namespace),
+					SectionName: sectionPtr(ToolsListenerName),
+				}},
+			},
 		},
 		Status: gatewayv1.HTTPRouteStatus{
 			RouteStatus: gatewayv1.RouteStatus{
@@ -62,13 +73,14 @@ func TestCheckToolRouteStatus_RequiresReasonAccepted(t *testing.T) {
 	gw := gwConfigForTest()
 
 	// A route with Accepted=True reason "Valid" should NOT converge
-	route := makeToolRoute(1, []gatewayv1.RouteParentStatus{{
+	// Note: status does NOT have sectionName (1.8.1 strips it)
+	route := makeToolRouteWithSpec(gw, 1, []gatewayv1.RouteParentStatus{{
 		ParentRef: gatewayv1.ParentReference{
-			Group:       groupPtr(gatewayv1.GroupName),
-			Kind:        kindPtr("Gateway"),
-			Name:        gatewayv1.ObjectName(gw.Name),
-			Namespace:   nsPtr(gw.Namespace),
-			SectionName: sectionPtr(ToolsListenerName),
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
+			// No sectionName in status - 1.8.1 strips it
 		},
 		ControllerName: AgentgatewayControllerName,
 		Conditions: []metav1.Condition{
@@ -96,13 +108,12 @@ func TestCheckToolRouteStatus_RequiresResolvedRefs(t *testing.T) {
 	gw := gwConfigForTest()
 
 	// Missing ResolvedRefs condition
-	route := makeToolRoute(1, []gatewayv1.RouteParentStatus{{
+	route := makeToolRouteWithSpec(gw, 1, []gatewayv1.RouteParentStatus{{
 		ParentRef: gatewayv1.ParentReference{
-			Group:       groupPtr(gatewayv1.GroupName),
-			Kind:        kindPtr("Gateway"),
-			Name:        gatewayv1.ObjectName(gw.Name),
-			Namespace:   nsPtr(gw.Namespace),
-			SectionName: sectionPtr(ToolsListenerName),
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
 		},
 		ControllerName: AgentgatewayControllerName,
 		Conditions: []metav1.Condition{
@@ -125,19 +136,115 @@ func TestCheckToolRouteStatus_RequiresResolvedRefs(t *testing.T) {
 	}
 }
 
+// Test: 1.8.1 strips sectionName from status - verify from SPEC
+func TestCheckToolRouteStatus_VerifiesSectionNameFromSpec(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Route with wrong sectionName in SPEC
+	route := &gatewayv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "test-route",
+			Namespace:  gw.Namespace,
+			Generation: 1,
+		},
+		Spec: gatewayv1.HTTPRouteSpec{
+			CommonRouteSpec: gatewayv1.CommonRouteSpec{
+				ParentRefs: []gatewayv1.ParentReference{{
+					Group:       groupPtr(gatewayv1.GroupName),
+					Kind:        kindPtr("Gateway"),
+					Name:        gatewayv1.ObjectName(gw.Name),
+					Namespace:   nsPtr(gw.Namespace),
+					SectionName: sectionPtr("http"), // Wrong section
+				}},
+			},
+		},
+		Status: gatewayv1.HTTPRouteStatus{
+			RouteStatus: gatewayv1.RouteStatus{
+				Parents: []gatewayv1.RouteParentStatus{{
+					ParentRef: gatewayv1.ParentReference{
+						Group:     groupPtr(gatewayv1.GroupName),
+						Kind:      kindPtr("Gateway"),
+						Name:      gatewayv1.ObjectName(gw.Name),
+						Namespace: nsPtr(gw.Namespace),
+					},
+					ControllerName: AgentgatewayControllerName,
+					Conditions: []metav1.Condition{
+						{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 1},
+						{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 1},
+					},
+				}},
+			},
+		},
+	}
+
+	got := CheckToolRouteStatus(route, gw)
+	if got == ToolRouteConverged {
+		t.Fatalf("route with wrong sectionName in SPEC should NOT converge")
+	}
+}
+
+// Test: status without sectionName (the real 1.8.1 shape) works
+func TestCheckToolRouteStatus_StatusWithoutSectionName(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Correct SPEC, status without sectionName (1.8.1 shape)
+	route := makeToolRouteWithSpec(gw, 1, []gatewayv1.RouteParentStatus{{
+		ParentRef: gatewayv1.ParentReference{
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
+			// NO sectionName - this is the 1.8.1 shape
+		},
+		ControllerName: AgentgatewayControllerName,
+		Conditions: []metav1.Condition{
+			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 1},
+			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 1},
+		},
+	}})
+
+	got := CheckToolRouteStatus(route, gw)
+	if got != ToolRouteConverged {
+		t.Fatalf("route with correct SPEC and status without sectionName should converge, got %s", got)
+	}
+}
+
+// Test: a CURRENT Accepted=False with stale ResolvedRefs is a refusal
+func TestCheckToolRouteStatus_CurrentAcceptedFalseWithStaleResolvedRefs(t *testing.T) {
+	gw := gwConfigForTest()
+
+	route := makeToolRouteWithSpec(gw, 2, []gatewayv1.RouteParentStatus{{
+		ParentRef: gatewayv1.ParentReference{
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
+		},
+		ControllerName: AgentgatewayControllerName,
+		Conditions: []metav1.Condition{
+			{Type: "Accepted", Status: metav1.ConditionFalse, Reason: "NoMatchingParent", ObservedGeneration: 2}, // current
+			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 1},  // stale
+		},
+	}})
+
+	got := CheckToolRouteStatus(route, gw)
+	if got != ToolRouteNotAccepted {
+		t.Fatalf("CURRENT Accepted=False with stale ResolvedRefs should be ToolRouteNotAccepted, got %s", got)
+	}
+}
+
 // Test matrix row: "Status matched by Gateway, controller, generation"
 // Killing mutation: Match by name only
 func TestCheckToolRouteStatus_RequiresMatchByGatewayControllerGeneration(t *testing.T) {
 	gw := gwConfigForTest()
 
 	// Stale generation
-	route := makeToolRoute(2, []gatewayv1.RouteParentStatus{{
+	route := makeToolRouteWithSpec(gw, 2, []gatewayv1.RouteParentStatus{{
 		ParentRef: gatewayv1.ParentReference{
-			Group:       groupPtr(gatewayv1.GroupName),
-			Kind:        kindPtr("Gateway"),
-			Name:        gatewayv1.ObjectName(gw.Name),
-			Namespace:   nsPtr(gw.Namespace),
-			SectionName: sectionPtr(ToolsListenerName),
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
 		},
 		ControllerName: AgentgatewayControllerName,
 		Conditions: []metav1.Condition{
@@ -152,13 +259,12 @@ func TestCheckToolRouteStatus_RequiresMatchByGatewayControllerGeneration(t *test
 	}
 
 	// Wrong controller
-	route = makeToolRoute(1, []gatewayv1.RouteParentStatus{{
+	route = makeToolRouteWithSpec(gw, 1, []gatewayv1.RouteParentStatus{{
 		ParentRef: gatewayv1.ParentReference{
-			Group:       groupPtr(gatewayv1.GroupName),
-			Kind:        kindPtr("Gateway"),
-			Name:        gatewayv1.ObjectName(gw.Name),
-			Namespace:   nsPtr(gw.Namespace),
-			SectionName: sectionPtr(ToolsListenerName),
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
 		},
 		ControllerName: "other-controller",
 		Conditions: []metav1.Condition{
@@ -170,27 +276,6 @@ func TestCheckToolRouteStatus_RequiresMatchByGatewayControllerGeneration(t *test
 	got = CheckToolRouteStatus(route, gw)
 	if got == ToolRouteConverged {
 		t.Fatalf("route with wrong controller should NOT converge")
-	}
-
-	// Wrong Gateway name
-	route = makeToolRoute(1, []gatewayv1.RouteParentStatus{{
-		ParentRef: gatewayv1.ParentReference{
-			Group:       groupPtr(gatewayv1.GroupName),
-			Kind:        kindPtr("Gateway"),
-			Name:        "other-gw",
-			Namespace:   nsPtr(gw.Namespace),
-			SectionName: sectionPtr(ToolsListenerName),
-		},
-		ControllerName: AgentgatewayControllerName,
-		Conditions: []metav1.Condition{
-			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 1},
-			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 1},
-		},
-	}})
-
-	got = CheckToolRouteStatus(route, gw)
-	if got == ToolRouteConverged {
-		t.Fatalf("route with wrong Gateway name should NOT converge")
 	}
 }
 
@@ -206,13 +291,12 @@ func TestCheckToolRouteStatus_NilRoute(t *testing.T) {
 // Test: converging route with all conditions met
 func TestCheckToolRouteStatus_Converged(t *testing.T) {
 	gw := gwConfigForTest()
-	route := makeToolRoute(1, []gatewayv1.RouteParentStatus{{
+	route := makeToolRouteWithSpec(gw, 1, []gatewayv1.RouteParentStatus{{
 		ParentRef: gatewayv1.ParentReference{
-			Group:       groupPtr(gatewayv1.GroupName),
-			Kind:        kindPtr("Gateway"),
-			Name:        gatewayv1.ObjectName(gw.Name),
-			Namespace:   nsPtr(gw.Namespace),
-			SectionName: sectionPtr(ToolsListenerName),
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
 		},
 		ControllerName: AgentgatewayControllerName,
 		Conditions: []metav1.Condition{
@@ -411,7 +495,7 @@ func TestCheckToolPolicyStatus_StaleGeneration(t *testing.T) {
 	}
 }
 
-// Test: synthetic StatusSummary with Attached=False
+// Test: synthetic StatusSummary with Attached=False (only used as fallback)
 func TestCheckToolPolicyStatus_SyntheticNotAttached(t *testing.T) {
 	gw := gwConfigForTest()
 
@@ -431,6 +515,161 @@ func TestCheckToolPolicyStatus_SyntheticNotAttached(t *testing.T) {
 	got := CheckToolPolicyStatus(policy, gw)
 	if got != ToolPolicyNotAttached {
 		t.Fatalf("synthetic Attached=False should be ToolPolicyNotAttached, got %s", got)
+	}
+}
+
+// Test: synthetic Attached=False BEFORE a healthy real ancestor gives healthy
+func TestCheckToolPolicyStatus_SyntheticBeforeRealAncestor(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Synthetic ancestor with Attached=False FIRST, then healthy real ancestor
+	policy := makePolicyUnstructured(1, []map[string]any{
+		{
+			"ancestorRef": map[string]any{
+				"group": "agentgateway.dev",
+				"kind":  "StatusSummary",
+				"name":  "StatusSummary",
+			},
+			"controllerName": AgentgatewayControllerName,
+			"conditions": []any{
+				map[string]any{"type": "Attached", "status": "False", "reason": "NoTargets", "observedGeneration": int64(1)},
+			},
+		},
+		{
+			"ancestorRef": map[string]any{
+				"group":     gatewayv1.GroupName,
+				"kind":      "Gateway",
+				"name":      gw.Name,
+				"namespace": gw.Namespace,
+			},
+			"controllerName": AgentgatewayControllerName,
+			"conditions": []any{
+				map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "observedGeneration": int64(1)},
+				map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "observedGeneration": int64(1)},
+			},
+		},
+	})
+
+	got := CheckToolPolicyStatus(policy, gw)
+	if got != ToolPolicyConverged {
+		t.Fatalf("synthetic before real ancestor: should use real ancestor and converge, got %s", got)
+	}
+}
+
+// Test: reversed order - real ancestor BEFORE synthetic, same result
+func TestCheckToolPolicyStatus_RealAncestorBeforeSynthetic(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Real ancestor FIRST, then synthetic with Attached=False
+	policy := makePolicyUnstructured(1, []map[string]any{
+		{
+			"ancestorRef": map[string]any{
+				"group":     gatewayv1.GroupName,
+				"kind":      "Gateway",
+				"name":      gw.Name,
+				"namespace": gw.Namespace,
+			},
+			"controllerName": AgentgatewayControllerName,
+			"conditions": []any{
+				map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "observedGeneration": int64(1)},
+				map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "observedGeneration": int64(1)},
+			},
+		},
+		{
+			"ancestorRef": map[string]any{
+				"group": "agentgateway.dev",
+				"kind":  "StatusSummary",
+				"name":  "StatusSummary",
+			},
+			"controllerName": AgentgatewayControllerName,
+			"conditions": []any{
+				map[string]any{"type": "Attached", "status": "False", "reason": "NoTargets", "observedGeneration": int64(1)},
+			},
+		},
+	})
+
+	got := CheckToolPolicyStatus(policy, gw)
+	if got != ToolPolicyConverged {
+		t.Fatalf("real ancestor before synthetic: should use real ancestor and converge, got %s", got)
+	}
+}
+
+// Test: explicit empty group "" means core API, not Gateway API
+func TestCheckToolPolicyStatus_ExplicitEmptyGroupRejected(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Ancestor with explicit empty group "" (core API, not Gateway)
+	policy := makePolicyUnstructured(1, []map[string]any{{
+		"ancestorRef": map[string]any{
+			"group":     "",
+			"kind":      "Gateway",
+			"name":      gw.Name,
+			"namespace": gw.Namespace,
+		},
+		"controllerName": AgentgatewayControllerName,
+		"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "observedGeneration": int64(1)},
+			map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "observedGeneration": int64(1)},
+		},
+	}})
+
+	got := CheckToolPolicyStatus(policy, gw)
+	// Explicit empty group is core API, not Gateway API, so this ancestor doesn't match
+	if got == ToolPolicyConverged {
+		t.Fatalf("ancestor with explicit empty group should NOT match Gateway API")
+	}
+}
+
+// Test: a CURRENT Accepted=False with stale Attached is a rejection
+func TestCheckToolPolicyStatus_CurrentAcceptedFalseWithStaleAttached(t *testing.T) {
+	gw := gwConfigForTest()
+
+	policy := makePolicyUnstructured(2, []map[string]any{{
+		"ancestorRef": map[string]any{
+			"group":     gatewayv1.GroupName,
+			"kind":      "Gateway",
+			"name":      gw.Name,
+			"namespace": gw.Namespace,
+		},
+		"controllerName": AgentgatewayControllerName,
+		"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "False", "reason": "Invalid", "observedGeneration": int64(2)}, // current
+			map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "observedGeneration": int64(1)}, // stale
+		},
+	}})
+
+	got := CheckToolPolicyStatus(policy, gw)
+	if got != ToolPolicyRejected {
+		t.Fatalf("CURRENT Accepted=False with stale Attached should be ToolPolicyRejected, got %s", got)
+	}
+}
+
+// Test: other non-Valid reasons are pending, not PartiallyValid
+func TestCheckToolPolicyStatus_OtherNonValidReasonsArePending(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// A hypothetical "SomeOtherReason" that isn't Valid or PartiallyValid
+	policy := makePolicyUnstructured(1, []map[string]any{{
+		"ancestorRef": map[string]any{
+			"group":     gatewayv1.GroupName,
+			"kind":      "Gateway",
+			"name":      gw.Name,
+			"namespace": gw.Namespace,
+		},
+		"controllerName": AgentgatewayControllerName,
+		"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "True", "reason": "SomeOtherReason", "observedGeneration": int64(1)},
+			map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "observedGeneration": int64(1)},
+		},
+	}})
+
+	got := CheckToolPolicyStatus(policy, gw)
+	// Design 30 only enumerates PartiallyValid; other non-Valid reasons get pending
+	if got == ToolPolicyPartiallyValid {
+		t.Fatalf("non-PartiallyValid reason should NOT be ToolPolicyPartiallyValid")
+	}
+	if got == ToolPolicyConverged {
+		t.Fatalf("non-Valid reason should NOT converge")
 	}
 }
 

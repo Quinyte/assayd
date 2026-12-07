@@ -177,11 +177,12 @@ func TestRenderToolPolicy_McpToolNameVariable(t *testing.T) {
 
 // Test matrix row: "Rendered limiter uses traffic.rateLimit.conditional[].policy.local"
 // Killing mutation: Use wrong field
+// CRD defines local as an ARRAY (1.8.1 vendor confirms "items" key).
 func TestRenderToolPolicy_RateLimitStructure(t *testing.T) {
 	gw := gwConfigForTest()
 	policy := RenderToolPolicy("agent1", "ns1", "uid-123", gw, []string{"echo_text"}, 100, "route-name")
 
-	// Verify the exact path: spec.traffic.rateLimit.conditional[].policy.local
+	// Verify the exact path: spec.traffic.rateLimit.conditional[].policy.local[]
 	conditional, found, _ := unstructured.NestedSlice(policy.Object, "spec", "traffic", "rateLimit", "conditional")
 	if !found || len(conditional) == 0 {
 		t.Fatal("policy should have traffic.rateLimit.conditional")
@@ -193,9 +194,15 @@ func TestRenderToolPolicy_RateLimitStructure(t *testing.T) {
 		t.Fatal("conditional entry should have policy field")
 	}
 
-	local, _ := policyMap["local"].(map[string]any)
+	// local MUST be an array per CRD schema
+	localSlice, ok := policyMap["local"].([]any)
+	if !ok || len(localSlice) == 0 {
+		t.Fatal("policy.local must be a non-empty array per CRD schema")
+	}
+
+	local, _ := localSlice[0].(map[string]any)
 	if local == nil {
-		t.Fatal("policy should have local field")
+		t.Fatal("local[0] should be a map")
 	}
 }
 
@@ -208,7 +215,8 @@ func TestRenderToolPolicy_RateLimitSourceAddress(t *testing.T) {
 	conditional, _, _ := unstructured.NestedSlice(policy.Object, "spec", "traffic", "rateLimit", "conditional")
 	first, _ := conditional[0].(map[string]any)
 	policyMap, _ := first["policy"].(map[string]any)
-	local, _ := policyMap["local"].(map[string]any)
+	localSlice, _ := policyMap["local"].([]any)
+	local, _ := localSlice[0].(map[string]any)
 
 	if local["key"] != "source.address" {
 		t.Errorf("rate limit key = %v, want source.address", local["key"])
@@ -237,7 +245,8 @@ func TestRenderToolPolicy_RateLimitUnit(t *testing.T) {
 	conditional, _, _ := unstructured.NestedSlice(policy.Object, "spec", "traffic", "rateLimit", "conditional")
 	first, _ := conditional[0].(map[string]any)
 	policyMap, _ := first["policy"].(map[string]any)
-	local, _ := policyMap["local"].(map[string]any)
+	localSlice, _ := policyMap["local"].([]any)
+	local, _ := localSlice[0].(map[string]any)
 
 	if local["unit"] != "Minutes" {
 		t.Errorf("rate limit unit = %v, want Minutes", local["unit"])
@@ -334,12 +343,12 @@ func TestValidateToolName(t *testing.T) {
 		{"MixedCase123", true},
 		{"a", true},
 		{strings.Repeat("a", 64), true},
-		{strings.Repeat("a", 65), false},     // too long
-		{"", false},                          // empty
-		{"has space", false},                 // space not allowed
-		{"has@special", false},               // @ not allowed
-		{`has"quote`, false},                 // quote not allowed
-		{"unicode\u00e9", false},             // unicode not allowed
+		{strings.Repeat("a", 65), false}, // too long
+		{"", false},                      // empty
+		{"has space", false},             // space not allowed
+		{"has@special", false},           // @ not allowed
+		{`has"quote`, false},             // quote not allowed
+		{"unicode\u00e9", false},         // unicode not allowed
 	}
 
 	for _, tc := range cases {

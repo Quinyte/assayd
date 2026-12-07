@@ -64,20 +64,3 @@ func ToolHostnameTooLong(agentName, agentNamespace, suffix string) (string, bool
 	host := ToolHostname(agentName, agentNamespace, suffix)
 	return host, len(host) > maxHostnameLen
 }
-
-// ToolNamespaceHash returns the first 10 hex characters of SHA-256(namespace).
-// Used in tool material ConfigMap names (design 30, "Material and GC"):
-// <agent>-<ns-hash>-<rev>-tools-0.
-func ToolNamespaceHash(namespace string) string {
-	h := sha256.Sum256([]byte(namespace))
-	return hex.EncodeToString(h[:])[:toolManagedHashLen]
-}
-
-// ToolMaterialName returns the name for a tool policy ConfigMap:
-// <agent>-<ns-hash>-<rev>-tools-0, where ns-hash is the first 10 hex of
-// SHA-256(namespace). The index is always 0 for v0.6 (one ConfigMap per
-// revision's tool intent).
-func ToolMaterialName(agentName, agentNamespace, rev string) string {
-	nsHash := ToolNamespaceHash(agentNamespace)
-	return agentName + "-" + nsHash + "-" + rev + "-tools-0"
-}

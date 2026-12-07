@@ -167,7 +167,10 @@ func RenderToolPolicy(
 		},
 	}
 
-	// Add rate limit if set
+	// Add rate limit if set.
+	// Design 30 §Route and policy staging: when rateLimitPerMinute is set,
+	// traffic.rateLimit.conditional[].policy.local is an ARRAY (vendored CRD
+	// 1.8.1 defines it with "items"), matching the gate test fixture.
 	if rateLimitPerMinute > 0 {
 		spec["traffic"] = map[string]any{
 			"rateLimit": map[string]any{
@@ -175,10 +178,13 @@ func RenderToolPolicy(
 					map[string]any{
 						"condition": `mcp.methodName == "tools/call"`,
 						"policy": map[string]any{
-							"local": map[string]any{
-								"requests": int64(rateLimitPerMinute),
-								"unit":     "Minutes",
-								"key":      "source.address",
+							// local is an ARRAY of rate limit rules per the CRD schema
+							"local": []any{
+								map[string]any{
+									"requests": int64(rateLimitPerMinute),
+									"unit":     "Minutes",
+									"key":      "source.address",
+								},
 							},
 						},
 					},
@@ -253,7 +259,12 @@ func ExtractPolicyRateLimit(policy *unstructured.Unstructured) int32 {
 	if policyMap == nil {
 		return 0
 	}
-	local, _ := policyMap["local"].(map[string]any)
+	// local is an array per the CRD schema
+	localSlice, _ := policyMap["local"].([]any)
+	if len(localSlice) == 0 {
+		return 0
+	}
+	local, _ := localSlice[0].(map[string]any)
 	if local == nil {
 		return 0
 	}

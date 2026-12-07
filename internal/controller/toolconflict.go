@@ -23,6 +23,9 @@ import (
 
 // ToolConflictResult holds the results of conflict detection.
 type ToolConflictResult struct {
+	// Unverifiable is true when the Gateway or policies could not be read.
+	// Reason: ToolPolicyUnverifiable
+	Unverifiable bool
 	// OverridingPolicies are policies that could override the managed limiter.
 	// Reason: ToolPolicyOverridden
 	OverridingPolicies []string
@@ -36,7 +39,7 @@ type ToolConflictResult struct {
 
 // HasConflict reports whether any conflict was detected.
 func (r ToolConflictResult) HasConflict() bool {
-	return len(r.OverridingPolicies) > 0 || len(r.NarrowingPolicies) > 0 || r.ListenerSetsAdmitted != ""
+	return r.Unverifiable || len(r.OverridingPolicies) > 0 || len(r.NarrowingPolicies) > 0 || r.ListenerSetsAdmitted != ""
 }
 
 // HasOverride reports whether a limiter override was detected.
@@ -52,41 +55,41 @@ func (r ToolConflictResult) HasNarrowing() bool {
 // CheckToolConflicts scans policies in the Gateway namespace for conflicts
 // with the managed tool policy.
 //
-// gw is the Gateway object (or nil if not readable).
+// gw is the Gateway object (or nil if not readable - returns Unverifiable).
 // gwConfig is the assayd Gateway configuration.
 // policies is the list of AgentgatewayPolicies in the Gateway namespace.
+// If policies is nil (list failed), returns Unverifiable.
 // managedPolicyName is the name of the managed policy to skip.
 // managedAgentUID is the UID of the Agent that owns the managed policy.
 // managedRouteName is the name of the managed tool route.
-//
-// When gw is nil (Gateway unreadable), the conflict check conservatively
-// assumes every policy could match.
+// managedRouteLabels are the labels on the managed route for selector matching.
 func CheckToolConflicts(
 	gw *gatewayv1.Gateway,
 	gwConfig GatewayConfig,
 	policies []unstructured.Unstructured,
 	managedPolicyName, managedAgentUID, managedRouteName string,
+	managedRouteLabels map[string]string,
 ) ToolConflictResult {
 	result := ToolConflictResult{}
 
-	// Check ListenerSets (as A75)
-	if gw != nil {
-		result.ListenerSetsAdmitted = admitsListenerSets(gw)
+	// An unreadable Gateway or failed policy list is Unverifiable
+	if gw == nil {
+		result.Unverifiable = true
+		return result
 	}
 
+	// Check ListenerSets (as A75)
+	result.ListenerSetsAdmitted = admitsListenerSets(gw)
+
 	// Build capture set for the tools listener
-	var capture map[string]bool
-	var gwLabels map[string]string
-	known := gw != nil
-	if known {
-		capture = toolsCapturingListeners(gw)
-		gwLabels = gw.Labels
-	}
+	capture := toolsCapturingListeners(gw)
+	gwLabels := gw.Labels
 
 	for i := range policies {
 		p := &policies[i]
 
 		// Skip the managed policy by name AND UID label
+		// A same-name/different-UID policy must NOT be skipped
 		if p.GetName() == managedPolicyName {
 			uid, _, _ := unstructured.NestedString(p.Object, "metadata", "labels", LabelAgentUID)
 			if uid == managedAgentUID {
@@ -95,9 +98,9 @@ func CheckToolConflicts(
 		}
 
 		// Check if policy targets the Gateway or tools listener
-		targetsGW := targetsGatewayTools(p, gwConfig.Name, gwLabels, capture, known)
-		// Check if policy targets the managed route
-		targetsRoute := targetsHTTPRoute(p, managedRouteName)
+		targetsGW := targetsGatewayTools(p, gwConfig.Name, gwLabels, capture)
+		// Check if policy targets the managed route (by name or matching labels)
+		targetsRoute := targetsHTTPRouteByNameOrLabels(p, managedRouteName, managedRouteLabels)
 
 		// (i) Limiter override detection
 		if hasLocalRateLimit(p) && phaseAllowsOverride(p) && (targetsGW || targetsRoute) {
@@ -136,17 +139,17 @@ func toolsCapturingListeners(gw *gatewayv1.Gateway) map[string]bool {
 
 // targetsGatewayTools reports whether a policy targets the Gateway on the
 // tools listener (or no specific listener, which includes tools).
-// Reuses the targetsGateway helper from authabove.go.
+// Gateway is known to be readable when this is called.
 func targetsGatewayTools(p *unstructured.Unstructured, gwName string, gwLabels map[string]string,
-	capture map[string]bool, known bool) bool {
-	// Use the existing targetsGateway helper, adapted for tools
-	return targetsGateway(p, gwName, gwLabels, capture, known)
+	capture map[string]bool) bool {
+	// Reuse existing targetsGateway helper with known=true
+	return targetsGateway(p, gwName, gwLabels, capture, true)
 }
 
-// targetsHTTPRoute reports whether a policy targets a specific HTTPRoute by
-// targetRefs or targetSelectors.
-func targetsHTTPRoute(p *unstructured.Unstructured, routeName string) bool {
-	// Check targetRefs
+// targetsHTTPRouteByNameOrLabels reports whether a policy targets a specific
+// HTTPRoute by targetRefs (name match) or targetSelectors (label match).
+func targetsHTTPRouteByNameOrLabels(p *unstructured.Unstructured, routeName string, routeLabels map[string]string) bool {
+	// Check targetRefs - match by name
 	refs, _, _ := unstructured.NestedSlice(p.Object, "spec", "targetRefs")
 	for _, x := range refs {
 		m, _ := x.(map[string]any)
@@ -157,18 +160,36 @@ func targetsHTTPRoute(p *unstructured.Unstructured, routeName string) bool {
 		}
 	}
 
-	// Check targetSelectors - cannot match by name, would need to check labels
-	// For now, a selector that targets HTTPRoute could match the managed route
+	// Check targetSelectors - match against route labels
 	sels, _, _ := unstructured.NestedSlice(p.Object, "spec", "targetSelectors")
 	for _, x := range sels {
 		m, _ := x.(map[string]any)
-		if isHTTPRouteRef(m) {
-			// A selector could match - conservative, report it
+		if !isHTTPRouteRef(m) {
+			continue
+		}
+		// Check if matchLabels select the managed route
+		matchLabels, _ := m["matchLabels"].(map[string]any)
+		if matchLabels == nil {
+			// No matchLabels means matches everything
+			return true
+		}
+		if labelsMatchRoute(matchLabels, routeLabels) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// labelsMatchRoute checks if selector matchLabels select the route.
+func labelsMatchRoute(want map[string]any, have map[string]string) bool {
+	for k, v := range want {
+		s, _ := v.(string)
+		if have[k] != s {
+			return false
+		}
+	}
+	return true
 }
 
 // hasLocalRateLimit reports whether a policy has any local rate limit

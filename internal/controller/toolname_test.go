@@ -122,39 +122,6 @@ func TestToolHostnameTooLong(t *testing.T) {
 	}
 }
 
-// Test: ToolNamespaceHash uses the namespace alone
-// Design 30 "Material and GC": ns-hash is the first 10 hex of SHA-256(namespace)
-func TestToolNamespaceHash(t *testing.T) {
-	ns := "my-namespace"
-	got := ToolNamespaceHash(ns)
-
-	h := sha256.Sum256([]byte(ns))
-	want := hex.EncodeToString(h[:])[:toolManagedHashLen]
-
-	if got != want {
-		t.Errorf("ToolNamespaceHash(%q) = %q, want %q", ns, got, want)
-	}
-	if len(got) != toolManagedHashLen {
-		t.Errorf("hash length = %d, want %d", len(got), toolManagedHashLen)
-	}
-}
-
-// Test: ToolMaterialName format is <agent>-<ns-hash>-<rev>-tools-0
-func TestToolMaterialName(t *testing.T) {
-	agent := "myagent"
-	ns := "myns"
-	rev := "r1"
-
-	got := ToolMaterialName(agent, ns, rev)
-	nsHash := ToolNamespaceHash(ns)
-	want := agent + "-" + nsHash + "-" + rev + "-tools-0"
-
-	if got != want {
-		t.Errorf("ToolMaterialName(%q, %q, %q) = %q, want %q",
-			agent, ns, rev, got, want)
-	}
-}
-
 // Test: different namespaces produce different managed names
 func TestToolManagedNameIncludesNamespace(t *testing.T) {
 	agent := "myagent"
