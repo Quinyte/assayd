@@ -464,6 +464,31 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 
 **Audit existing resources:** these policies do not re-validate existing Backends or routes until their next update, nor do they check whether existing destinations are safe. Before updating hand-authored Backends, ensure the authoring identity is in `backendWriters` or is an operator. Routes in run namespaces by non-operators must be migrated before updating.
 
+## Approving a tool Backend (takes effect when native tool policy ships, #79)
+
+An `AgentgatewayBackend` names an MCP server destination. For the operator to route traffic to it, the Backend must be **approved**: labelled with the current attestation token.
+
+**RBAC fence requirement:** only `admission.backendWriters` identities may write Backends in the Gateway namespace through install and repair. The admission policy `assayd-gateway-backends` enforces this for new writes, but assayd does not verify the RBAC grants themselves. Configure RBAC so that only trusted administrators can create or update Backends.
+
+**Procedure:**
+
+1. Read the current attestation token:
+   ```bash
+   OPERATOR_NS=assayd-system  # where the operator runs
+   TOKEN=$(kubectl -n "${OPERATOR_NS}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}')
+   echo "Token: $TOKEN"
+   ```
+   If the ConfigMap is missing or `lossPending` is set, the operator is recovering from an authority loss; wait for it to complete.
+
+2. Label the Backend with the token:
+   ```bash
+   GATEWAY_NS=assayd-gateway  # the gateway.namespace
+   BACKEND=my-mcp-backend     # your Backend name
+   kubectl -n "${GATEWAY_NS}" label agentgatewaybackend "${BACKEND}" assayd.dev/tool-backend="${TOKEN}" --overwrite
+   ```
+
+**Re-attestation:** if the admission binding is recreated (deleted and re-created), or if the operator observes its authority has lapsed, every existing approval is invalidated. Backends must be re-labelled with the new token. The operator reports `ToolBackendNotReattested` for Backends whose label does not match the current token.
+
 ## 7. Uninstalling
 
 ```bash

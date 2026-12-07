@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: 2026 Quinyte
+// SPDX-License-Identifier: Apache-2.0
+
+package envtest
+
+import (
+	"context"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/Quinyte/assayd/internal/controller"
+)
+
+// Design 30: tool backend verification tests.
+// Each test covers a row from the test matrix in docs/research/30-tool-policy-evidence-2026-12.md.
+
+// TestBackendMissingRefused verifies that a missing Backend is refused.
+// MUTATION: remove existence check → this FAILS
+func TestBackendMissingRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "nonexistent-backend", token)
+	if result.Approved {
+		t.Error("missing Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendWrongNamespaceRefused verifies that a Backend in the wrong namespace is refused.
+// MUTATION: remove namespace check → this FAILS
+func TestBackendWrongNamespaceRefused(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	// Create a valid Backend in the wrong namespace
+	backend := validBackendForTest("wrong-ns-backend", ns, token)
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	// Verify by name - but the Backend is in the wrong namespace
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "wrong-ns-backend", token)
+	if result.Approved {
+		t.Error("Backend in wrong namespace should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendUnlabelledRefused verifies that an unlabelled Backend is refused.
+// MUTATION: remove label check → this FAILS
+func TestBackendUnlabelledRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	// Create a valid Backend without the label
+	backend := validBackendForTest("unlabelled-backend", suiteGatewayNamespace, "")
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "unlabelled-backend", token)
+	if result.Approved {
+		t.Error("unlabelled Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotReattested {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotReattested)
+	}
+}
+
+// TestBackendWrongTokenRefused verifies that a Backend with the wrong token is refused.
+// MUTATION: skip token comparison → this FAILS
+func TestBackendWrongTokenRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	currentToken := "12345678-1234-1234-1234-123456789012-currentepochcurrentepoxx"
+	oldToken := "12345678-1234-1234-1234-123456789012-oldepocholdepocholdepxx"
+
+	// Create a valid Backend with the old token
+	backend := validBackendForTest("old-token-backend", suiteGatewayNamespace, oldToken)
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "old-token-backend", currentToken)
+	if result.Approved {
+		t.Error("Backend with wrong token should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotReattested {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotReattested)
+	}
+}
+
+// TestBackendNonMCPRefused verifies that a non-MCP Backend is refused.
+// MUTATION: remove MCP check → this FAILS
+// Note: This test uses the unit test verifyBackendShape since the CRD requires
+// one of mcp/ai/static/etc to be set, so we can't create an invalid object.
+func TestBackendNonMCPRefused(t *testing.T) {
+	// Create a backend object directly (bypassing API server validation)
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata":   map[string]any{"name": "non-mcp-backend", "namespace": suiteGatewayNamespace},
+		"spec":       map[string]any{},
+	}}
+	// Use the unit test logic for shape verification
+	result := controller.VerifyToolBackend(context.Background(), &fakeReader{backend: backend},
+		controller.GatewayConfig{Namespace: suiteGatewayNamespace},
+		"non-mcp-backend", "token")
+	if result.Approved {
+		t.Error("non-MCP Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendSelectorRefused verifies that a selector target is refused.
+// MUTATION: allow selector → this FAILS
+func TestBackendSelectorRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "selector-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: token},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name": "target",
+						"selector": map[string]any{
+							"services": map[string]any{
+								"matchLabels": map[string]any{"app": "mcp"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "selector-backend", token)
+	if result.Approved {
+		t.Error("selector target Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendBackendRefRefused verifies that a backendRef target is refused.
+// MUTATION: allow backendRef → this FAILS
+// Note: This test uses a fake reader since the CRD requires selector or static.
+func TestBackendBackendRefRefused(t *testing.T) {
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "backendref-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: "token"},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name": "target",
+						"backendRef": map[string]any{
+							"name": "some-service",
+						},
+					},
+				},
+			},
+		},
+	}}
+	result := controller.VerifyToolBackend(context.Background(), &fakeReader{backend: backend},
+		controller.GatewayConfig{Namespace: suiteGatewayNamespace},
+		"backendref-backend", "token")
+	if result.Approved {
+		t.Error("backendRef target Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendMultipleTargetsRefused verifies that >1 target is refused.
+// MUTATION: allow multiple targets → this FAILS
+func TestBackendMultipleTargetsRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "multi-target-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: token},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name":   "target1",
+						"static": map[string]any{"host": "host1.example", "port": int64(8080)},
+					},
+					map[string]any{
+						"name":   "target2",
+						"static": map[string]any{"host": "host2.example", "port": int64(8080)},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "multi-target-backend", token)
+	if result.Approved {
+		t.Error("Backend with >1 target should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendStatefulRefused verifies that Stateful session routing is refused.
+// MUTATION: allow Stateful → this FAILS
+func TestBackendStatefulRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "stateful-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: token},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateful",
+				"targets": []any{
+					map[string]any{
+						"name":   "target",
+						"static": map[string]any{"host": "mcp.example", "port": int64(8080)},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "stateful-backend", token)
+	if result.Approved {
+		t.Error("Stateful Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendValidApproved verifies that a valid Backend is approved.
+func TestBackendValidApproved(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	backend := validBackendForTest("valid-backend", suiteGatewayNamespace, token)
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "valid-backend", token)
+	if !result.Approved {
+		t.Errorf("valid Backend should be approved: %s: %s", result.Reason, result.Message)
+	}
+}
+
+// validBackendForTest creates a valid static Backend for testing.
+func validBackendForTest(name, namespace, token string) *unstructured.Unstructured {
+	labels := map[string]any{}
+	if token != "" {
+		labels[controller.LabelToolBackend] = token
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      name,
+			"namespace": namespace,
+			"labels":    labels,
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name":   "mcp-target",
+						"static": map[string]any{"host": "mcp.example.svc", "port": int64(8080)},
+					},
+				},
+			},
+		},
+	}}
+}
+
+// fakeReader is a client.Reader that returns a single backend.
+type fakeReader struct {
+	backend *unstructured.Unstructured
+}
+
+func (r *fakeReader) Get(ctx context.Context, key types.NamespacedName, obj client.Object, opts ...client.GetOption) error {
+	if r.backend == nil {
+		return apierrors.NewNotFound(corev1.Resource("agentgatewaybackends"), key.Name)
+	}
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	r.backend.DeepCopyInto(u)
+	return nil
+}
+
+func (r *fakeReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return nil
+}
