@@ -1,6 +1,8 @@
 # Design 30 critique round 1
 
-**Verdict:** REVISE
+**Verdict:** REVISE (4 BLOCKER, 5 MAJOR, 2 MINOR)
+
+Round 1 of the native tool policy design identified fundamental issues with destination authority, object validity, and test coverage.
 
 ## Findings
 
