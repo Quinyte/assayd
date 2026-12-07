@@ -402,43 +402,45 @@ A listed Namespace without a live `keep` is deleted, with everything in it, by t
 
 ### Wait for the operator
 
-Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck. Wait for a Ready pod from the NEW ReplicaSet:
+**Chart versions after 0.5.0** (containing #229): the operator Deployment uses `RollingUpdate` with `maxUnavailable: 100%` under the `prod` profile. Kubernetes can scale down all old replicas without waiting for a replacement to be Ready; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+
+**`helm --wait` can return with zero Ready operator Pods.** Helm waits for `replicas − maxUnavailable` Ready (Helm v3.19 `ready.go` lines 290–307), which is zero. Helm still waits for the ReplicaSet and observed generations; other resources can still block `--wait`, and `--atomic` does not roll back merely because no operator Pod became Ready. Use the snippet below.
+
+**Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
+
+Paste this AFTER `helm install` or `helm upgrade`:
 
 ```bash
-# The ReplicaSet for the Deployment's CURRENT template: wait until the
-# Deployment has observed the upgrade, then match its revision. (The newest
-# ReplicaSet by creation time is wrong when Kubernetes reuses an older one.)
+# Wait for the operator Deployment to have a Ready pod of the CURRENT template.
+# Works for first installs and upgrades. These four together prove readiness:
+#   observedGeneration == generation, updatedReplicas == replicas,
+#   replicas == spec.replicas (no ACTIVE old-RS pods; FilterActivePods excludes
+#   deletion-timestamped Pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-observed=""
-for _ in $(seq 1 30); do
-  gen=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
-  obs=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
-  if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then observed=1; break; fi
+ready=""; err="no read attempted"; errf=$(mktemp) && errok=1 || { errf=/dev/null; errok=""; }
+end=$((SECONDS + 180))  # starts no new read after 3 minutes
+while :; do
+  t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
+  if out=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" --request-timeout="${t}s" \
+      -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>"$errf"); then
+    err=""; IFS='|' read -r gen obs spec upd rep rdy <<<"$out"
+    if [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
+      echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
+    fi
+  else
+    if [ -n "$errok" ]; then err=$(cat "$errf"); [ -n "$err" ] || err="kubectl failed and printed no error"
+    else err="kubectl failed; its error was not captured because mktemp failed"; fi
+  fi
   sleep 2
 done
-REV=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" \
-  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
-NEW_HASH=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get rs -l app.kubernetes.io/component=agent-operator \
-  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
-
-ready=""
-if [ -z "$observed" ]; then
-  echo "The Deployment did not observe the upgrade within 60 seconds; not checking readiness."
-else
-for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get pods \
-      -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
-      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-      | grep -qx True; then ready=1; break; fi
-  sleep 2
-done
-if [ -n "$ready" ]; then echo "Operator ready"; else
-  echo "No new operator pod became Ready within 5 minutes."
-fi
+[ -z "$errok" ] || rm -f "$errf"
+if [ -z "$ready" ]; then
+  if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
+  else echo "Operator not ready within 3 minutes."; fi
 fi
 ```
 
-**If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
+**If it stalls (chart 0.5.0 and earlier)**: the old leader keeps running, the new pods stay unready. Scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
 
 ```bash
 REPLICAS=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
@@ -446,8 +448,6 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas="$REPLICAS"
 # Then re-run the wait loop above
 ```
-
-See #229 for details.
 
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 

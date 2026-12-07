@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `RollingUpdate` with `maxUnavailable: 100%`. Kubernetes may scale every old pod down without waiting for a replacement, so the old leader can leave and a new pod can take the lease once it is released or expires; a replacement can start while an old pod is still terminating. Cost: a short reconciliation pause during upgrades; agents keep serving. Note: `helm --wait` does not prove the operator is ready under the prod profile (its Ready threshold for the Deployment, `replicas − maxUnavailable`, is zero, and other resources can still make it time out); use the wait snippet in install.md. ([#229](https://github.com/Quinyte/assayd/issues/229))
+
 ### Changed
 
 - **Agent names must now be DNS-1035 labels** (lowercase, starts with letter, ends alphanumeric) in addition to the 52-character length cap. A dotted name like `example.agent` would make the derived Service name invalid. The rule is a transition rule (`optionalOldSelf=true`): an Agent stored before the rule can still be finalized and deleted, since `metadata.name` is immutable and only creates are checked. **Requires CRDValidationRatcheting on Kubernetes 1.30–1.32** (default on; GA from 1.33). ([#237](https://github.com/Quinyte/assayd/issues/237))

@@ -20,19 +20,39 @@ metadata:
     app.kubernetes.io/component: agent-operator
 spec:
   replicas: {{ if eq .Values.profile "local" }}1{{ else }}{{ .Values.operator.replicas }}{{ end }}
-  # maxSurge 0 / maxUnavailable 1 — the OLD pod goes away before the new one
-  # starts, and that ordering is required rather than preferred.
-  #
   # Readiness is gated on leader election (cmd/operator: the "reconciling"
-  # readyz check waits for mgr.Elected). With the default RollingUpdate the new
-  # pod is created first and cannot become ready until it holds the lease, while
-  # the old pod holds the lease and cannot be terminated until the new one is
-  # ready. That deadlocks every upgrade until the rollout times out.
+  # readyz check waits for mgr.Elected).
+  #
+  # Prod profile: RollingUpdate, maxSurge 0 / maxUnavailable 100%.
+  # With two replicas and maxUnavailable 1, the upgrade can remove the standby
+  # first; the new Pod cannot become Ready while the old leader holds the lease,
+  # the unavailable budget is spent, and the rollout stalls (#229).
+  # maxUnavailable 100% lets all old Pods terminate at once; a replacement can
+  # start while an old Pod is terminating and takes the lease once it is
+  # released or expires. Recreate was tried first, but Helm's --wait/--atomic
+  # times out or rolls back: Helm waits for replicas − MaxUnavailable ready,
+  # and MaxUnavailable returns 0 for non-RollingUpdate strategies (Helm v3.19
+  # pkg/kube/ready.go deploymentReady; k8s.io/kubernetes pkg/controller/
+  # deployment/util/deployment_util.go MaxUnavailable). (#229, design 07 A7)
+  #
+  # Local profile: RollingUpdate, maxSurge 0 / maxUnavailable 1, one replica.
+  # The old ReplicaSet is scaled down first, but the replacement can start
+  # while the old Pod is still terminating; it takes the lease once the old
+  # leader releases it or the lease expires. No rollout can stall on it,
+  # because a single replica is the whole Deployment.
+  {{- if eq .Values.profile "local" }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 0
       maxUnavailable: 1
+  {{- else }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: "100%"
+  {{- end }}
   selector:
     matchLabels:
       {{- include "assayd.operator.selectorLabels" . | nindent 6 }}

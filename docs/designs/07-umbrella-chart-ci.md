@@ -1,6 +1,6 @@
 # Design 07: Umbrella chart, profiles, e2e CI
 
-- **Status**: **not approved by the human** — critique PASS at r2 (reviews/07-review.md) · ADR-0022 · amendments A1–A6 below; A5 (2026-09-03), A6 (2026-09-09), A6.10 (2026-09-10), A6.11, A6.12 and A6.13 (2026-09-11), A6.14 (2026-09-12), A6.15 (2026-09-14), A6.16 and A6.17 (2026-12-05) not yet critiqued · **Corrected 2026-09-23 by the human's decision**: until then this line opened "approved". The human has not approved any part of this design; a critique PASS is evidence about the prose, not an approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **not approved by the human** — critique PASS at r2 (reviews/07-review.md) · ADR-0022 · amendments A1–A6 below; A5 (2026-09-03), A6 (2026-09-09), A6.10 (2026-09-10), A6.11, A6.12 and A6.13 (2026-09-11), A6.14 (2026-09-12), A6.15 (2026-09-14), A6.16 and A6.17 (2026-12-05), A7 (2026-12-07, decision) not yet critiqued · **Corrected 2026-09-23 by the human's decision**: until then this line opened "approved". The human has not approved any part of this design; a critique PASS is evidence about the prose, not an approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Date**: 2026-08-20
 - **ADRs**: 0002 (rules 5/6), 0012 (ambient profile), NFR-1/3/7/8 · interfaces: every P1 design (it packages them)
 
@@ -765,3 +765,30 @@ Each message names the cause and, where applicable, the `kubectl apply` remedy (
 - Any hook or separate chart.
 
 Issue #114 tracks this amendment.
+
+### A7 (2026-12-07, #229) — prod profile uses `RollingUpdate` with `maxUnavailable: 100%`
+
+**The gap.** Readiness is gated on leader election: the `reconciling` readyz check waits for `mgr.Elected`. With the prod profile's two replicas and a RollingUpdate strategy (`maxSurge: 0, maxUnavailable: 1`), an upgrade can remove the standby first. The new Pod cannot become Ready while the old leader holds the lease, the unavailable budget is spent, and the rollout stalls with the old operator still reconciling. Which Pod goes first is up to the ReplicaSet controller, so some prod upgrades complete and some silently stall.
+
+**Decision: `strategy: RollingUpdate` with `maxSurge: 0, maxUnavailable: "100%"` for the prod profile.** Kubernetes can scale down all old replicas without waiting for a replacement to be Ready; a replacement can start while an old Pod is terminating and takes the lease once it is released or expires. No rollout can stall with the old leader running.
+
+**Cost:** a short reconciliation pause during an upgrade (typically seconds). Agents keep serving, because the operator is not on the data path.
+
+**Helm `--wait` can return with zero Ready operator Pods.** Helm's `deploymentReady` (Helm v3.19 `pkg/kube/ready.go` lines 290–307) waits for `replicas − MaxUnavailable` pods Ready; `MaxUnavailable` (k8s.io/kubernetes `pkg/controller/deployment/util/deployment_util.go`) computes `2 − 100% → 0`. So Helm's Ready threshold for the operator is zero. Helm still waits for the ReplicaSet and the observed generations to match, and other resources can still block `--wait`; `--atomic` does not roll back merely because no operator Pod became Ready. Use the wait snippet in install.md.
+
+**Why not `Recreate`?** `MaxUnavailable` returns 0 for non-RollingUpdate strategies, so Helm waits for every replica Ready. With leader-gated readiness only one Pod is Ready, so `--wait` times out and `--atomic` rolls back.
+
+**Rejected alternatives:**
+
+- **`strategy: Recreate`.** Breaks Helm `--wait`/`--atomic` as above.
+- **`maxUnavailable: 1`.** The original setting; causes the stall.
+- **Standby readiness without the lease.** This changes what Ready means: a Ready Pod that is not reconciling. The install docs and wait scripts rely on "Ready = leading and reconciling", and the operator's own liveness/readiness split uses that.
+- **A pre-upgrade lease handoff.** Adds machinery (a pre-upgrade hook that patches the lease owner to a non-existent identity, or a sidecar that participates in leader election). The benefit is a shorter pause; the cost is complexity and failure modes.
+
+**Local profile.** Keeps `RollingUpdate` with `maxSurge: 0, maxUnavailable: 1`. Local profile forces `replicas: 1`. The old ReplicaSet is scaled down first, but the replacement can start while the old Pod is still terminating; it takes the lease once the old leader releases it or the lease expires. No rollout can stall on it, because the single replica is the whole Deployment, so the strategy is left as it was.
+
+**Measured.** The chart test `TestOperatorDeploymentStrategyPerProfile` asserts `RollingUpdate` with `maxSurge: 0, maxUnavailable: "100%"` for prod and `maxUnavailable: 1` for local. Mutations: prod `maxUnavailable: 1` → FAIL; `Recreate` → FAIL.
+
+**Live verification.** `hack/upgrade-test.sh` TEST 5 installs the prod profile with two replicas, upgrades to HEAD, and asserts that within a bounded time every operator Pod comes from the new ReplicaSet, exactly one Pod is Ready (the leader), and no Pod from the old ReplicaSet remains.
+
+Issue #229 tracks this amendment.
