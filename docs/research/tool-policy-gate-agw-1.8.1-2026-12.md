@@ -9,7 +9,7 @@ Design 30's pre-code gate (#79), measured by `test/conformance/tool_policy_clust
 - **Proxy replicas:** 1, read from the cluster.
 - **Controller:** `agentgateway.dev/agentgateway`.
 - **Runs:** 1. Phase 2 passed all 25 `TestSlice` cases, including the five gates; the harness exited 0.
-- **Raw log:** [`tool-policy-gate-agw-1.8.1-2026-12.log`](tool-policy-gate-agw-1.8.1-2026-12.log). Excerpts below are verbatim, trimmed only where marked.
+- **Raw log:** [`tool-policy-gate-agw-1.8.1-2026-12.log`](tool-policy-gate-agw-1.8.1-2026-12.log). Excerpts are verbatim except where `…` trims a line or a block is marked `[condensed]`, which summarises several log lines.
 
 **Scope.** One run, one proxy replica, this fixture. Nothing here speaks for other agentgateway versions, more than one replica, or HA.
 
@@ -60,7 +60,7 @@ FIRST tools/list was already filtered
 - The status tuple holds before publication.
 - In this run the first successful `tools/list` was already filtered.
 
-The gate itself requires only eventual filtering: it polls for up to 30 s, then makes one final check.
+The gate itself requires only eventual filtering: it starts probes for up to 30 s (a polling deadline; a probe in flight can finish after it), then makes one final check.
 
 ## G3: a Gateway-level Allow does not widen a route's Require
 
@@ -83,7 +83,7 @@ Override correctly rejected: … spec: Invalid value: "object": strategy.inherit
 - With `Require` removed, the call succeeds.
 - `Override` on MCP authorization is rejected by the CRD.
 
-**Also measured: the Gateway Allow narrows the route.** On the test route, `echo_text` is admitted by the route's `Require` but refused once the Gateway-level Allow, which does not list it, is live. A Gateway-level MCP `Allow` cannot widen a route's `Require`, but it can deny tools the route allows, while the route policy still reads attached. Design 30's conflict check must report this narrowing.
+**Also observed, by inference: the Gateway Allow narrows the route.** On the test route, `echo_text` was refused once the Gateway-level Allow, which does not list it, was live (log line 264). The test route's `Require` admits `echo_text`, and in G1 a route with the same `Require` served `echo_text`, so the refusal is most likely the Gateway Allow narrowing the route. This run did not call `echo_text` on the test route before the Allow, and did not read the test route's policy status after it, so both the transition and the attachment state are inferred, not observed. Design 30's conflict check reports such a policy rather than relying on this inference.
 
 ## G4: the rate limit counts `tools/call` per source, per route
 
@@ -94,7 +94,7 @@ Phase 1: MCP setup under active limiter
 initialize: HTTP 200 … "serverInfo":{"name":"assayd-e2e-mcpserver","version":"0.1.0"}
 notifications/initialized: HTTP 202, body=""
 tools/list: HTTP 200
-tools/call #1 … #5: HTTP 200 … "echo: call-1" … "echo: call-5", "isError":false
+tools/call #1 … #5: HTTP 200 … "echo: call-1" … "echo: call-5", "isError":false   [condensed]
 tools/call #6 (throttle): HTTP 200, body={…"text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
 Phase 1b: MCP setup on exhausted bucket
 initialize on exhausted: HTTP 200 …
@@ -124,11 +124,11 @@ The condensed lines summarise lines the raw log prints one per call (lines 1335-
 The same route and the same route policy (limit 3) are used throughout. Fresh client Pods give fresh buckets.
 
 ```
-Phase 1: Route limit 3 (Pod 1)      calls #1-#3: HTTP 200; #4 (throttle): … "limit 3, remaining 0" …
+Phase 1: Route limit 3 (Pod 1)      calls #1-#3: HTTP 200; #4 (throttle): … "limit 3, remaining 0" …   [condensed]
 Route policy phase 1: policy at gen 1: … Accepted=True reason=Valid gen=1 … Attached=True …
-Phase 2: Gateway Override limit 5 (Pod 2)   calls #1-#5: HTTP 200; #6 (throttle): … "limit 5, remaining 0" …
+Phase 2: Gateway Override limit 5 (Pod 2)   calls #1-#5: HTTP 200; #6 (throttle): … "limit 5, remaining 0" …   [condensed]
 Route policy phase 2: policy at gen 1: … Accepted=True reason=Valid gen=1 … Attached=True …
-Phase 3: Remove Override (Pod 3)    calls #1-#3: HTTP 200; #4 (throttle): … "limit 3, remaining 0" …
+Phase 3: Remove Override (Pod 3)    calls #1-#3: HTTP 200; #4 (throttle): … "limit 3, remaining 0" …   [condensed]
 Route policy phase 3: policy at gen 1: … Accepted=True reason=Valid gen=1 … Attached=True …
 ```
 
@@ -136,11 +136,12 @@ These lines are condensed from the log's per-call lines (test lines 1503-1605).
 
 **Verdict:** PASS.
 - Under the Override the effective limit is the Override's 5, not the route's 3.
-- The route policy reads `Accepted=True/Valid` and `Attached=True` at its current generation throughout.
+- The route policy read `Accepted=True/Valid` and `Attached=True` at its current generation in each of the three status snapshots, one per phase; it was not watched continuously.
 - Attachment status therefore cannot reveal an overridden limiter, which is why design 30 needs its live conflict check.
 
 ## Limits
 
 - One run, on one cluster, with one proxy replica.
 - A request reaching the data plane is measured; how long the proxy took to apply a change after the control plane reported it is not.
-- The limiter's bucket is per downstream IP per proxy; more than one replica was not measured.
+- The limiter's bucket was measured per downstream IP on one proxy replica. That it is per proxy, and so not shared across replicas, is agentgateway's documented local-limiter behaviour, not measured here.
+- Phase 1b of G4 reuses the bucket Phase 1 exhausted; it shows setup succeeding on an exhausted bucket, not a fresh one.
