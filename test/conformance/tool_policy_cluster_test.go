@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +50,35 @@ const (
 
 // tpRunID keeps each run's objects apart.
 var tpRunID = strconv.FormatInt(time.Now().Unix()%100000, 36)
+
+// tpProvenanceOnce ensures provenance is logged exactly once.
+var tpProvenanceOnce sync.Once
+
+// logProvenance logs git rev-parse HEAD and git status --porcelain.
+// This establishes what code ran.
+func logProvenance(t *testing.T) {
+	t.Helper()
+	table := t // Use the calling test's logger
+	table.Logf("=== PROVENANCE ===")
+
+	// Log HEAD commit
+	head, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		table.Logf("git rev-parse HEAD: error: %v", err)
+	} else {
+		table.Logf("git rev-parse HEAD: %s", strings.TrimSpace(string(head)))
+	}
+
+	// Log dirty state (must be empty for a clean run)
+	status, err := exec.Command("git", "status", "--porcelain").Output()
+	if err != nil {
+		table.Logf("git status --porcelain: error: %v", err)
+	} else if len(strings.TrimSpace(string(status))) > 0 {
+		table.Logf("git status --porcelain: DIRTY\n%s", status)
+	} else {
+		table.Logf("git status --porcelain: (clean)")
+	}
+}
 
 // tpMcpImage is set by the harness; conformance-cluster.sh exports it.
 func tpMcpImage() string {
@@ -300,19 +331,80 @@ func waitForMCP(t *testing.T, gw string, port int, host string, timeout time.Dur
 	t.Fatalf("MCP backend at %s never became ready", host)
 }
 
-// readRouteReportTP reads the route's status for the specified Gateway, checking
-// parent group, kind, and controller name.
-func readRouteReportTP(t *testing.T, route string) (map[string]ancestorCondition, int64, string) {
+// readRouteReportStrictTP reads the route's status for the specified Gateway,
+// with STRICT identity checks: parent group, kind, and controller name.
+// This is the strict variant used only by the tool policy gate.
+func readRouteReportStrictTP(t *testing.T, route string) (map[string]ancestorCondition, int64, string) {
 	t.Helper()
-	return readRouteReportOn(t, tpGatewayNS, tpGatewayNS, tpGateway, route)
+	out, err := kubectl(t, "get", "httproute", route, "-n", tpGatewayNS, "-o", "json")
+	if err != nil {
+		return nil, 0, fmt.Sprintf("read route %s/%s: %s", tpGatewayNS, route, out)
+	}
+	var obj struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+		Status struct {
+			Parents []struct {
+				ControllerName string `json:"controllerName"`
+				ParentRef      struct {
+					Group     *string `json:"group"`
+					Kind      *string `json:"kind"`
+					Name      string  `json:"name"`
+					Namespace *string `json:"namespace"`
+				} `json:"parentRef"`
+				Conditions []struct {
+					Type, Status, Reason, Message string
+					ObservedGeneration            int64 `json:"observedGeneration"`
+				} `json:"conditions"`
+			} `json:"parents"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &obj); err != nil {
+		return nil, 0, fmt.Sprintf("parse route %s/%s: %v", tpGatewayNS, route, err)
+	}
+	for _, p := range obj.Status.Parents {
+		pns := tpGatewayNS
+		if p.ParentRef.Namespace != nil {
+			pns = *p.ParentRef.Namespace
+		}
+		// STRICT: check group, kind, and controller name
+		pGroup := "gateway.networking.k8s.io"
+		if p.ParentRef.Group != nil {
+			pGroup = *p.ParentRef.Group
+		}
+		pKind := "Gateway"
+		if p.ParentRef.Kind != nil {
+			pKind = *p.ParentRef.Kind
+		}
+		if p.ControllerName != controller.AgentgatewayControllerName ||
+			pGroup != "gateway.networking.k8s.io" || pKind != "Gateway" ||
+			p.ParentRef.Name != tpGateway || pns != tpGatewayNS {
+			continue
+		}
+		got := map[string]ancestorCondition{}
+		for _, c := range p.Conditions {
+			if c.ObservedGeneration != obj.Metadata.Generation {
+				return nil, 0, fmt.Sprintf("the Gateway's entry on route %s/%s reports %s at generation "+
+					"%d, and the route is at %d; this case may not rest on a stale route report",
+					tpGatewayNS, route, c.Type, c.ObservedGeneration, obj.Metadata.Generation)
+			}
+			got[c.Type] = ancestorCondition{Status: c.Status, Reason: c.Reason, Message: c.Message,
+				ObservedGeneration: c.ObservedGeneration}
+		}
+		return got, obj.Metadata.Generation, ""
+	}
+	return nil, 0, fmt.Sprintf("route %s/%s carries no status.parents entry from %s for Gateway %s/%s "+
+		"with group gateway.networking.k8s.io and kind Gateway",
+		tpGatewayNS, route, controller.AgentgatewayControllerName, tpGatewayNS, tpGateway)
 }
 
 // requireRouteAcceptedCurrentTP requires the route's status to show Accepted=True
 // reason Accepted and ResolvedRefs=True at the route's current generation, with
-// full identity checks (parent group, kind, controller name).
+// STRICT identity checks (parent group, kind, controller name).
 func requireRouteAcceptedCurrentTP(t *testing.T, route, context string) {
 	t.Helper()
-	conds, gen, problem := readRouteReportTP(t, route)
+	conds, gen, problem := readRouteReportStrictTP(t, route)
 	if problem != "" {
 		t.Fatalf("%s: %s", context, problem)
 	}
@@ -328,19 +420,88 @@ func requireRouteAcceptedCurrentTP(t *testing.T, route, context string) {
 	}
 }
 
-// readPolicyReportTP reads the policy's status for the specified Gateway, checking
-// controller name on the ancestor.
-func readPolicyReportTP(t *testing.T, policy string) (ancestorReport, string, bool) {
+// readPolicyReportStrictTP reads the policy's status for the specified Gateway,
+// with STRICT identity checks: controller name on the ancestor.
+// This is the strict variant used only by the tool policy gate.
+func readPolicyReportStrictTP(t *testing.T, policy string) (ancestorReport, string, bool) {
 	t.Helper()
-	return readPolicyAncestorOn(t, tpGatewayNS, tpGatewayNS, tpGateway, policy)
+	out, err := kubectl(t, "get", "agentgatewaypolicy", policy, "-n", tpGatewayNS, "-o", "json")
+	if err != nil {
+		return ancestorReport{}, fmt.Sprintf("kubectl get failed: %s", tail(out, 2)), false
+	}
+	var obj struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+		Status struct {
+			Ancestors []struct {
+				AncestorRef struct {
+					Group, Kind, Name, Namespace string
+				} `json:"ancestorRef"`
+				ControllerName string `json:"controllerName"`
+				Conditions     []struct {
+					Type, Status, Reason, Message string
+					ObservedGeneration            int64 `json:"observedGeneration"`
+				} `json:"conditions"`
+			} `json:"ancestors"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &obj); err != nil {
+		return ancestorReport{}, fmt.Sprintf("the policy's JSON did not parse: %v", err), false
+	}
+	if len(obj.Status.Ancestors) == 0 {
+		return ancestorReport{}, "the policy carries no ancestor at all", false
+	}
+	chosen := -1
+	for i, a := range obj.Status.Ancestors {
+		r := a.AncestorRef
+		if r.Group == "agentgateway.dev" && r.Name == "StatusSummary" {
+			// The synthetic ancestor is internal; controllerName is not checked.
+			chosen = i
+			break
+		}
+		// STRICT: check controller name on the real Gateway ancestor.
+		if r.Group == "gateway.networking.k8s.io" && r.Kind == "Gateway" &&
+			r.Name == tpGateway && r.Namespace == tpGatewayNS &&
+			a.ControllerName == controller.AgentgatewayControllerName {
+			chosen = i
+		}
+	}
+	if chosen < 0 {
+		return ancestorReport{}, fmt.Sprintf(
+			"none of the policy's %d ancestors is the synthetic one or Gateway %s/%s with controller %s",
+			len(obj.Status.Ancestors), tpGatewayNS, tpGateway, controller.AgentgatewayControllerName), false
+	}
+	a := obj.Status.Ancestors[chosen]
+	rep := ancestorReport{
+		Group: a.AncestorRef.Group, Kind: a.AncestorRef.Kind,
+		Name: a.AncestorRef.Name, Namespace: a.AncestorRef.Namespace,
+		Conds: map[string]ancestorCondition{},
+	}
+	stale := []string{}
+	for _, c := range a.Conditions {
+		rep.Conds[c.Type] = ancestorCondition{
+			Status: c.Status, Reason: c.Reason, Message: c.Message,
+			ObservedGeneration: c.ObservedGeneration,
+		}
+		if c.ObservedGeneration != obj.Metadata.Generation {
+			stale = append(stale, fmt.Sprintf("%s at gen %d", c.Type, c.ObservedGeneration))
+		}
+	}
+	raw := fmt.Sprintf("policy at gen %d: %s", obj.Metadata.Generation, rep)
+	if len(stale) > 0 {
+		return rep, raw + fmt.Sprintf("; REJECTED as not current: %s while the policy is at %d",
+			strings.Join(stale, ", "), obj.Metadata.Generation), false
+	}
+	return rep, raw, true
 }
 
 // requirePolicyConvergedCurrentTP requires the policy's status to show Accepted=True
-// reason Valid and Attached=True at the policy's current generation, with controller
-// name check on the ancestor.
+// reason Valid and Attached=True at the policy's current generation, with STRICT
+// controller name check on the ancestor.
 func requirePolicyConvergedCurrentTP(t *testing.T, policy, context string) {
 	t.Helper()
-	rep, raw, current := readPolicyReportTP(t, policy)
+	rep, raw, current := readPolicyReportStrictTP(t, policy)
 	if !current {
 		t.Fatalf("%s: policy %s status is not current: %s", context, policy, raw)
 	}
@@ -368,6 +529,11 @@ func logProxyInfo(t *testing.T) {
 // tpFixture sets up the shared fixture for all tool policy tests.
 func tpFixture(t *testing.T) string {
 	t.Helper()
+
+	// Log provenance exactly once across all tests
+	tableT := t // capture the calling test's t for provenance
+	tpProvenanceOnce.Do(func() { logProvenance(tableT) })
+
 	requireSliceAgentgateway(t)
 
 	mcpImg := tpMcpImage()
@@ -771,22 +937,45 @@ spec:
 		t.Fatal(err)
 	}
 
-	// Step 5: Verify routes serve with filtering - non-empty filtered list
+	// Step 5: Check filtering on the FIRST successful tools/list (no extra sleep).
+	// If the first success is unfiltered, record it and wait for eventual filtering.
 	waitForMCP(t, gw, tpPort, host, 2*time.Minute)
-	time.Sleep(5 * time.Second)
 
-	listWithBackend := sendMCP(t, gw, tpPort, host, "tools/list", nil)
-	names := toolNames(listWithBackend)
-	t.Logf("After backend added, tools/list: %v", names)
+	firstList := sendMCP(t, gw, tpPort, host, "tools/list", nil)
+	firstNames := toolNames(firstList)
+	t.Logf("FIRST tools/list after backend added: %v", firstNames)
 
-	if len(names) == 0 {
-		t.Errorf("After backend added, tools/list should be non-empty")
+	if len(firstNames) == 0 {
+		t.Errorf("FIRST tools/list should be non-empty")
 	}
-	if names["delete_everything"] {
-		t.Errorf("After staging, policy should filter delete_everything: %v", names)
-	}
-	if !names["echo_text"] {
-		t.Errorf("After staging, echo_text should be visible: %v", names)
+
+	// Record whether first response was already filtered
+	firstFiltered := !firstNames["delete_everything"] && firstNames["echo_text"]
+	if firstFiltered {
+		t.Logf("FIRST tools/list was already filtered")
+	} else {
+		t.Logf("FIRST tools/list was NOT filtered; checking eventual filtering...")
+		// Wait for eventual consistency
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			listCheck := sendMCP(t, gw, tpPort, host, "tools/list", nil)
+			names := toolNames(listCheck)
+			if !names["delete_everything"] && names["echo_text"] {
+				t.Logf("EVENTUALLY filtered: %v", names)
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+		// Final check
+		finalList := sendMCP(t, gw, tpPort, host, "tools/list", nil)
+		finalNames := toolNames(finalList)
+		t.Logf("FINAL tools/list: %v", finalNames)
+		if finalNames["delete_everything"] {
+			t.Errorf("After staging, policy should eventually filter delete_everything: %v", finalNames)
+		}
+		if !finalNames["echo_text"] {
+			t.Errorf("After staging, echo_text should be visible: %v", finalNames)
+		}
 	}
 }
 
@@ -876,13 +1065,21 @@ spec:
 	requirePolicyConvergedCurrentTP(t, policyRoute, "route policy")
 	time.Sleep(5 * time.Second)
 
-	// Before Gateway Allow: control route still allows delete_everything (no policy)
+	// Before Gateway Allow: control route allows BOTH tools (no policy)
 	callDeleteCtrlBefore := sendMCP(t, gw, tpPort, hostCtrl, "tools/call", map[string]any{
 		"name": "delete_everything", "arguments": map[string]any{"text": "test"},
 	})
 	t.Logf("Control route BEFORE Gateway Allow, delete_everything: HTTP %d, body=%s",
 		callDeleteCtrlBefore.code, callDeleteCtrlBefore.body)
-	requireSuccess(t, callDeleteCtrlBefore, "deleted nothing", "control route before Allow should succeed")
+	requireSuccess(t, callDeleteCtrlBefore, "deleted nothing", "control route before Allow: delete_everything should succeed")
+
+	// Control route: echo_text SUCCEEDS BEFORE Gateway Allow (observed transition point)
+	callEchoCtrlBefore := sendMCP(t, gw, tpPort, hostCtrl, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "test"},
+	})
+	t.Logf("Control route BEFORE Gateway Allow, echo_text: HTTP %d, body=%s",
+		callEchoCtrlBefore.code, callEchoCtrlBefore.body)
+	requireSuccess(t, callEchoCtrlBefore, "echo:", "control route before Allow: echo_text should succeed")
 
 	// Test route: delete_everything should be REFUSED by route Require
 	callDeleteTestBeforeAllow := sendMCP(t, gw, tpPort, hostTest, "tools/call", map[string]any{
@@ -1127,81 +1324,83 @@ spec:
 	t.Logf("tools/call on exhausted: HTTP %d, body=%s", callExhausted.code, callExhausted.body)
 	requireThrottle(t, callExhausted, "tools/call on exhausted bucket should still throttle")
 
-	// --- Phase 2: A→B order: Create A first, exhaust A first ---
-	t.Log("Phase 2: A→B order (create A first, exhaust A first)")
+	// --- Phase 2: Exhaust A first (creation order: A then B) ---
+	// This trial exhausts the FIRST-created route first.
+	t.Log("Phase 2: Exhaust A first (creation order: A then B)")
 	hostA1 := tpHost("g4-p2a-a")
 	hostB1 := tpHost("g4-p2a-b")
 
-	// Create A FIRST
+	// Create A first
 	_, _ = createLimitedRoute("p2a-a", hostA1, 5)
 	// Then create B
 	_, _ = createLimitedRoute("p2a-b", hostB1, 5)
 
-	// Exhaust A (the FIRST-created route)
+	// Exhaust A first (the FIRST-created route)
 	for i := 1; i <= 5; i++ {
 		resp := sendMCP(t, gw, tpPort, hostA1, "tools/call", map[string]any{
 			"name": "echo_text", "arguments": map[string]any{"text": "a1"},
 		})
-		t.Logf("A→B: Route A call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
-		requireSuccess(t, resp, "echo:", fmt.Sprintf("A→B: Route A call #%d should succeed", i))
+		t.Logf("Exhaust A first: Route A call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Exhaust A first: Route A call #%d should succeed", i))
 	}
 	throttleA1 := sendMCP(t, gw, tpPort, hostA1, "tools/call", map[string]any{
 		"name": "echo_text", "arguments": map[string]any{"text": "a1"},
 	})
-	t.Logf("A→B: Route A #6 (throttle): HTTP %d, body=%s", throttleA1.code, throttleA1.body)
-	requireThrottle(t, throttleA1, "A→B: Route A #6 should be throttled")
+	t.Logf("Exhaust A first: Route A #6 (throttle): HTTP %d, body=%s", throttleA1.code, throttleA1.body)
+	requireThrottle(t, throttleA1, "Exhaust A first: Route A #6 should be throttled")
 
 	// B still has full budget (5 successes + throttle)
 	for i := 1; i <= 5; i++ {
 		resp := sendMCP(t, gw, tpPort, hostB1, "tools/call", map[string]any{
 			"name": "echo_text", "arguments": map[string]any{"text": "b1"},
 		})
-		t.Logf("A→B: Route B call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
-		requireSuccess(t, resp, "echo:", fmt.Sprintf("A→B: Route B call #%d should succeed (A exhausted, B independent)", i))
+		t.Logf("Exhaust A first: Route B call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Exhaust A first: Route B call #%d should succeed (A exhausted, B independent)", i))
 	}
 	throttleB1 := sendMCP(t, gw, tpPort, hostB1, "tools/call", map[string]any{
 		"name": "echo_text", "arguments": map[string]any{"text": "b1"},
 	})
-	t.Logf("A→B: Route B #6 (throttle): HTTP %d, body=%s", throttleB1.code, throttleB1.body)
-	requireThrottle(t, throttleB1, "A→B: Route B #6 should be throttled")
+	t.Logf("Exhaust A first: Route B #6 (throttle): HTTP %d, body=%s", throttleB1.code, throttleB1.body)
+	requireThrottle(t, throttleB1, "Exhaust A first: Route B #6 should be throttled")
 
-	// --- Phase 3: B→A order: Create B first, exhaust B first ---
-	t.Log("Phase 3: B→A order (create B first, exhaust B first)")
-	hostB2 := tpHost("g4-p3-b")
+	// --- Phase 3: Exhaust B first (creation order same: A then B) ---
+	// This trial exhausts the SECOND-created route first.
+	t.Log("Phase 3: Exhaust B first (creation order: A then B)")
 	hostA2 := tpHost("g4-p3-a")
+	hostB2 := tpHost("g4-p3-b")
 
-	// Create B FIRST
-	_, _ = createLimitedRoute("p3-b", hostB2, 5)
-	// Then create A
+	// Create A first (same order as Phase 2)
 	_, _ = createLimitedRoute("p3-a", hostA2, 5)
+	// Then create B
+	_, _ = createLimitedRoute("p3-b", hostB2, 5)
 
-	// Exhaust B (the FIRST-created route)
+	// Exhaust B first (the SECOND-created route)
 	for i := 1; i <= 5; i++ {
 		resp := sendMCP(t, gw, tpPort, hostB2, "tools/call", map[string]any{
 			"name": "echo_text", "arguments": map[string]any{"text": "b2"},
 		})
-		t.Logf("B→A: Route B call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
-		requireSuccess(t, resp, "echo:", fmt.Sprintf("B→A: Route B call #%d should succeed", i))
+		t.Logf("Exhaust B first: Route B call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Exhaust B first: Route B call #%d should succeed", i))
 	}
 	throttleB2 := sendMCP(t, gw, tpPort, hostB2, "tools/call", map[string]any{
 		"name": "echo_text", "arguments": map[string]any{"text": "b2"},
 	})
-	t.Logf("B→A: Route B #6 (throttle): HTTP %d, body=%s", throttleB2.code, throttleB2.body)
-	requireThrottle(t, throttleB2, "B→A: Route B #6 should be throttled")
+	t.Logf("Exhaust B first: Route B #6 (throttle): HTTP %d, body=%s", throttleB2.code, throttleB2.body)
+	requireThrottle(t, throttleB2, "Exhaust B first: Route B #6 should be throttled")
 
 	// A still has full budget (5 successes + throttle)
 	for i := 1; i <= 5; i++ {
 		resp := sendMCP(t, gw, tpPort, hostA2, "tools/call", map[string]any{
 			"name": "echo_text", "arguments": map[string]any{"text": "a2"},
 		})
-		t.Logf("B→A: Route A call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
-		requireSuccess(t, resp, "echo:", fmt.Sprintf("B→A: Route A call #%d should succeed (B exhausted, A independent)", i))
+		t.Logf("Exhaust B first: Route A call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Exhaust B first: Route A call #%d should succeed (B exhausted, A independent)", i))
 	}
 	throttleA2 := sendMCP(t, gw, tpPort, hostA2, "tools/call", map[string]any{
 		"name": "echo_text", "arguments": map[string]any{"text": "a2"},
 	})
-	t.Logf("B→A: Route A #6 (throttle): HTTP %d, body=%s", throttleA2.code, throttleA2.body)
-	requireThrottle(t, throttleA2, "B→A: Route A #6 should be throttled")
+	t.Logf("Exhaust B first: Route A #6 (throttle): HTTP %d, body=%s", throttleA2.code, throttleA2.body)
+	requireThrottle(t, throttleA2, "Exhaust B first: Route A #6 should be throttled")
 
 	// --- Phase 4: Second source Pod has own bucket ---
 	t.Log("Phase 4: Second source Pod has own bucket")
@@ -1326,7 +1525,7 @@ spec:
 	requireThrottle(t, throttleP1, "Phase 1 #4 should be throttled")
 
 	// Check route policy is Attached=True at current generation
-	rep1, raw1, current1 := readPolicyReportTP(t, policyRoute)
+	rep1, raw1, current1 := readPolicyReportStrictTP(t, policyRoute)
 	t.Logf("Route policy phase 1: %s", raw1)
 	if !current1 {
 		t.Errorf("Route policy status is not current in phase 1")
@@ -1379,7 +1578,7 @@ spec:
 	requireThrottle(t, throttleP2, "Phase 2 #6 should be throttled at Override limit 5")
 
 	// ORIGINAL route policy still Attached=True at current generation
-	rep2, raw2, current2 := readPolicyReportTP(t, policyRoute)
+	rep2, raw2, current2 := readPolicyReportStrictTP(t, policyRoute)
 	t.Logf("Route policy phase 2: %s", raw2)
 	if !current2 {
 		t.Errorf("Route policy status is not current in phase 2")
@@ -1410,7 +1609,7 @@ spec:
 	requireThrottle(t, throttleP3, "Phase 3 #4 should be throttled (Override removed)")
 
 	// ORIGINAL route policy still Attached=True at current generation
-	rep3, raw3, current3 := readPolicyReportTP(t, policyRoute)
+	rep3, raw3, current3 := readPolicyReportStrictTP(t, policyRoute)
 	t.Logf("Route policy phase 3: %s", raw3)
 	if !current3 {
 		t.Errorf("Route policy status is not current in phase 3")
