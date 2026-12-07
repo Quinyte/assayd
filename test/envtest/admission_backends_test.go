@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,8 +39,8 @@ const (
 
 // installBackendReservation applies the chart's assayd-gateway-backends, rendered
 // with helmArgs, under a name of this test's, narrowed to namespaces carrying scope.
-// A sentinel validation is appended to the policy that refuses the sentinelUser with a
-// recognizable message; use waitForBackendSentinel to confirm the policy is live.
+// A sentinel validation is PREPENDED as the FIRST validation; use waitForBackendSentinel
+// to confirm the policy is live before assertions.
 func installBackendReservation(t *testing.T, scope string, helmArgs ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -62,14 +63,15 @@ func installBackendReservation(t *testing.T, scope string, helmArgs ...string) s
 		t.Fatal(err)
 	}
 
-	// Append sentinel validation to the SAME policy. When this refuses, we know
-	// THIS policy is live, not just some other VAP that happens to match.
+	// PREPEND sentinel validation as the FIRST validation
 	validations, _, _ := unstructured.NestedSlice(pol.Object, "spec", "validations")
-	validations = append(validations, map[string]any{
+	sentinel := map[string]any{
 		"expression": "request.userInfo.username != '" + sentinelUser + "'",
 		"message":    sentinelMessagePrefix + unique + " is live",
 		"reason":     "Forbidden",
-	})
+	}
+	// Prepend: sentinel FIRST, then the original validations
+	validations = append([]any{sentinel}, validations...)
 	if err := unstructured.SetNestedSlice(pol.Object, validations, "spec", "validations"); err != nil {
 		t.Fatal(err)
 	}
@@ -84,23 +86,30 @@ func installBackendReservation(t *testing.T, scope string, helmArgs ...string) s
 	return unique
 }
 
-// waitForBackendSentinel waits until the policy's sentinel validation refuses a request.
-// The sentinel is part of the SAME policy under test.
+// waitForBackendSentinel waits until the policy's sentinel validation refuses a request
+// with its EXACT message ("sentinel: <policy> is live"). Any other denial (or none)
+// keeps waiting until the deadline, then fails with "sentinel never observed".
 func waitForBackendSentinel(t *testing.T, policy, ns string) {
 	t.Helper()
 	ctx := context.Background()
 	asSentinel := as(t, sentinelUser)
 	sentinelMsg := sentinelMessagePrefix + policy + " is live"
-	untilEnforced(t, policy, func() (client.Object, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	var last error
+	for time.Now().Before(deadline) {
 		b := agentgatewayBackend(ns, "sentinel-probe")
 		err := asSentinel.Create(ctx, b)
-		// Check for the sentinel's specific message to confirm it's OUR policy
+		// Require the sentinel's EXACT message
 		if err != nil && strings.Contains(err.Error(), sentinelMsg) {
-			return b, err
+			return
 		}
-		// If refused by another message (the main rule), that's also this policy
-		return b, err
-	})
+		if err == nil {
+			_ = k8s.Delete(ctx, b)
+		}
+		last = err
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("sentinel never observed for policy %s (last result: %v)", policy, last)
 }
 
 // grantBackendWriters gives each user every verb on AgentgatewayBackends in each namespace.
@@ -156,6 +165,7 @@ func agentgatewayBackend(ns, name string) *unstructured.Unstructured {
 // - (a) Allow non-writers (writer=true) → intruder CREATE assertion FAILS
 // - (b) Refuse backendWriters (writer=false) → system:masters CREATE assertion FAILS
 // - Drop touched check → GC finalizer removal refused
+// - Disable sentinel → readiness wait FAILS (sentinel never observed)
 func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
@@ -174,8 +184,8 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	// system:masters is in the default backendWriters.groups
 	asAdmin := as(t, "assayd-envtest-backend-admin", "system:masters")
 
-	// Wait for the policy's sentinel validation to refuse. The sentinel is part of
-	// the SAME policy, so when it refuses we know THIS policy is live.
+	// Wait for the policy's sentinel validation to refuse with EXACT message.
+	// MUTATION: disable sentinel → this FAILS with "sentinel never observed"
 	waitForBackendSentinel(t, policy, run)
 
 	// Test cases: CREATE in run namespace and in non-run namespace
@@ -251,7 +261,7 @@ func TestBackendWritersUsersAndGroupsAreConsulted(t *testing.T) {
 	asMember := as(t, backendGroupMember, backendGroup)
 	asIntruder := as(t, intruder)
 
-	// Wait for the policy's sentinel to refuse
+	// Wait for the policy's sentinel to refuse with EXACT message
 	waitForBackendSentinel(t, policy, ns)
 
 	// A listed user is allowed
@@ -283,7 +293,7 @@ func TestBackendUpdateIsReserved(t *testing.T) {
 	asAuthor := as(t, backendAuthor)
 	asIntruder := as(t, intruder)
 
-	// Wait for the policy's sentinel to refuse
+	// Wait for the policy's sentinel to refuse with EXACT message
 	waitForBackendSentinel(t, policy, ns)
 
 	// Create a Backend

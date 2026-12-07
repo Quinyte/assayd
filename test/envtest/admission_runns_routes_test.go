@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,16 +30,30 @@ const (
 	notOperatorInRunNS = "authored by the assayd operator only"
 
 	// Sentinel identity and message prefix for readiness probing. The sentinel
-	// validation is appended to the SAME policy under test, so when it refuses
-	// we know THAT policy is live (not just some other VAP).
+	// validation is PREPENDED as the FIRST validation to the SAME policy under
+	// test, so when it refuses with its EXACT message we know THAT policy is live.
 	sentinelUser          = "assayd-envtest-sentinel"
 	sentinelMessagePrefix = "sentinel: "
 )
 
+// prependSentinel adds a sentinel validation as the FIRST validation of the policy.
+// The sentinel refuses requests from sentinelUser with message "sentinel: <policyName> is live".
+func prependSentinel(pol *unstructured.Unstructured, policyName string) error {
+	validations, _, _ := unstructured.NestedSlice(pol.Object, "spec", "validations")
+	sentinel := map[string]any{
+		"expression": "request.userInfo.username != '" + sentinelUser + "'",
+		"message":    sentinelMessagePrefix + policyName + " is live",
+		"reason":     "Forbidden",
+	}
+	// Prepend: sentinel FIRST, then the original validations
+	validations = append([]any{sentinel}, validations...)
+	return unstructured.SetNestedSlice(pol.Object, validations, "spec", "validations")
+}
+
 // installRunNamespaceRouteReservation applies the chart's assayd-run-namespace-routes,
 // rendered with helmArgs, under a name of this test's, narrowed to namespaces carrying scope.
-// A sentinel validation is appended to the policy that refuses the sentinelUser with a
-// recognizable message; use waitForSentinel to confirm the policy is live before assertions.
+// A sentinel validation is PREPENDED as the FIRST validation; use waitForSentinel to confirm
+// the policy is live before assertions.
 func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -66,15 +81,9 @@ func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ..
 		t.Fatal(err)
 	}
 
-	// Append sentinel validation to the SAME policy. When this refuses, we know
-	// THIS policy is live, not just some other VAP that happens to match.
-	validations, _, _ := unstructured.NestedSlice(pol.Object, "spec", "validations")
-	validations = append(validations, map[string]any{
-		"expression": "request.userInfo.username != '" + sentinelUser + "'",
-		"message":    sentinelMessagePrefix + unique + " is live",
-		"reason":     "Forbidden",
-	})
-	if err := unstructured.SetNestedSlice(pol.Object, validations, "spec", "validations"); err != nil {
+	// PREPEND sentinel validation as the FIRST validation for run-namespace-routes
+	// MUTATION: comment out to disable sentinel → readiness wait FAILS with "sentinel never observed"
+	if err := prependSentinel(pol, unique); err != nil {
 		t.Fatal(err)
 	}
 
@@ -88,26 +97,95 @@ func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ..
 	return unique
 }
 
-// waitForSentinel waits until the policy's sentinel validation refuses a request.
-// The sentinel is part of the SAME policy under test, so when it refuses we know
-// that policy (including its main validations) is live. This does NOT depend on
-// the main validations being correct — if operator=true (bypass), the main validation
-// passes but the sentinel still refuses the sentinel user.
+// installGatewayRoutesPolicy applies the chart's assayd-gateway-routes (the tool route
+// writer policy), rendered with helmArgs, under a name of this test's, narrowed to
+// namespaces carrying scope. A sentinel validation is PREPENDED as the FIRST validation.
+func installGatewayRoutesPolicy(t *testing.T, scope string, helmArgs ...string) string {
+	t.Helper()
+	ctx := context.Background()
+	const name = "assayd-gateway-routes"
+	docs := renderedAdmission(t, helmArgs...)
+	pol, bind := docs["ValidatingAdmissionPolicy/"+name], docs["ValidatingAdmissionPolicyBinding/"+name]
+	if pol == nil || bind == nil {
+		t.Fatalf("the chart renders no policy and binding named %s", name)
+	}
+	pol, bind = pol.DeepCopy(), bind.DeepCopy()
+	// Add a namespaceSelector to narrow to test namespaces
+	if err := unstructured.SetNestedStringMap(pol.Object, map[string]string{scopeLabel: scope},
+		"spec", "matchConstraints", "namespaceSelector", "matchLabels"); err != nil {
+		t.Fatal(err)
+	}
+	unique := scope + "-gateway-routes"
+	pol.SetName(unique)
+	bind.SetName(unique)
+	if err := unstructured.SetNestedField(bind.Object, unique, "spec", "policyName"); err != nil {
+		t.Fatal(err)
+	}
+
+	// PREPEND sentinel validation as the FIRST validation
+	if err := prependSentinel(pol, unique); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, o := range []*unstructured.Unstructured{pol, bind} {
+		if err := k8s.Create(ctx, o); err != nil {
+			t.Fatalf("install %s %s: %v", o.GetKind(), o.GetName(), err)
+		}
+		o := o
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), o) })
+	}
+	return unique
+}
+
+// waitForSentinel waits until the policy's sentinel validation refuses a request
+// with its EXACT message ("sentinel: <policy> is live"). Any other denial (or none)
+// keeps waiting until the deadline, then fails with "sentinel never observed".
 func waitForSentinel(t *testing.T, policy, ns string) {
 	t.Helper()
 	ctx := context.Background()
 	asSentinel := as(t, sentinelUser)
 	sentinelMsg := sentinelMessagePrefix + policy + " is live"
-	untilEnforced(t, policy, func() (client.Object, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	var last error
+	for time.Now().Before(deadline) {
 		r := httpRouteInRunNS(ns, "sentinel-probe")
 		err := asSentinel.Create(ctx, r)
-		// Check for the sentinel's specific message to confirm it's OUR policy
+		// Require the sentinel's EXACT message
 		if err != nil && strings.Contains(err.Error(), sentinelMsg) {
-			return r, err
+			return
 		}
-		// If refused by another message (the main rule), that's also this policy
-		return r, err
-	})
+		if err == nil {
+			_ = k8s.Delete(ctx, r)
+		}
+		last = err
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("sentinel never observed for policy %s (last result: %v)", policy, last)
+}
+
+// waitForGatewayRoutesSentinel waits for the assayd-gateway-routes policy's sentinel.
+// It uses a route in a non-run namespace (tools) where the run-namespace policy doesn't apply.
+func waitForGatewayRoutesSentinel(t *testing.T, policy, ns string) {
+	t.Helper()
+	ctx := context.Background()
+	asSentinel := as(t, sentinelUser)
+	sentinelMsg := sentinelMessagePrefix + policy + " is live"
+	deadline := time.Now().Add(30 * time.Second)
+	var last error
+	for time.Now().Before(deadline) {
+		r := httpRouteInRunNS(ns, "sentinel-probe")
+		err := asSentinel.Create(ctx, r)
+		// Require the sentinel's EXACT message
+		if err != nil && strings.Contains(err.Error(), sentinelMsg) {
+			return
+		}
+		if err == nil {
+			_ = k8s.Delete(ctx, r)
+		}
+		last = err
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("sentinel never observed for policy %s (last result: %v)", policy, last)
 }
 
 // grantRouteWritersInNS gives each user every verb on HTTPRoutes and GRPCRoutes in each namespace.
@@ -166,16 +244,20 @@ func grpcRouteInRunNS(ns, name string) *unstructured.Unstructured {
 // - (a) Allow non-operators (operator=true) → HTTPRoute/GRPCRoute CREATE assertions FAIL
 // - (b) Refuse operator (operator=false) → operator-allowed assertion FAILS
 // - Drop touched check → GC finalizer removal refused
+// - Disable sentinel → readiness wait FAILS (sentinel never observed)
 func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
 	// Run namespace - policy applies
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
-	// Non-run namespace - policy does not apply (control)
+	// Non-run (tools) namespace - run-namespace policy does not apply
 	tools := scopedNamespace(t, nsName(t, "-tools"), scope, false)
 
-	// Include toolAuthor in admission.toolRouteWriters so we test a REAL allowlisted writer
-	policy := installRunNamespaceRouteReservation(t, scope,
+	// Include toolAuthor in admission.toolRouteWriters so we test a REAL allowlisted writer.
+	// Also install assayd-gateway-routes so we can prove toolAuthor is ADMITTED in tools namespace.
+	runNSPolicy := installRunNamespaceRouteReservation(t, scope,
+		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
+	gatewayRoutesPolicy := installGatewayRoutesPolicy(t, scope,
 		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
 	grantRouteWritersInNS(t, scope, []string{run, tools},
 		renderedOperator, toolAuthor, intruder, gcUser, sentinelUser)
@@ -185,25 +267,26 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	asOperator := as(t, renderedOperator)
 	asGC := as(t, gcUser)
 
-	// Wait for the policy's sentinel validation to refuse. The sentinel is part of
-	// the SAME policy, so when it refuses we know THIS policy is live.
-	waitForSentinel(t, policy, run)
+	// Wait for policies' sentinel validations to refuse with EXACT message.
+	// MUTATION: disable sentinel → this FAILS with "sentinel never observed"
+	waitForSentinel(t, runNSPolicy, run)
+	waitForGatewayRoutesSentinel(t, gatewayRoutesPolicy, tools)
 
 	// In run namespace: non-operator HTTPRoute is refused
 	// MUTATION (a): operator=true → this assertion FAILS (not a timeout)
-	if err := asIntruder.Create(ctx, httpRouteInRunNS(run, "intruder-http")); !refusedWith(err, policy, notOperatorInRunNS) {
+	if err := asIntruder.Create(ctx, httpRouteInRunNS(run, "intruder-http")); !refusedWith(err, runNSPolicy, notOperatorInRunNS) {
 		t.Errorf("intruder created an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: a toolRouteWriters identity is ALSO refused (run-namespace routes
 	// are reserved to operators, not to toolRouteWriters — different from tools namespace)
-	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(run, "toolauthor-http")); !refusedWith(err, policy, notOperatorInRunNS) {
+	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(run, "toolauthor-run")); !refusedWith(err, runNSPolicy, notOperatorInRunNS) {
 		t.Errorf("a toolRouteWriters user created an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: non-operator GRPCRoute is refused
 	// MUTATION (a): operator=true → this assertion FAILS
-	if err := asIntruder.Create(ctx, grpcRouteInRunNS(run, "intruder-grpc")); !refusedWith(err, policy, notOperatorInRunNS) {
+	if err := asIntruder.Create(ctx, grpcRouteInRunNS(run, "intruder-grpc")); !refusedWith(err, runNSPolicy, notOperatorInRunNS) {
 		t.Errorf("intruder created a GRPCRoute in a run namespace: %v", err)
 	}
 
@@ -219,9 +302,10 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 		t.Errorf("the operator was refused from creating a GRPCRoute in a run namespace: %v", err)
 	}
 
-	// CONTROL: In non-run (tools) namespace: anyone can create (this policy doesn't apply)
+	// CONTROL: In tools namespace: toolRouteWriters identity IS ADMITTED by assayd-gateway-routes
+	// MUTATION: drop --set toolRouteWriters → this assertion FAILS (toolAuthor refused)
 	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(tools, "toolauthor-tools")); err != nil {
-		t.Errorf("a tool author was refused from creating an HTTPRoute in a non-run namespace: %v", err)
+		t.Errorf("a toolRouteWriters user was refused from creating an HTTPRoute in a tools namespace: %v", err)
 	}
 
 	// GC finalizer removal in run namespace is allowed (even by a non-operator)
@@ -270,7 +354,7 @@ func TestRouteUpdateInRunNamespaceIsReserved(t *testing.T) {
 	asIntruder := as(t, intruder)
 	asGC := as(t, gcUser)
 
-	// Wait for the policy's sentinel to refuse
+	// Wait for the policy's sentinel to refuse with EXACT message
 	waitForSentinel(t, policy, run)
 
 	// Test both route kinds
