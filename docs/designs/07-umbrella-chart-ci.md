@@ -819,17 +819,20 @@ Issue #229 tracks this amendment.
 - DELETE: still RBAC's, as for all other reservations (A6.10).
 - Existing Backends and routes are not re-validated until their next update.
 
-**Tests.** envtest (`test/envtest/admission_backends_test.go`, `test/envtest/admission_runns_routes_test.go`) against the chart's rendered policies. Readiness is established by prepending a test-only SENTINEL validation as the FIRST validation of the SAME policy under test. The sentinel refuses the user `assayd-envtest-sentinel` with the message `sentinel: <policy name> is live`. The readiness wait requires this EXACT message; any other denial (or none) keeps waiting until the deadline, then fails with "sentinel never observed". Each mutation is killed at a REFUSAL ASSERTION, not a probe timeout:
+**Tests.** envtest (`test/envtest/admission_backends_test.go`, `test/envtest/admission_runns_routes_test.go`) against the chart's rendered policies. Readiness is established by prepending a test-only SENTINEL validation as the FIRST validation of the SAME policy under test. The sentinel refuses the user `assayd-envtest-sentinel` with the message `sentinel: <policy name> is live`. The readiness wait requires this EXACT message; any other denial (or none) keeps waiting until the deadline, then fails with "sentinel never observed". Each mutation of a rule is killed at an assertion on that rule's outcome, not at the readiness wait; disabling the sentinel is the one mutation that is killed at readiness, by design. Rows marked † were re-run by the PR's independent review or by the author after it; the rest are the implementer's own runs.
 
-| Policy | Mutation | Killed by |
-|--------|----------|----------|
-| `assayd-gateway-backends` | Allow non-writers (`writer=true`) | `TestOnlyOperator...:191` (intruder CREATE passes) |
-| `assayd-gateway-backends` | Refuse backendWriters (`writer=false`) | `TestOnlyOperator...:202` (system:masters CREATE refused) |
-| `assayd-gateway-backends` | Drop touched check | `TestOnlyOperator...:230` (GC finalizer removal refused) |
-| `assayd-run-namespace-routes` | Allow non-operators (`operator=true`) | `TestNonOperator...:195,207` (intruder HTTPRoute/GRPCRoute CREATE passes) |
-| `assayd-run-namespace-routes` | Refuse operator (`operator=false`) | `TestNonOperator...:213,219` (operator HTTPRoute/GRPCRoute CREATE refused) |
-| `assayd-run-namespace-routes` | Drop touched check | `TestNonOperator...:245` (GC finalizer removal refused) |
-| `assayd-run-namespace-routes` | Allow every GRPCRoute UPDATE | `TestRouteUpdate.../GRPCRoute:322` (spec update passes) |
+| Policy | Mutation | Killed by | Kind |
+|--------|----------|-----------|------|
+| `assayd-gateway-backends` | Allow non-writers (`writer=true`) | `TestOnlyOperatorAndBackendWritersCreateBackends`: "intruder created a Backend" † | assertion |
+| `assayd-gateway-backends` | Refuse backendWriters (`writer=false`) | `TestOnlyOperatorAndBackendWritersCreateBackends`: "system:masters was refused" | assertion |
+| `assayd-gateway-backends` | Drop the touched check | `TestOnlyOperatorAndBackendWritersCreateBackends`: the garbage collector could not finish | assertion |
+| `assayd-gateway-backends` | Drop the sentinel | `TestOnlyOperatorAndBackendWritersCreateBackends`: "sentinel never observed" † | readiness |
+| `assayd-run-namespace-routes` | Allow non-operators (`operator=true`) | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "intruder created an HTTPRoute" and "… a GRPCRoute" † | assertion |
+| `assayd-run-namespace-routes` | Refuse the operator (`operator=false`) | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "the operator was refused" | assertion |
+| `assayd-run-namespace-routes` | Drop the touched check | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: the garbage collector could not finish | assertion |
+| `assayd-run-namespace-routes` | Allow every GRPCRoute UPDATE | `TestRouteUpdateInRunNamespaceIsReserved/GRPCRoute`: "a non-operator updated a GRPCRoute's spec" † | assertion |
+| `assayd-run-namespace-routes` | Drop the sentinel | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "sentinel never observed" † | readiness |
+| `assayd-gateway-routes` (control) | Drop `admission.toolRouteWriters` from its render | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "a toolRouteWriters user was refused from creating an HTTPRoute in a tools namespace" † | assertion |
 
 Chart tests (`test/chart`) verify the new value and policies render correctly.
 

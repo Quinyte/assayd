@@ -252,25 +252,29 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
 	// Non-run (tools) namespace - run-namespace policy does not apply
 	tools := scopedNamespace(t, nsName(t, "-tools"), scope, false)
-
-	// Include toolAuthor in admission.toolRouteWriters so we test a REAL allowlisted writer.
-	// Also install assayd-gateway-routes so we can prove toolAuthor is ADMITTED in tools namespace.
-	runNSPolicy := installRunNamespaceRouteReservation(t, scope,
-		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
-	gatewayRoutesPolicy := installGatewayRoutesPolicy(t, scope,
-		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
+	gw := scopedNamespace(t, nsName(t, "-gw"), scope, false)
 	grantRouteWritersInNS(t, scope, []string{run, tools},
 		renderedOperator, toolAuthor, intruder, gcUser, sentinelUser)
+
+	// Include toolAuthor in admission.toolRouteWriters so we test a REAL allowlisted writer.
+	// The two policies are installed and confirmed live one at a time: both refuse the
+	// sentinel user, so a probe after both are installed could be answered by either.
+	runNSPolicy := installRunNamespaceRouteReservation(t, scope,
+		"--set", "gateway.namespace="+gw,
+		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
+	waitForSentinel(t, runNSPolicy, run)
+	// assayd-gateway-routes is what admits a toolRouteWriters identity on the rendered
+	// Gateway's `tools` listener; the control below names that Gateway, so the allowlist
+	// is consulted.
+	gatewayRoutesPolicy := installGatewayRoutesPolicy(t, scope,
+		"--set", "gateway.namespace="+gw,
+		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
+	waitForGatewayRoutesSentinel(t, gatewayRoutesPolicy, tools)
 
 	asToolAuthor := as(t, toolAuthor)
 	asIntruder := as(t, intruder)
 	asOperator := as(t, renderedOperator)
 	asGC := as(t, gcUser)
-
-	// Wait for policies' sentinel validations to refuse with EXACT message.
-	// MUTATION: disable sentinel → this FAILS with "sentinel never observed"
-	waitForSentinel(t, runNSPolicy, run)
-	waitForGatewayRoutesSentinel(t, gatewayRoutesPolicy, tools)
 
 	// In run namespace: non-operator HTTPRoute is refused
 	// MUTATION (a): operator=true → this assertion FAILS (not a timeout)
@@ -304,7 +308,8 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 
 	// CONTROL: In tools namespace: toolRouteWriters identity IS ADMITTED by assayd-gateway-routes
 	// MUTATION: drop --set toolRouteWriters → this assertion FAILS (toolAuthor refused)
-	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(tools, "toolauthor-tools")); err != nil {
+	onTools := httpRoute(tools, "toolauthor-tools", []string{toolHost}, parent(gw, "assayd", "tools", 0))
+	if err := asToolAuthor.Create(ctx, onTools); err != nil {
 		t.Errorf("a toolRouteWriters user was refused from creating an HTTPRoute in a tools namespace: %v", err)
 	}
 
