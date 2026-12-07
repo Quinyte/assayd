@@ -65,13 +65,47 @@ func routePolicyTarget(routeName string) map[string]any {
 // Test: nil Gateway returns Unverifiable
 func TestCheckToolConflicts_NilGatewayUnverifiable(t *testing.T) {
 	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
-	result := CheckToolConflicts(nil, gwConfig, nil, "", "", "", nil)
+	result := CheckToolConflicts(nil, gwConfig, nil, true, "", "", "", nil)
 
 	if !result.Unverifiable {
 		t.Fatal("nil Gateway should return Unverifiable")
 	}
 	if !result.HasConflict() {
 		t.Fatal("Unverifiable should report as HasConflict")
+	}
+}
+
+// Test: list failure (policiesListed=false) returns Unverifiable
+// Mutation: treat failure as empty → FAIL
+func TestCheckToolConflicts_ListFailureUnverifiable(t *testing.T) {
+	gw := makeTestGateway("test-gw", "gw-ns", []gatewayv1.Listener{
+		{Name: "tools", Port: 8080},
+	})
+	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
+
+	// policiesListed=false indicates list failure
+	result := CheckToolConflicts(gw, gwConfig, nil, false, "", "", "", nil)
+
+	if !result.Unverifiable {
+		t.Fatal("list failure (policiesListed=false) should return Unverifiable")
+	}
+}
+
+// Test: empty list (policiesListed=true with nil slice) returns clean
+func TestCheckToolConflicts_EmptyListClean(t *testing.T) {
+	gw := makeTestGateway("test-gw", "gw-ns", []gatewayv1.Listener{
+		{Name: "tools", Port: 8080},
+	})
+	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
+
+	// policiesListed=true with empty slice is a successful empty list
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{}, true, "", "", "", nil)
+
+	if result.Unverifiable {
+		t.Fatal("empty list (policiesListed=true) should NOT be Unverifiable")
+	}
+	if result.HasConflict() {
+		t.Fatal("empty list should have no conflicts")
 	}
 }
 
@@ -95,7 +129,7 @@ func TestCheckToolConflicts_UnconditionalLocalLimit(t *testing.T) {
 	}
 	policy := makeTestPolicy("foreign-limiter", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasOverride() {
 		t.Fatal("unconditional local rate limit should be detected as overriding")
@@ -129,7 +163,7 @@ func TestCheckToolConflicts_ConditionalLocalLimit(t *testing.T) {
 	}
 	policy := makeTestPolicy("foreign-limiter", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasOverride() {
 		t.Fatal("conditional local rate limit should be detected as overriding")
@@ -154,7 +188,7 @@ func TestCheckToolConflicts_UnsetPhase(t *testing.T) {
 	}
 	policy := makeTestPolicy("foreign-limiter", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasOverride() {
 		t.Fatal("policy with unset phase should be detected as overriding")
@@ -179,7 +213,7 @@ func TestCheckToolConflicts_PostRoutingPhase(t *testing.T) {
 	}
 	policy := makeTestPolicy("foreign-limiter", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasOverride() {
 		t.Fatal("policy with PostRouting phase should be detected as overriding")
@@ -203,7 +237,7 @@ func TestCheckToolConflicts_PreRoutingPhaseDoesNotOverride(t *testing.T) {
 	}
 	policy := makeTestPolicy("foreign-limiter", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if result.HasOverride() {
 		t.Fatal("policy with PreRouting phase should NOT be detected as overriding")
@@ -246,7 +280,7 @@ func TestCheckToolConflicts_SkipsManagedPolicy(t *testing.T) {
 		},
 	}
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if result.HasOverride() {
 		t.Fatal("managed policy should be skipped")
@@ -282,7 +316,7 @@ func TestCheckToolConflicts_SameNameDifferentUIDNotSkipped(t *testing.T) {
 		},
 	}
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasOverride() {
 		t.Fatal("same-name/different-UID policy should NOT be skipped")
@@ -305,7 +339,7 @@ func TestCheckToolConflicts_ForeignPolicyTargetingRoute(t *testing.T) {
 	}
 	policy := makeTestPolicy("foreign-route-limiter", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasOverride() {
 		t.Fatal("foreign policy targeting managed route should be detected as overriding")
@@ -339,7 +373,7 @@ func TestCheckToolConflicts_TargetSelectorMatchesLabels(t *testing.T) {
 	// Our managed route has label app: myagent
 	routeLabels := map[string]string{"app": "myagent"}
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", routeLabels)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", routeLabels)
 
 	if !result.HasOverride() {
 		t.Fatal("targetSelector matching route labels should be detected as overriding")
@@ -373,7 +407,7 @@ func TestCheckToolConflicts_TargetSelectorNoMatchLabels(t *testing.T) {
 	// Our managed route has label app: myagent (not "other-app")
 	routeLabels := map[string]string{"app": "myagent"}
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", routeLabels)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", routeLabels)
 
 	if result.HasOverride() {
 		t.Fatal("targetSelector NOT matching route labels should NOT be detected as overriding")
@@ -406,10 +440,52 @@ func TestCheckToolConflicts_EmptyMatchLabelsSelectsAll(t *testing.T) {
 
 	routeLabels := map[string]string{"app": "myagent"}
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", routeLabels)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", routeLabels)
 
 	if !result.HasOverride() {
 		t.Fatal("empty matchLabels should select all routes")
+	}
+}
+
+// Test: selector with empty-valued key does NOT match route lacking that key
+// Mutation: drop presence check → FAIL
+func TestCheckToolConflicts_SelectorEmptyValueRequiresKeyPresence(t *testing.T) {
+	gw := makeTestGateway("test-gw", "gw-ns", []gatewayv1.Listener{
+		{Name: "tools", Port: 8080},
+	})
+	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
+
+	// Selector wants key "env" with empty value
+	spec := map[string]any{
+		"targetSelectors": []any{
+			map[string]any{
+				"group":       gatewayv1.GroupName,
+				"kind":        "HTTPRoute",
+				"matchLabels": map[string]any{"env": ""}, // Empty value
+			},
+		},
+		"traffic": map[string]any{
+			"rateLimit": map[string]any{
+				"local": map[string]any{"requests": int64(5)},
+			},
+		},
+	}
+	policy := makeTestPolicy("selector-limiter", "gw-ns", spec)
+
+	// Route does NOT have key "env" at all
+	routeWithoutKey := map[string]string{"app": "myagent"}
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", routeWithoutKey)
+
+	if result.HasOverride() {
+		t.Fatal("selector with empty value should NOT match route lacking that key")
+	}
+
+	// Route HAS key "env" set to ""
+	routeWithEmptyKey := map[string]string{"app": "myagent", "env": ""}
+	result = CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", routeWithEmptyKey)
+
+	if !result.HasOverride() {
+		t.Fatal("selector with empty value SHOULD match route with that key set to empty")
 	}
 }
 
@@ -434,7 +510,7 @@ func TestCheckToolConflicts_GatewayMCPAuthorizationNarrowing(t *testing.T) {
 	}
 	policy := makeTestPolicy("gw-mcp-allow", "gw-ns", spec)
 
-	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, "managed-policy", "agent-uid", "managed-route", nil)
+	result := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true, "managed-policy", "agent-uid", "managed-route", nil)
 
 	if !result.HasNarrowing() {
 		t.Fatal("Gateway-level MCP authorization should be detected as narrowing")
@@ -455,7 +531,7 @@ func TestCheckToolConflicts_ListenerSetsAdmitted(t *testing.T) {
 	}
 	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
 
-	result := CheckToolConflicts(gw, gwConfig, nil, "", "", "", nil)
+	result := CheckToolConflicts(gw, gwConfig, nil, true, "", "", "", nil)
 
 	if result.ListenerSetsAdmitted == "" {
 		t.Fatal("ListenerSets should be reported as admitted when from: All")
@@ -479,7 +555,7 @@ func TestCheckToolConflicts_NoListenerSetsWhenFromNone(t *testing.T) {
 	}
 	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
 
-	result := CheckToolConflicts(gw, gwConfig, nil, "", "", "", nil)
+	result := CheckToolConflicts(gw, gwConfig, nil, true, "", "", "", nil)
 
 	if result.ListenerSetsAdmitted != "" {
 		t.Fatalf("ListenerSets should NOT be reported when from: None, got %q", result.ListenerSetsAdmitted)
@@ -729,5 +805,30 @@ func TestTargetsHTTPRouteByNameOrLabels(t *testing.T) {
 				t.Errorf("targetsHTTPRouteByNameOrLabels() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// Test: labelsMatchRoute requires key presence
+// Mutation: drop presence check → FAIL
+func TestLabelsMatchRoute_KeyPresenceRequired(t *testing.T) {
+	// Selector wants key "env" with value ""
+	want := map[string]any{"env": ""}
+
+	// Route lacks the key entirely
+	haveWithoutKey := map[string]string{"app": "myapp"}
+	if labelsMatchRoute(want, haveWithoutKey) {
+		t.Fatal("selector {env: ''} should NOT match route lacking key 'env'")
+	}
+
+	// Route has the key set to ""
+	haveWithEmptyKey := map[string]string{"env": ""}
+	if !labelsMatchRoute(want, haveWithEmptyKey) {
+		t.Fatal("selector {env: ''} SHOULD match route with {env: ''}")
+	}
+
+	// Route has the key set to non-empty
+	haveWithNonEmptyKey := map[string]string{"env": "prod"}
+	if labelsMatchRoute(want, haveWithNonEmptyKey) {
+		t.Fatal("selector {env: ''} should NOT match route with {env: 'prod'}")
 	}
 }

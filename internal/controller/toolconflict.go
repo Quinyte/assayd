@@ -58,7 +58,8 @@ func (r ToolConflictResult) HasNarrowing() bool {
 // gw is the Gateway object (or nil if not readable - returns Unverifiable).
 // gwConfig is the assayd Gateway configuration.
 // policies is the list of AgentgatewayPolicies in the Gateway namespace.
-// If policies is nil (list failed), returns Unverifiable.
+// policiesListed indicates whether the policy list succeeded. If false
+// (list failed), returns Unverifiable. If true with empty policies, clean.
 // managedPolicyName is the name of the managed policy to skip.
 // managedAgentUID is the UID of the Agent that owns the managed policy.
 // managedRouteName is the name of the managed tool route.
@@ -67,13 +68,20 @@ func CheckToolConflicts(
 	gw *gatewayv1.Gateway,
 	gwConfig GatewayConfig,
 	policies []unstructured.Unstructured,
+	policiesListed bool,
 	managedPolicyName, managedAgentUID, managedRouteName string,
 	managedRouteLabels map[string]string,
 ) ToolConflictResult {
 	result := ToolConflictResult{}
 
-	// An unreadable Gateway or failed policy list is Unverifiable
+	// An unreadable Gateway is Unverifiable
 	if gw == nil {
+		result.Unverifiable = true
+		return result
+	}
+
+	// A failed policy list is Unverifiable; an empty list is clean
+	if !policiesListed {
 		result.Unverifiable = true
 		return result
 	}
@@ -182,10 +190,15 @@ func targetsHTTPRouteByNameOrLabels(p *unstructured.Unstructured, routeName stri
 }
 
 // labelsMatchRoute checks if selector matchLabels select the route.
+// Each key in want must be PRESENT in have with the same value.
+// A selector key with empty value ("") matches only routes that have
+// that key set to ""; it does NOT match routes that lack the key.
 func labelsMatchRoute(want map[string]any, have map[string]string) bool {
 	for k, v := range want {
-		s, _ := v.(string)
-		if have[k] != s {
+		wantVal, _ := v.(string)
+		haveVal, present := have[k]
+		// Key must be present AND value must match
+		if !present || haveVal != wantVal {
 			return false
 		}
 	}

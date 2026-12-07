@@ -4,12 +4,20 @@
 package controller
 
 import (
+	"archive/tar"
+	"compress/gzip"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
 
+	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+	"sigs.k8s.io/yaml"
 )
 
 // Test matrix row: "Route created PREPARED (no backendRefs)"
@@ -409,3 +417,154 @@ func TestExtractPolicyAllowedTools(t *testing.T) {
 		t.Errorf("ExtractPolicyAllowedTools(nil) = %v, want nil", got)
 	}
 }
+
+// loadAgentgatewayPolicyCRDSchema extracts AgentgatewayPolicy's v1alpha1 schema
+// from the vendored 1.8.1 tarball and converts it to the internal type.
+func loadAgentgatewayPolicyCRDSchema(t *testing.T) *apiextensions.JSONSchemaProps {
+	t.Helper()
+
+	const tgzPath = "../../test/conformance/testdata/agentgateway-crds-1.8.1.tgz"
+	raw, err := os.ReadFile(tgzPath)
+	if err != nil {
+		t.Fatalf("read tarball: %v", err)
+	}
+
+	gz, err := gzip.NewReader(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatalf("gzip: %v", err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar: %v", err)
+		}
+		if !strings.HasSuffix(h.Name, "agentgateway.dev_agentgatewaypolicies.yaml") {
+			continue
+		}
+		b, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("read CRD: %v", err)
+		}
+
+		var crd apiextensionsv1.CustomResourceDefinition
+		if err := yaml.Unmarshal(b, &crd); err != nil {
+			t.Fatalf("unmarshal CRD: %v", err)
+		}
+
+		// Find v1alpha1 schema
+		for _, v := range crd.Spec.Versions {
+			if v.Name == "v1alpha1" {
+				// Convert v1 to internal type
+				internal := &apiextensions.JSONSchemaProps{}
+				if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(
+					v.Schema.OpenAPIV3Schema, internal, nil); err != nil {
+					t.Fatalf("convert schema: %v", err)
+				}
+				return internal
+			}
+		}
+		t.Fatal("v1alpha1 version not found in CRD")
+	}
+	t.Fatal("AgentgatewayPolicy CRD not found in tarball")
+	return nil
+}
+
+// validateAgainstSchema validates an unstructured object against a CRD schema.
+func validateAgainstSchema(t *testing.T, schema *apiextensions.JSONSchemaProps, obj *unstructured.Unstructured) {
+	t.Helper()
+
+	validator, _, err := validation.NewSchemaValidator(schema)
+	if err != nil {
+		t.Fatalf("create validator: %v", err)
+	}
+
+	result := validator.Validate(obj.Object)
+	if result.HasErrors() {
+		t.Fatalf("schema validation failed: %v", result.AsError())
+	}
+}
+
+// Test: rendered policy validates against vendored CRD schema.
+// Mutation: render local as object → FAIL
+func TestRenderToolPolicy_SchemaValidation(t *testing.T) {
+	schema := loadAgentgatewayPolicyCRDSchema(t)
+	gw := gwConfigForTest()
+
+	cases := []struct {
+		name     string
+		tools    []string
+		rateLimit int32
+	}{
+		{"no limiter", []string{"echo_text"}, 0},
+		{"with limiter", []string{"echo_text"}, 100},
+		{"two tools", []string{"tool_a", "tool_b"}, 50},
+		{"64 tools", make64Tools(), 10},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := RenderToolPolicy("agent1", "ns1", "uid-123", gw, tc.tools, tc.rateLimit, "route-name")
+			validateAgainstSchema(t, schema, policy)
+		})
+	}
+}
+
+// make64Tools returns 64 valid tool names for the 64-tool test case.
+func make64Tools() []string {
+	tools := make([]string, 64)
+	for i := range tools {
+		tools[i] = strings.Repeat("a", i%10+1) + "_tool"
+	}
+	return tools
+}
+
+// Test: local as object (not array) fails schema validation.
+// This is the mutation this test kills.
+func TestRenderToolPolicy_LocalAsObjectFailsSchema(t *testing.T) {
+	schema := loadAgentgatewayPolicyCRDSchema(t)
+	gw := gwConfigForTest()
+
+	// Render a valid policy
+	policy := RenderToolPolicy("agent1", "ns1", "uid-123", gw, []string{"echo_text"}, 100, "route-name")
+
+	// Corrupt it: change local from array to object (the mutation)
+	conditional, _, _ := unstructured.NestedSlice(policy.Object, "spec", "traffic", "rateLimit", "conditional")
+	if len(conditional) == 0 {
+		t.Fatal("expected conditional")
+	}
+	first := conditional[0].(map[string]any)
+	policyMap := first["policy"].(map[string]any)
+	// Get the first element and set it directly (object instead of array)
+	localSlice := policyMap["local"].([]any)
+	policyMap["local"] = localSlice[0] // object, not array
+
+	// Re-set the path
+	conditional[0] = first
+	_ = unstructured.SetNestedSlice(policy.Object, conditional, "spec", "traffic", "rateLimit", "conditional")
+
+	// Validate - should fail
+	validator, _, err := validation.NewSchemaValidator(schema)
+	if err != nil {
+		t.Fatalf("create validator: %v", err)
+	}
+
+	result := validator.Validate(policy.Object)
+	if !result.HasErrors() {
+		t.Fatal("local as object should FAIL schema validation")
+	}
+	// Check that the error mentions "local"
+	errStr := result.AsError().Error()
+	if !strings.Contains(errStr, "local") {
+		t.Errorf("error should mention 'local', got: %s", errStr)
+	}
+}
+
+// Note: HTTPRoute schema validation is NOT included because the repo does not
+// vendor a Gateway API HTTPRoute CRD schema. The Gateway-only schema in
+// test/chart/testdata/schemas/ is for Gateway, not HTTPRoute.

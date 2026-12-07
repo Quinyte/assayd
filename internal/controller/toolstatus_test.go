@@ -673,6 +673,65 @@ func TestCheckToolPolicyStatus_OtherNonValidReasonsArePending(t *testing.T) {
 	}
 }
 
+// Test: policy ancestor from WRONG controller with perfect tuple → not converged
+// Mutation: drop policy-controller check → FAIL
+func TestCheckToolPolicyStatus_WrongControllerNotConverged(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Policy with correct Gateway tuple but WRONG controller
+	policy := makePolicyUnstructured(1, []map[string]any{{
+		"ancestorRef": map[string]any{
+			"group":     gatewayv1.GroupName,
+			"kind":      "Gateway",
+			"name":      gw.Name,
+			"namespace": gw.Namespace,
+		},
+		"controllerName": "wrong-controller/not-agentgateway", // WRONG
+		"conditions": []any{
+			map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "observedGeneration": int64(1)},
+			map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "observedGeneration": int64(1)},
+		},
+	}})
+
+	got := CheckToolPolicyStatus(policy, gw)
+	if got == ToolPolicyConverged {
+		t.Fatalf("policy with wrong controller should NOT converge")
+	}
+	// Should be pending (no matching ancestor)
+	if got != ToolPolicyPending {
+		t.Errorf("policy with wrong controller should be pending, got %s", got)
+	}
+}
+
+// Test: route with CURRENT Accepted=True/Accepted and STALE ResolvedRefs=True → pending
+// Mutation: drop ResolvedRefs generation check → FAIL
+func TestCheckToolRouteStatus_CurrentAcceptedStaleResolvedRefs(t *testing.T) {
+	gw := gwConfigForTest()
+
+	// Route at generation 2, Accepted is current, ResolvedRefs is stale
+	route := makeToolRouteWithSpec(gw, 2, []gatewayv1.RouteParentStatus{{
+		ParentRef: gatewayv1.ParentReference{
+			Group:     groupPtr(gatewayv1.GroupName),
+			Kind:      kindPtr("Gateway"),
+			Name:      gatewayv1.ObjectName(gw.Name),
+			Namespace: nsPtr(gw.Namespace),
+		},
+		ControllerName: AgentgatewayControllerName,
+		Conditions: []metav1.Condition{
+			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},  // CURRENT
+			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 1}, // STALE
+		},
+	}})
+
+	got := CheckToolRouteStatus(route, gw)
+	if got == ToolRouteConverged {
+		t.Fatalf("route with CURRENT Accepted but STALE ResolvedRefs should NOT converge")
+	}
+	if got != ToolRoutePending {
+		t.Errorf("route with stale ResolvedRefs should be pending, got %s", got)
+	}
+}
+
 // Test: result String methods
 func TestResultStrings(t *testing.T) {
 	routeCases := []struct {
