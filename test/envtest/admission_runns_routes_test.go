@@ -67,11 +67,11 @@ func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ..
 	return unique
 }
 
-// grantRouteWriters gives each user every verb on HTTPRoutes and GRPCRoutes in each namespace.
-func grantRouteWriters(t *testing.T, scope string, namespaces []string, users ...string) {
+// grantRouteWritersInNS gives each user every verb on HTTPRoutes and GRPCRoutes in each namespace.
+func grantRouteWritersInNS(t *testing.T, scope string, namespaces []string, users ...string) {
 	t.Helper()
 	ctx := context.Background()
-	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope + "-route-writer"},
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope + "-runns-route-writer"},
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes", "grpcroutes"}, Verbs: []string{"*"}},
 		}}
@@ -84,7 +84,7 @@ func grantRouteWriters(t *testing.T, scope string, namespaces []string, users ..
 		subjects = append(subjects, rbacv1.Subject{Kind: "User", Name: u})
 	}
 	for _, ns := range namespaces {
-		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "route-writers", Namespace: ns},
+		rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "runns-route-writers", Namespace: ns},
 			RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: role.Name},
 			Subjects: subjects}
 		if err := k8s.Create(ctx, rb); err != nil {
@@ -93,7 +93,7 @@ func grantRouteWriters(t *testing.T, scope string, namespaces []string, users ..
 	}
 }
 
-func httpRouteInNS(ns, name string) *unstructured.Unstructured {
+func httpRouteInRunNS(ns, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "gateway.networking.k8s.io/v1",
 		"kind":       "HTTPRoute",
@@ -110,8 +110,8 @@ func httpRouteInNS(ns, name string) *unstructured.Unstructured {
 	}}
 }
 
-func grpcRouteInNS(ns, name string) *unstructured.Unstructured {
-	r := httpRouteInNS(ns, name)
+func grpcRouteInRunNS(ns, name string) *unstructured.Unstructured {
+	r := httpRouteInRunNS(ns, name)
 	r.SetKind("GRPCRoute")
 	return r
 }
@@ -125,7 +125,7 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	tools := scopedNamespace(t, nsName(t, "-tools"), scope, false)
 
 	policy := installRunNamespaceRouteReservation(t, scope)
-	grantRouteWriters(t, scope, []string{run, tools},
+	grantRouteWritersInNS(t, scope, []string{run, tools},
 		renderedOperator, toolAuthor, intruder, gcUser)
 
 	asToolAuthor := as(t, toolAuthor)
@@ -135,42 +135,42 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 
 	// Wait for policy to be enforced
 	untilEnforced(t, policy, func() (client.Object, error) {
-		r := httpRouteInNS(run, "probe-"+strings.Repeat("x", len(scope)%3+1))
+		r := httpRouteInRunNS(run, "probe-"+strings.Repeat("x", len(scope)%3+1))
 		return r, asIntruder.Create(ctx, r)
 	})
 
 	// In run namespace: non-operator HTTPRoute is refused
-	if err := asIntruder.Create(ctx, httpRouteInNS(run, "intruder-http")); !refusedWith(err, policy, notOperatorInRunNS) {
+	if err := asIntruder.Create(ctx, httpRouteInRunNS(run, "intruder-http")); !refusedWith(err, policy, notOperatorInRunNS) {
 		t.Errorf("a non-operator created an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: toolRouteWriters identity is ALSO refused (this is NOT about tool route writers)
-	if err := asToolAuthor.Create(ctx, httpRouteInNS(run, "toolauthor-http")); !refusedWith(err, policy, notOperatorInRunNS) {
+	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(run, "toolauthor-http")); !refusedWith(err, policy, notOperatorInRunNS) {
 		t.Errorf("a tool route writer created an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: non-operator GRPCRoute is refused
-	if err := asIntruder.Create(ctx, grpcRouteInNS(run, "intruder-grpc")); !refusedWith(err, policy, notOperatorInRunNS) {
+	if err := asIntruder.Create(ctx, grpcRouteInRunNS(run, "intruder-grpc")); !refusedWith(err, policy, notOperatorInRunNS) {
 		t.Errorf("a non-operator created a GRPCRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: operator HTTPRoute is allowed
-	if err := asOperator.Create(ctx, httpRouteInNS(run, "operator-http")); err != nil {
+	if err := asOperator.Create(ctx, httpRouteInRunNS(run, "operator-http")); err != nil {
 		t.Errorf("the operator was refused from creating an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: operator GRPCRoute is allowed
-	if err := asOperator.Create(ctx, grpcRouteInNS(run, "operator-grpc")); err != nil {
+	if err := asOperator.Create(ctx, grpcRouteInRunNS(run, "operator-grpc")); err != nil {
 		t.Errorf("the operator was refused from creating a GRPCRoute in a run namespace: %v", err)
 	}
 
 	// CONTROL: In non-run (tools) namespace: anyone can create (this policy doesn't apply)
-	if err := asToolAuthor.Create(ctx, httpRouteInNS(tools, "toolauthor-tools")); err != nil {
+	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(tools, "toolauthor-tools")); err != nil {
 		t.Errorf("a tool author was refused from creating an HTTPRoute in a non-run namespace: %v", err)
 	}
 
-	// GC finalizer removal in run namespace is allowed
-	owned := httpRouteInNS(run, "gc-test")
+	// GC finalizer removal in run namespace is allowed (even by a non-operator)
+	owned := httpRouteInRunNS(run, "gc-test")
 	if err := asOperator.Create(ctx, owned); err != nil {
 		t.Fatalf("create HTTPRoute for GC test: %v", err)
 	}
@@ -197,25 +197,54 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	}
 }
 
+// TestGRPCRouteInRunNamespaceIsRefused explicitly tests GRPCRoute refusal.
+func TestGRPCRouteInRunNamespaceIsRefused(t *testing.T) {
+	ctx := context.Background()
+	scope := nsName(t, "")
+	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
+	policy := installRunNamespaceRouteReservation(t, scope)
+	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder)
+
+	asIntruder := as(t, intruder)
+	asOperator := as(t, renderedOperator)
+
+	// Wait for policy to be enforced with an HTTPRoute probe
+	untilEnforced(t, policy, func() (client.Object, error) {
+		r := httpRouteInRunNS(run, "probe")
+		return r, asIntruder.Create(ctx, r)
+	})
+
+	// GRPCRoute by non-operator is refused
+	if err := asIntruder.Create(ctx, grpcRouteInRunNS(run, "grpc-intruder")); !refusedWith(err, policy, notOperatorInRunNS) {
+		t.Errorf("a non-operator created a GRPCRoute in a run namespace: %v", err)
+	}
+
+	// GRPCRoute by operator is allowed
+	if err := asOperator.Create(ctx, grpcRouteInRunNS(run, "grpc-operator")); err != nil {
+		t.Errorf("the operator was refused from creating a GRPCRoute in a run namespace: %v", err)
+	}
+}
+
 // TestRunNamespaceRouteUpdateIsReserved tests that substantive updates are reserved.
 func TestRunNamespaceRouteUpdateIsReserved(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
 	policy := installRunNamespaceRouteReservation(t, scope)
-	grantRouteWriters(t, scope, []string{run}, renderedOperator, intruder)
+	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder, gcUser)
 
 	asOperator := as(t, renderedOperator)
 	asIntruder := as(t, intruder)
+	asGC := as(t, gcUser)
 
 	// Wait for policy to be enforced
 	untilEnforced(t, policy, func() (client.Object, error) {
-		r := httpRouteInNS(run, "probe")
+		r := httpRouteInRunNS(run, "probe")
 		return r, asIntruder.Create(ctx, r)
 	})
 
 	// Create a route as operator
-	route := httpRouteInNS(run, "update-test")
+	route := httpRouteInRunNS(run, "update-test")
 	if err := asOperator.Create(ctx, route); err != nil {
 		t.Fatalf("create HTTPRoute: %v", err)
 	}
@@ -240,6 +269,15 @@ func TestRunNamespaceRouteUpdateIsReserved(t *testing.T) {
 		t.Errorf("a non-operator updated a route's labels in a run namespace: %v", err)
 	}
 
+	// A non-operator cannot update annotations
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.SetAnnotations(map[string]string{"new": "annotation"})
+	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
+		t.Errorf("a non-operator updated a route's annotations in a run namespace: %v", err)
+	}
+
 	// A non-operator cannot add a finalizer
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
 		t.Fatal(err)
@@ -249,6 +287,16 @@ func TestRunNamespaceRouteUpdateIsReserved(t *testing.T) {
 		t.Errorf("a non-operator added a finalizer in a run namespace: %v", err)
 	}
 
+	// A non-operator cannot add an ownerReference
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap",
+		Name: "gone", UID: "0f0e0d0c-0000-0000-0000-00000000dead"}})
+	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
+		t.Errorf("a non-operator added an ownerReference in a run namespace: %v", err)
+	}
+
 	// The operator CAN update
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
 		t.Fatal(err)
@@ -256,5 +304,21 @@ func TestRunNamespaceRouteUpdateIsReserved(t *testing.T) {
 	_ = unstructured.SetNestedStringSlice(got.Object, []string{"new.example.test"}, "spec", "hostnames")
 	if err := asOperator.Update(ctx, &got); err != nil {
 		t.Errorf("the operator was refused from updating a route in a run namespace: %v", err)
+	}
+
+	// GC can remove finalizers (the finalizer-removal path)
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.SetFinalizers([]string{"test-finalizer"})
+	if err := asOperator.Update(ctx, &got); err != nil {
+		t.Fatalf("add finalizer for GC test: %v", err)
+	}
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.SetFinalizers(nil)
+	if err := asGC.Update(ctx, &got); err != nil {
+		t.Errorf("GC could not remove a finalizer from a route in a run namespace: %v", err)
 	}
 }

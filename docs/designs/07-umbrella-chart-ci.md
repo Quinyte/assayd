@@ -800,13 +800,13 @@ Issue #229 tracks this amendment.
 1. An `AgentgatewayBackend` can name a static host, an Agent's revision Service included, so a tool route pointing at such a backend reaches the Agent with no `<agent>-auth` in front of it. No reservation of Backends existed.
 2. A tool route in a run namespace can reach an Agent's revision Service as a `backendRef` with no cross-namespace `ReferenceGrant`, bypassing the agent's authentication.
 
-Design 30 tried to close both by emitting `AgentgatewayBackend`s the operator authored, with a native tool policy. After two critique rounds it was scope-cut: #79 (native tool policy) is deferred, and design 30 adds no emitted backends.
-
-**The decision (this amendment).** Close both gaps with admission policies alone, not new emitted objects:
+**The decision (this amendment).** Close both gaps with admission policies alone:
 
 1. `assayd-gateway-backends` — a new `ValidatingAdmissionPolicy` that reserves `AgentgatewayBackend` CREATE and UPDATE to operators (`admission.extraOperators`) and `admission.backendWriters`. The default `backendWriters.groups` is `["system:masters"]`, mirroring `apiKeyWriters`. The policy is cluster-wide: a backend in any namespace can name a cross-namespace static host. GC finalizer removal is preserved, as the other policies do.
 
 2. `assayd-run-namespace-routes` — a new `ValidatingAdmissionPolicy` that reserves HTTPRoute and GRPCRoute CREATE and UPDATE in run namespaces (selected by `assayd.dev/run-namespace: "true"`) to operators. The existing `assayd-gateway-routes` reads `parentRefs` and `hostnames`; this policy reads the namespace. A tool route writer's routes in a tools namespace are still admitted (by `assayd-gateway-routes`), but not in a run namespace. The operator's own `<agent>-serving` routes are admitted.
+
+**Relation to #79 and design 30.** This amendment ships first. Design 30 (native tool policy, in review for #79) will rely on this reservation: administrator-authored `AgentgatewayBackend`s in the tools namespace are now reserved to `backendWriters`, and the operator holds READ-ONLY access to them. The operator writes per-Agent routes and policies in the tools namespace. #79 stays in v0.6 by owner exception to ADR-0036; no v0.6 release until both land.
 
 **What is closed:**
 
@@ -815,7 +815,6 @@ Design 30 tried to close both by emitting `AgentgatewayBackend`s the operator au
 
 **What is NOT closed:**
 
-- #79: native tool policy (deferred — design 30's scope cut).
 - Design 03's compiler emitting backends or tool routes (not in this slice).
 - DELETE: still RBAC's, as for all other reservations (A6.10).
 - Existing Backends and routes are not re-validated until their next update.

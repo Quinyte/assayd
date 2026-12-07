@@ -27,8 +27,9 @@ import (
 // that it is cluster-wide (test/chart).
 
 const (
-	backendAuthor = "assayd-envtest-backend-author"
-	backendGroup  = "assayd-envtest:backend-writers"
+	backendAuthor      = "assayd-envtest-backend-author"
+	backendGroupMember = "assayd-envtest-backend-group-member"
+	backendGroup       = "assayd-envtest:backend-writers"
 
 	// Fragment of the validation's message, so that each refusal below is
 	// evidence about the rule that made it and not only the policy.
@@ -71,19 +72,10 @@ func installBackendReservation(t *testing.T, scope string, helmArgs ...string) s
 // grantBackendWriters gives each user every verb on AgentgatewayBackends in each namespace.
 func grantBackendWriters(t *testing.T, scope string, namespaces []string, users ...string) {
 	t.Helper()
-	grantWritersOnResources(t, scope, namespaces,
-		[]string{"agentgateway.dev"}, []string{"agentgatewaybackends"},
-		users...)
-}
-
-// grantWritersOnResources is a helper that grants users verbs on specific resources.
-func grantWritersOnResources(t *testing.T, scope string, namespaces []string,
-	apiGroups []string, resources []string, users ...string) {
-	t.Helper()
 	ctx := context.Background()
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scope + "-backend-writer"},
 		Rules: []rbacv1.PolicyRule{
-			{APIGroups: apiGroups, Resources: resources, Verbs: []string{"*"}},
+			{APIGroups: []string{"agentgateway.dev"}, Resources: []string{"agentgatewaybackends"}, Verbs: []string{"*"}},
 		}}
 	if err := k8s.Create(ctx, role); err != nil {
 		t.Fatalf("create role: %v", err)
@@ -122,20 +114,21 @@ func agentgatewayBackend(ns, name string) *unstructured.Unstructured {
 	}}
 }
 
+// TestOnlyOperatorAndBackendWritersCreateBackends tests that only operators and
+// backendWriters identities can create Backends. Uses the chart's DEFAULT
+// backendWriters.groups (system:masters).
 func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
 	// Test in both run and non-run namespaces (policy applies cluster-wide)
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
 	plain := scopedNamespace(t, nsName(t, "-plain"), scope, false)
-	policy := installBackendReservation(t, scope,
-		"--set", "admission.backendWriters.users={"+backendAuthor+"}",
-		"--set", "admission.backendWriters.groups={"+backendGroup+"}")
+	// Use DEFAULT values - don't override backendWriters, so system:masters is included
+	policy := installBackendReservation(t, scope)
+	// Grant RBAC to everyone we test - all identities need RBAC grants
 	grantBackendWriters(t, scope, []string{run, plain},
-		renderedOperator, backendAuthor, intruder, gcUser)
+		renderedOperator, intruder, gcUser, "assayd-envtest-backend-admin")
 
-	asAuthor := as(t, backendAuthor)
-	asMember := as(t, "assayd-envtest-backend-group-member", backendGroup)
 	asIntruder := as(t, intruder)
 	asOperator := as(t, renderedOperator)
 	asGC := as(t, gcUser)
@@ -156,20 +149,8 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 		}
 
 		// A non-listed identity is refused
-		if err := asIntruder.Create(ctx, agentgatewayBackend(ns, "intruder-"+nsType)); refusedWith(err, policy, notABackendWriter) {
-			// expected
-		} else {
+		if err := asIntruder.Create(ctx, agentgatewayBackend(ns, "intruder-"+nsType)); !refusedWith(err, policy, notABackendWriter) {
 			t.Errorf("a non-writer created a Backend in %s namespace: %v", nsType, err)
-		}
-
-		// A listed user is allowed
-		if err := asAuthor.Create(ctx, agentgatewayBackend(ns, "author-"+nsType)); err != nil {
-			t.Errorf("a backendWriters user was refused in %s namespace: %v", nsType, err)
-		}
-
-		// A member of a listed group is allowed
-		if err := asMember.Create(ctx, agentgatewayBackend(ns, "member-"+nsType)); err != nil {
-			t.Errorf("a backendWriters group member was refused in %s namespace: %v", nsType, err)
 		}
 
 		// The operator is allowed
@@ -184,10 +165,8 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	}
 
 	// GC finalizer removal is allowed for a non-listed identity
-	// Create a Backend as an allowed user, then foreground delete it and
-	// have GC remove the finalizer
 	owned := agentgatewayBackend(run, "gc-test")
-	if err := asAuthor.Create(ctx, owned); err != nil {
+	if err := asOperator.Create(ctx, owned); err != nil {
 		t.Fatalf("create Backend for GC test: %v", err)
 	}
 	// Add a finalizer so foreground delete holds it
@@ -197,7 +176,7 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 		t.Fatal(err)
 	}
 	got.SetFinalizers([]string{"foregroundDeletion"})
-	if err := asAuthor.Update(ctx, &got); err != nil {
+	if err := asOperator.Update(ctx, &got); err != nil {
 		t.Fatalf("add finalizer: %v", err)
 	}
 	// Foreground delete
@@ -211,6 +190,46 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	got.SetFinalizers(nil)
 	if err := asGC.Update(ctx, &got); err != nil {
 		t.Fatalf("the garbage collector could not finish a foreground delete of a Backend: %v", err)
+	}
+}
+
+// TestBackendWritersUsersAndGroupsAreConsulted tests that both users and groups
+// in backendWriters are checked.
+func TestBackendWritersUsersAndGroupsAreConsulted(t *testing.T) {
+	ctx := context.Background()
+	scope := nsName(t, "")
+	ns := scopedNamespace(t, nsName(t, "-ns"), scope, false)
+	// Set custom users and groups - include system:masters to keep the default working
+	policy := installBackendReservation(t, scope,
+		"--set", "admission.backendWriters.users={"+backendAuthor+"}",
+		"--set", "admission.backendWriters.groups={"+backendGroup+",system:masters}")
+	// Grant RBAC to all identities we test (including the group member by username)
+	grantBackendWriters(t, scope, []string{ns},
+		renderedOperator, backendAuthor, backendGroupMember, intruder)
+
+	asAuthor := as(t, backendAuthor)
+	asMember := as(t, backendGroupMember, backendGroup)
+	asIntruder := as(t, intruder)
+
+	// Wait for policy to be enforced
+	untilEnforced(t, policy, func() (client.Object, error) {
+		b := agentgatewayBackend(ns, "probe")
+		return b, asIntruder.Create(ctx, b)
+	})
+
+	// A listed user is allowed
+	if err := asAuthor.Create(ctx, agentgatewayBackend(ns, "author")); err != nil {
+		t.Errorf("a backendWriters user was refused: %v", err)
+	}
+
+	// A member of a listed group is allowed
+	if err := asMember.Create(ctx, agentgatewayBackend(ns, "member")); err != nil {
+		t.Errorf("a backendWriters group member was refused: %v", err)
+	}
+
+	// A non-listed identity is refused
+	if err := asIntruder.Create(ctx, agentgatewayBackend(ns, "intruder")); !refusedWith(err, policy, notABackendWriter) {
+		t.Errorf("a non-writer created a Backend: %v", err)
 	}
 }
 
@@ -259,6 +278,15 @@ func TestBackendUpdateIsReserved(t *testing.T) {
 		t.Errorf("a non-writer updated a Backend's labels: %v", err)
 	}
 
+	// A non-listed identity cannot update annotations
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.SetAnnotations(map[string]string{"new": "annotation"})
+	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
+		t.Errorf("a non-writer updated a Backend's annotations: %v", err)
+	}
+
 	// A non-listed identity cannot add a finalizer
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
 		t.Fatal(err)
@@ -266,6 +294,16 @@ func TestBackendUpdateIsReserved(t *testing.T) {
 	got.SetFinalizers([]string{"example.com/stall"})
 	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
 		t.Errorf("a non-writer added a finalizer to a Backend: %v", err)
+	}
+
+	// A non-listed identity cannot add an ownerReference
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
+		t.Fatal(err)
+	}
+	got.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap",
+		Name: "gone", UID: "0f0e0d0c-0000-0000-0000-00000000dead"}})
+	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
+		t.Errorf("a non-writer added an ownerReference to a Backend: %v", err)
 	}
 
 	// A listed user CAN update
