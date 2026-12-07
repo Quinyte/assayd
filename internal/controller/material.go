@@ -57,6 +57,27 @@ func MaterialName(agent, rev string, index int) string {
 	return fmt.Sprintf("%s-%s-env-%d", agent, rev, index)
 }
 
+// isToolMaterial decides whether an object is tool policy material created by
+// THIS operator for THIS Agent. Used by the GC predicate.
+//
+// Tool material has the name format <agent>-<ns-hash>-<rev>-tools-0, where
+// ns-hash is the first 10 hex of SHA-256(namespace). Design 30 "Material and
+// GC" specifies this naming.
+//
+// Like isRevisionMaterial, the NAME is what an attacker cannot forge.
+func isToolMaterial(agent *assaydv1alpha1.Agent, o client.Object) bool {
+	rev := o.GetLabels()[MaterialRevisionLabel]
+	if rev == "" || o.GetLabels()[MaterialAgentUIDLabel] != string(agent.UID) {
+		return false
+	}
+	ann := o.GetAnnotations()
+	if ann[MaterialDigestAnnotation] == "" {
+		return false
+	}
+	// Tool material has exactly one ConfigMap per revision (index 0 only in v0.6).
+	return o.GetName() == ToolMaterialName(agent.Name, agent.Namespace, rev)
+}
+
 type materialError struct{ name, why string }
 
 func (e *materialError) Error() string {
@@ -343,7 +364,11 @@ func (r *AgentReconciler) collectRevisionMaterial(ctx context.Context, agent *as
 		candidates = append(candidates, &secs.Items[i])
 	}
 	for _, o := range candidates {
-		if !isRevisionMaterial(agent, o) {
+		// Check both env material (-env-N) and tool material (-tools-0).
+		// Design 30 "Material and GC": tool material ConfigMap has the name
+		// <agent>-<ns-hash>-<rev>-tools-0, where ns-hash is the first 10 hex
+		// of SHA-256(namespace).
+		if !isRevisionMaterial(agent, o) && !isToolMaterial(agent, o) {
 			log.FromContext(ctx).Info("refusing to collect an object that is not this agent's "+
 				"revision material", "object", o.GetName())
 			continue
