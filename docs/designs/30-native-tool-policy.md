@@ -1,6 +1,6 @@
 # Design 30: Native tool policy (tool allowlist and rate limit)
 
-- **Status**: not approved — round 7 under an owner exception to ADR-0036's two-round limit (2026-12-07). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: not approved — eleven critique rounds under an owner exception to ADR-0036's two-round limit (2026-12-07); pre-code gate measured (#267); open questions answered by the owner (2026-12-07); awaiting the owner's approval. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Author**: WS-2b · **Date**: 2026-12 · **Issues**: #79, #176
 
 The operator emits native agentgateway objects — an `HTTPRoute` and `AgentgatewayPolicy` in the Gateway namespace — to compile `spec.tools` into a tool allowlist and rate limit for the SERVING revision. Admin-authored `AgentgatewayBackend`s name the destinations; the operator never writes a Backend. This design requires #176's admission reservation.
