@@ -195,18 +195,13 @@ func (r *ToolAttestationRunnable) initialize(ctx context.Context) error {
 		return err
 	}
 
-	// NotFound at startup: check if authority is effective. If so, we can
-	// issue a fresh token because there's nothing to withdraw (this is a
-	// fresh operator install or the ConfigMap was deleted after a clean stop).
-	// If authority is not effective, create with lossPending.
-	bindingUID, effective, verifyErr := r.authorityVerifier.VerifyAuthority(ctx)
-	if verifyErr != nil || !effective {
-		// Authority not effective or unreadable: start with lossPending.
-		return r.recreateWithLossPending(ctx)
-	}
-
-	// Authority is effective: create with fresh token.
-	return r.createWithFreshToken(ctx, bindingUID)
+	// NotFound, at startup as on any pass, recreates the ConfigMap pending and
+	// tokenless (design 30, Re-attestation). It is not treated as a fresh
+	// install even when authority reads effective: a deletion after routes were
+	// published looks the same from here, and the recovery sequence issues a
+	// token only once withdrawal is verified, which on a real fresh install,
+	// with nothing published, is immediate.
+	return r.recreateWithLossPending(ctx)
 }
 
 // loadStateFromConfigMap parses the ConfigMap and sets state.
@@ -256,37 +251,6 @@ func (r *ToolAttestationRunnable) recreateWithLossPending(ctx context.Context) e
 		},
 		Data: map[string]string{
 			ToolAttestationKeyLossPending: "true",
-		},
-	}
-
-	return r.Create(ctx, cm)
-}
-
-// createWithFreshToken creates the ConfigMap with a fresh token for the given binding.
-// Called at startup when authority is effective and there's no existing ConfigMap.
-func (r *ToolAttestationRunnable) createWithFreshToken(ctx context.Context, bindingUID types.UID) error {
-	epoch, err := generateEpoch()
-	if err != nil {
-		return fmt.Errorf("generate epoch: %w", err)
-	}
-	token := string(bindingUID) + "-" + epoch
-
-	r.state.mu.Lock()
-	r.state.token = token
-	r.state.bindingUID = bindingUID
-	r.state.epoch = epoch
-	r.state.lossPending = false
-	r.state.withdrawalVerified = false
-	r.state.lastOutcome = OutcomeEffective
-	r.state.mu.Unlock()
-
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: r.operatorNamespace,
-			Name:      ToolAttestationConfigMap,
-		},
-		Data: map[string]string{
-			ToolAttestationKeyToken: token,
 		},
 	}
 

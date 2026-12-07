@@ -101,6 +101,39 @@ func TestNotFoundRecreatesPending(t *testing.T) {
 	}
 }
 
+// TestNotFoundWithEffectiveAuthorityStillRecreatesPending pins design 30's
+// NotFound rule where a shortcut is tempting: authority reads effective, yet
+// a missing attestation ConfigMap is recreated pending and tokenless, because
+// a deletion after publication looks the same as a fresh install from here.
+// MUTATION: issue a fresh token when authority is effective → this FAILS
+func TestNotFoundWithEffectiveAuthorityStillRecreatesPending(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	key := types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}
+
+	runnable := controller.NewToolAttestationRunnable(k8s, k8s, ns,
+		controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName},
+		&effectiveVerifier{uid: "binding-uid-1"})
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	go func() { _ = runnable.Start(startCtx) }()
+
+	var got corev1.ConfigMap
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := k8s.Get(ctx, key, &got); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got.Data[controller.ToolAttestationKeyLossPending] != "true" {
+		t.Errorf("lossPending = %q, want \"true\" even with effective authority", got.Data[controller.ToolAttestationKeyLossPending])
+	}
+	if tok := got.Data[controller.ToolAttestationKeyToken]; tok != "" {
+		t.Errorf("token = %q, want none: a NotFound at startup must not publish a token", tok)
+	}
+}
+
 // TestRestartWithLossPendingStaysPending verifies that the restart case with
 // lossPending set at start stays pending until withdrawal is verified.
 // MUTATION: clear lossPending on restart → this FAILS
@@ -369,7 +402,14 @@ func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
 	go func() { _ = runnable.Start(startCtx) }()
 	time.Sleep(500 * time.Millisecond)
 
-	// STEP 1: Initial state should be effective with a token
+	// STEP 1: a missing ConfigMap starts pending and tokenless (design 30's
+	// NotFound rule). With nothing published, withdrawal verifies at once, and
+	// the next pass with effective authority publishes the first token.
+	if !runnable.LossPending() || runnable.Token() != "" {
+		t.Fatalf("step 1: startup lossPending=%v token=%q, want pending and tokenless",
+			runnable.LossPending(), runnable.Token())
+	}
+	runnable.SetWithdrawalVerified(true)
 	outcome := runnable.CheckAuthority(ctx)
 	if outcome != controller.OutcomeEffective {
 		t.Fatalf("step 1: outcome = %d, want OutcomeEffective", outcome)
