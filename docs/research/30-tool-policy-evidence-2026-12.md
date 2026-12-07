@@ -47,10 +47,12 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | Verify writer-validation expression | envtest | Skip expression check |
 | Verify #79 reservations | envtest | Skip reservation check |
 | Recheck after authority change | envtest | Check only at startup |
-| Approval label must equal the effective binding UID | envtest | Accept any label value (a pre-reservation label passes) |
-| A pass that finds authority not effective bumps the epoch, withdraws published routes, and the old approval reads `ToolBackendNotReattested` | envtest | Skip the epoch bump (the old approval still publishes) |
+| Approval label must equal the full published token (`<binding UID>-<epoch>`) | envtest | Compare the UID part only (an approval with any epoch publishes) |
+| An UNREADABLE binding (Forbidden, timeout) leaves the epoch and token unchanged, publishes nothing new, reports `ToolAdmissionUnverifiable` | envtest | Treat an unreadable binding as loss (the epoch changes) |
+| OBSERVED loss withdraws published routes and removes the token; after repair a fresh epoch is written before the token is published, and the old approval reads `ToolBackendNotReattested` | envtest | Republish the old epoch after repair (the old approval still publishes) |
 | A pre-existing foreign policy targeting the managed route with a local limiter blocks publication (`ToolPolicyOverridden`) | envtest | Match only Gateway-level policies (the foreign route policy is ignored) |
-| Two Agents whose names agree in their first 46 characters, in different namespaces, get distinct managed names | unit | Hash the truncated name instead of the full `<namespace>/<name>` |
+| Two Agents in the SAME namespace whose names differ only after character 46 get distinct managed names | unit | Hash `<namespace>/<truncated name>` instead of the full name |
+| A managed name held by an object with a different Agent UID is refused (`ToolNameCollision`) and never adopted | envtest | Skip the UID check on the existing object |
 | Backend missing → refused | envtest | Remove existence check |
 | Backend in wrong namespace → refused | envtest | Remove namespace check |
 | Backend unlabelled → refused | envtest | Remove label check |

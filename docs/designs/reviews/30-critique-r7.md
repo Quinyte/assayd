@@ -23,3 +23,13 @@ Reviewed head `940d845`. D = `docs/designs/30-native-tool-policy.md`, E = `docs/
 - M6: the barrier is explicit in the staging section.
 - M7 and P0-1: the approval token is the binding UID plus an operator-kept epoch, bumped whenever a pass finds authority not effective, with routes withdrawn on authority loss. A gap the operator never observes is stated as residue; the install docs require the RBAC fence, and assayd does not check it.
 - P0-2: foreign policies targeting the managed route or rule join the conflict check, with an envtest row.
+
+## Round 8 (narrow, on `a2c76d2`): REVISE, edit-level
+
+- **P0:** a timed-out or forbidden read is not observed loss: fail closed and retry with an unreadable reason, epoch unchanged; on confirmed loss withdraw once and remove the token; after recovery persist a fresh epoch before republishing, so a label written during the gap cannot match.
+- **P0:** `<uid>-<epoch>` leaves 26 characters: specify a bounded encoding and publish the full token at `ConfigMap/<operator namespace>/assayd-tool-attestation`, `data.token`. `backendWriters` grants no RBAC, so document named `get` access, operator-only mutation, and the unchecked Gateway-namespace Backend write fence, which neither #264 nor #266 documents.
+- **P1:** the foreign-policy scope is the Gateway namespace, listed live and unfiltered; 1.8.1's `targetRefs` and `targetSelectors` are namespace-local.
+- **P1:** a 10-hex digest can collide: say collision-resistant and refuse a name held by a different Agent UID.
+- **P1:** test full-token equality, an unreadable pass preserving the token, confirmed loss invalidating the old one after repair, and same-namespace names that differ only after character 46.
+
+All five are taken in the round-8 edit commit.
