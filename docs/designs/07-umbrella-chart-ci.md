@@ -806,7 +806,7 @@ Issue #229 tracks this amendment.
 
 2. `assayd-run-namespace-routes` — a new `ValidatingAdmissionPolicy` that reserves HTTPRoute and GRPCRoute CREATE and UPDATE in run namespaces (selected by `assayd.dev/run-namespace: "true"`) to operators. The existing `assayd-gateway-routes` reads `parentRefs` and `hostnames`; this policy reads the namespace. A tool route writer's routes in a tools namespace are still admitted (by `assayd-gateway-routes`), but not in a run namespace. The operator's own `<agent>-serving` routes are admitted.
 
-**Relation to #79 and design 30.** This amendment ships first. Design 30 (native tool policy, #79; its first slice, the whole design, approved by the human on 2026-12-07, ADR-0036 Amendment 1) relies on this reservation: administrator-authored `AgentgatewayBackend`s in the tools namespace are now reserved to `backendWriters`. The operator's READ-ONLY access to those Backends and its per-Agent routes and policies in the tools namespace are design 30 work, not this amendment. #79 stays in v0.6 by owner exception to ADR-0036; no v0.6 release until both land.
+**Relation to #79 and design 30.** This amendment ships first. Design 30 (native tool policy, #79), whose approval ADR-0036 Amendment 1 records, relies on this reservation: administrator-authored `AgentgatewayBackend`s in the tools namespace are now reserved to `backendWriters`. The operator's READ-ONLY access to those Backends and its per-Agent routes and policies in the tools namespace are design 30 work, not this amendment. #79 stays in v0.6 by owner exception to ADR-0036; no v0.6 release until both land.
 
 **What is closed:**
 
