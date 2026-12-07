@@ -415,6 +415,7 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
+ready=""
 for i in $(seq 90); do  # 3 minutes
   d=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" \
     -o json --request-timeout=5s 2>/dev/null) || { sleep 2; continue; }
@@ -425,11 +426,11 @@ for i in $(seq 90); do  # 3 minutes
   rep=$(echo "$d" | jq -r '.status.replicas // 0')
   rdy=$(echo "$d" | jq -r '.status.readyReplicas // 0')
   if [ "$obs" = "$gen" ] && [ "$upd" = "$spec" ] && [ "$rep" = "$spec" ] && [ "$rdy" -ge 1 ]; then
-    echo "Operator ready (replicas=$spec, ready=$rdy)"; break
+    echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
   fi
   sleep 2
 done
-if [ "$i" = 90 ]; then echo "Operator not ready within 3 minutes."; fi
+[ -n "$ready" ] || echo "Operator not ready within 3 minutes."
 ```
 
 **If it stalls (chart 0.5.0 and earlier)**: the old leader keeps running, the new pods stay unready. Scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:

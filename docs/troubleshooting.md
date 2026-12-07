@@ -368,6 +368,7 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
+ready=""
 for i in $(seq 90); do  # 3 minutes
   d=$(kubectl -n assayd-system get deploy "$DEPLOY" \
     -o json --request-timeout=5s 2>/dev/null) || { sleep 2; continue; }
@@ -378,11 +379,11 @@ for i in $(seq 90); do  # 3 minutes
   rep=$(echo "$d" | jq -r '.status.replicas // 0')
   rdy=$(echo "$d" | jq -r '.status.readyReplicas // 0')
   if [ "$obs" = "$gen" ] && [ "$upd" = "$spec" ] && [ "$rep" = "$spec" ] && [ "$rdy" -ge 1 ]; then
-    echo "Operator ready (replicas=$spec, ready=$rdy)"; break
+    echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
   fi
   sleep 2
 done
-if [ "$i" = 90 ]; then echo "Operator not ready within 3 minutes. STOP here."; fi
+[ -n "$ready" ] || echo "Operator not ready within 3 minutes. STOP here."
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
