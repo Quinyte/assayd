@@ -402,7 +402,9 @@ A listed Namespace without a live `keep` is deleted, with everything in it, by t
 
 ### Wait for the operator
 
-Under the `prod` profile, the operator Deployment uses `strategy: Recreate`: all old pods stop before any new one starts, so the new ReplicaSet always takes the lease. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+**Chart versions after 0.5.0** (containing #229): the operator Deployment uses `strategy: Recreate` under the `prod` profile. All old pods stop before any new one starts, so the new ReplicaSet always takes the lease. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+
+**Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
 
 Wait for a Ready pod from the NEW ReplicaSet:
 
@@ -438,6 +440,15 @@ if [ -n "$ready" ]; then echo "Operator ready"; else
   echo "No new operator pod became Ready within 5 minutes."
 fi
 fi
+```
+
+**If it stalls (chart 0.5.0 and earlier)**: the old leader keeps running, the new pods stay unready. Scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
+
+```bash
+REPLICAS=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas=0
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas="$REPLICAS"
+# Then re-run the wait loop above
 ```
 
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:

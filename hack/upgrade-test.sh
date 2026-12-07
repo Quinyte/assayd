@@ -816,6 +816,9 @@ log "  tagging image as old: ${OLD_IMAGE}"
 docker tag "${IMAGE}" "${OLD_IMAGE}" >/dev/null
 kind load docker-image "${OLD_IMAGE}" --name "${CLUSTER_3}" >/dev/null
 
+# Install WITHOUT --wait: Helm's --wait requires 2/2 Ready, which never happens
+# with leader-gated readiness (only one Pod is Ready). Use the "2 pods, 1 Ready"
+# poll as the install gate instead.
 log "  installing HEAD with prod profile (2 replicas) using old image"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade --install assayd charts/assayd \
   --set profile=prod \
@@ -823,39 +826,40 @@ helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade --install assayd charts/assayd 
   --set operator.image.repository=assayd-operator \
   --set operator.image.tag="${OLD_IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
-  --wait --timeout 5m >/dev/null
+  --timeout 5m >/dev/null
 
-log "  waiting for deployment to be available"
-wait_for_deployment "assayd-system" "assayd-agent-operator"
-
-# Verify 2 replicas are running and one is Ready (the leader)
-log "  verifying initial state: 2 pods, 1 Ready"
-for _ in $(seq 1 60); do
-  pod_count=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator -o name 2>/dev/null | wc -l | tr -d ' ')
-  ready_count=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator \
-    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-    | grep -c True || true)
+# Wait for 2 pods with exactly 1 Ready (the leader). This is the install gate.
+log "  waiting for initial state: 2 pods, 1 Ready"
+INSTALL_DEADLINE=$((SECONDS + 180))  # 3 minutes
+install_ok=""
+while [ $SECONDS -lt $INSTALL_DEADLINE ]; do
+  pods_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator -o json --request-timeout=10s 2>/dev/null) || { sleep 1; continue; }
+  pod_count=$(echo "${pods_json}" | jq '.items | length')
+  ready_count=$(echo "${pods_json}" | jq '[.items[].status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
   if [ "${pod_count}" = "2" ] && [ "${ready_count}" = "1" ]; then
+    install_ok=1
     break
   fi
   sleep 1
 done
-if [ "${pod_count}" != "2" ]; then
-  die "TEST 5 FAIL: expected 2 pods, got ${pod_count}"
-fi
-if [ "${ready_count}" != "1" ]; then
-  die "TEST 5 FAIL: expected 1 Ready pod, got ${ready_count}"
+if [ -z "${install_ok}" ]; then
+  die "TEST 5 FAIL: install did not reach 2 pods with 1 Ready within deadline (got ${pod_count:-?} pods, ${ready_count:-?} Ready)"
 fi
 log "  PASS: 2 pods running, 1 Ready (leader)"
 
-# Record the CURRENT ReplicaSet's revision
+# Record the CURRENT ReplicaSet's revision and hash for the old image
 OLD_REV=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
   -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' --request-timeout=10s)
-log "  old deployment revision: ${OLD_REV}"
+OLD_HASH=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get rs \
+  -l app.kubernetes.io/component=agent-operator \
+  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"${OLD_REV}\")]}{.metadata.labels.pod-template-hash}{end}" \
+  --request-timeout=10s)
+log "  old deployment revision: ${OLD_REV}, hash: ${OLD_HASH}"
 
 # Upgrade to the NEW image (the "real" HEAD image)
+# No --wait: Helm's --wait requires 2/2 Ready, which never happens with
+# leader-gated readiness.
 log "  upgrading to HEAD image"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   --set profile=prod \
@@ -865,57 +869,56 @@ helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   --set operator.image.pullPolicy=Never \
   --timeout 5m >/dev/null
 
-# Wait for the deployment to observe the upgrade
-log "  waiting for deployment to observe upgrade"
-observed=""
-for _ in $(seq 1 60); do
-  gen=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
-    -o jsonpath='{.metadata.generation}' --request-timeout=10s 2>/dev/null) || true
-  obs=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
-    -o jsonpath='{.status.observedGeneration}' --request-timeout=10s 2>/dev/null) || true
-  if [ -n "${gen}" ] && [ "${gen}" = "${obs}" ]; then
-    observed=1
-    break
+# Poll until revision changed AND new pod-template-hash is non-empty.
+# Recreate can publish the new observedGeneration before it assigns the new
+# revision, so we poll both together under a deadline.
+log "  waiting for new revision and pod-template-hash"
+REV_DEADLINE=$((SECONDS + 60))
+NEW_REV=""
+NEW_HASH=""
+while [ $SECONDS -lt $REV_DEADLINE ]; do
+  deploy_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
+    -o json --request-timeout=10s 2>/dev/null) || { sleep 1; continue; }
+  gen=$(echo "${deploy_json}" | jq -r '.metadata.generation // empty')
+  obs=$(echo "${deploy_json}" | jq -r '.status.observedGeneration // empty')
+  rev=$(echo "${deploy_json}" | jq -r '.metadata.annotations["deployment.kubernetes.io/revision"] // empty')
+  if [ -n "${gen}" ] && [ "${gen}" = "${obs}" ] && [ -n "${rev}" ] && [ "${rev}" != "${OLD_REV}" ]; then
+    # Get the new ReplicaSet's pod-template-hash
+    hash=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get rs \
+      -l app.kubernetes.io/component=agent-operator \
+      -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"${rev}\")]}{.metadata.labels.pod-template-hash}{end}" \
+      --request-timeout=10s 2>/dev/null) || true
+    if [ -n "${hash}" ]; then
+      NEW_REV="${rev}"
+      NEW_HASH="${hash}"
+      break
+    fi
   fi
   sleep 1
 done
-[ -n "${observed}" ] || die "TEST 5 FAIL: deployment did not observe the upgrade within 60s"
-
-# Get the NEW revision
-NEW_REV=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
-  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' --request-timeout=10s)
-log "  new deployment revision: ${NEW_REV}"
-
-if [ "${NEW_REV}" = "${OLD_REV}" ]; then
-  die "TEST 5 FAIL: revision did not change (old=${OLD_REV}, new=${NEW_REV})"
+if [ -z "${NEW_REV}" ] || [ -z "${NEW_HASH}" ]; then
+  die "TEST 5 FAIL: new revision or hash not assigned within 60s (rev=${NEW_REV:-?}, hash=${NEW_HASH:-?})"
 fi
+log "  new deployment revision: ${NEW_REV}, hash: ${NEW_HASH}"
 
-# Get the NEW ReplicaSet's pod-template-hash
-NEW_HASH=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get rs \
-  -l app.kubernetes.io/component=agent-operator \
-  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"${NEW_REV}\")]}{.metadata.labels.pod-template-hash}{end}" \
-  --request-timeout=10s)
-log "  new pod-template-hash: ${NEW_HASH}"
-
-# Wait for all pods to come from the NEW ReplicaSet, with exactly 1 Ready
+# Wait for upgrade to complete: all pods from NEW ReplicaSet, exactly 1 Ready,
+# no old pods. Take ONE pod-list snapshot per iteration and derive every
+# assertion from it, under a wall-clock deadline (rule 7).
 log "  waiting for upgrade to complete (all pods from new RS, 1 Ready)"
+UPGRADE_DEADLINE=$((SECONDS + 180))  # 3 minutes
 upgrade_ok=""
-for _ in $(seq 1 180); do  # 3 minutes max
-  # Get pods from the new ReplicaSet only
-  new_pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator,pod-template-hash="${NEW_HASH}" \
-    -o name 2>/dev/null | wc -l | tr -d ' ')
-  # Count Ready pods from the new ReplicaSet
-  new_ready=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator,pod-template-hash="${NEW_HASH}" \
-    -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-    | grep -c True || true)
-  # Check if any old pods remain
-  all_pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator -o name 2>/dev/null | wc -l | tr -d ' ')
-  old_pods=$((all_pods - new_pods))
+while [ $SECONDS -lt $UPGRADE_DEADLINE ]; do
+  # Single snapshot: all assertions derive from this one read
+  pods_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator -o json --request-timeout=10s 2>/dev/null) || { sleep 1; continue; }
   
-  if [ "${new_pods}" = "2" ] && [ "${new_ready}" = "1" ] && [ "${old_pods}" = "0" ]; then
+  # Derive all counts from the snapshot using jq
+  total_pods=$(echo "${pods_json}" | jq '.items | length')
+  new_pods=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] == $h)] | length')
+  new_ready=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] == $h) | .status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
+  old_pods=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] != $h)] | length')
+  
+  if [ "${total_pods}" = "2" ] && [ "${new_pods}" = "2" ] && [ "${new_ready}" = "1" ] && [ "${old_pods}" = "0" ]; then
     upgrade_ok=1
     break
   fi
@@ -923,21 +926,11 @@ for _ in $(seq 1 180); do  # 3 minutes max
 done
 
 if [ -z "${upgrade_ok}" ]; then
-  log "  DEBUG: new_pods=${new_pods}, new_ready=${new_ready}, old_pods=${old_pods}"
+  log "  DEBUG: total=${total_pods:-?}, new_pods=${new_pods:-?}, new_ready=${new_ready:-?}, old_pods=${old_pods:-?}"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods -l app.kubernetes.io/component=agent-operator -o wide 2>/dev/null || true
-  die "TEST 5 FAIL: upgrade did not complete within 3 minutes"
+  die "TEST 5 FAIL: upgrade did not complete within deadline"
 fi
-log "  PASS: all pods from new ReplicaSet, 1 Ready, no old pods"
-
-# Verify no pod from the old ReplicaSet remains
-old_remaining=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-  -l app.kubernetes.io/component=agent-operator \
-  -o jsonpath="{range .items[*]}{.metadata.labels.pod-template-hash}{' '}{end}" 2>/dev/null \
-  | tr ' ' '\n' | grep -v "^${NEW_HASH}$" | grep -cv '^$')
-if [ "${old_remaining}" != "0" ]; then
-  die "TEST 5 FAIL: ${old_remaining} pod(s) from old ReplicaSet still remain"
-fi
-log "  PASS: no pods from old ReplicaSet remain"
+log "  PASS: 2 pods from new ReplicaSet, 1 Ready, no old pods"
 
 log "  TEST 5 PASS: prod-profile upgrade completed without stall"
 
