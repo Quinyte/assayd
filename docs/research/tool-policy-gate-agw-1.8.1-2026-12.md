@@ -3,7 +3,7 @@
 Design 30's pre-code gate (#79), measured by `test/conformance/tool_policy_cluster_test.go` through `hack/conformance-cluster.sh`.
 
 - **Date:** 2026-12-07
-- **Code tested:** `ad7285c`, from a clean tree; the log's provenance block prints `git rev-parse HEAD` and an empty `git status --porcelain`.
+- **Code tested:** `ad7285c`, from a clean tree; the log's provenance block prints `git rev-parse HEAD` and an empty `git status --porcelain`. Rebasing the branch onto `main` afterwards rewrote that commit as `6b4810f`; `git diff ad7285c 6b4810f -- test/conformance hack/conformance-cluster.sh hack/lib.sh test/mcpserver` is empty, so the code that ran is the code on the branch.
 - **agentgateway:** chart 1.8.1; proxy image ID `sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8`, read from the running Pod.
 - **Gateway API:** v1.6.0.
 - **Proxy replicas:** 1, read from the cluster.
