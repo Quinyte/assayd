@@ -86,7 +86,7 @@ Route first; verify LIVE ABSENCE before deleting the policy. Distinguish absent 
 
 ## Owner decisions (2026-12-07)
 
-Recorded decisions, not an approval of this design.
+The human's answers to the open questions. They are separate from the approval of the design, which ADR-0036 Amendment 1 records.
 
 | # | Question | Decision |
 |---|---|---|

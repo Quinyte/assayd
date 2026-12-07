@@ -23,4 +23,3 @@
 - **its first slice, which is the whole of design 30 as merged with this amendment, is approved for implementation.**
 
 **What it does not change.** Designs 03 and 16 stay frozen (item 3). Item 4's scope gains design 30 for v0.x. Design 30 being longer than one page is recorded here, not excused for other designs.
-
