@@ -2264,6 +2264,115 @@ func (c *refuseCreate) Create(ctx context.Context, obj client.Object, opts ...cl
 	return c.Client.Create(ctx, obj, opts...)
 }
 
+// The workload exit reports every refusal of the Deployment's WRITE that
+// rejectedByAPIServer classes as the object's fault, not only Invalid.
+//
+// Measured before this was reported (design 02 A78): a Forbidden create
+// returned a bare error and wrote no status, so the Agent carried no
+// conditions at all.
+func TestAForbiddenWorkloadCreateIsReportedAsWorkloadRejected(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlrefused")
+	rev := revision.MustHash(a.Spec)
+	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlrefused", rev)}
+
+	refusing := &refuseDeployment{Client: k8s, at: key, create: true}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+	// The first pass only adds the finalizer; the refusal needs a later one.
+	var res ctrl.Result
+	for i := 0; i < 4 && !refusing.refused; i++ {
+		var err error
+		if res, err = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error, so the refusal went to the queue's backoff "+
+				"and not to the Agent's status: %v", i, err)
+		}
+	}
+	if !refusing.refused {
+		t.Fatal("setup: the Deployment create was never refused, so the exit was not exercised")
+	}
+	if res.RequeueAfter != controller.RefusedServiceRecheck {
+		t.Errorf("the refused create requeues after %v, want %v: nothing this operator watches "+
+			"changes when the policy that refused it does", res.RequeueAfter, controller.RefusedServiceRecheck)
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "WorkloadRejected" {
+		t.Fatalf("a Forbidden Deployment create left Ready at %+v, want False/WorkloadRejected: %+v",
+			ready, got.Status.Conditions)
+	}
+	degraded := condition(got, assaydv1alpha1.CondDegraded)
+	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != "WorkloadRejected" {
+		t.Errorf("Degraded is %+v, want True/WorkloadRejected", degraded)
+	}
+	if got.Status.Phase != assaydv1alpha1.PhaseDegraded {
+		t.Errorf("phase is %q, want %q", got.Status.Phase, assaydv1alpha1.PhaseDegraded)
+	}
+	if !strings.Contains(ready.Message, "every Deployment must carry a cost-centre label") {
+		t.Errorf("the message does not carry what the API server said: %s", ready.Message)
+	}
+}
+
+// A Deployment the operator could not READ is the operator's access, not a
+// rejected render, so it is not WorkloadRejected: the error is returned.
+func TestAForbiddenWorkloadReadIsNotReportedAsWorkloadRejected(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlunread")
+	rev := revision.MustHash(a.Spec)
+	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlunread", rev)}
+
+	refusing := &refuseDeployment{Client: k8s, at: key}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+	var last error
+	for i := 0; i < 4 && !refusing.refused; i++ {
+		_, last = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+	if !refusing.refused {
+		t.Fatal("setup: the Deployment read was never refused, so the exit was not exercised")
+	}
+	if !apierrors.IsForbidden(last) {
+		t.Errorf("the refused read returned %v, want the Forbidden error for the queue to retry", last)
+	}
+
+	got := liveAgentPtr(t, a)
+	for _, typ := range []assaydv1alpha1.ConditionType{assaydv1alpha1.CondReady, assaydv1alpha1.CondDegraded} {
+		if c := condition(got, typ); c != nil && c.Reason == "WorkloadRejected" {
+			t.Errorf("a Deployment the operator could not read is reported as a rejected render: %+v", c)
+		}
+	}
+}
+
+// refuseDeployment refuses the create of one Deployment, as an admission policy
+// over `deployments` would, or its read, as missing RBAC would.
+type refuseDeployment struct {
+	client.Client
+	at      types.NamespacedName
+	create  bool
+	refused bool
+}
+
+func (c *refuseDeployment) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && c.create && dep.Name == c.at.Name && dep.Namespace == c.at.Namespace {
+		c.refused = true
+		return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, dep.Name,
+			fmt.Errorf("every Deployment must carry a cost-centre label"))
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c *refuseDeployment) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*appsv1.Deployment); ok && !c.create && key == c.at {
+		c.refused = true
+		return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, key.Name,
+			fmt.Errorf("cannot get resource \"deployments\" in API group \"apps\""))
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
 // The delete is reachable only for the object whose UID status records — not
 // for one provenance merely admitted.
 //
