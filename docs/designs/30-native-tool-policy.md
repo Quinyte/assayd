@@ -1,131 +1,56 @@
 # Design 30: Native tool policy (tool allowlist and rate limit)
 
-- **Status**: not approved — round 3 under an owner exception to ADR-0036's two-round limit (2026-12-07). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
-- **Phase**: P1 · **Size**: S · **Author**: WS-2b · **Date**: 2026-12 · **Issues**: #79, #176
+- **Status**: not approved — round 4 under an owner exception to ADR-0036's two-round limit (2026-12-07). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Phase**: P1 · **Size**: M · **Author**: WS-2b · **Date**: 2026-12 · **Issues**: #79, #176
 
-The operator emits native agentgateway objects — an `HTTPRoute`, `AgentgatewayBackend` (admin-authored) and `AgentgatewayPolicy` — to compile `spec.tools` into a tool allowlist and rate limit for the serving revision. The gateway's `Accepted`/`Attached` status is reported without probing. This design runs after #176, which reserves Backend writes in run namespaces to the operator.
+The operator emits native agentgateway objects — an `HTTPRoute` and `AgentgatewayPolicy` in the Gateway namespace — to compile `spec.tools` into a tool allowlist and rate limit for the SERVING revision. Admin-authored `AgentgatewayBackend`s name the destinations; the operator never writes a Backend. This design requires #176's admission reservation.
 
-**Bound.** This is not caller isolation. Any Pod in the cluster that can reach the gateway and knows the tool hostname gets that Agent's tool policy — held or retained revisions, other workloads, everything. Direct egress to the MCP server is ungoverned without NetworkPolicy (#78). The design is per-Agent traffic policy, not access control.
+**Owner-accepted limit (2026-12-07).** A candidate's evals cannot exercise the tool policy it will inherit: one shared tool hostname carries only the serving revision's policy. Tool policy takes effect when a revision starts serving; the eval gate checks A2A answers, not the allowlist. Held or retained revisions, and any Pod that knows the hostname, share the same policy. Direct egress to the MCP server is ungoverned without NetworkPolicy (#78).
 
 ## Destination authority
 
-**An administrator authors the Backend, not the Agent author.** The chart's tools namespace (the namespace the `tools` listener admits, which is the Gateway's namespace under `from: Same`) holds one `AgentgatewayBackend` per MCP server, with `spec.mcp.targets[]` naming its static endpoints. The Agent's `spec.tools[].backendRef.name` names that admin Backend; the author never names a host.
+An administrator authors one `AgentgatewayBackend` per MCP server in the Gateway namespace, with `spec.mcp.targets[]`. The Agent's `spec.tools[].backendRef.name` names that Backend; the author never names a host.
 
-After #176, only trusted principals can author a Backend: `extraOperators` and a new `admission.backendWriters`, via the same admission reservation in every namespace. The operator is NOT a backendWriter and never writes an `AgentgatewayBackend`; admission keeps it that way. `extraOperators` may also write tool Backends (Q3: recommended yes; they already hold operator-equivalent trust and can label a namespace, so denying them Backend writes adds nothing).
+**#176 admission rules (prerequisite).** The same allowlist (the operator, `extraOperators`, `admission.backendWriters`) reserves Backend CREATE/UPDATE in EVERY namespace, and reserves the opt-in label `assayd.dev/tool-backend`. The operator itself is NOT a backendWriter: it gets READ ONLY (`get/list/watch`) on `AgentgatewayBackend`s, namespace-scoped to the Gateway namespace, and never writes one. #79 code requires the #176 reservation to be installed: on startup, check the ValidatingAdmissionPolicy exists (like `LabelAuthorityAbsent`; owed if not built by #176). Pre-existing labelled Backends from before the reservation: an upgrade note says to audit them.
 
-The operator refuses a ref to a Backend that:
-- does not exist in the tools namespace,
-- is not in the tools namespace (checked by name, not by cross-namespace lookup), or
-- lacks the label `assayd.dev/tool-backend: "true"` (reserved by the same admission, so labelling is trusted).
+**Trust statement.** A backendWriter can retarget an approved Backend to a revision Service or the control plane. That is trusted, not prevented — a backendWriter already holds equivalent privileges.
 
-Refusal sets `ToolPolicyApplied=False`, reason `ToolBackendNotApproved`, emits nothing, and continues the reconcile. Revocation: deleting or unlabelling the Backend makes the operator delete the Agent's route and policy on the next pass (a watch on labelled Backends in the tools namespace).
+The operator refuses a binding whose Backend does not exist, is not in the Gateway namespace, or lacks `assayd.dev/tool-backend: "true"`. Refusal sets `ToolPolicyApplied=False`, reason `ToolBackendNotApproved`, emits nothing, and continues. A read error is `ToolBackendUnreadable`.
 
-## The endpoint
+## Publication order
 
-The operator writes a per-Agent `HTTPRoute` IN THE TOOLS NAMESPACE (so `from: Same` admits it) named `<agent>-<nshash>-tools`, where `<nshash>` is the first 8 hex characters of SHA-256(Agent namespace), making it namespace-unique. Its hostname is `<agent>.<namespace>.tools.<suffix>` (checked against RFC 1123: 253 characters max, each label ≤63; an Agent name of 52 and namespace of 63 fit). `parentRefs` names the assayd Gateway, `sectionName: tools`. It carries ONE `backendRef`: `{group: agentgateway.dev, kind: AgentgatewayBackend, name: <admin-backend>}`.
+The route is created PREPARED (no `backendRefs`), mirroring `-auth` prepared routes in `httproute.go`. The policy is written, targeting the route. The route's `backendRef` is added only after the policy reads `Accepted=True` reason `Valid` AND `Attached=True` at its current generation, for the exact Gateway, the `tools` listener, and the agentgateway controller. On a change of Backend or allowlist: withdraw forwarding (strip `backendRefs`), update the policy, wait for attachment, then re-publish. This is a control-plane barrier, not a dataplane acknowledgement.
 
-Ownership is name plus Agent-UID labels (`assayd.dev/agent-uid`), since cross-namespace `ownerReferences` are unsupported. The operator needs RBAC for `httproutes` and `agentgatewaypolicies` in the tools namespace. The chart knows the tools namespace: it is `gateway.namespace` (or its fallback `.Values.namespace`), where the Gateway lives.
+## Revocation
 
-The client learns the URL: the operator injects the per-binding host into the Pod env as `ASSAYD_TOOL_<NAME>_HOST` (where `<NAME>` is the binding's `name` uppercased with hyphens to underscores), alongside the existing `ASSAYD_GATEWAY_URL`. This mints a new revision (the env is in the pod template), which is correct: the tool binding is capability. `docs/agent-contract.md` gains a row for `ASSAYD_TOOL_<NAME>_HOST` (Q4).
+Watch Backends in the Gateway namespace (deletion and label loss), and map them to every Agent whose ACTIVE or PINNED material names the Backend, even if the current spec names another. Recheck eligibility live on every pass; withdraw the route on lost eligibility or unreadable intent. Converge eventually. A same-name replacement Backend: re-checked by the label and its UID recorded in `status.toolPolicy`; a UID change withdraws and re-publishes through the publication order. Deliberate retargeting by a backendWriter: documented as withdraw-first.
 
-#176's run-namespace route refusal does not affect these routes, because they live in the tools namespace, not a run namespace.
+## Tools namespace
 
-## Policy
+The chart-managed `tools` listener admits the Gateway's own namespace (`from: Same`, `gateway.yaml` ~120-128). The e2e harness currently admits a separate `TOOLS_NS` (`hack/e2e.sh` ~454-464); the harness aligns to the chart: the operator writes routes/policies into the Gateway namespace, which the chart knows as `gateway.namespace`. Change: remove the separate `TOOLS_NS` logic from `hack/e2e.sh` and use the Gateway namespace. RBAC: existing ClusterRole verbs already cover routes and policies; add only namespace-scoped Backend `get/list/watch` to the Gateway namespace. #176's run-namespace route rule does not touch the Gateway namespace, and A6.15 exempts the operator.
 
-One `AgentgatewayPolicy` per Agent in the tools namespace, `targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: <the per-Agent route>}]`. It carries:
+## Conformance gate
 
-- `backend.mcp.authorization` with an `Allow` action and `matchExpressions` containing `mcp.tool.name in [<allowedTools>]` (CEL list membership).
-- When set, `traffic.rateLimit.conditional[]` on `mcp.methodName == "tools/call"` with `policy.local [{requests, unit: Minutes, key: source.address}]`.
+Two routes to the SAME Backend with OPPOSITE allowlists; positive AND negative `tools/list` and `tools/call` checks on both. Rate limit: from one stable source through one proxy, exhaust route A, then prove route B and an A2A control still work. Record the actual throttle response (expected: MCP `result.isError` with HTTP 200). Fallback: an admin per-Agent Backend using `spec.mcp.authorization`, provisioned by a backendWriter, with the route limiter retained and re-measured. If either check fails, STOP for an owner decision. See `docs/research/30-tool-policy-evidence-2026-12.md`.
 
-The vendored 1.8.1 CRD's `spec.x-kubernetes-validations` **permit** `backend.mcp` + `traffic` on an HTTPRoute target. Extracted from `test/conformance/testdata/agentgateway-crds-1.8.1.tgz`:
-- `backend.mcp may not be used with a Service target` — permits non-Service targets.
-- `the 'traffic' field can only target a Gateway, ListenerSet, GRPCRoute, HTTPRoute, or InferencePool` — permits HTTPRoute.
-- No rule forbids `backend` + `traffic` together.
+## Revision and material
 
-**But the schema does not prove 1.8.1 ENFORCES route-attached `backend.mcp.authorization` on that route's backend.** Make that a GATING conformance-cluster measurement before any code:
-1. The allowlist filters `tools/list` and refuses `tools/call` through the route.
-2. The rate limit throttles as MCP `result.isError` with HTTP 200, not 429.
-3. Another route to the same Backend is unaffected (the per-Agent isolation of the policy).
+`internal/revision/revision.go` ~360-362: project `backendRef.name`, `allowedTools`, and `rateLimitPerMinute` explicitly into the revision digest. The env var is a fixed `ASSAYD_TOOL_HOST`, a single binding, rendered from revision intent (not live Backend eligibility). Keep the existing `ASSAYD_GATEWAY_URL` + Host-header path in `agent-contract.md`; document Host-header usage. An empty `allowedTools` is refused at admission (a misconfiguration). `requiresApproval: true` is visibly refused with `ToolBindingUnsupported`, not silently published.
 
-If enforcement fails, the stated fallback is a per-Agent admin Backend with inline `spec.mcp.authorization`, and stop.
+A dedicated immutable record of tool intent per revision, using the same mechanism as env-source copies in `material.go`: a ConfigMap in the run namespace, labelled with the agent UID and revision, annotated with the full digest, with the same retention and GC. Pre-upgrade absence (a revision minted before this feature): no tool intent, emits nothing, reported as `ToolIntentAbsent`. Lost material (digest mismatch): routes withdrawn, `ToolIntentLost`. Select by `status.activeRevision`, not by the requested pin.
 
-## API
+## Route identity
 
-`spec.tools[]` is exactly ONE binding in this slice (`maxItems: 1` in the CRD or XValidation message ≤200 runes per design 28). Fields:
-- `name`: a binding identifier only; no resolution claimed; existing validation.
-- `backendRef.name`: the name of the admin Backend in the tools namespace.
-- `allowedTools`: `[]string`, maxItems 64, the MCP tool-name pattern.
-- `rateLimitPerMinute`: `*int32`, min 1.
+Reserve the managed route's identity: an admission rule (in #176's policy) refuses non-operator writes to routes and policies in the Gateway namespace carrying the operator's managed labels (`assayd.dev/agent-uid`), and refuses deletes of them by non-operators. Use a collision-safe name: `<agent>-<full-ns-hash>-tools` with a UID label check before any write; refuse to adopt an object whose UID label differs.
 
-Existing stored bindings without a `backendRef` compile to nothing and are reported as `ToolBindingIncomplete`; nothing is emitted.
+## Teardown
 
-## Revision intent
-
-The tool fields are part of the revision material's full digest (a snapshot stored in revision material, as env sources are; check `material.go`). The source of intent is the ACTIVE revision's material (the pinned one under `spec.release.targetRevisionDigest`); a held candidate's intent is not applied. Missing material: emit nothing and report `ToolPolicyPending` with a message naming the cause.
-
-**Teardown.** On Agent deletion, the finalizer deletes the tools-namespace route FIRST, then the policy; this order ensures the policy never targets a missing route. On `gateway.enabled=false`, or on losing eligibility (binding removed, Backend unlabelled), the same cleanup. Exact field ownership (rule 6): removing the limiter from the spec removes it live.
+Route first, because the route must not outlive its policy. Verify LIVE ABSENCE of the route (a `Get` returning `NotFound`) before deleting the policy. Cleanup runs independently of run-namespace existence and gateway enablement: a disabled external Gateway can still serve an old route, so the finalizer cleans up even then.
 
 ## Status
 
-`ToolPolicyApplied`, separate from `Ready`/`GovernanceSkipped`. True only when:
-- the route reads `Accepted=True` and `ResolvedRefs=True` at its current generation from the assayd Gateway, AND
-- the policy has an ancestor for the assayd Gateway / agentgateway controller (NOT the synthetic `StatusSummary`) with `Accepted=True` reason `Valid` and `Attached=True` at its current generation.
-
-**Reasons** (all in `internal/refgen/reasons.yaml`):
-| Reason | Meaning |
-|---|---|
-| `ToolBackendNotApproved` | Backend missing, wrong namespace, or unlabelled |
-| `ToolBindingIncomplete` | No `backendRef` in the binding |
-| `ToolRouteNotAccepted` | Gateway did not accept the route at its current generation |
-| `ToolPolicyRejected` | Gateway rejected the policy (`Accepted=False`) |
-| `ToolPolicyPartiallyValid` | Gateway accepted with caveats (`PartiallyValid`) |
-| `ToolPolicyNotAttached` | Gateway did not attach the policy to its ancestor |
-| `ToolPolicyPending` | Stale or absent evidence; the message says so |
-| `ToolPolicyWriteFailed` | Operator failed to write the route or policy |
-
-Carry the Gateway's reason and message. This is CONTROL-PLANE EVIDENCE, not proof of enforcement. The watch on policies and routes is label-selected (`assayd.dev/agent-uid`).
+`ToolPolicyApplied`, separate from `Ready`/`GovernanceSkipped`. True only when the route and policy both show explicit `Accepted=True` and `Attached=True` (for the policy) at their current generations, for the exact Gateway, `tools` listener, and agentgateway controller. Reasons: `ToolBackendNotApproved`, `ToolBackendUnreadable`, `ToolBindingIncomplete`, `ToolBindingUnsupported`, `ToolIntentAbsent`, `ToolIntentLost`, `ToolRouteNotAccepted`, `ToolPolicyRejected`, `ToolPolicyPartiallyValid`, `ToolPolicyNotAttached` (including synthetic-only ancestor), `ToolPolicyPending` (stale or absent evidence), `ToolPolicyWriteFailed`. Report the serving digest in the message. This is control-plane evidence, not proof of enforcement.
 
 ## Charter
 
-Traffic / gateway-filter socket. Existing primitives: Tool (MCP), Resource (CRD). No sixth primitive.
-
-## Open questions
-
-| # | Question | Recommendation |
-|---|---|---|
-| Q1 | The endpoint policy is NOT caller isolation. Held or retained revisions share the same Backend, and direct ungoverned egress to the destination remains possible from any Pod. Accept this bound for v0.6? | Yes — scope it and state it. |
-| Q2 | The rate-limit key `source.address` is the downstream IP per proxy; a NAT or load balancer collapses distinct callers. Accept this bound? | Yes — it is what the gateway offers; document it. |
-| Q3 | Should `extraOperators` be allowed to choose gateway destinations (write tool Backends)? | Yes — they already hold operator-equivalent trust; can label namespaces, write policies, and their ServiceAccount is in the admission policy. |
-| Q4 | The env var name `ASSAYD_TOOL_<NAME>_HOST` and contract change: acceptable? | Yes — follows existing pattern; update `docs/agent-contract.md`. |
-
-## Evidence table
-
-| Claim | Evidence |
-|---|---|
-| `backend.mcp` + `traffic` valid on HTTPRoute target | CRD x-kubernetes-validations in `test/conformance/testdata/agentgateway-crds-1.8.1.tgz` permit it |
-| Route-attached `backend.mcp.authorization` enforced | GATING conformance-cluster measurement required |
-| Rate limit returns MCP `result.isError` (HTTP 200) | GATING conformance-cluster measurement required |
-| Per-route policy isolation | GATING conformance-cluster measurement required |
-
-## Test matrix
-
-| Behaviour | Layer | Killing mutation |
-|---|---|---|
-| Destination refused: missing Backend | envtest | Remove the existence check |
-| Destination refused: wrong namespace | envtest | Remove the namespace check |
-| Destination refused: unlabelled Backend | envtest | Remove the label check |
-| Revocation: unlabel → route deleted | envtest | Remove the Backend watch reconcile |
-| Held→promoted→pinned intent: held allowlist not applied | envtest | Use candidate material instead of active material |
-| Held→promoted→pinned intent: promotion applies new allowlist | envtest | Skip policy write on promotion |
-| Held→promoted→pinned intent: pinning back restores old allowlist | envtest | Skip policy update on pin |
-| Finalizer cleanup: route deleted first | envtest | Reverse deletion order |
-| Gateway-disable cleanup | envtest | Skip cleanup path |
-| Limiter removal drift | envtest | Skip policy update when limiter removed |
-| Each status reason (all 8) | envtest | Remove the reason's condition write |
-| `Accepted=True` alone not healthy | envtest | Remove `Attached=True` check |
-| Synthetic ancestor not counted | envtest | Accept synthetic `StatusSummary` |
-| Second binding refused | envtest / admission | Remove maxItems validation |
-| e2e: allowlist via operator's route | e2e | Replace BOTH hand-authored allowlists in `test/e2e/mcp_test.go` ~117 and ~305 |
-| e2e: rate-limit boundary with A2A control | e2e | Disable rate limit and expect calls to succeed |
-| e2e: isolation of second Agent's route on same Backend | e2e | Use shared policy |
-| GATING: route-attached authorization filters | conformance-cluster | None — gate, do not build if it fails |
+Fast-plane data (gateway filter) compiled by the existing slow-plane controller, on the gateway-filter socket. Existing primitives: Tool (MCP), Resource (CRD). No sixth primitive. Work estimate: M, ~3-4 PRs. Full evidence and test matrix: `docs/research/30-tool-policy-evidence-2026-12.md`.
