@@ -48,8 +48,9 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | Verify #79 reservations | envtest | Skip reservation check |
 | Recheck after authority change | envtest | Check only at startup |
 | Approval label must equal the full published token (`<binding UID>-<epoch>`) | envtest | Compare the UID part only (an approval with any epoch publishes) |
-| An UNREADABLE binding (Forbidden, timeout) leaves the epoch and token unchanged, publishes nothing new, reports `ToolAdmissionUnverifiable` | envtest | Treat an unreadable binding as loss (the epoch changes) |
+| An UNREADABLE binding (Forbidden, timeout) keeps the token, withdraws nothing, publishes nothing new, reports `ToolAdmissionUnverifiable` | envtest | Treat an unreadable binding as loss (the token is removed and published routes are withdrawn) |
 | OBSERVED loss withdraws published routes and removes the token; after repair a fresh epoch is written before the token is published, and the old approval reads `ToolBackendNotReattested` | envtest | Republish the old epoch after repair (the old approval still publishes) |
+| Operator restart after `lossPending` is written but before withdrawal finishes, then an in-place repair keeping the binding UID: withdrawal completes and the old approval stays `ToolBackendNotReattested` | envtest | Write `lossPending` after withdrawal instead of before (the restarted operator republishes the old token) |
 | A pre-existing foreign policy targeting the managed route with a local limiter blocks publication (`ToolPolicyOverridden`) | envtest | Match only Gateway-level policies (the foreign route policy is ignored) |
 | Two Agents in the SAME namespace whose names differ only after character 46 get distinct managed names | unit | Hash `<namespace>/<truncated name>` instead of the full name |
 | A managed name held by an object with a different Agent UID is refused (`ToolNameCollision`) and never adopted | envtest | Skip the UID check on the existing object |

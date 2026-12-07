@@ -33,3 +33,12 @@ Reviewed head `940d845`. D = `docs/designs/30-native-tool-policy.md`, E = `docs/
 - **P1:** test full-token equality, an unreadable pass preserving the token, confirmed loss invalidating the old one after repair, and same-namespace names that differ only after character 46.
 
 All five are taken in the round-8 edit commit.
+
+## Round 9 (narrow, on `39d634d`): REVISE, edit-level
+
+- **P0:** a restart between withdrawal and clearing the token, followed by an in-place repair, could accept the old approval. Record pending loss and clear the token atomically before withdrawal; retry withdrawal across restarts; persist a fresh epoch before republishing.
+- **P0:** "if verification fails" assigned `ToolAdmissionNotEffective` to a timeout; refer to the three outcomes instead.
+- **P1:** the RBAC fence sentence contradicted itself; the #79 implementation PR must document it, and assayd does not verify it.
+- **P1:** the unreadable-pass mutation predicted an epoch change the design does not make; it now fails on token removal or withdrawal, and a restart-then-same-UID-repair row is added.
+
+All four are taken in the round-9 edit commit.
