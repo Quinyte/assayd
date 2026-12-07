@@ -49,7 +49,8 @@ of them runs anything. <ClaimClass claim="measured" test="TestADefaultInstallRun
 
 ## What `gateway.enabled` changes
 
-Turning the gateway on adds two Roles and two RoleBindings and no workload: the
+Turning the gateway on adds four Roles and four RoleBindings (three of each when
+`admission.backendWriters` names no users or groups) and no workload: the
 same single Deployment, at the same two replicas, and still no Gateway object of
 any kind. <ClaimClass claim="measured" test="TestADefaultInstallRunsOneOperatorAndNothingElse" />
 

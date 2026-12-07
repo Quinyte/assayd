@@ -103,4 +103,89 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "assayd.operator.name" . }}
     namespace: {{ .Values.namespace | quote }}
+{{- /*
+Design 30: the operator's ClusterRole already grants configmaps: create, delete,
+get, list, update, watch cluster-wide (operator-rules.yaml), so no additional
+Role is needed for the operator to access the assayd-tool-attestation ConfigMap.
+
+However, backendWriters (admission.backendWriters) need read-only access to
+read the current token for label validation.
+*/ -}}
+{{- $backendWriters := .Values.admission.backendWriters | default dict -}}
+{{- /* Names that are empty strings are dropped: `--set x={}` yields [""], and
+       a subject with an empty name is refused by the API server. */ -}}
+{{- $backendUsers := without ($backendWriters.users | default list) "" -}}
+{{- /* No fallback here: values.yaml supplies system:masters, exactly as the
+       admission helper reads it, so `groups: []`, `groups: null` and
+       `--set groups={}` all name the same writers in RBAC and in admission. */ -}}
+{{- $backendGroups := without ($backendWriters.groups | default list) "" -}}
+{{- if or (gt (len $backendUsers) 0) (gt (len $backendGroups) 0) }}
+---
+# Design 30: tool attestation ConfigMap — backendWriters can read it.
+# get only, by resourceNames.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "assayd.operator.name" . }}-tool-attestation-readers
+  namespace: {{ .Values.namespace | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["assayd-tool-attestation"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "assayd.operator.name" . }}-tool-attestation-readers
+  namespace: {{ .Values.namespace | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "assayd.operator.name" . }}-tool-attestation-readers
+subjects:
+{{- range $backendUsers }}
+  - kind: User
+    name: {{ . | quote }}
+    apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- range $backendGroups }}
+  - kind: Group
+    name: {{ . | quote }}
+    apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+---
+# Design 30: AgentgatewayBackends in the Gateway namespace — read-only for the operator.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "assayd.operator.name" . }}-gateway-backends
+  namespace: {{ $gwNS | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "assayd.operator.name" . }}-gateway-backends
+  namespace: {{ $gwNS | quote }}
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "assayd.operator.name" . }}-gateway-backends
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "assayd.operator.name" . }}
+    namespace: {{ .Values.namespace | quote }}
 {{- end }}

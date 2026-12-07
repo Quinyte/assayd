@@ -68,11 +68,20 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		{"default", nil, with("PodDisruptionBudget/assayd-agent-operator"), 2},
 		{"gateway enabled", []string{"--set", "gateway.enabled=true",
 			"--set", "gateway.servingUrl=http://assayd-gateway.agentgateway-system.svc"},
-			with("PodDisruptionBudget/assayd-agent-operator",
+			// Design 30: tool-attestation Role for the operator is redundant since
+			// the ClusterRole grants configmaps cluster-wide. Only the readers Role
+			// for backendWriters is rendered. The expected ConfigMap holds the JSON
+			// specs the operator verifies against the live VAPs.
+			with("ConfigMap/assayd-tool-admission-expected",
+				"PodDisruptionBudget/assayd-agent-operator",
+				"Role/assayd-agent-operator-gateway-backends",
 				"Role/assayd-agent-operator-gateway-events",
 				"Role/assayd-agent-operator-gateway-labels",
+				"Role/assayd-agent-operator-tool-attestation-readers",
+				"RoleBinding/assayd-agent-operator-gateway-backends",
 				"RoleBinding/assayd-agent-operator-gateway-events",
-				"RoleBinding/assayd-agent-operator-gateway-labels"), 2},
+				"RoleBinding/assayd-agent-operator-gateway-labels",
+				"RoleBinding/assayd-agent-operator-tool-attestation-readers"), 2},
 		{"local profile", []string{"-f", filepath.Join(chartPath, "values-local.yaml")}, core, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,7 +135,11 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		"at two replicas", // the default profile, as rendered above
 		"at one replica",  // the local profile
 		"eight `ValidatingAdmissionPolicy` objects",
-		"two Roles and two RoleBindings", // what gateway.enabled adds
+		// P1-9: gateway.enabled adds Roles: gateway-events, gateway-labels,
+		// gateway-backends, tool-attestation-readers (4 Roles, 4 RoleBindings).
+		// Pin the website claim exactly.
+		"four Roles and four RoleBindings",
+		"names no users or groups", // the qualification TestToolAttestationReadersCount measures
 	} {
 		if !strings.Contains(prose, phrase) {
 			t.Errorf("what-runs-today.mdx does not say %q; the rendered chart above does", phrase)

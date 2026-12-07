@@ -161,6 +161,16 @@ func expectedBindings(p bindingProfile) []expectedBinding {
 				"Role", operatorName + "-gateway-events", operator},
 			expectedBinding{"RoleBinding", operatorName + "-gateway-labels", p.gatewayNamespace,
 				"Role", operatorName + "-gateway-labels", operator},
+			// Design 30: tool attestation ConfigMap — backendWriters can read it.
+			// The operator's ClusterRole already grants configmaps cluster-wide, so
+			// no additional Role is needed for the operator (operator-rules.yaml).
+			// system:masters is in the default backendWriters.groups.
+			expectedBinding{"RoleBinding", operatorName + "-tool-attestation-readers", p.namespace,
+				"Role", operatorName + "-tool-attestation-readers",
+				[]map[string]any{{"kind": "Group", "name": "system:masters", "apiGroup": "rbac.authorization.k8s.io"}}},
+			// Design 30: AgentgatewayBackends in the Gateway namespace.
+			expectedBinding{"RoleBinding", operatorName + "-gateway-backends", p.gatewayNamespace,
+				"Role", operatorName + "-gateway-backends", operator},
 		)
 	}
 	return want
@@ -295,6 +305,10 @@ var rbacTemplateValues = map[string]bool{
 	// every value but core, so every render that succeeds sees the one value
 	// an install can have.
 	"tier": true,
+	// Design 30: backendWriters for tool attestation readers.
+	"admission.backendWriters":        true,
+	"admission.backendWriters.users":  true,
+	"admission.backendWriters.groups": true,
 }
 
 // rbacKind matches any mention of a role or binding kind: Role, ClusterRole,

@@ -208,6 +208,13 @@ func run() error {
 		return err
 	}
 
+	// Design 30: tool attestation runnable (only when gateway is enabled).
+	if gateway.Enabled {
+		if err := registerToolAttestationRunnable(mgr, operatorNamespace, gateway); err != nil {
+			return err
+		}
+	}
+
 	// Liveness is "the process is alive"; readiness must mean "this process is
 	// actually reconciling". healthz.Ping for readiness returns nil
 	// unconditionally, so an operator that cannot acquire its lease — or whose
@@ -312,4 +319,18 @@ func utilruntimeMust(err error) {
 	if err != nil {
 		panic(fmt.Sprintf("operator: register scheme: %v", err))
 	}
+}
+
+// registerToolAttestationRunnable builds and registers the tool attestation
+// runnable on the manager (design 30). The runnable verifies the tool admission
+// policies and manages the attestation token.
+func registerToolAttestationRunnable(mgr ctrl.Manager, operatorNamespace string,
+	gateway controller.GatewayConfig) error {
+	verifier := controller.NewToolAuthorityVerifier(mgr.GetAPIReader(), gateway, operatorNamespace)
+	attest := controller.NewToolAttestationRunnable(
+		mgr.GetClient(), mgr.GetAPIReader(), operatorNamespace, gateway, verifier)
+	if err := mgr.Add(attest); err != nil {
+		return fmt.Errorf("register tool attestation runnable: %w", err)
+	}
+	return nil
 }
