@@ -415,20 +415,21 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-ready=""; err="no read attempted"; end=$((SECONDS + 180))  # stop polling after 3 minutes
+ready=""; err="no read attempted"; errf=$(mktemp); end=$((SECONDS + 180))  # starts no new read after 3 minutes
 while :; do
   t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
   if out=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" --request-timeout="${t}s" \
-      -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>&1); then
+      -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>"$errf"); then
     err=""; IFS='|' read -r gen obs spec upd rep rdy <<<"$out"
     if [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
       echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
     fi
   else
-    err=$out
+    err=$(cat "$errf")
   fi
   sleep 2
 done
+rm -f "$errf"
 if [ -z "$ready" ]; then
   if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
   else echo "Operator not ready within 3 minutes."; fi
