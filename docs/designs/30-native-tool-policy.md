@@ -104,3 +104,11 @@ PR #267 measures the v0.6 shape. G1 isolation via Require; G2 backendless stagin
 ## Charter
 
 Fast-plane data compiled by the slow-plane controller. Tool (MCP), Resource (CRD). No sixth primitive. **Size: M** (narrowed to one Backend shape). Full evidence: `docs/research/30-tool-policy-evidence-2026-12.md`.
+
+## Amendments
+
+- **A1 (2026-12-07, decided by the human on 2026-12-07) — three gaps the implementation plan found, each answered as recommended.** The plan for #79 found three points the approved text does not settle; the human answered each as recommended.
+  - **A1.1 Readiness.** Every tool reason is carried by a new condition type, `ToolPolicyApplied`, which is `True` only when the published route and policy meet the status rules above. A tool-policy problem never changes `Ready`, `Degraded` or A2A serving. Two reasons are added to those above: `ToolPolicyPending`, while publication has not converged, and `ToolStatusNotKept`, when the Agent CRD is too old to keep `status.toolPolicy`, so the read-back fails and nothing is published.
+  - **A1.2 Tool names.** Each `allowedTools` entry matches `^[A-Za-z0-9_.-]{1,64}$`, and a binding lists at most 64. Admission refuses anything else. The worst-case rendered membership expression is about 5,000 characters, inside the CRD's 16,384.
+  - **A1.3 API details.** `rateLimitPerMinute` is optional: unset means no limiter, and removing it removes the live limiter. The binding's `name` stays in the revision digest projection, so existing Agents with a name-only binding do not mint new revisions on upgrade.
+
