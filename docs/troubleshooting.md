@@ -359,42 +359,30 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 - **Chart versions after 0.5.0** (containing #229): the operator uses `strategy: Recreate`. All old pods stop before any new one starts, so the new ReplicaSet always takes the lease. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
 - **Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
 
-Wait for a Ready pod from the NEW ReplicaSet:
+Paste this AFTER `helm install` or `helm upgrade`:
 
 ```bash
-# Record the current revision BEFORE helm upgrade, then poll until it changes.
-# Recreate can advance observedGeneration before the revision changes, so
-# checking observedGeneration alone can report "ready" with only the OLD leader.
+# Wait for the operator Deployment to have a Ready pod of the CURRENT template.
+# Works for first installs and upgrades. With Recreate, all old pods are gone
+# before any new pod is created, so these four together prove readiness:
+#   observedGeneration == generation, updatedReplicas == replicas,
+#   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-OLD_REV=$(kubectl -n assayd-system get deploy "$DEPLOY" \
-  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
-echo "Current revision: $OLD_REV (run helm upgrade, then continue)"
-# --- run helm upgrade here ---
-
-# Poll until revision changes and find the new ReplicaSet's hash
-NEW_HASH=""
-for _ in $(seq 1 90); do  # 3 minutes
-  REV=$(kubectl -n assayd-system get deploy "$DEPLOY" \
-    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null) || true
-  if [ -n "$REV" ] && [ "$REV" != "$OLD_REV" ]; then
-    NEW_HASH=$(kubectl -n assayd-system get rs -l app.kubernetes.io/component=agent-operator \
-      -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}" 2>/dev/null) || true
-    [ -n "$NEW_HASH" ] && break
+for i in $(seq 90); do  # 3 minutes
+  d=$(kubectl -n assayd-system get deploy "$DEPLOY" \
+    -o json --request-timeout=5s 2>/dev/null) || { sleep 2; continue; }
+  gen=$(echo "$d" | jq -r '.metadata.generation // 0')
+  obs=$(echo "$d" | jq -r '.status.observedGeneration // 0')
+  spec=$(echo "$d" | jq -r '.spec.replicas // 0')
+  upd=$(echo "$d" | jq -r '.status.updatedReplicas // 0')
+  rep=$(echo "$d" | jq -r '.status.replicas // 0')
+  rdy=$(echo "$d" | jq -r '.status.readyReplicas // 0')
+  if [ "$obs" = "$gen" ] && [ "$upd" = "$spec" ] && [ "$rep" = "$spec" ] && [ "$rdy" -ge 1 ]; then
+    echo "Operator ready (replicas=$spec, ready=$rdy)"; break
   fi
   sleep 2
 done
-if [ -z "$NEW_HASH" ]; then echo "Revision did not change within 3 minutes. STOP here."; exit 1; fi
-echo "New revision: $REV, hash: $NEW_HASH"
-
-# Wait for a Ready pod carrying that hash
-for _ in $(seq 1 150); do  # 5 minutes
-  if kubectl -n assayd-system get pods \
-      -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
-      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
-      | grep -qx True; then echo "Operator ready"; exit 0; fi
-  sleep 2
-done
-echo "No new operator pod became Ready within 5 minutes. STOP here."
+if [ "$i" = 90 ]; then echo "Operator not ready within 3 minutes. STOP here."; fi
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
