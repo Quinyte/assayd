@@ -1,195 +1,284 @@
-# Tool Policy Gating Measurements — agentgateway 1.8.1
+# Tool policy gate measurements — agentgateway 1.8.1
 
-Design 30 (native tool policy) rests on five claims about agentgateway's
-MCP authorization and rate-limiting behaviour. This document records the
-measurements made **before any operator code is written**, using hand-authored
-objects only.
+**Date:** 2026-12-07  
+**Head SHA tested:** `443bea0`  
+**agentgateway chart version:** 1.8.1  
+**Proxy image ID:** `sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8`  
+**Gateway API version:** v1.6.0  
+**Proxy replicas:** 1 (read from cluster)  
+**Run count:** 1
 
-## Environment
+## Fixture
 
-- **agentgateway**: `cr.agentgateway.dev/agentgateway:v1.8.1`
-- **cluster**: k3d conformance cluster via `hack/conformance-cluster.sh`
-- **proxy replicas**: 1 (default)
-- **runs**: 1 (single measurement pass)
-- **fixture**: `test/mcpserver` (stateless MCP server with two tools: `echo_text` and `delete_everything`)
+Design 30 shape: one admin Backend in the Gateway namespace with one `static.host` target; routes and policies in the same namespace; listener `from: Same`. MCP server built from `test/mcpserver/`.
 
-**Fixture shape (design 30 requirement):** ONE admin Backend IN THE GATEWAY
-NAMESPACE with ONE `static.host` target. Routes and policies in the same
-namespace. Listener uses `from: Same`.
+## G1 — Route-attached MCP authorization
 
-## Verdict Table
+Asserts that a route-level `backend.mcp.authorization` with `action: Require` filters `tools/list` and refuses `tools/call` on disallowed tools.
 
-| Gate | Claim | Result |
-|------|-------|--------|
-| G1 | Route-attached `backend.mcp.authorization` controls tool access | **PASS** |
-| G2 | Policies can attach to backendless routes (staging) | **PASS** |
-| G3 | `Require` is cumulative with inherited `Allow` | **PASS** |
-| G4 | `traffic.rateLimit.conditional` throttles tools/call | **PASS** |
-| G5 | Gateway-level Override replaces route traffic policy | **PASS** |
+**Baseline (before policy):**
+```
+Baseline Route A tools/list: map[delete_everything:true echo_text:true]
+```
 
-## Static Target Finding
+**After policy (Route A allows only `echo_text`):**
+```
+Route A tools/list (with policy): map[echo_text:true]
+Route A tools/call echo_text: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: test"}],"isError":false}}
 
-**Static targets require a `port` field.** The CRD rejects:
+Route A tools/call delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+```
+
+**Route B (allows only `delete_everything`):**
+```
+Route B tools/list (with policy): map[delete_everything:true]
+Route B tools/call delete_everything: HTTP 200
+Route B tools/call echo_text: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+```
+
+**Mutation check (remove policy, denied call succeeds):**
+```
+Mutation: removing policy A
+After mutation, Route A tools/call delete_everything: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+```
+
+**Verdict:** PASS
+
+## G2 — Staging pattern
+
+Asserts that a policy can attach to a backendless route (Accepted=True, ResolvedRefs=True, Attached=True) BEFORE the backend is added, so the route goes live already filtered.
+
+```
+After backend added, tools/list: map[echo_text:true]
+```
+
+**Verdict:** PASS
+
+## G3 — Require vs inherited Allow
+
+Asserts that a RESTRICTIVE Gateway-level Allow changes control route behavior (delete_everything transitions from success to refusal), while the test route with its own Require still refuses.
+
+**Control route BEFORE Gateway Allow:**
+```
+Control route BEFORE Gateway Allow, delete_everything: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+```
+
+**Control route AFTER Gateway Allow (transition asserted):**
+```
+Control route AFTER Gateway Allow, delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+Control route AFTER Gateway Allow, echo_text: HTTP 200
+```
+
+**Test route (Require + Gateway Allow both exclude delete_everything):**
+```
+Test route after Gateway Allow, delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+Test route after Gateway Allow, echo_text: HTTP 200
+```
+
+**Override on MCP authorization is rejected by CRD:**
+```
+Override correctly rejected: The AgentgatewayPolicy "g3-override-qvw" is invalid: spec: Invalid value: "object": strategy.inheritance may only be set on traffic policies
+```
+
+**Verdict:** PASS
+
+## G4 — Rate limit
+
+Asserts that `traffic.rateLimit.conditional` targeting `mcp.methodName == "tools/call"` enforces correctly: MCP setup (initialize, notifications/initialized, tools/list) does not consume budget; routes have independent buckets; source addresses have independent buckets.
+
+**Phase 1 — MCP setup under active limiter:**
+```
+Phase 1: MCP setup under active limiter
+initialize: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"assayd-e2e-mcpserver","version":"0.1.0"}}}
+
+notifications/initialized: HTTP 202, body=
+tools/list: HTTP 200
+tools/call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-1"}],"isError":false}}
+
+tools/call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-2"}],"isError":false}}
+
+tools/call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-3"}],"isError":false}}
+
+tools/call #4: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-4"}],"isError":false}}
+
+tools/call #5: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-5"}],"isError":false}}
+
+tools/call #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+```
+
+**Phase 1b — MCP setup on exhausted bucket:**
+```
+Phase 1b: MCP setup on exhausted bucket
+initialize on exhausted: HTTP 200
+tools/list on exhausted: HTTP 200
+tools/call on exhausted: HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+```
+
+**Phase 2 — Create B first, exhaust B first (reverse order):**
+```
+Phase 2: Create B first, exhaust B first
+Route B call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b"}],"isError":false}}
+
+Route B call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b"}],"isError":false}}
+
+Route B call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b"}],"isError":false}}
+
+Route B call #4: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b"}],"isError":false}}
+
+Route B call #5: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b"}],"isError":false}}
+
+Route B #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+Route A call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a"}],"isError":false}}
+
+Route A call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a"}],"isError":false}}
+
+Route A call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a"}],"isError":false}}
+
+Route A call #4: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a"}],"isError":false}}
+
+Route A call #5: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a"}],"isError":false}}
+
+Route A #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+```
+
+**Phase 3 — Second source Pod has own bucket:**
+```
+Phase 3: Second source Pod has own bucket
+Pod 1 call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+
+Pod 1 call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+
+Pod 1 call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+
+Pod 1 call #4: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+
+Pod 1 call #5: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+
+Pod 1 #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+Pod 2 call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+
+Pod 2 call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+
+Pod 2 call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+
+Pod 2 call #4: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+
+Pod 2 call #5: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+
+Pod 2 #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+```
+
+**Phase 4 — Control with high limit (100 requests, 6 succeed):**
+```
+Phase 4: Control with high limit
+High limit call #1: HTTP 200
+High limit call #2: HTTP 200
+High limit call #3: HTTP 200
+High limit call #4: HTTP 200
+High limit call #5: HTTP 200
+High limit call #6: HTTP 200
+```
+
+**Verdict:** PASS
+
+## G5 — Traffic Override
+
+Asserts that a Gateway-level traffic policy with `strategy.inheritance: Override` replaces the route's limiter, while the route policy remains Attached=True throughout.
+
+**Phase 1 — Route limit 3:**
+```
+Phase 1: Route limit 3
+Phase 1 call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p1"}],"isError":false}}
+
+Phase 1 call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p1"}],"isError":false}}
+
+Phase 1 call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p1"}],"isError":false}}
+
+Phase 1 #4 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 3, remaining 0)"}],"isError":true}}
+Route policy phase 1: policy at gen 1: ancestor gateway.networking.k8s.io/Gateway conf-tp in conf-tp-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+```
+
+**Phase 2 — Gateway Override limit 5:**
+```
+Phase 2: Gateway Override limit 5 (recreate route policy for fresh bucket)
+Phase 2 call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+
+Phase 2 call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+
+Phase 2 call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+
+Phase 2 call #4: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+
+Phase 2 call #5: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+
+Phase 2 #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+Route policy phase 2: policy at gen 1: ancestor gateway.networking.k8s.io/Gateway conf-tp in conf-tp-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+```
+
+**Phase 3 — Remove Override, route limit resumes:**
+```
+Phase 3: Remove Override (recreate route policy for fresh bucket)
+Phase 3 call #1: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p3"}],"isError":false}}
+
+Phase 3 call #2: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p3"}],"isError":false}}
+
+Phase 3 call #3: HTTP 200, body=event: message
+    data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p3"}],"isError":false}}
+
+Phase 3 #4 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 3, remaining 0)"}],"isError":true}}
+Route policy phase 3: policy at gen 1: ancestor gateway.networking.k8s.io/Gateway conf-tp in conf-tp-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+```
+
+**Verdict:** PASS
+
+## Finding: static.port required
+
+The AgentgatewayBackend CRD requires `static.port` when using `static.host`:
+
 ```
 spec.mcp.targets[0].static.port: Required value
 ```
 
-The correct shape is:
-```yaml
-spec:
-  mcp:
-    sessionRouting: Stateless
-    targets:
-    - name: mcpserver
-      static:
-        host: conf-tp-mcpserver.conf-tp-gw.svc.cluster.local
-        port: 8080
-```
+## Limits
 
-The `appProtocol: agentgateway.dev/mcp` observation from previous testing
-applies to selector-based targets, not static targets.
-
-## Raw Test Output (trimmed)
-
-```
-=== RUN   TestSliceToolPolicyG1RouteAttachedAuthorization
-    tool_policy_cluster_test.go:366: MCP server image: conf-tp-mcpserver:633446-92953
-    tool_policy_cluster_test.go:414: Baseline Route A tools/list: map[delete_everything:true echo_text:true]
-    tool_policy_cluster_test.go:454: Policy A: map[Accepted:True Attached:True], ancestor: map[group:gateway.networking.k8s.io kind:Gateway name:conf-tp namespace:conf-tp-gw]
-    tool_policy_cluster_test.go:455: Policy B: map[Accepted:True Attached:True], ancestor: map[group:gateway.networking.k8s.io kind:Gateway name:conf-tp namespace:conf-tp-gw]
-    tool_policy_cluster_test.go:479: Route A tools/list (with policy): map[echo_text:true]
-    tool_policy_cluster_test.go:492: Route A tools/call echo_text: HTTP 200, body=event: message
-        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: test"}],"isError":false}}
-    tool_policy_cluster_test.go:505: Route A tools/call delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
-    [...]
-    tool_policy_cluster_test.go:563: After mutation, Route A tools/call delete_everything: HTTP 200, body=event: message
-        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
-    tool_policy_cluster_test.go:573: G1 PASS: route-attached backend.mcp.authorization IS enforced
---- PASS: TestSliceToolPolicyG1RouteAttachedAuthorization (13.08s)
-
-=== RUN   TestSliceToolPolicyG2Staging
-    tool_policy_cluster_test.go:611: Backendless route status: map[Accepted:True ResolvedRefs:True], reason: Accepted
-    tool_policy_cluster_test.go:642: Policy on backendless route: map[Accepted:True Attached:True]
-    tool_policy_cluster_test.go:672: After backend added, tools/list: map[echo_text:true]
-    tool_policy_cluster_test.go:684: G2 PASS: staging pattern works
---- PASS: TestSliceToolPolicyG2Staging (9.32s)
-
-=== RUN   TestSliceToolPolicyG3RequireVsInheritedAllow
-    tool_policy_cluster_test.go:763: Control route before Gateway Allow: map[delete_everything:true echo_text:true]
-    tool_policy_cluster_test.go:792: Control route after Gateway Allow: map[delete_everything:true echo_text:true]
-    tool_policy_cluster_test.go:801: Test route after Gateway Allow, delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
-    tool_policy_cluster_test.go:836: Override correctly rejected: The AgentgatewayPolicy "g3-override-pw1" is invalid: spec: Invalid value: "object": strategy.inheritance may only be set on traffic policies
-    tool_policy_cluster_test.go:839: G3 PASS: Require is cumulative; Override rejected on MCP auth
---- PASS: TestSliceToolPolicyG3RequireVsInheritedAllow (11.64s)
-
-=== RUN   TestSliceToolPolicyG4RateLimit
-    tool_policy_cluster_test.go:897: Phase 1: MCP setup under active limiter
-    tool_policy_cluster_test.go:907: initialize: HTTP 200
-    tool_policy_cluster_test.go:913: notifications/initialized: HTTP 500
-    tool_policy_cluster_test.go:916: tools/list: HTTP 200
-    tool_policy_cluster_test.go:924: tools/call #1: HTTP 200, success=true, rateLimited=false
-    tool_policy_cluster_test.go:924: tools/call #2: HTTP 200, success=true, rateLimited=false
-    tool_policy_cluster_test.go:924: tools/call #3: HTTP 200, success=true, rateLimited=false
-    tool_policy_cluster_test.go:924: tools/call #4: HTTP 200, success=true, rateLimited=false
-    tool_policy_cluster_test.go:924: tools/call #5: HTTP 200, success=true, rateLimited=false
-    tool_policy_cluster_test.go:940: tools/call #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
-    tool_policy_cluster_test.go:952: Phase 2a: Exhaust A then B
-    tool_policy_cluster_test.go:973: Route A exhausted: throttle={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
-    [...]
-    tool_policy_cluster_test.go:1046: Pod 1 exhausted: throttle={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
-    tool_policy_cluster_test.go:1086: G4 PASS: rate limit enforced correctly
---- PASS: TestSliceToolPolicyG4RateLimit (26.45s)
-
-=== RUN   TestSliceToolPolicyG5TrafficOverride
-    tool_policy_cluster_test.go:1145: Phase 1: Route limit 3
-    tool_policy_cluster_test.go:1163: Phase 1: Route limit 3 enforced (4th throttled)
-    tool_policy_cluster_test.go:1172: Phase 2: Gateway Override limit 5
-    tool_policy_cluster_test.go:1222: Phase 2: Override limit 5 enforced (6th throttled)
-    tool_policy_cluster_test.go:1229: Phase 2: Route policy g5-pol-p2-pw1 remains Attached=True
-    tool_policy_cluster_test.go:1232: Phase 3: Remove Override
-    tool_policy_cluster_test.go:1256: Phase 3: Route limit 3 resumes after Override removed
-    tool_policy_cluster_test.go:1273: G5 PASS: Override replaces route limiter; route policy stays Attached=True
---- PASS: TestSliceToolPolicyG5TrafficOverride (21.59s)
-```
-
-## Detailed Findings
-
-### G1: Route-attached authorization
-
-**Assertions verified:**
-1. Baseline: Both tools visible without policy
-2. Route A (Require echo_text): `tools/list` returns `map[echo_text:true]`
-3. Route A: `tools/call echo_text` returns `{"result":{"content":[{"text":"echo: test"}]}}`
-4. Route A: `tools/call delete_everything` returns `{"error":{"code":-32602,"message":"unknown resource"}}`
-5. Route B (Require delete_everything): mirror behavior
-6. **Mutation**: Removing policy A makes `delete_everything` CALLABLE (call transition, not just list)
-
-**Key response shapes:**
-- Allowed call: `{"result":{"content":[{"type":"text","text":"echo: test"}],"isError":false}}`
-- Refused call: `{"error":{"code":-32602,"message":"unknown resource"}}`
-
-### G2: Staging (backendless routes)
-
-**Assertions verified:**
-1. Backendless route status: `Accepted=True` (reason `Accepted`), `ResolvedRefs=True`
-2. Policy on backendless route: `Accepted=True`, `Attached=True` BEFORE backend added
-3. After backend added: `tools/list` returns non-empty filtered list `map[echo_text:true]`
-
-### G3: Require vs inherited Allow
-
-**Assertions verified:**
-1. Control route (no policy): Gateway-level Allow doesn't change behavior (both tools visible)
-2. Test route (Require echo_text): `delete_everything` STILL refused with Gateway Allow present
-3. CRD rejects Override on MCP authorization: `"strategy.inheritance may only be set on traffic policies"`
-
-**Control route purpose:** Proves Gateway-level Allow policy is LIVE (would change a route without its own Require).
-
-### G4: Rate limit on tools/call
-
-**Assertions verified:**
-1. MCP setup (`initialize`, `notifications/initialized`, `tools/list`) does NOT debit (full 5-call budget remains)
-2. Five successful `tools/call` (HTTP 200, no isError)
-3. 6th throttled: HTTP 200 with `{"result":{"isError":true,"content":[{"text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}]}}`
-4. **Exhaust A then B:** Route A throttled, Route B has independent budget
-5. **Exhaust B then A:** Reverse order same behavior
-6. **Second source Pod:** Pod 1 exhausted (throttle asserted), Pod 2 gets 5 successes + throttle independently
-7. **Control (100 requests):** 6 calls all succeed
-
-**Note:** `notifications/initialized` returns HTTP 500 (stateless server doesn't track sessions), but does not debit.
-
-### G5: Traffic Override
-
-**Assertions verified:**
-1. Route limit 3: 3 succeed, 4th throttled (fresh bucket)
-2. Gateway Override limit 5: 5 succeed beyond route limit, 6th throttled (fresh bucket)
-3. Route policy remains `Attached=True` throughout
-4. After Override removed: route limit 3 resumes (fresh bucket)
-
-**Limits used:** Route 3 → Override 5 → Removed → Route 3
-
-## Test File
-
-`test/conformance/tool_policy_cluster_test.go` (build tag: `cluster`)
-
-Run with:
-```bash
-make conformance-cluster  # provisions cluster, runs tests, tears down
-```
-
-Or manually with a private kubeconfig:
-```bash
-export KUBECONFIG=/path/to/private/kubeconfig
-export CONF_SLICE_AGW_VERSION=1.8.1
-export CONF_MCP_IMAGE=conf-tp-mcpserver:your-tag
-go test -tags cluster ./test/conformance/... -run '^TestSlice' -v
-```
-
-## Scope and Limitations
-
-These measurements are scoped to:
-- This fixture (stateless MCP server with two tools)
-- agentgateway 1.8.1 on k3d
-- Single run (not statistical)
-- Static target backends (not selector)
-
-The conclusions do not extend beyond this configuration without re-measurement.
+- One run, one replica, this fixture only.
+- Not tested: other agentgateway versions, HA configurations, multi-namespace scenarios.
