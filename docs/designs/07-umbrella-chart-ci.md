@@ -770,11 +770,13 @@ Issue #114 tracks this amendment.
 
 **The gap.** Readiness is gated on leader election: the `reconciling` readyz check waits for `mgr.Elected`. With the prod profile's two replicas and a RollingUpdate strategy (`maxSurge: 0, maxUnavailable: 1`), an upgrade can remove the standby first. The new Pod cannot become Ready while the old leader holds the lease, the unavailable budget is spent, and the rollout stalls with the old operator still reconciling. Which Pod goes first is up to the ReplicaSet controller, so some prod upgrades complete and some silently stall.
 
-**Decision: `strategy: RollingUpdate` with `maxSurge: 0, maxUnavailable: "100%"` for the prod profile.** All old Pods are removed at once; a replacement can start while an old Pod is terminating and takes the lease once it is released or expires. No rollout can stall with the old leader running, and Helm's `--wait`/`--atomic` works.
+**Decision: `strategy: RollingUpdate` with `maxSurge: 0, maxUnavailable: "100%"` for the prod profile.** Kubernetes can scale down all old replicas without waiting for a replacement to be Ready; a replacement can start while an old Pod is terminating and takes the lease once it is released or expires. No rollout can stall with the old leader running.
 
 **Cost:** a short reconciliation pause during an upgrade (typically seconds). Agents keep serving, because the operator is not on the data path.
 
-**Why not `Recreate`?** Helm's `deploymentReady` (Helm v3.19 `pkg/kube/ready.go`) waits for `replicas − MaxUnavailable` pods Ready. The `MaxUnavailable` utility (k8s.io/kubernetes `pkg/controller/deployment/util/deployment_util.go`) returns 0 for non-RollingUpdate strategies, so Helm waits for every replica Ready. With leader-gated readiness only one Pod is Ready, so `--wait` times out and `--atomic` rolls back.
+**Helm `--wait` can return with zero Ready operator Pods.** Helm's `deploymentReady` (Helm v3.19 `pkg/kube/ready.go` lines 290–307) waits for `replicas − MaxUnavailable` pods Ready; `MaxUnavailable` (k8s.io/kubernetes `pkg/controller/deployment/util/deployment_util.go`) computes `2 − 100% → 0`. So Helm's Ready threshold for the operator is zero. Helm still waits for the ReplicaSet and the observed generations to match, and other resources can still block `--wait`; `--atomic` does not roll back merely because no operator Pod became Ready. Use the wait snippet in install.md.
+
+**Why not `Recreate`?** `MaxUnavailable` returns 0 for non-RollingUpdate strategies, so Helm waits for every replica Ready. With leader-gated readiness only one Pod is Ready, so `--wait` times out and `--atomic` rolls back.
 
 **Rejected alternatives:**
 

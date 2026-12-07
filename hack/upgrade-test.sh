@@ -845,9 +845,9 @@ log "  tagging image as old: ${OLD_IMAGE}"
 docker tag "${IMAGE}" "${OLD_IMAGE}" >/dev/null
 kind load docker-image "${OLD_IMAGE}" --name "${CLUSTER_3}" >/dev/null
 
-# Install WITHOUT --wait: Helm's --wait requires 2/2 Ready, which never happens
-# with leader-gated readiness (only one Pod is Ready). Use the "2 pods, 1 Ready"
-# poll as the install gate instead.
+# Install WITHOUT --wait: Helm's Ready threshold for the operator is 0 (2 - 100%),
+# so --wait can return with zero Ready Pods. Use the "2 pods, 1 Ready" poll as
+# the install gate instead.
 log "  installing HEAD with prod profile (2 replicas) using old image"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade --install assayd charts/assayd \
   --set profile=prod \
@@ -894,8 +894,8 @@ OLD_HASH=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get rs \
 log "  old deployment revision: ${OLD_REV}, hash: ${OLD_HASH}"
 
 # Upgrade to the NEW image (the "real" HEAD image)
-# No --wait: Helm's --wait requires 2/2 Ready, which never happens with
-# leader-gated readiness.
+# No --wait: Helm's Ready threshold for the operator is 0 (2 - 100%), so --wait
+# can return with zero Ready Pods.
 log "  upgrading to HEAD image"
 helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   --set profile=prod \
@@ -946,10 +946,12 @@ if [ -z "${NEW_REV}" ] || [ -z "${NEW_HASH}" ]; then
 fi
 log "  new deployment revision: ${NEW_REV}, hash: ${NEW_HASH}"
 
-# Wait for upgrade to complete: all pods from NEW ReplicaSet, exactly 1 Ready,
-# no old pods. Take ONE pod-list snapshot per iteration and derive every
-# assertion from it, under a wall-clock deadline (rule 7).
-log "  waiting for upgrade to complete (all pods from new RS, 1 Ready)"
+# Wait for upgrade to complete: exactly TWO NON-TERMINATING new Pods (no
+# deletionTimestamp), exactly ONE of them Ready, and zero old Pods of ANY state
+# (terminating included). A terminating new Pod must not count.
+# Take ONE pod-list snapshot per iteration and derive every assertion from it,
+# under a wall-clock deadline (rule 7).
+log "  waiting for upgrade to complete (2 non-terminating new pods, 1 Ready, no old pods)"
 UPGRADE_DEADLINE=$((SECONDS + 180))  # 3 minutes
 upgrade_ok=""
 while [ $SECONDS -lt $UPGRADE_DEADLINE ]; do
@@ -961,13 +963,18 @@ while [ $SECONDS -lt $UPGRADE_DEADLINE ]; do
     -l app.kubernetes.io/component=agent-operator,app.kubernetes.io/instance=assayd \
     -o json --request-timeout="${timeout}s" 2>/dev/null) || { sleep 1; continue; }
 
-  # Derive all counts from the snapshot using jq
-  total_pods=$(echo "${pods_json}" | jq '.items | length')
-  new_pods=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] == $h)] | length')
-  new_ready=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] == $h) | .status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
-  old_pods=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] != $h)] | length')
+  # Derive all counts from the snapshot using jq:
+  # - new_active: new-hash pods WITHOUT deletionTimestamp (non-terminating)
+  # - new_active_ready: Ready among non-terminating new pods
+  # - old_any: old-hash pods of ANY state (terminating included)
+  new_active=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" \
+    '[.items[] | select(.metadata.labels["pod-template-hash"] == $h and .metadata.deletionTimestamp == null)] | length')
+  new_active_ready=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" \
+    '[.items[] | select(.metadata.labels["pod-template-hash"] == $h and .metadata.deletionTimestamp == null) | .status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
+  old_any=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" \
+    '[.items[] | select(.metadata.labels["pod-template-hash"] != $h)] | length')
 
-  if [ "${total_pods}" = "2" ] && [ "${new_pods}" = "2" ] && [ "${new_ready}" = "1" ] && [ "${old_pods}" = "0" ]; then
+  if [ "${new_active}" = "2" ] && [ "${new_active_ready}" = "1" ] && [ "${old_any}" = "0" ]; then
     # Recheck deadline before accepting success
     if [ $SECONDS -lt $UPGRADE_DEADLINE ]; then
       upgrade_ok=1
@@ -979,10 +986,10 @@ done
 
 if [ -z "${upgrade_ok}" ]; then
   # No extra GET: derive debug from last snapshot (already captured)
-  log "  DEBUG: total=${total_pods:-?}, new_pods=${new_pods:-?}, new_ready=${new_ready:-?}, old_pods=${old_pods:-?}"
+  log "  DEBUG: new_active=${new_active:-?}, new_active_ready=${new_active_ready:-?}, old_any=${old_any:-?}"
   die "TEST 5 FAIL: upgrade did not complete within deadline"
 fi
-log "  PASS: 2 pods from new ReplicaSet, 1 Ready, no old pods"
+log "  PASS: 2 non-terminating new pods, 1 Ready, no old pods"
 
 log "  TEST 5 PASS: prod-profile upgrade completed without stall"
 

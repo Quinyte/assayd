@@ -402,9 +402,9 @@ A listed Namespace without a live `keep` is deleted, with everything in it, by t
 
 ### Wait for the operator
 
-**Chart versions after 0.5.0** (containing #229): the operator Deployment uses `RollingUpdate` with `maxUnavailable: 100%` under the `prod` profile. All old pods are removed at once; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+**Chart versions after 0.5.0** (containing #229): the operator Deployment uses `RollingUpdate` with `maxUnavailable: 100%` under the `prod` profile. Kubernetes can scale down all old replicas without waiting for a replacement to be Ready; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
 
-**`helm --wait` does not prove the operator is ready under the prod profile.** Helm waits for `replicas − maxUnavailable` Ready, which is zero; the command returns while no pod is Ready. Use the snippet below.
+**`helm --wait` can return with zero Ready operator Pods.** Helm waits for `replicas − maxUnavailable` Ready (Helm v3.19 `ready.go` lines 290–307), which is zero. Helm still waits for the ReplicaSet and observed generations; other resources can still block `--wait`, and `--atomic` does not roll back merely because no operator Pod became Ready. Use the snippet below.
 
 **Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
 
@@ -414,7 +414,8 @@ Paste this AFTER `helm install` or `helm upgrade`:
 # Wait for the operator Deployment to have a Ready pod of the CURRENT template.
 # Works for first installs and upgrades. These four together prove readiness:
 #   observedGeneration == generation, updatedReplicas == replicas,
-#   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
+#   replicas == spec.replicas (no ACTIVE old-RS pods; FilterActivePods excludes
+#   deletion-timestamped Pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
 ready=""; err="no read attempted"; errf=$(mktemp) && errok=1 || { errf=/dev/null; errok=""; }
 end=$((SECONDS + 180))  # starts no new read after 3 minutes
