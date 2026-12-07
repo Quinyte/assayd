@@ -4,6 +4,13 @@
 package controller
 
 import (
+	"context"
+
+	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
+	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	apiservercel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"strings"
 	"testing"
 
@@ -257,7 +264,20 @@ func TestRefOnlyStaticTargetIsValidOn181AndRefused(t *testing.T) {
 			},
 		},
 	}}
-	validateAgainstSchema(t, loadAgentgatewayCRDSchema(t, "agentgateway.dev_agentgatewaybackends.yaml"), backend)
+	backendSchema := loadAgentgatewayCRDSchema(t, "agentgateway.dev_agentgatewaybackends.yaml")
+	validateAgainstSchema(t, backendSchema, backend)
+	if errs := celErrors(t, backendSchema, backend); len(errs) > 0 {
+		t.Fatalf("the vendored 1.8.1 CEL rules refuse a ref-only static target: %v", errs)
+	}
+	// The CEL rules do run: a target naming both host and backendRef breaks
+	// 1.8.1's "exactly one of host and backendRef".
+	both := backend.DeepCopy()
+	targets, _, _ := unstructured.NestedSlice(both.Object, "spec", "mcp", "targets")
+	targets[0].(map[string]any)["static"].(map[string]any)["host"] = "mcp.example"
+	_ = unstructured.SetNestedSlice(both.Object, targets, "spec", "mcp", "targets")
+	if errs := celErrors(t, backendSchema, both); len(errs) == 0 {
+		t.Fatal("the vendored CEL rules admitted a static target with both host and backendRef; they are not being evaluated")
+	}
 
 	got := verifyBackendShape(backend)
 	if got.Approved {
@@ -266,4 +286,19 @@ func TestRefOnlyStaticTargetIsValidOn181AndRefused(t *testing.T) {
 	if got.Reason != ReasonToolBackendNotApproved || !strings.Contains(got.Message, "no host") {
 		t.Errorf("reason=%s message=%q, want %s naming the missing host", got.Reason, got.Message, ReasonToolBackendNotApproved)
 	}
+}
+
+// celErrors evaluates a CRD schema's x-kubernetes-validations against obj.
+func celErrors(t *testing.T, props *apiextensions.JSONSchemaProps, obj *unstructured.Unstructured) field.ErrorList {
+	t.Helper()
+	ss, err := structuralschema.NewStructural(props)
+	if err != nil {
+		t.Fatalf("structural schema: %v", err)
+	}
+	v := apiservercel.NewValidator(ss, true, celconfig.PerCallLimit)
+	if v == nil {
+		t.Fatal("the schema carries no CEL rules to evaluate")
+	}
+	errs, _ := v.Validate(context.Background(), field.NewPath("root"), ss, obj.Object, nil, celconfig.RuntimeCELCostBudget)
+	return errs
 }

@@ -115,14 +115,10 @@ read the current token for label validation.
 {{- /* Names that are empty strings are dropped: `--set x={}` yields [""], and
        a subject with an empty name is refused by the API server. */ -}}
 {{- $backendUsers := without ($backendWriters.users | default list) "" -}}
-{{- /* P1-4: With an explicit empty groups list, do NOT default to system:masters.
-       Mirror how admission treats an explicit empty list vs an absent key. */ -}}
-{{- $backendGroups := list -}}
-{{- if hasKey $backendWriters "groups" -}}
-{{- $backendGroups = without ($backendWriters.groups | default list) "" -}}
-{{- else -}}
-{{- $backendGroups = list "system:masters" -}}
-{{- end -}}
+{{- /* No fallback here: values.yaml supplies system:masters, exactly as the
+       admission helper reads it, so `groups: []`, `groups: null` and
+       `--set groups={}` all name the same writers in RBAC and in admission. */ -}}
+{{- $backendGroups := without ($backendWriters.groups | default list) "" -}}
 {{- if or (gt (len $backendUsers) 0) (gt (len $backendGroups) 0) }}
 ---
 # Design 30: tool attestation ConfigMap — backendWriters can read it.

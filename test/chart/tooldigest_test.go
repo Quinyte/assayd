@@ -5,6 +5,8 @@ package chart
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -490,15 +492,68 @@ func TestNoEmptyWriterNameIsAdmitted(t *testing.T) {
 	docs := render(t, "--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://x",
 		"--set", "admission.backendWriters.users={}", "--set", "admission.backendWriters.groups={}",
 		"--set", "admission.extraOperators={}")
-	pol := byName(docs, "ValidatingAdmissionPolicy")["assayd-gateway-backends"]
-	if pol == nil {
-		t.Fatal("no assayd-gateway-backends policy rendered")
+	for _, name := range []string{"assayd-gateway-backends", "assayd-tool-objects"} {
+		pol := byName(docs, "ValidatingAdmissionPolicy")[name]
+		if pol == nil {
+			t.Fatalf("no %s policy rendered", name)
+		}
+		b, err := json.Marshal(dig(pol, "spec"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec := string(b); strings.Contains(spec, `[\"\"`) || strings.Contains(spec, `,\"\"`) {
+			t.Errorf("%s admits an empty user or group name: %s", name, spec)
+		}
 	}
-	b, err := json.Marshal(dig(pol, "spec"))
-	if err != nil {
-		t.Fatal(err)
+}
+
+// TestBackendWriterGroupsAgreeBetweenRBACAndAdmission: the token reader
+// RoleBinding and assayd-gateway-backends must name the same writer groups,
+// however the list is given: the default, a custom list, an empty list in a
+// values file, null in a values file (Helm drops the key), and --set x={}.
+func TestBackendWriterGroupsAgreeBetweenRBACAndAdmission(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
 	}
-	if spec := string(b); strings.Contains(spec, `[\"\"`) || strings.Contains(spec, `,\"\"`) {
-		t.Errorf("assayd-gateway-backends admits an empty user or group name: %s", spec)
+	cases := map[string][]string{
+		"default":      nil,
+		"custom":       {"--set", "admission.backendWriters.groups={tool-admins}"},
+		"empty values": {"-f", write("empty.yaml", "admission:\n  backendWriters:\n    groups: []\n")},
+		"null values":  {"-f", write("null.yaml", "admission:\n  backendWriters:\n    groups: null\n")},
+		"empty --set":  {"--set", "admission.backendWriters.groups={}"},
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			args := append([]string{"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://x"}, extra...)
+			docs := render(t, args...)
+			var rbacGroups []string
+			if rb := byName(docs, "RoleBinding")["assayd-agent-operator-tool-attestation-readers"]; rb != nil {
+				for _, s := range toList(rb["subjects"]) {
+					if m, _ := s.(map[string]any); m != nil && toStr(m["kind"]) == "Group" {
+						rbacGroups = append(rbacGroups, toStr(m["name"]))
+					}
+				}
+			}
+			b, _ := json.Marshal(dig(byName(docs, "ValidatingAdmissionPolicy")["assayd-gateway-backends"], "spec"))
+			spec := string(b)
+			for _, g := range rbacGroups {
+				if !strings.Contains(spec, `\"`+g+`\"`) {
+					t.Errorf("RBAC lets group %q read the token, but admission does not list it as a writer", g)
+				}
+			}
+			admitsMasters := strings.Contains(spec, `\"system:masters\"`)
+			readsMasters := false
+			for _, g := range rbacGroups {
+				readsMasters = readsMasters || g == "system:masters"
+			}
+			if admitsMasters != readsMasters {
+				t.Errorf("system:masters: admission writer=%v, RBAC token reader=%v", admitsMasters, readsMasters)
+			}
+		})
 	}
 }

@@ -164,11 +164,9 @@ expected ConfigMap. The two cannot drift because they share this source.
 {{- /* Empty names are dropped here as in rbac.yaml: `--set x={}` yields [""],
        and an empty user or group must never be admitted as a writer. */ -}}
 {{- $backendUsers := without (concat $operators ($backendWriters.users | default list)) "" -}}
-{{- /* Only include groups if explicitly set (not defaulted to system:masters) */ -}}
-{{- $backendGroups := list -}}
-{{- if hasKey $backendWriters "groups" -}}
-{{- $backendGroups = without ($backendWriters.groups | default list) "" -}}
-{{- end -}}
+{{- /* values.yaml supplies system:masters; rbac.yaml reads the same list, so
+       admission and the token reader binding name the same writers. */ -}}
+{{- $backendGroups := without ($backendWriters.groups | default list) "" -}}
 failurePolicy: Fail
 matchConstraints:
   resourceRules:
