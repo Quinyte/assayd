@@ -14,8 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-
-
 // Design 07 A8: HTTPRoute and GRPCRoute in run namespaces are reserved to the
 // operator. A route in a run namespace can reach an Agent's revision Service
 // with no <agent>-auth. Measured against a real API server, with the chart's
@@ -29,6 +27,9 @@ import (
 const (
 	// Fragment of the validation's message
 	notOperatorInRunNS = "authored by the assayd operator only"
+
+	// Canary identity used ONLY for readiness probing. Never used in actual tests.
+	canaryProbeUser = "canary-envtest-probe"
 )
 
 // installRunNamespaceRouteReservation applies the chart's assayd-run-namespace-routes,
@@ -67,6 +68,83 @@ func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ..
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), o) })
 	}
 	return unique
+}
+
+// installRunNSCanaryPolicy installs a test-only canary policy that ALWAYS refuses
+// the canaryProbeUser identity. This provides an INDEPENDENT readiness signal:
+// when the canary refuses a request, we know the namespace selector, resource
+// rules, and policy binding are all working - regardless of mutations to the
+// main policy's operator check.
+func installRunNSCanaryPolicy(t *testing.T, scope string) string {
+	t.Helper()
+	ctx := context.Background()
+	unique := scope + "-runns-canary"
+
+	// The canary policy matches the same resources and namespaces as the main policy,
+	// but has a simple expression that always refuses the canary user.
+	pol := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1",
+		"kind":       "ValidatingAdmissionPolicy",
+		"metadata":   map[string]any{"name": unique},
+		"spec": map[string]any{
+			"failurePolicy": "Fail",
+			"matchConstraints": map[string]any{
+				"namespaceSelector": map[string]any{
+					"matchLabels": map[string]any{
+						"assayd.dev/run-namespace": "true",
+						scopeLabel:                 scope,
+					},
+				},
+				"resourceRules": []any{map[string]any{
+					"apiGroups":   []any{"gateway.networking.k8s.io"},
+					"apiVersions": []any{"*"},
+					"operations":  []any{"CREATE"},
+					"resources":   []any{"httproutes"},
+				}},
+			},
+			"validations": []any{map[string]any{
+				"expression": "request.userInfo.username != '" + canaryProbeUser + "'",
+				"message":    "canary readiness probe",
+				"reason":     "Forbidden",
+			}},
+		},
+	}}
+	bind := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "admissionregistration.k8s.io/v1",
+		"kind":       "ValidatingAdmissionPolicyBinding",
+		"metadata":   map[string]any{"name": unique},
+		"spec": map[string]any{
+			"policyName":        unique,
+			"validationActions": []any{"Deny"},
+		},
+	}}
+
+	for _, o := range []*unstructured.Unstructured{pol, bind} {
+		if err := k8s.Create(ctx, o); err != nil {
+			t.Fatalf("install canary %s %s: %v", o.GetKind(), o.GetName(), err)
+		}
+		o := o
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), o) })
+	}
+	return unique
+}
+
+// waitForRunNSPolicyViaCanary waits for policies to be enforced by checking
+// that the canary user is refused. The canary user is not an operator,
+// so EITHER the main policy OR the canary policy will refuse them once enforced.
+// This is INDEPENDENT of mutations to the main policy's operator check because:
+// - If operator=true (bypass): main policy passes, canary policy refuses
+// - If operator=false (block all): main policy refuses, canary policy refuses
+// Either way, the canary is refused, proving policy infrastructure works.
+func waitForRunNSPolicyViaCanary(t *testing.T, canaryPolicy, ns string) {
+	t.Helper()
+	ctx := context.Background()
+	asCanary := as(t, canaryProbeUser)
+	// Wait until the canary is refused by ANY policy (main or canary)
+	untilRefused(t, func() (client.Object, error) {
+		r := httpRouteInRunNS(ns, "canary-probe")
+		return r, asCanary.Create(ctx, r)
+	})
 }
 
 // grantRouteWritersInNS gives each user every verb on HTTPRoutes and GRPCRoutes in each namespace.
@@ -121,9 +199,10 @@ func grpcRouteInRunNS(ns, name string) *unstructured.Unstructured {
 // TestNonOperatorRoutesAreRefusedInRunNamespaces tests that non-operators cannot
 // create routes in run namespaces.
 //
-// Mutation coverage:
-// - Drop operator check → non-operator CREATE passes (test fails at line ~167)
-// - Drop touched check → GC finalizer removal refused (test fails at line ~214)
+// Mutation coverage (each assertion-killed, not timeout-killed):
+// - (a) Allow non-operators (operator=true) → HTTPRoute/GRPCRoute CREATE assertions FAIL
+// - (b) Refuse operator (operator=false) → operator-allowed assertion FAILS
+// - Drop touched check → GC finalizer removal refused
 func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
@@ -133,24 +212,23 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	tools := scopedNamespace(t, nsName(t, "-tools"), scope, false)
 
 	policy := installRunNamespaceRouteReservation(t, scope)
+	canary := installRunNSCanaryPolicy(t, scope)
 	grantRouteWritersInNS(t, scope, []string{run, tools},
-		renderedOperator, toolAuthor, intruder, gcUser)
+		renderedOperator, toolAuthor, intruder, gcUser, canaryProbeUser)
 
 	asToolAuthor := as(t, toolAuthor)
 	asIntruder := as(t, intruder)
 	asOperator := as(t, renderedOperator)
 	asGC := as(t, gcUser)
 
-	// Wait for policy to be enforced using intruder CREATE as the probe.
-	untilEnforced(t, policy, func() (client.Object, error) {
-		r := httpRouteInRunNS(run, "probe-"+strings.Repeat("x", len(scope)%3+1))
-		return r, asIntruder.Create(ctx, r)
-	})
+	// INDEPENDENT readiness probe: the canary policy always refuses canaryProbeUser,
+	// regardless of mutations to the main policy's operator check.
+	waitForRunNSPolicyViaCanary(t, canary, run)
 
 	// In run namespace: non-operator HTTPRoute is refused
-	// MUTATION: Drop operator check → this passes, test fails
+	// MUTATION (a): operator=true → this assertion FAILS (not a timeout)
 	if err := asIntruder.Create(ctx, httpRouteInRunNS(run, "intruder-http")); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator created an HTTPRoute in a run namespace: %v", err)
+		t.Errorf("intruder created an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: toolRouteWriters identity is ALSO refused (this is NOT about tool route writers)
@@ -159,16 +237,19 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	}
 
 	// In run namespace: non-operator GRPCRoute is refused
+	// MUTATION (a): operator=true → this assertion FAILS
 	if err := asIntruder.Create(ctx, grpcRouteInRunNS(run, "intruder-grpc")); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator created a GRPCRoute in a run namespace: %v", err)
+		t.Errorf("intruder created a GRPCRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: operator HTTPRoute is allowed
+	// MUTATION (b): operator=false → this assertion FAILS
 	if err := asOperator.Create(ctx, httpRouteInRunNS(run, "operator-http")); err != nil {
 		t.Errorf("the operator was refused from creating an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: operator GRPCRoute is allowed
+	// MUTATION (b): operator=false → this assertion FAILS
 	if err := asOperator.Create(ctx, grpcRouteInRunNS(run, "operator-grpc")); err != nil {
 		t.Errorf("the operator was refused from creating a GRPCRoute in a run namespace: %v", err)
 	}
@@ -179,7 +260,7 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	}
 
 	// GC finalizer removal in run namespace is allowed (even by a non-operator)
-	// MUTATION: Drop touched check → this fails, test fails
+	// MUTATION: Drop touched check → this assertion FAILS
 	owned := httpRouteInRunNS(run, "gc-test")
 	if err := asOperator.Create(ctx, owned); err != nil {
 		t.Fatalf("create HTTPRoute for GC test: %v", err)
@@ -218,17 +299,15 @@ func TestRouteUpdateInRunNamespaceIsReserved(t *testing.T) {
 	scope := nsName(t, "")
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
 	policy := installRunNamespaceRouteReservation(t, scope)
-	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder, gcUser)
+	canary := installRunNSCanaryPolicy(t, scope)
+	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder, gcUser, canaryProbeUser)
 
 	asOperator := as(t, renderedOperator)
 	asIntruder := as(t, intruder)
 	asGC := as(t, gcUser)
 
-	// Wait for policy to be enforced using intruder CREATE as the probe.
-	untilEnforced(t, policy, func() (client.Object, error) {
-		r := httpRouteInRunNS(run, "probe")
-		return r, asIntruder.Create(ctx, r)
-	})
+	// INDEPENDENT readiness probe via canary
+	waitForRunNSPolicyViaCanary(t, canary, run)
 
 	// Test both route kinds
 	for _, kind := range []struct {

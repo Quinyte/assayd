@@ -190,6 +190,28 @@ func untilEnforced(t *testing.T, policy string, write func() (client.Object, err
 	t.Fatalf("policy %s never took effect (last result: %v)", policy, last)
 }
 
+// untilRefused retries a write until ANY ValidatingAdmissionPolicy refuses it.
+// This is an INDEPENDENT readiness probe: it doesn't require a specific policy,
+// just that some policy is enforcing. Used for canary probes where we don't care
+// WHICH policy refuses, only that the policy infrastructure is working.
+func untilRefused(t *testing.T, write func() (client.Object, error)) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var last error
+	for time.Now().Before(deadline) {
+		obj, err := write()
+		if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), "ValidatingAdmissionPolicy") {
+			return
+		}
+		if err == nil {
+			_ = k8s.Delete(context.Background(), obj)
+		}
+		last = err
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("no admission policy refused the probe (last result: %v)", last)
+}
+
 func keySet(ns, name, value string) *corev1.ConfigMap {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Labels: map[string]string{compiler.APIKeySourceLabel: value}},
