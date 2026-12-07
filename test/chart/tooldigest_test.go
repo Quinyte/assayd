@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -520,40 +523,89 @@ func TestBackendWriterGroupsAgreeBetweenRBACAndAdmission(t *testing.T) {
 		}
 		return p
 	}
-	cases := map[string][]string{
-		"default":      nil,
-		"custom":       {"--set", "admission.backendWriters.groups={tool-admins}"},
-		"empty values": {"-f", write("empty.yaml", "admission:\n  backendWriters:\n    groups: []\n")},
-		"null values":  {"-f", write("null.yaml", "admission:\n  backendWriters:\n    groups: null\n")},
-		"empty --set":  {"--set", "admission.backendWriters.groups={}"},
+	cases := []struct {
+		name  string
+		extra []string
+		want  []string
+	}{
+		{"default", nil, []string{"system:masters"}},
+		{"custom", []string{"--set", "admission.backendWriters.groups={tool-admins}"}, []string{"tool-admins"}},
+		{"empty values", []string{"-f", write("empty.yaml", "admission:\n  backendWriters:\n    groups: []\n")}, nil},
+		{"null values", []string{"-f", write("null.yaml", "admission:\n  backendWriters:\n    groups: null\n")}, nil},
+		{"empty --set", []string{"--set", "admission.backendWriters.groups={}"}, nil},
 	}
-	for name, extra := range cases {
-		t.Run(name, func(t *testing.T) {
-			args := append([]string{"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://x"}, extra...)
+	groupsIn := regexp.MustCompile(`groups\.exists\(g, g in (\[[^\]]*\])\)`)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			args := append([]string{"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://x"}, c.extra...)
 			docs := render(t, args...)
-			var rbacGroups []string
+
+			rbac := []string{}
 			if rb := byName(docs, "RoleBinding")["assayd-agent-operator-tool-attestation-readers"]; rb != nil {
 				for _, s := range toList(rb["subjects"]) {
 					if m, _ := s.(map[string]any); m != nil && toStr(m["kind"]) == "Group" {
-						rbacGroups = append(rbacGroups, toStr(m["name"]))
+						rbac = append(rbac, toStr(m["name"]))
 					}
 				}
 			}
-			b, _ := json.Marshal(dig(byName(docs, "ValidatingAdmissionPolicy")["assayd-gateway-backends"], "spec"))
-			spec := string(b)
-			for _, g := range rbacGroups {
-				if !strings.Contains(spec, `\"`+g+`\"`) {
-					t.Errorf("RBAC lets group %q read the token, but admission does not list it as a writer", g)
+
+			pol := byName(docs, "ValidatingAdmissionPolicy")["assayd-gateway-backends"]
+			if pol == nil {
+				t.Fatal("no assayd-gateway-backends policy rendered")
+			}
+			b, _ := json.Marshal(dig(pol, "spec"))
+			var specStrings []string
+			var collect func(any)
+			collect = func(v any) {
+				switch x := v.(type) {
+				case string:
+					specStrings = append(specStrings, x)
+				case map[string]any:
+					for _, y := range x {
+						collect(y)
+					}
+				case []any:
+					for _, y := range x {
+						collect(y)
+					}
 				}
 			}
-			admitsMasters := strings.Contains(spec, `\"system:masters\"`)
-			readsMasters := false
-			for _, g := range rbacGroups {
-				readsMasters = readsMasters || g == "system:masters"
+			var spec any
+			_ = json.Unmarshal(b, &spec)
+			collect(spec)
+			admission := []string{}
+			found := 0
+			for _, s := range specStrings {
+				for _, m := range groupsIn.FindAllStringSubmatch(s, -1) {
+					found++
+					var gs []string
+					if err := json.Unmarshal([]byte(m[1]), &gs); err != nil {
+						t.Fatalf("parse admission group list %s: %v", m[1], err)
+					}
+					admission = append(admission, gs...)
+				}
 			}
-			if admitsMasters != readsMasters {
-				t.Errorf("system:masters: admission writer=%v, RBAC token reader=%v", admitsMasters, readsMasters)
+			if found != 1 {
+				t.Fatalf("found %d group lists in assayd-gateway-backends, want exactly 1", found)
+			}
+
+			want := append([]string{}, c.want...)
+			sort.Strings(want)
+			sort.Strings(rbac)
+			sort.Strings(admission)
+			if !reflect.DeepEqual(rbac, nonNil(want)) {
+				t.Errorf("RBAC token-reader groups = %v, want %v", rbac, want)
+			}
+			if !reflect.DeepEqual(admission, nonNil(want)) {
+				t.Errorf("admission writer groups = %v, want %v", admission, want)
 			}
 		})
 	}
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
