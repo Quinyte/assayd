@@ -66,6 +66,8 @@ The file opens by saying:
 | [`admission.apiKeyWriters.groups`](#admissionapikeywritersgroups) | `[system:masters]` |
 | [`admission.toolRouteWriters.users`](#admissiontoolroutewritersusers) | `[]` |
 | [`admission.toolRouteWriters.groups`](#admissiontoolroutewritersgroups) | `[]` |
+| [`admission.backendWriters.users`](#admissionbackendwritersusers) | `[]` |
+| [`admission.backendWriters.groups`](#admissionbackendwritersgroups) | `[system:masters]` |
 
 </div>
 
@@ -255,7 +257,7 @@ Hostname suffix for serving routes: <agent>.<ns>.<suffix>. No DNS is created.
 
 ## `admission`
 
-A group of 3 key(s).
+A group of 4 key(s).
 
 ### `admission.extraOperators`
 
@@ -290,6 +292,20 @@ Identities permitted to attach HTTPRoute/GRPCRoute to the assayd Gateway on any 
 #### `admission.toolRouteWriters.groups`
 
 **Default:** `[]`
+
+### `admission.backendWriters`
+
+A group of 2 key(s).
+
+Identities permitted to create or update AgentgatewayBackends in any namespace. An AgentgatewayBackend's static host can name any in-cluster Service, an Agent's revision Service included, so writing one is reserved to operators and explicitly trusted administrators (design 07 A8). Grants no RBAC; the writer still needs agentgatewaybackends verbs. See https://github.com/Quinyte/assayd/blob/main/docs/install.md#admission-identities
+
+#### `admission.backendWriters.users`
+
+**Default:** `[]`
+
+#### `admission.backendWriters.groups`
+
+**Default:** `[system:masters]`
 
 ---
 

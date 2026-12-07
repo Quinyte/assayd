@@ -87,12 +87,15 @@ func TestAnAgentAnswersThroughTheGateway(t *testing.T) {
 	// what caught A6.2's silently fail-open comparison.
 	//
 	// It names a route the operator would never emit, so that a refusal here is
-	// about the AUTHOR and not about a name already taken.
+	// about the AUTHOR and not about a name already taken. Placed in the Agent's
+	// source namespace (assayd-e2e), not the run namespace: the run namespace now
+	// has assayd-run-namespace-routes refusing routes by non-operators too, and
+	// this probe tests assayd-gateway-routes in isolation (design 07 A8).
 	impostor := func() *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "gateway.networking.k8s.io/v1",
 			"kind":       "HTTPRoute",
-			"metadata":   map[string]any{"name": "impostor-" + wl, "namespace": runNS},
+			"metadata":   map[string]any{"name": "impostor-" + wl, "namespace": "assayd-e2e"},
 			"spec": map[string]any{
 				"parentRefs": []any{map[string]any{
 					"name": gwName, "namespace": gwNS, "sectionName": "http",

@@ -718,11 +718,11 @@ The reviewer's tool raised two items it had not verified. Both were real:
 
 **What stays open.**
 
-- **Where a tool route sends traffic is not checked.** An `AgentgatewayBackend` can name a static host, an Agent's revision Service included. A tool route writer who may also write one in its namespace can publish an Agent on a tool listener with no `<agent>-auth`. A cross-namespace `backendRef` into a run namespace needs a `ReferenceGrant` there, which is RBAC's; a static backend needs none. Within the cluster this adds no reach, because nothing stops a Pod reaching the same Service directly (A5.4). From outside the cluster it can, wherever the Gateway is exposed. No reservation of Backends exists. The static host is `spec.static.host` in agentgateway 1.5.0's `AgentgatewayBackend` CRD, pinned in `test/conformance/testdata`. That a static backend reaches an Agent's Service is read off that schema, not measured. Administrators should grant `agentgatewaybackends` only to identities they would trust with direct access to every Agent.
+- **~~Where a tool route sends traffic is not checked.~~** *(Closed by A8.)* An `AgentgatewayBackend` can name a static host, an Agent's revision Service included. A tool route writer who may also write one in its namespace can publish an Agent on a tool listener with no `<agent>-auth`. A cross-namespace `backendRef` into a run namespace needs a `ReferenceGrant` there, which is RBAC's; a static backend needs none. Within the cluster this adds no reach, because nothing stops a Pod reaching the same Service directly (A5.4). From outside the cluster it can, wherever the Gateway is exposed. ~~No reservation of Backends exists.~~ A8 reserves them to operators and `admission.backendWriters`. The static host is `spec.static.host` in agentgateway 1.5.0's `AgentgatewayBackend` CRD, pinned in `test/conformance/testdata`. That a static backend reaches an Agent's Service is read off that schema, not measured. Administrators should grant `agentgatewaybackends` only to identities they would trust with direct access to every Agent, or list them in `admission.backendWriters`.
 - **`TLSRoute`, `TCPRoute` and `UDPRoute` are not reserved.** Each attaches only to a listener of its own protocol, so none can attach to the HTTP serving listener. A listener of one of those protocols on the serving port would be an administrator's choice, and is not measured here. Whether agentgateway 1.5.0 serves a GRPCRoute on an HTTP listener at all is also unmeasured; it is reserved because it could.
 - **A route attached through a ListenerSet does not name the Gateway**, so this policy does not see it. A ListenerSet can add a listener on the serving port with the hostname `*.<suffix>`, and the review of PR #39 measured an identity in no list admitted with a `parentRef` of kind `ListenerSet`. Design 03 A75 holds every `-auth` transaction while the Gateway admits ListenerSets; the reservation itself does not. The assayd Gateway's `spec.allowedListeners.namespaces.from` should be unset or `None`. This predates A6.15.
 - **Rule 3 trusts that the chart and the operator read the same suffix.** They do, from `gateway.hostnameSuffix`. An operator given a different `--gateway-hostname-suffix` outside the chart is not covered.
-- **A tool route in a run namespace reaches an Agent with no `<agent>-auth`.** Suppose a tool route writer also holds `httproutes` RBAC in a run namespace, and a tool listener's `allowedRoutes` selects that namespace, by `from: All` or by a selector that matches it. The writer can create a plain HTTPRoute on that listener, with a hostname rule 3 admits, whose `backendRefs` name an Agent's revision Service in the same namespace. No Backend and no `ReferenceGrant` is involved, and the Agent is reached with no `<agent>-auth` in front of it. Nothing in admission refuses it: the rule reads a route's `parentRefs` and `hostnames`, not its `backendRefs` or its namespace. The review of PR #39 found it. The defence today is the administrator's: never grant a tool route writer route RBAC in a run namespace, and never let a tool listener's `allowedRoutes` select one. Refusing a tool route writer's routes in namespaces labelled `assayd.dev/run-namespace: "true"`, a label A5.9 reserves to the operator, would close it in admission. That is not done.
+- **~~A tool route in a run namespace reaches an Agent with no `<agent>-auth`.~~** *(Closed by A8.)* Suppose a tool route writer also holds `httproutes` RBAC in a run namespace, and a tool listener's `allowedRoutes` selects that namespace, by `from: All` or by a selector that matches it. The writer can create a plain HTTPRoute on that listener, with a hostname rule 3 admits, whose `backendRefs` name an Agent's revision Service in the same namespace. No Backend and no `ReferenceGrant` is involved, and the Agent is reached with no `<agent>-auth` in front of it. ~~Nothing in admission refuses it: the rule reads a route's `parentRefs` and `hostnames`, not its `backendRefs` or its namespace.~~ A8's `assayd-run-namespace-routes` policy refuses non-operator routes in run namespaces.
 - **`DELETE` is still RBAC's** (A6.10).
 
 ### A6.16 (2026-12-05) — the chart can render the Gateway object (gateway.managed), and the quickstart values
@@ -792,3 +792,48 @@ Issue #114 tracks this amendment.
 **Live verification.** `hack/upgrade-test.sh` TEST 5 installs the prod profile with two replicas, upgrades to HEAD, and asserts that within a bounded time every operator Pod comes from the new ReplicaSet, exactly one Pod is Ready (the leader), and no Pod from the old ReplicaSet remains.
 
 Issue #229 tracks this amendment.
+
+### A8 (2026-12-07, #176) — AgentgatewayBackend and run-namespace routes reserved to operators
+
+**The gap.** A6.15's "What stays open" named two related gaps, both owed (#176):
+
+1. An `AgentgatewayBackend` can name a static host, an Agent's revision Service included, so a tool route pointing at such a backend reaches the Agent with no `<agent>-auth` in front of it. No reservation of Backends existed.
+2. A tool route in a run namespace can reach an Agent's revision Service as a `backendRef` with no cross-namespace `ReferenceGrant`, bypassing the agent's authentication.
+
+**The decision (this amendment).** Close both gaps with admission policies alone:
+
+1. `assayd-gateway-backends` — a new `ValidatingAdmissionPolicy` that reserves `AgentgatewayBackend` CREATE and UPDATE to operators (`admission.extraOperators`) and `admission.backendWriters`. The default `backendWriters.groups` is `["system:masters"]`, mirroring `apiKeyWriters`. The policy is cluster-wide: a backend in any namespace can name a cross-namespace static host. GC finalizer removal is preserved, as the other policies do.
+
+2. `assayd-run-namespace-routes` — a new `ValidatingAdmissionPolicy` that reserves HTTPRoute and GRPCRoute CREATE and UPDATE in run namespaces (selected by `assayd.dev/run-namespace: "true"`) to operators. The existing `assayd-gateway-routes` reads `parentRefs` and `hostnames`; this policy reads the namespace. A tool route writer's routes in a tools namespace are still admitted (by `assayd-gateway-routes`), but not in a run namespace. The operator's own `<agent>-serving` routes are admitted.
+
+**Relation to #79 and design 30.** This amendment ships first. Design 30 (native tool policy, in review for #79) will rely on this reservation: administrator-authored `AgentgatewayBackend`s in the tools namespace are now reserved to `backendWriters`. The operator's READ-ONLY access to those Backends and its per-Agent routes and policies in the tools namespace are design 30 work, not this amendment. #79 stays in v0.6 by owner exception to ADR-0036; no v0.6 release until both land.
+
+**What is closed:**
+
+- A6.15 line 721: Backends are now reserved; administrators no longer need to rely solely on RBAC.
+- A6.15 line 727: Routes in run namespaces are now refused to non-operators.
+
+**What is NOT closed:**
+
+- Design 03's compiler emitting backends or tool routes (not in this slice).
+- DELETE: still RBAC's, as for all other reservations (A6.10).
+- Existing Backends and routes are not re-validated until their next update.
+
+**Tests.** envtest (`test/envtest/admission_backends_test.go`, `test/envtest/admission_runns_routes_test.go`) against the chart's rendered policies. Readiness is established by prepending a test-only SENTINEL validation as the FIRST validation of the SAME policy under test. The sentinel refuses the user `assayd-envtest-sentinel` with the message `sentinel: <policy name> is live`. The readiness wait requires this EXACT message; any other denial (or none) keeps waiting until the deadline, then fails with "sentinel never observed". Each mutation of a rule is killed at an assertion on that rule's outcome, not at the readiness wait; disabling the sentinel is the one mutation that is killed at readiness, by design. Rows marked † were re-run by the PR's independent review or by the author after it; the rest are the implementer's own runs.
+
+| Policy | Mutation | Killed by | Kind |
+|--------|----------|-----------|------|
+| `assayd-gateway-backends` | Allow non-writers (`writer=true`) | `TestOnlyOperatorAndBackendWritersCreateBackends`: "intruder created a Backend" † | assertion |
+| `assayd-gateway-backends` | Refuse backendWriters (`writer=false`) | `TestOnlyOperatorAndBackendWritersCreateBackends`: "system:masters was refused" | assertion |
+| `assayd-gateway-backends` | Drop the touched check | `TestOnlyOperatorAndBackendWritersCreateBackends`: the garbage collector could not finish | assertion |
+| `assayd-gateway-backends` | Drop the sentinel | `TestOnlyOperatorAndBackendWritersCreateBackends`: "sentinel never observed" † | readiness |
+| `assayd-run-namespace-routes` | Allow non-operators (`operator=true`) | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "intruder created an HTTPRoute" and "… a GRPCRoute" † | assertion |
+| `assayd-run-namespace-routes` | Refuse the operator (`operator=false`) | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "the operator was refused" | assertion |
+| `assayd-run-namespace-routes` | Drop the touched check | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: the garbage collector could not finish | assertion |
+| `assayd-run-namespace-routes` | Allow every GRPCRoute UPDATE | `TestRouteUpdateInRunNamespaceIsReserved/GRPCRoute`: "a non-operator updated a GRPCRoute's spec" † | assertion |
+| `assayd-run-namespace-routes` | Drop the sentinel | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "sentinel never observed" † | readiness |
+| `assayd-gateway-routes` (control) | Drop `admission.toolRouteWriters` from its render | `TestNonOperatorRoutesAreRefusedInRunNamespaces`: "a toolRouteWriters user was refused from creating an HTTPRoute in a tools namespace" † | assertion |
+
+Chart tests (`test/chart`) verify the new value and policies render correctly.
+
+Issue #176 tracks this amendment.

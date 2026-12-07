@@ -42,14 +42,18 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		"ServiceAccount/assayd-agent-operator",
 		"ValidatingAdmissionPolicy/assayd-api-keys",
 		"ValidatingAdmissionPolicy/assayd-evalsuite-writers",
+		"ValidatingAdmissionPolicy/assayd-gateway-backends",
 		"ValidatingAdmissionPolicy/assayd-gateway-policies",
 		"ValidatingAdmissionPolicy/assayd-gateway-routes",
 		"ValidatingAdmissionPolicy/assayd-namespace-labels",
+		"ValidatingAdmissionPolicy/assayd-run-namespace-routes",
 		"ValidatingAdmissionPolicyBinding/assayd-api-keys",
 		"ValidatingAdmissionPolicyBinding/assayd-evalsuite-writers",
+		"ValidatingAdmissionPolicyBinding/assayd-gateway-backends",
 		"ValidatingAdmissionPolicyBinding/assayd-gateway-policies",
 		"ValidatingAdmissionPolicyBinding/assayd-gateway-routes",
 		"ValidatingAdmissionPolicyBinding/assayd-namespace-labels",
+		"ValidatingAdmissionPolicyBinding/assayd-run-namespace-routes",
 	}
 	with := func(extra ...string) []string { return append(append([]string{}, core...), extra...) }
 
@@ -119,7 +123,7 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		"one workload",
 		"at two replicas", // the default profile, as rendered above
 		"at one replica",  // the local profile
-		"five `ValidatingAdmissionPolicy` objects",
+		"seven `ValidatingAdmissionPolicy` objects",
 		"two Roles and two RoleBindings", // what gateway.enabled adds
 	} {
 		if !strings.Contains(prose, phrase) {

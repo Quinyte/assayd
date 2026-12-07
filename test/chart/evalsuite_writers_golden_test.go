@@ -138,10 +138,10 @@ func versionless(doc string) string { return versionLabel.ReplaceAllString(doc, 
 // The golden compares four value profiles, and a field templated on any other
 // value -- `{{ if .Values.admission.toolRouteWriters.users }}`, which CI's e2e
 // sets -- would render past all four. So the policy's SOURCE, from its first
-// comment to the end of its binding, which is the end of the file, carries no
-// template action but the chart's labels include, once in the policy and once
-// in the binding. So its spec, and its binding's, render the same under every
-// value set; only the labels change, carrying the profile and the appVersion.
+// comment to the end of its binding, carries no template action but the chart's
+// labels include, once in the policy and once in the binding. So its spec, and
+// its binding's, render the same under every value set; only the labels change,
+// carrying the profile and the appVersion.
 func TestTheEvalSuiteWritersTemplateIsNotConditional(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(chartPath, "templates", "admission.yaml"))
 	if err != nil {
@@ -152,17 +152,21 @@ func TestTheEvalSuiteWritersTemplateIsNotConditional(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("templates/admission.yaml no longer opens assayd-evalsuite-writers with %q", marker)
 	}
-	section := string(src[i:])
-	if !strings.HasSuffix(strings.TrimSpace(section), "policyName: assayd-evalsuite-writers\n  validationActions: [\"Deny\"]") {
-		t.Fatal("assayd-evalsuite-writers' binding is no longer the end of templates/admission.yaml, so this " +
-			"cannot tell where its source ends")
+	// Find the end of this policy+binding section: it ends with the binding's validationActions.
+	// The policy and binding are separated by ---, so we look for the binding's end marker.
+	rest := string(src[i:])
+	endMarker := "policyName: assayd-evalsuite-writers\n  validationActions: [\"Deny\"]"
+	j := strings.Index(rest, endMarker)
+	if j < 0 {
+		t.Fatal("assayd-evalsuite-writers' binding not found in templates/admission.yaml")
 	}
+	section := rest[:j+len(endMarker)]
 	const labels = `{{- include "assayd.labels" . | nindent 4 }}`
 	if n := strings.Count(section, labels); n != 2 {
 		t.Errorf("assayd-evalsuite-writers includes the chart's labels %d times, want 2 (policy and binding)", n)
 	}
-	if rest := strings.ReplaceAll(section, labels, ""); strings.Contains(rest, "{{") {
+	if trimmed := strings.ReplaceAll(section, labels, ""); strings.Contains(trimmed, "{{") {
 		t.Errorf("assayd-evalsuite-writers' source holds a template action besides the labels include, so it can "+
-			"render a field under a value the golden fixtures do not cover:\n%s", rest)
+			"render a field under a value the golden fixtures do not cover:\n%s", trimmed)
 	}
 }
