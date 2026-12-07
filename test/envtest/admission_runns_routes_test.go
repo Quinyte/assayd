@@ -14,6 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+
+
 // Design 07 A8: HTTPRoute and GRPCRoute in run namespaces are reserved to the
 // operator. A route in a run namespace can reach an Agent's revision Service
 // with no <agent>-auth. Measured against a real API server, with the chart's
@@ -116,6 +118,12 @@ func grpcRouteInRunNS(ns, name string) *unstructured.Unstructured {
 	return r
 }
 
+// TestNonOperatorRoutesAreRefusedInRunNamespaces tests that non-operators cannot
+// create routes in run namespaces.
+//
+// Mutation coverage:
+// - Drop operator check → non-operator CREATE passes (test fails at line ~167)
+// - Drop touched check → GC finalizer removal refused (test fails at line ~214)
 func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
@@ -133,13 +141,14 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	asOperator := as(t, renderedOperator)
 	asGC := as(t, gcUser)
 
-	// Wait for policy to be enforced
+	// Wait for policy to be enforced using intruder CREATE as the probe.
 	untilEnforced(t, policy, func() (client.Object, error) {
 		r := httpRouteInRunNS(run, "probe-"+strings.Repeat("x", len(scope)%3+1))
 		return r, asIntruder.Create(ctx, r)
 	})
 
 	// In run namespace: non-operator HTTPRoute is refused
+	// MUTATION: Drop operator check → this passes, test fails
 	if err := asIntruder.Create(ctx, httpRouteInRunNS(run, "intruder-http")); !refusedWith(err, policy, notOperatorInRunNS) {
 		t.Errorf("a non-operator created an HTTPRoute in a run namespace: %v", err)
 	}
@@ -170,6 +179,7 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	}
 
 	// GC finalizer removal in run namespace is allowed (even by a non-operator)
+	// MUTATION: Drop touched check → this fails, test fails
 	owned := httpRouteInRunNS(run, "gc-test")
 	if err := asOperator.Create(ctx, owned); err != nil {
 		t.Fatalf("create HTTPRoute for GC test: %v", err)
@@ -197,36 +207,13 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	}
 }
 
-// TestGRPCRouteInRunNamespaceIsRefused explicitly tests GRPCRoute refusal.
-func TestGRPCRouteInRunNamespaceIsRefused(t *testing.T) {
-	ctx := context.Background()
-	scope := nsName(t, "")
-	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
-	policy := installRunNamespaceRouteReservation(t, scope)
-	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder)
-
-	asIntruder := as(t, intruder)
-	asOperator := as(t, renderedOperator)
-
-	// Wait for policy to be enforced with an HTTPRoute probe
-	untilEnforced(t, policy, func() (client.Object, error) {
-		r := httpRouteInRunNS(run, "probe")
-		return r, asIntruder.Create(ctx, r)
-	})
-
-	// GRPCRoute by non-operator is refused
-	if err := asIntruder.Create(ctx, grpcRouteInRunNS(run, "grpc-intruder")); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator created a GRPCRoute in a run namespace: %v", err)
-	}
-
-	// GRPCRoute by operator is allowed
-	if err := asOperator.Create(ctx, grpcRouteInRunNS(run, "grpc-operator")); err != nil {
-		t.Errorf("the operator was refused from creating a GRPCRoute in a run namespace: %v", err)
-	}
-}
-
-// TestRunNamespaceRouteUpdateIsReserved tests that substantive updates are reserved.
-func TestRunNamespaceRouteUpdateIsReserved(t *testing.T) {
+// TestRouteUpdateInRunNamespaceIsReserved tests that substantive updates to both
+// HTTPRoute and GRPCRoute in run namespaces are reserved to operators.
+// Table-driven over both route kinds to catch mutations that target only one kind.
+//
+// Mutation coverage:
+// - Allow every GRPCRoute UPDATE → GRPCRoute spec update passes, test fails
+func TestRouteUpdateInRunNamespaceIsReserved(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
@@ -237,88 +224,89 @@ func TestRunNamespaceRouteUpdateIsReserved(t *testing.T) {
 	asIntruder := as(t, intruder)
 	asGC := as(t, gcUser)
 
-	// Wait for policy to be enforced
+	// Wait for policy to be enforced using intruder CREATE as the probe.
 	untilEnforced(t, policy, func() (client.Object, error) {
 		r := httpRouteInRunNS(run, "probe")
 		return r, asIntruder.Create(ctx, r)
 	})
 
-	// Create a route as operator
-	route := httpRouteInRunNS(run, "update-test")
-	if err := asOperator.Create(ctx, route); err != nil {
-		t.Fatalf("create HTTPRoute: %v", err)
-	}
+	// Test both route kinds
+	for _, kind := range []struct {
+		name   string
+		create func(ns, name string) *unstructured.Unstructured
+	}{
+		{"HTTPRoute", httpRouteInRunNS},
+		{"GRPCRoute", grpcRouteInRunNS},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			// Create a route as operator
+			route := kind.create(run, "update-"+strings.ToLower(kind.name))
+			if err := asOperator.Create(ctx, route); err != nil {
+				t.Fatalf("create %s: %v", kind.name, err)
+			}
 
-	// A non-operator cannot update spec
-	var got unstructured.Unstructured
-	got.SetGroupVersionKind(route.GroupVersionKind())
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	_ = unstructured.SetNestedStringSlice(got.Object, []string{"new.example.test"}, "spec", "hostnames")
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator updated a route's spec in a run namespace: %v", err)
-	}
+			// Table-driven substantive update tests
+			for _, tc := range []struct {
+				name   string
+				mutate func(*unstructured.Unstructured)
+			}{
+				{"spec", func(u *unstructured.Unstructured) {
+					_ = unstructured.SetNestedStringSlice(u.Object, []string{"new.example.test"}, "spec", "hostnames")
+				}},
+				{"labels", func(u *unstructured.Unstructured) {
+					u.SetLabels(map[string]string{"new": "label"})
+				}},
+				{"annotations", func(u *unstructured.Unstructured) {
+					u.SetAnnotations(map[string]string{"new": "annotation"})
+				}},
+				{"finalizer", func(u *unstructured.Unstructured) {
+					u.SetFinalizers([]string{"example.com/stall"})
+				}},
+				{"ownerReference", func(u *unstructured.Unstructured) {
+					u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap",
+						Name: "gone", UID: "0f0e0d0c-0000-0000-0000-00000000dead"}})
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					var got unstructured.Unstructured
+					got.SetGroupVersionKind(route.GroupVersionKind())
+					if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+						t.Fatal(err)
+					}
+					tc.mutate(&got)
+					// MUTATION: Allow every GRPCRoute UPDATE → this passes for GRPCRoute, test fails
+					if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
+						t.Errorf("a non-operator updated a %s's %s in a run namespace: %v", kind.name, tc.name, err)
+					}
+				})
+			}
 
-	// A non-operator cannot update labels
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetLabels(map[string]string{"new": "label"})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator updated a route's labels in a run namespace: %v", err)
-	}
+			// The operator CAN update
+			var got unstructured.Unstructured
+			got.SetGroupVersionKind(route.GroupVersionKind())
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+				t.Fatal(err)
+			}
+			_ = unstructured.SetNestedStringSlice(got.Object, []string{"operator.example.test"}, "spec", "hostnames")
+			if err := asOperator.Update(ctx, &got); err != nil {
+				t.Errorf("the operator was refused from updating a %s in a run namespace: %v", kind.name, err)
+			}
 
-	// A non-operator cannot update annotations
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetAnnotations(map[string]string{"new": "annotation"})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator updated a route's annotations in a run namespace: %v", err)
-	}
-
-	// A non-operator cannot add a finalizer
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetFinalizers([]string{"example.com/stall"})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator added a finalizer in a run namespace: %v", err)
-	}
-
-	// A non-operator cannot add an ownerReference
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap",
-		Name: "gone", UID: "0f0e0d0c-0000-0000-0000-00000000dead"}})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a non-operator added an ownerReference in a run namespace: %v", err)
-	}
-
-	// The operator CAN update
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	_ = unstructured.SetNestedStringSlice(got.Object, []string{"new.example.test"}, "spec", "hostnames")
-	if err := asOperator.Update(ctx, &got); err != nil {
-		t.Errorf("the operator was refused from updating a route in a run namespace: %v", err)
-	}
-
-	// GC can remove finalizers (the finalizer-removal path)
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetFinalizers([]string{"test-finalizer"})
-	if err := asOperator.Update(ctx, &got); err != nil {
-		t.Fatalf("add finalizer for GC test: %v", err)
-	}
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetFinalizers(nil)
-	if err := asGC.Update(ctx, &got); err != nil {
-		t.Errorf("GC could not remove a finalizer from a route in a run namespace: %v", err)
+			// GC can remove finalizers (the finalizer-removal path)
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+				t.Fatal(err)
+			}
+			got.SetFinalizers([]string{"test-finalizer"})
+			if err := asOperator.Update(ctx, &got); err != nil {
+				t.Fatalf("add finalizer for GC test: %v", err)
+			}
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(route), &got); err != nil {
+				t.Fatal(err)
+			}
+			got.SetFinalizers(nil)
+			if err := asGC.Update(ctx, &got); err != nil {
+				t.Errorf("GC could not remove a finalizer from a %s in a run namespace: %v", kind.name, err)
+			}
+		})
 	}
 }

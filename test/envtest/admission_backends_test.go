@@ -114,9 +114,15 @@ func agentgatewayBackend(ns, name string) *unstructured.Unstructured {
 	}}
 }
 
+
+
 // TestOnlyOperatorAndBackendWritersCreateBackends tests that only operators and
 // backendWriters identities can create Backends. Uses the chart's DEFAULT
 // backendWriters.groups (system:masters).
+//
+// Mutation coverage:
+// - Drop writer check (groups) → system:masters CREATE refused at line ~175
+// - Drop touched check → GC finalizer removal refused at line ~209
 func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	ctx := context.Background()
 	scope := nsName(t, "")
@@ -135,7 +141,10 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	// system:masters is in the default backendWriters.groups
 	asAdmin := as(t, "assayd-envtest-backend-admin", "system:masters")
 
-	// Wait for policy to be enforced
+	// Wait for policy to be enforced using intruder CREATE as the probe.
+	// Mutation test coverage: when the writer groups check is dropped, this
+	// probe will still refuse the intruder (they're not in users either), and
+	// the system:masters CREATE assertion at line ~207 will fail.
 	untilEnforced(t, policy, func() (client.Object, error) {
 		b := agentgatewayBackend(run, "probe-"+strings.Repeat("x", len(scope)%3+1))
 		return b, asIntruder.Create(ctx, b)
@@ -159,12 +168,14 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 		}
 
 		// system:masters (default backendWriters.groups) is allowed
+		// MUTATION: Drop groups check → this assertion fails
 		if err := asAdmin.Create(ctx, agentgatewayBackend(ns, "admin-"+nsType)); err != nil {
 			t.Errorf("system:masters was refused in %s namespace: %v", nsType, err)
 		}
 	}
 
 	// GC finalizer removal is allowed for a non-listed identity
+	// MUTATION: Drop touched check → this assertion fails
 	owned := agentgatewayBackend(run, "gc-test")
 	if err := asOperator.Create(ctx, owned); err != nil {
 		t.Fatalf("create Backend for GC test: %v", err)
@@ -258,55 +269,44 @@ func TestBackendUpdateIsReserved(t *testing.T) {
 		t.Fatalf("create Backend: %v", err)
 	}
 
-	// A non-listed identity cannot update spec
-	var got unstructured.Unstructured
-	got.SetGroupVersionKind(backend.GroupVersionKind())
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
-		t.Fatal(err)
-	}
-	_ = unstructured.SetNestedField(got.Object, "Stateful", "spec", "mcp", "sessionRouting")
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
-		t.Errorf("a non-writer updated a Backend's spec: %v", err)
-	}
-
-	// A non-listed identity cannot update labels
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetLabels(map[string]string{"new": "label"})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
-		t.Errorf("a non-writer updated a Backend's labels: %v", err)
-	}
-
-	// A non-listed identity cannot update annotations
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetAnnotations(map[string]string{"new": "annotation"})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
-		t.Errorf("a non-writer updated a Backend's annotations: %v", err)
-	}
-
-	// A non-listed identity cannot add a finalizer
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetFinalizers([]string{"example.com/stall"})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
-		t.Errorf("a non-writer added a finalizer to a Backend: %v", err)
-	}
-
-	// A non-listed identity cannot add an ownerReference
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
-		t.Fatal(err)
-	}
-	got.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap",
-		Name: "gone", UID: "0f0e0d0c-0000-0000-0000-00000000dead"}})
-	if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
-		t.Errorf("a non-writer added an ownerReference to a Backend: %v", err)
+	// Table-driven substantive update tests
+	for _, tc := range []struct {
+		name   string
+		mutate func(*unstructured.Unstructured)
+	}{
+		{"spec", func(u *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(u.Object, "Stateful", "spec", "mcp", "sessionRouting")
+		}},
+		{"labels", func(u *unstructured.Unstructured) {
+			u.SetLabels(map[string]string{"new": "label"})
+		}},
+		{"annotations", func(u *unstructured.Unstructured) {
+			u.SetAnnotations(map[string]string{"new": "annotation"})
+		}},
+		{"finalizer", func(u *unstructured.Unstructured) {
+			u.SetFinalizers([]string{"example.com/stall"})
+		}},
+		{"ownerReference", func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap",
+				Name: "gone", UID: "0f0e0d0c-0000-0000-0000-00000000dead"}})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got unstructured.Unstructured
+			got.SetGroupVersionKind(backend.GroupVersionKind())
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
+				t.Fatal(err)
+			}
+			tc.mutate(&got)
+			if err := asIntruder.Update(ctx, &got); !refusedWith(err, policy, notABackendWriter) {
+				t.Errorf("a non-writer updated a Backend's %s: %v", tc.name, err)
+			}
+		})
 	}
 
 	// A listed user CAN update
+	var got unstructured.Unstructured
+	got.SetGroupVersionKind(backend.GroupVersionKind())
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(backend), &got); err != nil {
 		t.Fatal(err)
 	}
