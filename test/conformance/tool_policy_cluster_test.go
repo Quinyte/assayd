@@ -5,18 +5,20 @@
 
 // Tool policy conformance: gating measurements for design 30's native tool
 // policy, run against agentgateway 1.8.1 BEFORE any operator code is written.
-// Every G1-G5 measurement here is an observation that the owner decides the
-// fallback for; nothing is assumed.
 //
-// The measurements are recorded to docs/research/tool-policy-gate-agw-1.8.1-2026-12.md.
-// No operator runs in this suite.
+// These tests ASSERT enforcement, not just attachment. AGENTS.md rule 1 says
+// mutation-check every assertion: if the rule does not cause the test to fail
+// when removed, the test proves nothing.
+//
+// FIXTURE SHAPE (design 30 requirement): ONE admin Backend IN THE GATEWAY
+// NAMESPACE with ONE `static.host` target. Routes and policies in the same
+// namespace. Listener uses `from: Same`.
 package conformance
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,43 +26,289 @@ import (
 )
 
 const (
-	// toolPolicyNS is the namespace for the tool policy conformance test.
-	toolPolicyNS = "conf-tool-policy"
-	// toolPolicyGatewayNS is the namespace for the Gateway.
-	toolPolicyGatewayNS = "conf-tool-policy-gw"
-	// toolPolicyGateway is the Gateway name.
-	toolPolicyGateway = "conf-tool-policy"
-	// toolPolicyBackend is the MCP Backend name.
-	toolPolicyBackend = "conf-mcp-backend"
-	// toolPolicyMcpServer is the MCP server deployment/service name.
-	toolPolicyMcpServer = "conf-mcpserver"
-	// toolPolicyCurlPod is the traffic Pod for sending MCP requests.
-	toolPolicyCurlPod = "conf-tool-policy-curl"
-	// toolPolicyCurlImage is the curl image for the traffic Pod.
-	toolPolicyCurlImage = "curlimages/curl@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69"
-	// toolPolicyMcpServerImage is built and loaded by the test.
-	toolPolicyMcpServerImage = "conf-mcpserver:test"
-	// toolPolicyPort is the Gateway listener port.
-	toolPolicyPort = 8080
+	// All objects live in the Gateway namespace (design 30 requirement).
+	tpGatewayNS     = "conf-tp-gw"
+	tpGateway       = "conf-tp"
+	tpBackend       = "conf-tp-backend"
+	tpMcpServerDep  = "conf-tp-mcpserver"
+	tpMcpServerSvc  = "conf-tp-mcpserver"
+	tpCurlPod       = "conf-tp-curl"
+	tpCurlPod2      = "conf-tp-curl2"
+	tpCurlImage     = "curlimages/curl@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69"
+	tpPort          = 8080
+	tpRefusalCode   = -32602 // JSON-RPC error code for unknown resource
+	tpRefusalMsg    = "unknown resource"
+	tpRateLimitText = "rate limit exceeded"
 )
 
-// toolPolicyRunID keeps each run's objects apart.
-var toolPolicyRunID = strconv.FormatInt(time.Now().Unix()%100000, 36)
+// tpRunID keeps each run's objects apart.
+var tpRunID = strconv.FormatInt(time.Now().Unix()%100000, 36)
 
-func toolPolicyHostA() string { return "route-a-" + toolPolicyRunID + ".tools.local" }
-func toolPolicyHostB() string { return "route-b-" + toolPolicyRunID + ".tools.local" }
+// tpMcpImage is set by the harness; conformance-cluster.sh exports it.
+func tpMcpImage() string {
+	img := os.Getenv("CONF_MCP_IMAGE")
+	if img == "" {
+		return "conf-tp-mcpserver:" + tpRunID
+	}
+	return img
+}
 
-// toolPolicyFixture sets up the shared fixture for all tool policy tests.
-func toolPolicyFixture(t *testing.T) string {
+// tpHost returns a unique hostname for a test phase.
+func tpHost(name string) string {
+	return name + "-" + tpRunID + ".tools.local"
+}
+
+// mcpResp holds a parsed MCP JSON-RPC response.
+type mcpResp struct {
+	code    int
+	body    string
+	jsonRPC map[string]any
+}
+
+// sendMCPFrom sends an MCP JSON-RPC request from a specific pod.
+func sendMCPFrom(t *testing.T, pod, gw string, port int, host, method string, params any) mcpResp {
 	t.Helper()
-	requireSliceAgentgateway(t) // reuse the version check
+	body := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
+	if params != nil {
+		body["params"] = params
+	}
+	jsonBody, _ := json.Marshal(body)
 
-	// Create namespaces and Gateway
+	args := []string{"exec", pod, "-n", tpGatewayNS, "--", "curl", "-sS", "--max-time", "15",
+		"-X", "POST", "-H", "Host: " + host,
+		"-H", "Content-Type: application/json",
+		"-H", "Accept: application/json, text/event-stream",
+		"-d", string(jsonBody), "-w", "\n%{http_code}",
+		fmt.Sprintf("http://%s:%d/mcp", gw, port)}
+	out, _ := kubectl(t, args...)
+
+	resp := mcpResp{}
+	i := strings.LastIndex(out, "\n")
+	if i >= 0 {
+		resp.code, _ = strconv.Atoi(strings.TrimSpace(out[i+1:]))
+		resp.body = out[:i]
+	} else {
+		resp.body = out
+	}
+
+	// Parse SSE format
+	payload := resp.body
+	for _, line := range strings.Split(resp.body, "\n") {
+		if after, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+			payload = strings.TrimSpace(after)
+			break
+		}
+	}
+	_ = json.Unmarshal([]byte(payload), &resp.jsonRPC)
+	return resp
+}
+
+// sendMCPNotification sends a JSON-RPC notification (no id field).
+func sendMCPNotification(t *testing.T, gw string, port int, host, method string, params any) mcpResp {
+	t.Helper()
+	body := map[string]any{"jsonrpc": "2.0", "method": method}
+	if params != nil {
+		body["params"] = params
+	}
+	jsonBody, _ := json.Marshal(body)
+
+	args := []string{"exec", tpCurlPod, "-n", tpGatewayNS, "--", "curl", "-sS", "--max-time", "15",
+		"-X", "POST", "-H", "Host: " + host,
+		"-H", "Content-Type: application/json",
+		"-H", "Accept: application/json, text/event-stream",
+		"-d", string(jsonBody), "-w", "\n%{http_code}",
+		fmt.Sprintf("http://%s:%d/mcp", gw, port)}
+	out, _ := kubectl(t, args...)
+
+	resp := mcpResp{}
+	i := strings.LastIndex(out, "\n")
+	if i >= 0 {
+		resp.code, _ = strconv.Atoi(strings.TrimSpace(out[i+1:]))
+		resp.body = out[:i]
+	} else {
+		resp.body = out
+	}
+	return resp
+}
+
+// sendMCP sends from the first curl pod.
+func sendMCP(t *testing.T, gw string, port int, host, method string, params any) mcpResp {
+	return sendMCPFrom(t, tpCurlPod, gw, port, host, method, params)
+}
+
+// toolNames extracts tool names from a tools/list response.
+func toolNames(resp mcpResp) map[string]bool {
+	names := map[string]bool{}
+	res, _ := resp.jsonRPC["result"].(map[string]any)
+	list, _ := res["tools"].([]any)
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			if n, ok := m["name"].(string); ok {
+				names[n] = true
+			}
+		}
+	}
+	return names
+}
+
+// mcpError extracts the error message and code from a JSON-RPC error response.
+func mcpError(resp mcpResp) (code int, msg string) {
+	if err, ok := resp.jsonRPC["error"].(map[string]any); ok {
+		if c, ok := err["code"].(float64); ok {
+			code = int(c)
+		}
+		if m, ok := err["message"].(string); ok {
+			msg = m
+		}
+	}
+	return
+}
+
+// mcpResultText extracts the text content from a successful MCP result.
+func mcpResultText(resp mcpResp) string {
+	res, _ := resp.jsonRPC["result"].(map[string]any)
+	content, _ := res["content"].([]any)
+	if len(content) == 0 {
+		return ""
+	}
+	first, _ := content[0].(map[string]any)
+	text, _ := first["text"].(string)
+	return text
+}
+
+// requireSuccess asserts HTTP 200 with expected echo result and no error.
+// An empty 200 is a failure.
+func requireSuccess(t *testing.T, resp mcpResp, expectedSubstr, context string) {
+	t.Helper()
+	if resp.code != 200 {
+		t.Fatalf("%s: expected HTTP 200, got %d: %s", context, resp.code, resp.body)
+	}
+	if _, errMsg := mcpError(resp); errMsg != "" {
+		t.Fatalf("%s: unexpected error: %s", context, resp.body)
+	}
+	res, _ := resp.jsonRPC["result"].(map[string]any)
+	if isErr, _ := res["isError"].(bool); isErr {
+		t.Fatalf("%s: result.isError=true: %s", context, resp.body)
+	}
+	text := mcpResultText(resp)
+	if text == "" {
+		t.Fatalf("%s: empty result text: %s", context, resp.body)
+	}
+	if !strings.Contains(text, expectedSubstr) {
+		t.Fatalf("%s: expected result containing %q, got %q", context, expectedSubstr, text)
+	}
+}
+
+// requireThrottle asserts HTTP 200 with isError:true and rate-limit text.
+func requireThrottle(t *testing.T, resp mcpResp, context string) {
+	t.Helper()
+	if resp.code != 200 {
+		t.Fatalf("%s: expected HTTP 200 for throttle, got %d: %s", context, resp.code, resp.body)
+	}
+	res, _ := resp.jsonRPC["result"].(map[string]any)
+	if isErr, _ := res["isError"].(bool); !isErr {
+		t.Fatalf("%s: expected result.isError=true for throttle: %s", context, resp.body)
+	}
+	text := mcpResultText(resp)
+	if !strings.Contains(text, tpRateLimitText) {
+		t.Fatalf("%s: expected throttle text containing %q, got %q", context, tpRateLimitText, text)
+	}
+}
+
+// requireRefusal asserts the specific JSON-RPC refusal code and message.
+func requireRefusal(t *testing.T, resp mcpResp, context string) {
+	t.Helper()
+	code, msg := mcpError(resp)
+	if code != tpRefusalCode {
+		t.Fatalf("%s: expected error code %d, got %d: %s", context, tpRefusalCode, code, resp.body)
+	}
+	if msg != tpRefusalMsg {
+		t.Fatalf("%s: expected error message %q, got %q", context, tpRefusalMsg, msg)
+	}
+}
+
+// waitForMCP retries until the MCP backend answers (not 503).
+func waitForMCP(t *testing.T, gw string, port int, host string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		resp := sendMCP(t, gw, port, host, "tools/list", nil)
+		if resp.code == 200 && resp.jsonRPC["result"] != nil {
+			return
+		}
+		time.Sleep(3 * time.Second)
+	}
+	t.Fatalf("MCP backend at %s never became ready", host)
+}
+
+// readRouteReport reads the route's status for the specified Gateway.
+func readRouteReport(t *testing.T, route string) (map[string]ancestorCondition, int64, string) {
+	t.Helper()
+	return readRouteReportOn(t, tpGatewayNS, tpGatewayNS, tpGateway, route)
+}
+
+// requireRouteAcceptedCurrent requires the route's status to show Accepted=True
+// reason Accepted and ResolvedRefs=True at the route's current generation.
+func requireRouteAcceptedCurrent(t *testing.T, route, context string) {
+	t.Helper()
+	conds, gen, problem := readRouteReport(t, route)
+	if problem != "" {
+		t.Fatalf("%s: %s", context, problem)
+	}
+	acc, hasAcc := conds["Accepted"]
+	refs, hasRefs := conds["ResolvedRefs"]
+	if !hasAcc || acc.Status != "True" || acc.Reason != "Accepted" {
+		t.Fatalf("%s: route %s at gen %d has Accepted=%s reason=%s, want Accepted=True reason=Accepted",
+			context, route, gen, acc.Status, acc.Reason)
+	}
+	if !hasRefs || refs.Status != "True" {
+		t.Fatalf("%s: route %s at gen %d has ResolvedRefs=%s, want True",
+			context, route, gen, refs.Status)
+	}
+}
+
+// readPolicyReport reads the policy's status for the specified Gateway.
+func readPolicyReport(t *testing.T, policy string) (ancestorReport, string, bool) {
+	t.Helper()
+	return readPolicyAncestorOn(t, tpGatewayNS, tpGatewayNS, tpGateway, policy)
+}
+
+// requirePolicyConvergedCurrent requires the policy's status to show Accepted=True
+// reason Valid and Attached=True at the policy's current generation.
+func requirePolicyConvergedCurrent(t *testing.T, policy, context string) {
+	t.Helper()
+	rep, raw, current := readPolicyReport(t, policy)
+	if !current {
+		t.Fatalf("%s: policy %s status is not current: %s", context, policy, raw)
+	}
+	if !rep.converged() {
+		t.Fatalf("%s: policy %s not converged: %s", context, policy, raw)
+	}
+}
+
+// logProxyInfo logs the proxy image digest and replica count.
+func logProxyInfo(t *testing.T) {
+	t.Helper()
+	// Get proxy pod image ID (digest)
+	out, _ := kubectl(t, "get", "pods", "-n", tpGatewayNS, "-l", "gateway.networking.k8s.io/gateway-name="+tpGateway,
+		"-o", "jsonpath={.items[0].status.containerStatuses[0].imageID}")
+	t.Logf("Proxy image ID: %s", strings.TrimSpace(out))
+
+	// Get replica count
+	out, _ = kubectl(t, "get", "deploy", tpGateway, "-n", tpGatewayNS, "-o", "jsonpath={.status.replicas}")
+	t.Logf("Proxy replicas: %s", strings.TrimSpace(out))
+}
+
+// tpFixture sets up the shared fixture for all tool policy tests.
+func tpFixture(t *testing.T) string {
+	t.Helper()
+	requireSliceAgentgateway(t)
+
+	mcpImg := tpMcpImage()
+	t.Logf("MCP server image: %s", mcpImg)
+
+	// Create namespace and Gateway with from: Same
 	if err := apply(t, fmt.Sprintf(`
-apiVersion: v1
-kind: Namespace
-metadata: {name: %s}
----
 apiVersion: v1
 kind: Namespace
 metadata: {name: %s}
@@ -74,8 +322,8 @@ spec:
   - name: http
     port: %d
     protocol: HTTP
-    allowedRoutes: {namespaces: {from: Selector, selector: {matchLabels: {kubernetes.io/metadata.name: %s}}}}`,
-		toolPolicyNS, toolPolicyGatewayNS, toolPolicyGateway, toolPolicyGatewayNS, toolPolicyPort, toolPolicyNS)); err != nil {
+    allowedRoutes: {namespaces: {from: Same}}`,
+		tpGatewayNS, tpGateway, tpGatewayNS, tpPort)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -93,6 +341,7 @@ spec:
       containers:
       - name: mcpserver
         image: %s
+        imagePullPolicy: IfNotPresent
         ports: [{containerPort: 8080}]
         readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 1}
 ---
@@ -101,27 +350,32 @@ kind: Service
 metadata: {name: %s, namespace: %s}
 spec:
   selector: {app: %s}
-  ports: [{port: 80, targetPort: 8080}]`,
-		toolPolicyMcpServer, toolPolicyNS, toolPolicyMcpServer, toolPolicyMcpServer, toolPolicyMcpServerImage,
-		toolPolicyMcpServer, toolPolicyNS, toolPolicyMcpServer)); err != nil {
+  ports: [{port: 8080, targetPort: 8080}]`,
+		tpMcpServerDep, tpGatewayNS, tpMcpServerDep, tpMcpServerDep, mcpImg,
+		tpMcpServerSvc, tpGatewayNS, tpMcpServerDep)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Create the MCP Backend pointing to the mcpserver Service
+	// Design 30 shape: Backend with static.host target in Gateway namespace.
+	// NOTE: static.port is REQUIRED (measured finding).
+	mcpHost := fmt.Sprintf("%s.%s.svc.cluster.local", tpMcpServerSvc, tpGatewayNS)
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayBackend
 metadata: {name: %s, namespace: %s}
 spec:
   mcp:
+    sessionRouting: Stateless
     targets:
     - name: mcpserver
-      static: {host: %s.%s.svc.cluster.local, port: 80, path: /mcp, protocol: StreamableHTTP}`,
-		toolPolicyBackend, toolPolicyNS, toolPolicyMcpServer, toolPolicyNS)); err != nil {
+      static:
+        host: %s
+        port: 8080`,
+		tpBackend, tpGatewayNS, mcpHost)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Deploy the curl Pod for traffic
+	// Deploy curl Pods for traffic (two sources for G4 bucket isolation)
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: v1
 kind: Pod
@@ -131,111 +385,73 @@ spec:
   containers:
   - name: c
     image: %s
+    command: ["sleep", "infinity"]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: %s, namespace: %s}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: c
+    image: %s
     command: ["sleep", "infinity"]`,
-		toolPolicyCurlPod, toolPolicyNS, toolPolicyCurlImage)); err != nil {
+		tpCurlPod, tpGatewayNS, tpCurlImage,
+		tpCurlPod2, tpGatewayNS, tpCurlImage)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Wait for Gateway to be programmed
+	// Wait for Gateway, MCP server, and both curl pods
 	for _, args := range [][]string{
-		{"wait", "--for=condition=Programmed", "gateway/" + toolPolicyGateway, "-n", toolPolicyGatewayNS, "--timeout=300s"},
-		{"rollout", "status", "deploy/" + toolPolicyGateway, "-n", toolPolicyGatewayNS, "--timeout=600s"},
-		{"rollout", "status", "deploy/" + toolPolicyMcpServer, "-n", toolPolicyNS, "--timeout=300s"},
-		{"wait", "--for=condition=Ready", "pod/" + toolPolicyCurlPod, "-n", toolPolicyNS, "--timeout=300s"},
+		{"wait", "--for=condition=Programmed", "gateway/" + tpGateway, "-n", tpGatewayNS, "--timeout=300s"},
+		{"rollout", "status", "deploy/" + tpGateway, "-n", tpGatewayNS, "--timeout=600s"},
+		{"rollout", "status", "deploy/" + tpMcpServerDep, "-n", tpGatewayNS, "--timeout=300s"},
+		{"wait", "--for=condition=Ready", "pod/" + tpCurlPod, "-n", tpGatewayNS, "--timeout=300s"},
+		{"wait", "--for=condition=Ready", "pod/" + tpCurlPod2, "-n", tpGatewayNS, "--timeout=300s"},
 	} {
 		if out, err := kubectl(t, args...); err != nil {
 			ev, _ := kubectl(t, "get", "events", "-A", "--sort-by=.lastTimestamp")
-			t.Fatalf("the tool policy fixture never became ready at `kubectl %s`: %s\nrecent events:\n%s",
+			t.Fatalf("fixture not ready at `kubectl %s`: %s\nrecent events:\n%s",
 				strings.Join(args, " "), out, tail(ev, 20))
 		}
 	}
 
-	// Return the Gateway Service address
-	out, err := kubectl(t, "get", "svc", "-n", toolPolicyGatewayNS,
-		"-l", "gateway.networking.k8s.io/gateway-name="+toolPolicyGateway, "-o", "jsonpath={.items[0].metadata.name}")
+	logProxyInfo(t)
+
+	out, err := kubectl(t, "get", "svc", "-n", tpGatewayNS,
+		"-l", "gateway.networking.k8s.io/gateway-name="+tpGateway, "-o", "jsonpath={.items[0].metadata.name}")
 	if err != nil || strings.TrimSpace(out) == "" {
-		t.Fatalf("Gateway %s/%s has no Service: %s", toolPolicyGatewayNS, toolPolicyGateway, out)
+		t.Fatalf("Gateway %s/%s has no Service: %s", tpGatewayNS, tpGateway, out)
 	}
-	return strings.TrimSpace(out) + "." + toolPolicyGatewayNS + ".svc.cluster.local"
+	return strings.TrimSpace(out) + "." + tpGatewayNS + ".svc.cluster.local"
 }
 
-// mcpRequest sends an MCP JSON-RPC request and returns the response.
-type mcpResponse struct {
-	code    int
-	body    string
-	jsonRPC map[string]any
-}
-
-func sendMCP(t *testing.T, gw string, port int, host, method string, params any) mcpResponse {
+// cleanupRoute deletes a route and its policy idempotently.
+func cleanupRoute(t *testing.T, route, policy string) {
 	t.Helper()
-	body := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
-	if params != nil {
-		body["params"] = params
+	_, _ = kubectl(t, "delete", "httproute", route, "-n", tpGatewayNS, "--ignore-not-found", "--wait=false")
+	if policy != "" {
+		_, _ = kubectl(t, "delete", "agentgatewaypolicy", policy, "-n", tpGatewayNS, "--ignore-not-found", "--wait=false")
 	}
-	jsonBody, _ := json.Marshal(body)
-
-	// MCP StreamableHTTP requires Accept header with both application/json and text/event-stream
-	args := []string{"exec", toolPolicyCurlPod, "-n", toolPolicyNS, "--", "curl", "-s", "--max-time", "10",
-		"-X", "POST", "-H", "Host: " + host,
-		"-H", "Content-Type: application/json",
-		"-H", "Accept: application/json, text/event-stream",
-		"-d", string(jsonBody), "-w", "\n%{http_code}",
-		fmt.Sprintf("http://%s:%d/mcp", gw, port)}
-	out, _ := kubectl(t, args...)
-
-	resp := mcpResponse{}
-	i := strings.LastIndex(out, "\n")
-	if i >= 0 {
-		resp.code, _ = strconv.Atoi(strings.TrimSpace(out[i+1:]))
-		resp.body = out[:i]
-		_ = json.Unmarshal([]byte(resp.body), &resp.jsonRPC)
-	} else {
-		resp.body = out
-	}
-	return resp
-}
-
-// initializeMCP performs the MCP handshake (initialize + notifications/initialized).
-func initializeMCP(t *testing.T, gw string, port int, host string) {
-	t.Helper()
-	resp := sendMCP(t, gw, port, host, "initialize", map[string]any{
-		"protocolVersion": "2025-11-25",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "conformance-test", "version": "0.1.0"},
-	})
-	if resp.code != 200 {
-		t.Fatalf("MCP initialize failed with HTTP %d: %s", resp.code, resp.body)
-	}
-
-	// Send notifications/initialized (no response expected)
-	args := []string{"exec", toolPolicyCurlPod, "-n", toolPolicyNS, "--", "curl", "-s", "--max-time", "10",
-		"-X", "POST", "-H", "Host: " + host,
-		"-H", "Content-Type: application/json",
-		"-H", "Accept: application/json, text/event-stream",
-		"-d", `{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		fmt.Sprintf("http://%s:%d/mcp", gw, port)}
-	_, _ = kubectl(t, args...)
 }
 
 // TestSliceToolPolicyG1RouteAttachedAuthorization measures whether route-attached
 // backend.mcp.authorization is enforced on 1.8.1.
 func TestSliceToolPolicyG1RouteAttachedAuthorization(t *testing.T) {
-	gw := toolPolicyFixture(t)
-	routeA := "route-a-" + toolPolicyRunID
-	routeB := "route-b-" + toolPolicyRunID
-	policyA := "policy-a-" + toolPolicyRunID
-	policyB := "policy-b-" + toolPolicyRunID
-	hostA := toolPolicyHostA()
-	hostB := toolPolicyHostB()
+	gw := tpFixture(t)
+	routeA := "g1-route-a-" + tpRunID
+	routeB := "g1-route-b-" + tpRunID
+	policyA := "g1-pol-a-" + tpRunID
+	policyB := "g1-pol-b-" + tpRunID
+	hostA := tpHost("g1-a")
+	hostB := tpHost("g1-b")
 
 	t.Cleanup(func() {
-		kubectl(t, "delete", "httproute", routeA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "httproute", routeB, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyB, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
+		cleanupRoute(t, routeA, policyA)
+		cleanupRoute(t, routeB, policyB)
 	})
 
-	// Create routes with backendRefs (not staging in G1)
+	// Create routes with backendRefs
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -258,14 +474,23 @@ spec:
   rules:
   - matches: [{path: {type: PathPrefix, value: /}}]
     backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
-		routeA, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostA, toolPolicyBackend,
-		routeB, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostB, toolPolicyBackend)); err != nil {
+		routeA, tpGatewayNS, tpGateway, tpGatewayNS, hostA, tpBackend,
+		routeB, tpGatewayNS, tpGateway, tpGatewayNS, hostB, tpBackend)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Create policies with backend.mcp.authorization targeting the routes
-	// Route A: Require echo_text only
-	// Route B: Require delete_everything only
+	waitForMCP(t, gw, tpPort, hostA, 2*time.Minute)
+	waitForMCP(t, gw, tpPort, hostB, 30*time.Second)
+
+	// BASELINE: before any policy, BOTH tools are visible
+	listABaseline := sendMCP(t, gw, tpPort, hostA, "tools/list", nil)
+	namesA := toolNames(listABaseline)
+	t.Logf("Baseline Route A tools/list: %v", namesA)
+	if !namesA["echo_text"] || !namesA["delete_everything"] {
+		t.Fatalf("baseline failed: without policy, Route A must show both tools: %v", namesA)
+	}
+
+	// Apply policies
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -292,141 +517,102 @@ spec:
         action: Require
         policy:
           matchExpressions: ['mcp.tool.name == "delete_everything"']`,
-		policyA, toolPolicyNS, routeA,
-		policyB, toolPolicyNS, routeB)); err != nil {
+		policyA, tpGatewayNS, routeA,
+		policyB, tpGatewayNS, routeB)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Wait for policies to attach
-	time.Sleep(5 * time.Second) // Give the controller time to reconcile
-	csA, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyA)
-	csB, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyB)
+	requirePolicyConvergedCurrent(t, policyA, "policy A")
+	requirePolicyConvergedCurrent(t, policyB, "policy B")
+	time.Sleep(5 * time.Second)
 
-	t.Logf("G1 policy A status: %v", csA)
-	t.Logf("G1 policy B status: %v", csB)
+	// G1a: Route A tools/list should show ONLY echo_text
+	var listAFiltered mcpResp
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		listAFiltered = sendMCP(t, gw, tpPort, hostA, "tools/list", nil)
+		names := toolNames(listAFiltered)
+		if !names["delete_everything"] {
+			break
+		}
+		time.Sleep(3 * time.Second)
+	}
+	namesAFiltered := toolNames(listAFiltered)
+	t.Logf("Route A tools/list (with policy): %v", namesAFiltered)
 
-	// Record observation: are policies attached?
-	if csA["Attached"] != "True" || csB["Attached"] != "True" {
-		t.Logf("G1 OBSERVATION: policies did not attach. Policy A Attached=%s, Policy B Attached=%s",
-			csA["Attached"], csB["Attached"])
+	if namesAFiltered["delete_everything"] {
+		t.Errorf("Route A still shows delete_everything - policy not enforced: %v", namesAFiltered)
+	}
+	if !namesAFiltered["echo_text"] {
+		t.Errorf("Route A does not show echo_text - policy filtered wrong tool: %v", namesAFiltered)
 	}
 
-	// Initialize MCP sessions
-	initializeMCP(t, gw, toolPolicyPort, hostA)
-	initializeMCP(t, gw, toolPolicyPort, hostB)
-
-	// Test tools/list on route A: should show echo_text only if authorization filters
-	listA := sendMCP(t, gw, toolPolicyPort, hostA, "tools/list", nil)
-	t.Logf("G1 Route A tools/list: HTTP %d, body=%s", listA.code, listA.body)
-
-	// Test tools/list on route B: should show delete_everything only if authorization filters
-	listB := sendMCP(t, gw, toolPolicyPort, hostB, "tools/list", nil)
-	t.Logf("G1 Route B tools/list: HTTP %d, body=%s", listB.code, listB.body)
-
-	// Test tools/call echo_text through route A (should succeed)
-	callEchoA := sendMCP(t, gw, toolPolicyPort, hostA, "tools/call", map[string]any{
+	// G1b: Route A tools/call echo_text should succeed with expected result
+	callEchoA := sendMCP(t, gw, tpPort, hostA, "tools/call", map[string]any{
 		"name": "echo_text", "arguments": map[string]any{"text": "test"},
 	})
-	t.Logf("G1 Route A tools/call echo_text: HTTP %d, body=%s", callEchoA.code, callEchoA.body)
+	t.Logf("Route A tools/call echo_text: HTTP %d, body=%s", callEchoA.code, callEchoA.body)
+	requireSuccess(t, callEchoA, "echo: test", "Route A echo_text")
 
-	// Test tools/call delete_everything through route A (should be refused)
-	callDeleteA := sendMCP(t, gw, toolPolicyPort, hostA, "tools/call", map[string]any{
+	// G1c: Route A tools/call delete_everything should be REFUSED
+	callDeleteA := sendMCP(t, gw, tpPort, hostA, "tools/call", map[string]any{
 		"name": "delete_everything", "arguments": map[string]any{"text": "test"},
 	})
-	t.Logf("G1 Route A tools/call delete_everything (should be refused): HTTP %d, body=%s", callDeleteA.code, callDeleteA.body)
+	t.Logf("Route A tools/call delete_everything: HTTP %d, body=%s", callDeleteA.code, callDeleteA.body)
+	requireRefusal(t, callDeleteA, "Route A delete_everything")
 
-	// Test tools/call delete_everything through route B (should succeed)
-	callDeleteB := sendMCP(t, gw, toolPolicyPort, hostB, "tools/call", map[string]any{
+	// G1d: Route B tools/list should show ONLY delete_everything
+	listBFiltered := sendMCP(t, gw, tpPort, hostB, "tools/list", nil)
+	namesBFiltered := toolNames(listBFiltered)
+	t.Logf("Route B tools/list (with policy): %v", namesBFiltered)
+
+	if namesBFiltered["echo_text"] {
+		t.Errorf("Route B still shows echo_text - policy not enforced: %v", namesBFiltered)
+	}
+	if !namesBFiltered["delete_everything"] {
+		t.Errorf("Route B does not show delete_everything - policy filtered wrong tool: %v", namesBFiltered)
+	}
+
+	// G1e: Route B tools/call delete_everything should succeed
+	callDeleteB := sendMCP(t, gw, tpPort, hostB, "tools/call", map[string]any{
 		"name": "delete_everything", "arguments": map[string]any{"text": "test"},
 	})
-	t.Logf("G1 Route B tools/call delete_everything: HTTP %d, body=%s", callDeleteB.code, callDeleteB.body)
+	t.Logf("Route B tools/call delete_everything: HTTP %d", callDeleteB.code)
+	requireSuccess(t, callDeleteB, "deleted nothing", "Route B delete_everything")
 
-	// Test tools/call echo_text through route B (should be refused)
-	callEchoB := sendMCP(t, gw, toolPolicyPort, hostB, "tools/call", map[string]any{
+	// G1f: Route B tools/call echo_text should be REFUSED
+	callEchoB := sendMCP(t, gw, tpPort, hostB, "tools/call", map[string]any{
 		"name": "echo_text", "arguments": map[string]any{"text": "test"},
 	})
-	t.Logf("G1 Route B tools/call echo_text (should be refused): HTTP %d, body=%s", callEchoB.code, callEchoB.body)
+	t.Logf("Route B tools/call echo_text: HTTP %d, body=%s", callEchoB.code, callEchoB.body)
+	requireRefusal(t, callEchoB, "Route B echo_text")
 
-	// Record results for the research document
-	var sb strings.Builder
-	sb.WriteString("## G1: Route-attached authorization\n\n")
-	sb.WriteString(fmt.Sprintf("Policy A Attached: %s\n", csA["Attached"]))
-	sb.WriteString(fmt.Sprintf("Policy B Attached: %s\n", csB["Attached"]))
-	sb.WriteString(fmt.Sprintf("Route A tools/list: HTTP %d\n", listA.code))
-	sb.WriteString(fmt.Sprintf("Route B tools/list: HTTP %d\n", listB.code))
-	sb.WriteString(fmt.Sprintf("Route A echo_text: HTTP %d\n", callEchoA.code))
-	sb.WriteString(fmt.Sprintf("Route A delete_everything (refused?): HTTP %d, body=%s\n", callDeleteA.code, callDeleteA.body))
-	sb.WriteString(fmt.Sprintf("Route B delete_everything: HTTP %d\n", callDeleteB.code))
-	sb.WriteString(fmt.Sprintf("Route B echo_text (refused?): HTTP %d, body=%s\n", callEchoB.code, callEchoB.body))
-
-	// Check if authorization is enforced
-	// If not enforced: both tools work through both routes
-	// If enforced: echo_text refused on B, delete_everything refused on A
-	g1Enforced := false
-	if callDeleteA.code == 200 && callEchoB.code == 200 {
-		// Check if the response indicates an error from the gateway (not the backend)
-		if result, ok := callDeleteA.jsonRPC["result"].(map[string]any); ok {
-			if isErr, _ := result["isError"].(bool); isErr {
-				g1Enforced = true
-			}
-		}
-		if result, ok := callEchoB.jsonRPC["result"].(map[string]any); ok {
-			if isErr, _ := result["isError"].(bool); isErr {
-				g1Enforced = true
-			}
-		}
-	} else if callDeleteA.code != 200 || callEchoB.code != 200 {
-		// Non-200 suggests enforcement
-		g1Enforced = true
+	// --- MUTATION CHECK: Remove policy A, denied call SUCCEEDS ---
+	t.Log("Mutation: removing policy A")
+	if _, err := kubectl(t, "delete", "agentgatewaypolicy", policyA, "-n", tpGatewayNS, "--wait=true"); err != nil {
+		t.Fatalf("failed to delete policy A: %v", err)
 	}
+	time.Sleep(5 * time.Second)
 
-	if g1Enforced {
-		sb.WriteString("\n**VERDICT: Route-attached backend.mcp.authorization IS enforced**\n")
-	} else {
-		sb.WriteString("\n**VERDICT: Route-attached backend.mcp.authorization is NOT enforced. The owner must decide the fallback.**\n")
-	}
-
-	t.Logf("G1 results:\n%s", sb.String())
-
-	// Save to file for the research document
-	if err := appendToResearch(t, sb.String()); err != nil {
-		t.Logf("WARNING: could not append to research file: %v", err)
-	}
+	callDeleteAfterMutation := sendMCP(t, gw, tpPort, hostA, "tools/call", map[string]any{
+		"name": "delete_everything", "arguments": map[string]any{"text": "test"},
+	})
+	t.Logf("After mutation, Route A tools/call delete_everything: HTTP %d, body=%s",
+		callDeleteAfterMutation.code, callDeleteAfterMutation.body)
+	requireSuccess(t, callDeleteAfterMutation, "deleted nothing", "mutation: delete_everything should succeed")
 }
 
-// TestSliceToolPolicyG2Staging measures the staging pattern: backendless routes first,
-// then policies, wait for Attached, then add backendRef.
+// TestSliceToolPolicyG2Staging measures the staging pattern.
 func TestSliceToolPolicyG2Staging(t *testing.T) {
-	gw := toolPolicyFixture(t)
-	routeA := "stage-a-" + toolPolicyRunID
-	routeB := "stage-b-" + toolPolicyRunID
-	policyA := "stage-pol-a-" + toolPolicyRunID
-	policyB := "stage-pol-b-" + toolPolicyRunID
-	hostA := "stage-a-" + toolPolicyRunID + ".tools.local"
-	hostB := "stage-b-" + toolPolicyRunID + ".tools.local"
+	gw := tpFixture(t)
+	route := "g2-route-" + tpRunID
+	policy := "g2-pol-" + tpRunID
+	host := tpHost("g2")
 
-	t.Cleanup(func() {
-		kubectl(t, "delete", "httproute", routeA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "httproute", routeB, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyB, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-	})
+	t.Cleanup(func() { cleanupRoute(t, route, policy) })
 
-	var sb strings.Builder
-	sb.WriteString("## G2: Staging (backendless routes first)\n\n")
-
-	// Step 1: Create routes PREPARED (no backendRefs)
+	// Step 1: Create route PREPARED (no backendRefs)
 	if err := apply(t, fmt.Sprintf(`
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata: {name: %s, namespace: %s}
-spec:
-  parentRefs:
-  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
-  hostnames: [%q]
-  rules:
-  - matches: [{path: {type: PathPrefix, value: /}}]
----
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata: {name: %s, namespace: %s}
@@ -436,145 +622,17 @@ spec:
   hostnames: [%q]
   rules:
   - matches: [{path: {type: PathPrefix, value: /}}]`,
-		routeA, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostA,
-		routeB, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostB)); err != nil {
+		route, tpGatewayNS, tpGateway, tpGatewayNS, host)); err != nil {
 		t.Fatal(err)
 	}
-	sb.WriteString("Step 1: Created backendless routes\n")
 
-	// What does a request return on a backendless route?
-	time.Sleep(2 * time.Second)
-	respBackendless := sendMCP(t, gw, toolPolicyPort, hostA, "tools/list", nil)
-	sb.WriteString(fmt.Sprintf("Request to backendless route: HTTP %d, body=%s\n", respBackendless.code, respBackendless.body))
-	t.Logf("G2 backendless route response: HTTP %d, body=%s", respBackendless.code, respBackendless.body)
-
-	// Step 2: Write policies targeting the routes
-	if err := apply(t, fmt.Sprintf(`
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayPolicy
-metadata: {name: %s, namespace: %s}
-spec:
-  targetRefs:
-  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: %s}
-  backend:
-    mcp:
-      authorization:
-        action: Require
-        policy:
-          matchExpressions: ['mcp.tool.name == "echo_text"']
----
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayPolicy
-metadata: {name: %s, namespace: %s}
-spec:
-  targetRefs:
-  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: %s}
-  backend:
-    mcp:
-      authorization:
-        action: Require
-        policy:
-          matchExpressions: ['mcp.tool.name == "delete_everything"']`,
-		policyA, toolPolicyNS, routeA,
-		policyB, toolPolicyNS, routeB)); err != nil {
-		t.Fatal(err)
-	}
-	sb.WriteString("Step 2: Created policies targeting routes\n")
-
-	// Step 3: Wait for policy Accepted=True AND Attached status
+	// Wait for route status to be current
 	time.Sleep(3 * time.Second)
-	csA, refA := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyA)
-	csB, refB := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyB)
-	sb.WriteString(fmt.Sprintf("Policy A conditions: %v, ancestorRef: %v\n", csA, refA))
-	sb.WriteString(fmt.Sprintf("Policy B conditions: %v, ancestorRef: %v\n", csB, refB))
-	t.Logf("G2 Policy A: %v, ref: %v", csA, refA)
-	t.Logf("G2 Policy B: %v, ref: %v", csB, refB)
 
-	// Note: sectionName is absent in 1.8.1 policy ancestors
-	sb.WriteString("Note: observedGeneration and sectionName checked here\n")
+	// Read backendless route's status: require EXACT, CURRENT tuple
+	requireRouteAcceptedCurrent(t, route, "backendless route before policy")
 
-	// Step 4: Add backendRefs to routes
-	if err := apply(t, fmt.Sprintf(`
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata: {name: %s, namespace: %s}
-spec:
-  parentRefs:
-  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
-  hostnames: [%q]
-  rules:
-  - matches: [{path: {type: PathPrefix, value: /}}]
-    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata: {name: %s, namespace: %s}
-spec:
-  parentRefs:
-  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
-  hostnames: [%q]
-  rules:
-  - matches: [{path: {type: PathPrefix, value: /}}]
-    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
-		routeA, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostA, toolPolicyBackend,
-		routeB, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostB, toolPolicyBackend)); err != nil {
-		t.Fatal(err)
-	}
-	sb.WriteString("Step 4: Added backendRefs to routes\n")
-
-	// Step 5: Verify routes serve
-	time.Sleep(3 * time.Second)
-	initializeMCP(t, gw, toolPolicyPort, hostA)
-	respWithBackend := sendMCP(t, gw, toolPolicyPort, hostA, "tools/list", nil)
-	sb.WriteString(fmt.Sprintf("Request after backendRef added: HTTP %d\n", respWithBackend.code))
-	t.Logf("G2 with backend: HTTP %d, body=%s", respWithBackend.code, respWithBackend.body)
-
-	// Final status snapshot
-	csAFinal, refAFinal := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyA)
-	sb.WriteString(fmt.Sprintf("Final Policy A conditions: %v, ancestorRef: %v\n", csAFinal, refAFinal))
-
-	sb.WriteString("\n**VERDICT: Staging pattern measured. See status snapshots above.**\n")
-	t.Logf("G2 results:\n%s", sb.String())
-
-	if err := appendToResearch(t, sb.String()); err != nil {
-		t.Logf("WARNING: could not append to research file: %v", err)
-	}
-}
-
-// TestSliceToolPolicyG3RequireVsInheritedAllow measures Require vs an inherited Allow.
-func TestSliceToolPolicyG3RequireVsInheritedAllow(t *testing.T) {
-	gw := toolPolicyFixture(t)
-	routeA := "g3-route-a-" + toolPolicyRunID
-	policyRoute := "g3-pol-route-" + toolPolicyRunID
-	policyGateway := "g3-pol-gw-" + toolPolicyRunID
-	hostA := "g3-a-" + toolPolicyRunID + ".tools.local"
-
-	t.Cleanup(func() {
-		kubectl(t, "delete", "httproute", routeA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyRoute, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyGateway, "-n", toolPolicyGatewayNS, "--ignore-not-found", "--wait=false")
-	})
-
-	var sb strings.Builder
-	sb.WriteString("## G3: Require vs inherited Allow\n\n")
-
-	// Create route with backend
-	if err := apply(t, fmt.Sprintf(`
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata: {name: %s, namespace: %s}
-spec:
-  parentRefs:
-  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
-  hostnames: [%q]
-  rules:
-  - matches: [{path: {type: PathPrefix, value: /}}]
-    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
-		routeA, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostA, toolPolicyBackend)); err != nil {
-		t.Fatal(err)
-	}
-
-	// Route-level policy: Require echo_text only
+	// Step 2: Write policy targeting the route
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -588,21 +646,128 @@ spec:
         action: Require
         policy:
           matchExpressions: ['mcp.tool.name == "echo_text"']`,
-		policyRoute, toolPolicyNS, routeA)); err != nil {
+		policy, tpGatewayNS, route)); err != nil {
 		t.Fatal(err)
 	}
 
-	time.Sleep(5 * time.Second)
-	initializeMCP(t, gw, toolPolicyPort, hostA)
+	// Step 3: Require policy Accepted=True/Valid AND Attached=True at current gen BEFORE publishing
+	requirePolicyConvergedCurrent(t, policy, "policy on backendless route before publish")
 
-	// Test: delete_everything should be refused by route policy
-	callDeleteBefore := sendMCP(t, gw, toolPolicyPort, hostA, "tools/call", map[string]any{
+	// Step 4: Add backendRef (publish)
+	if err := apply(t, fmt.Sprintf(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: %s, namespace: %s}
+spec:
+  parentRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
+  hostnames: [%q]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: /}}]
+    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
+		route, tpGatewayNS, tpGateway, tpGatewayNS, host, tpBackend)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 5: Verify routes serve with filtering - non-empty filtered list
+	waitForMCP(t, gw, tpPort, host, 2*time.Minute)
+	time.Sleep(5 * time.Second)
+
+	listWithBackend := sendMCP(t, gw, tpPort, host, "tools/list", nil)
+	names := toolNames(listWithBackend)
+	t.Logf("After backend added, tools/list: %v", names)
+
+	if len(names) == 0 {
+		t.Errorf("After backend added, tools/list should be non-empty")
+	}
+	if names["delete_everything"] {
+		t.Errorf("After staging, policy should filter delete_everything: %v", names)
+	}
+	if !names["echo_text"] {
+		t.Errorf("After staging, echo_text should be visible: %v", names)
+	}
+}
+
+// TestSliceToolPolicyG3RequireVsInheritedAllow measures Require vs an inherited Allow.
+// Uses a RESTRICTIVE Gateway Allow that changes control route behavior.
+func TestSliceToolPolicyG3RequireVsInheritedAllow(t *testing.T) {
+	gw := tpFixture(t)
+	routeTest := "g3-route-test-" + tpRunID
+	routeCtrl := "g3-route-ctrl-" + tpRunID
+	policyRoute := "g3-pol-route-" + tpRunID
+	policyGateway := "g3-pol-gw-" + tpRunID
+	hostTest := tpHost("g3-test")
+	hostCtrl := tpHost("g3-ctrl")
+
+	t.Cleanup(func() {
+		cleanupRoute(t, routeTest, policyRoute)
+		cleanupRoute(t, routeCtrl, "")
+		_, _ = kubectl(t, "delete", "agentgatewaypolicy", policyGateway, "-n", tpGatewayNS, "--ignore-not-found", "--wait=false")
+	})
+
+	// Create test route and control route
+	if err := apply(t, fmt.Sprintf(`
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: %s, namespace: %s}
+spec:
+  parentRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
+  hostnames: [%q]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: /}}]
+    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: %s, namespace: %s}
+spec:
+  parentRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
+  hostnames: [%q]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: /}}]
+    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
+		routeTest, tpGatewayNS, tpGateway, tpGatewayNS, hostTest, tpBackend,
+		routeCtrl, tpGatewayNS, tpGateway, tpGatewayNS, hostCtrl, tpBackend)); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForMCP(t, gw, tpPort, hostTest, 2*time.Minute)
+	waitForMCP(t, gw, tpPort, hostCtrl, 30*time.Second)
+
+	// Apply route-level policy: Require echo_text only on TEST route
+	// Control route has NO route policy
+	if err := apply(t, fmt.Sprintf(`
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: %s, namespace: %s}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: %s}
+  backend:
+    mcp:
+      authorization:
+        action: Require
+        policy:
+          matchExpressions: ['mcp.tool.name == "echo_text"']`,
+		policyRoute, tpGatewayNS, routeTest)); err != nil {
+		t.Fatal(err)
+	}
+
+	requirePolicyConvergedCurrent(t, policyRoute, "route policy")
+	time.Sleep(5 * time.Second)
+
+	// Before Gateway Allow: control route should allow delete_everything
+	callDeleteCtrlBefore := sendMCP(t, gw, tpPort, hostCtrl, "tools/call", map[string]any{
 		"name": "delete_everything", "arguments": map[string]any{"text": "test"},
 	})
-	sb.WriteString(fmt.Sprintf("Before Gateway policy - delete_everything: HTTP %d, body=%s\n", callDeleteBefore.code, callDeleteBefore.body))
-	t.Logf("G3 before Gateway policy: HTTP %d, body=%s", callDeleteBefore.code, callDeleteBefore.body)
+	t.Logf("Control route BEFORE Gateway Allow, delete_everything: HTTP %d, body=%s",
+		callDeleteCtrlBefore.code, callDeleteCtrlBefore.body)
+	requireSuccess(t, callDeleteCtrlBefore, "deleted nothing", "control route before Allow should succeed")
 
-	// Add Gateway-level policy: Allow everything
+	// Add RESTRICTIVE Gateway-level Allow policy (allow ONLY echo_text)
+	// This will CHANGE the control route's behavior: delete_everything will be refused
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -615,30 +780,54 @@ spec:
       authorization:
         action: Allow
         policy:
-          matchExpressions: ['true']`,
-		policyGateway, toolPolicyGatewayNS, toolPolicyGateway)); err != nil {
+          matchExpressions: ['mcp.tool.name == "echo_text"']`,
+		policyGateway, tpGatewayNS, tpGateway)); err != nil {
 		t.Fatal(err)
 	}
 
+	requirePolicyConvergedCurrent(t, policyGateway, "Gateway Allow policy")
 	time.Sleep(5 * time.Second)
 
-	// Test: Is delete_everything through A still refused?
-	callDeleteAfter := sendMCP(t, gw, toolPolicyPort, hostA, "tools/call", map[string]any{
+	// Control route: Gateway Allow is LIVE - delete_everything now REFUSED (transition asserted)
+	var callDeleteCtrlAfter mcpResp
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		callDeleteCtrlAfter = sendMCP(t, gw, tpPort, hostCtrl, "tools/call", map[string]any{
+			"name": "delete_everything", "arguments": map[string]any{"text": "test"},
+		})
+		if _, errMsg := mcpError(callDeleteCtrlAfter); errMsg != "" {
+			break
+		}
+		time.Sleep(3 * time.Second)
+	}
+	t.Logf("Control route AFTER Gateway Allow, delete_everything: HTTP %d, body=%s",
+		callDeleteCtrlAfter.code, callDeleteCtrlAfter.body)
+	requireRefusal(t, callDeleteCtrlAfter, "control route: Gateway Allow should restrict delete_everything")
+
+	// Control route: echo_text should still work (allowed by Gateway Allow)
+	callEchoCtrlAfter := sendMCP(t, gw, tpPort, hostCtrl, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "test"},
+	})
+	t.Logf("Control route AFTER Gateway Allow, echo_text: HTTP %d", callEchoCtrlAfter.code)
+	requireSuccess(t, callEchoCtrlAfter, "echo: test", "control route: echo_text should still work")
+
+	// Test route: delete_everything STILL refused (Require + Gateway Allow both exclude it)
+	callDeleteTest := sendMCP(t, gw, tpPort, hostTest, "tools/call", map[string]any{
 		"name": "delete_everything", "arguments": map[string]any{"text": "test"},
 	})
-	sb.WriteString(fmt.Sprintf("After Gateway Allow policy - delete_everything: HTTP %d, body=%s\n", callDeleteAfter.code, callDeleteAfter.body))
-	t.Logf("G3 after Gateway Allow: HTTP %d, body=%s", callDeleteAfter.code, callDeleteAfter.body)
+	t.Logf("Test route after Gateway Allow, delete_everything: HTTP %d, body=%s",
+		callDeleteTest.code, callDeleteTest.body)
+	requireRefusal(t, callDeleteTest, "test route: Require still refuses delete_everything")
 
-	// Check route policy status
-	csRoute, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyRoute)
-	sb.WriteString(fmt.Sprintf("Route policy conditions with Gateway Allow: %v\n", csRoute))
-
-	// Try Override on MCP authorization (CRD validation suggests it's traffic-only)
-	overridePolicy := "g3-override-" + toolPolicyRunID
-	t.Cleanup(func() {
-		kubectl(t, "delete", "agentgatewaypolicy", overridePolicy, "-n", toolPolicyGatewayNS, "--ignore-not-found", "--wait=false")
+	// Test route: echo_text should work (allowed by both Require and Gateway Allow)
+	callEchoTest := sendMCP(t, gw, tpPort, hostTest, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "test"},
 	})
+	t.Logf("Test route after Gateway Allow, echo_text: HTTP %d", callEchoTest.code)
+	requireSuccess(t, callEchoTest, "echo: test", "test route: echo_text should work")
 
+	// Try Override on MCP authorization (CRD validation should reject)
+	overridePolicy := "g3-override-" + tpRunID
 	overrideManifest := fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -653,47 +842,33 @@ spec:
       authorization:
         action: Allow
         policy:
-          matchExpressions: ['true']`, overridePolicy, toolPolicyGatewayNS, toolPolicyGateway)
+          matchExpressions: ['true']`, overridePolicy, tpGatewayNS, tpGateway)
 
 	applyErr := apply(t, overrideManifest)
-	if applyErr != nil {
-		sb.WriteString(fmt.Sprintf("Override on MCP authorization REJECTED by API server: %v\n", applyErr))
-		t.Logf("G3 Override rejected: %v", applyErr)
-	} else {
-		sb.WriteString("Override on MCP authorization ACCEPTED by API server\n")
-		t.Logf("G3 Override accepted")
+	expectedRejection := "strategy.inheritance may only be set on traffic policies"
+	if applyErr == nil {
+		t.Cleanup(func() {
+			_, _ = kubectl(t, "delete", "agentgatewaypolicy", overridePolicy, "-n", tpGatewayNS, "--ignore-not-found")
+		})
+		t.Fatalf("Override on MCP authorization should be rejected by CRD")
 	}
-
-	sb.WriteString("\n**VERDICT: See above for Require vs inherited Allow behavior.**\n")
-	t.Logf("G3 results:\n%s", sb.String())
-
-	if err := appendToResearch(t, sb.String()); err != nil {
-		t.Logf("WARNING: could not append to research file: %v", err)
+	if !strings.Contains(applyErr.Error(), expectedRejection) {
+		t.Fatalf("Override rejection should contain %q, got: %v", expectedRejection, applyErr)
 	}
+	t.Logf("Override correctly rejected: %v", applyErr)
 }
 
 // TestSliceToolPolicyG4RateLimit measures route-targeted traffic.rateLimit.conditional.
 func TestSliceToolPolicyG4RateLimit(t *testing.T) {
-	gw := toolPolicyFixture(t)
-	routeA := "g4-route-a-" + toolPolicyRunID
-	routeB := "g4-route-b-" + toolPolicyRunID
-	policyA := "g4-pol-a-" + toolPolicyRunID
-	policyB := "g4-pol-b-" + toolPolicyRunID
-	hostA := "g4-a-" + toolPolicyRunID + ".tools.local"
-	hostB := "g4-b-" + toolPolicyRunID + ".tools.local"
+	gw := tpFixture(t)
 
-	t.Cleanup(func() {
-		kubectl(t, "delete", "httproute", routeA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "httproute", routeB, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyA, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyB, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-	})
+	// Helper to create a fresh route/policy pair with rate limit
+	createLimitedRoute := func(name, host string, limit int) (routeName, policyName string) {
+		routeName = "g4-route-" + name + "-" + tpRunID
+		policyName = "g4-pol-" + name + "-" + tpRunID
+		t.Cleanup(func() { cleanupRoute(t, routeName, policyName) })
 
-	var sb strings.Builder
-	sb.WriteString("## G4: Rate limit on tools/call\n\n")
-
-	// Create routes with backends
-	if err := apply(t, fmt.Sprintf(`
+		if err := apply(t, fmt.Sprintf(`
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata: {name: %s, namespace: %s}
@@ -705,24 +880,6 @@ spec:
   - matches: [{path: {type: PathPrefix, value: /}}]
     backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]
 ---
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata: {name: %s, namespace: %s}
-spec:
-  parentRefs:
-  - {group: gateway.networking.k8s.io, kind: Gateway, name: %s, namespace: %s}
-  hostnames: [%q]
-  rules:
-  - matches: [{path: {type: PathPrefix, value: /}}]
-    backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
-		routeA, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostA, toolPolicyBackend,
-		routeB, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, hostB, toolPolicyBackend)); err != nil {
-		t.Fatal(err)
-	}
-
-	// Create rate limit policies with conditional on mcp.methodName == "tools/call"
-	// 5 requests per minute, keyed by source.address
-	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata: {name: %s, namespace: %s}
@@ -735,107 +892,193 @@ spec:
       - condition: 'mcp.methodName == "tools/call"'
         policy:
           local:
-          - requests: 5
-            unit: Minutes
-            key: source.address
----
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayPolicy
-metadata: {name: %s, namespace: %s}
-spec:
-  targetRefs:
-  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: %s}
-  traffic:
-    rateLimit:
-      conditional:
-      - condition: 'mcp.methodName == "tools/call"'
-        policy:
-          local:
-          - requests: 5
+          - requests: %d
             unit: Minutes
             key: source.address`,
-		policyA, toolPolicyNS, routeA,
-		policyB, toolPolicyNS, routeB)); err != nil {
-		t.Fatal(err)
+			routeName, tpGatewayNS, tpGateway, tpGatewayNS, host, tpBackend,
+			policyName, tpGatewayNS, routeName, limit)); err != nil {
+			t.Fatal(err)
+		}
+
+		waitForMCP(t, gw, tpPort, host, 2*time.Minute)
+		requirePolicyConvergedCurrent(t, policyName, "rate limit policy")
+		time.Sleep(3 * time.Second)
+		return
 	}
 
-	time.Sleep(5 * time.Second)
+	// --- Phase 1: MCP setup under active limiter, then 5+throttle ---
+	t.Log("Phase 1: MCP setup under active limiter")
+	hostP1 := tpHost("g4-p1")
+	_, _ = createLimitedRoute("p1", hostP1, 5)
 
-	// Initialize MCP
-	initializeMCP(t, gw, toolPolicyPort, hostA)
-	initializeMCP(t, gw, toolPolicyPort, hostB)
+	// MCP setup: initialize
+	initResp := sendMCP(t, gw, tpPort, hostP1, "initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "conformance", "version": "0"},
+	})
+	t.Logf("initialize: HTTP %d, body=%s", initResp.code, initResp.body)
+	if initResp.code != 200 {
+		t.Fatalf("initialize should succeed, got HTTP %d", initResp.code)
+	}
 
-	// Count: initialize and tools/list should NOT debit the limiter
-	listResp := sendMCP(t, gw, toolPolicyPort, hostA, "tools/list", nil)
-	sb.WriteString(fmt.Sprintf("tools/list (should not debit): HTTP %d\n", listResp.code))
+	// MCP setup: notifications/initialized (no id, expect 202 or server response)
+	notifyResp := sendMCPNotification(t, gw, tpPort, hostP1, "notifications/initialized", nil)
+	t.Logf("notifications/initialized: HTTP %d, body=%s", notifyResp.code, notifyResp.body)
+	// 202 or any non-error response is acceptable
 
-	// Make 5 successful tools/call requests on route A
-	var successCount int
+	// MCP setup: tools/list
+	listResp := sendMCP(t, gw, tpPort, hostP1, "tools/list", nil)
+	t.Logf("tools/list: HTTP %d", listResp.code)
+	if listResp.code != 200 {
+		t.Fatalf("tools/list should succeed, got HTTP %d", listResp.code)
+	}
+
+	// Verify full 5-call budget remains after setup
 	for i := 1; i <= 5; i++ {
-		resp := sendMCP(t, gw, toolPolicyPort, hostA, "tools/call", map[string]any{
+		resp := sendMCP(t, gw, tpPort, hostP1, "tools/call", map[string]any{
 			"name": "echo_text", "arguments": map[string]any{"text": fmt.Sprintf("call-%d", i)},
 		})
-		sb.WriteString(fmt.Sprintf("Route A tools/call #%d: HTTP %d\n", i, resp.code))
-		if resp.code == 200 {
-			successCount++
-		}
+		t.Logf("tools/call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("call #%d should succeed", i))
 	}
 
-	// The 6th request should be throttled
-	throttledResp := sendMCP(t, gw, toolPolicyPort, hostA, "tools/call", map[string]any{
-		"name": "echo_text", "arguments": map[string]any{"text": "call-6-throttled"},
+	// 6th should throttle
+	throttleResp := sendMCP(t, gw, tpPort, hostP1, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "call-6"},
 	})
-	sb.WriteString(fmt.Sprintf("Route A tools/call #6 (should be throttled): HTTP %d, body=%s\n", throttledResp.code, throttledResp.body))
-	t.Logf("G4 6th request: HTTP %d, body=%s", throttledResp.code, throttledResp.body)
+	t.Logf("tools/call #6 (throttle): HTTP %d, body=%s", throttleResp.code, throttleResp.body)
+	requireThrottle(t, throttleResp, "call #6 should be throttled")
 
-	// Check if result.isError is set
-	var isError bool
-	if result, ok := throttledResp.jsonRPC["result"].(map[string]any); ok {
-		isError, _ = result["isError"].(bool)
+	// --- Phase 1b: Test setup on KNOWN-EXHAUSTED bucket ---
+	t.Log("Phase 1b: MCP setup on exhausted bucket")
+	// Same route is exhausted; setup should still work
+	initExhausted := sendMCP(t, gw, tpPort, hostP1, "initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "conformance", "version": "0"},
+	})
+	t.Logf("initialize on exhausted: HTTP %d", initExhausted.code)
+	if initExhausted.code != 200 {
+		t.Errorf("initialize should succeed even on exhausted bucket, got HTTP %d", initExhausted.code)
 	}
-	sb.WriteString(fmt.Sprintf("Throttled response isError: %v\n", isError))
 
-	// Route B should still have its full budget
-	for i := 1; i <= 3; i++ {
-		resp := sendMCP(t, gw, toolPolicyPort, hostB, "tools/call", map[string]any{
-			"name": "echo_text", "arguments": map[string]any{"text": fmt.Sprintf("b-call-%d", i)},
+	listExhausted := sendMCP(t, gw, tpPort, hostP1, "tools/list", nil)
+	t.Logf("tools/list on exhausted: HTTP %d", listExhausted.code)
+	if listExhausted.code != 200 {
+		t.Errorf("tools/list should succeed even on exhausted bucket, got HTTP %d", listExhausted.code)
+	}
+
+	// tools/call should still be throttled
+	callExhausted := sendMCP(t, gw, tpPort, hostP1, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "exhausted"},
+	})
+	t.Logf("tools/call on exhausted: HTTP %d, body=%s", callExhausted.code, callExhausted.body)
+	requireThrottle(t, callExhausted, "tools/call on exhausted bucket should still throttle")
+
+	// --- Phase 2: Create B first, then A, exhaust B first (true reverse order) ---
+	t.Log("Phase 2: Create B first, exhaust B first")
+	hostB := tpHost("g4-p2-b")
+	hostA := tpHost("g4-p2-a")
+
+	// Create B FIRST
+	_, _ = createLimitedRoute("p2-b", hostB, 5)
+	// Then create A
+	_, _ = createLimitedRoute("p2-a", hostA, 5)
+
+	// Exhaust B (the FIRST-created route)
+	for i := 1; i <= 5; i++ {
+		resp := sendMCP(t, gw, tpPort, hostB, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "b"},
 		})
-		sb.WriteString(fmt.Sprintf("Route B tools/call #%d (should work): HTTP %d\n", i, resp.code))
+		t.Logf("Route B call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Route B call #%d should succeed", i))
 	}
+	throttleB := sendMCP(t, gw, tpPort, hostB, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "b"},
+	})
+	t.Logf("Route B #6 (throttle): HTTP %d, body=%s", throttleB.code, throttleB.body)
+	requireThrottle(t, throttleB, "Route B #6 should be throttled")
 
-	// Policy status
-	csA, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyA)
-	csB, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyB)
-	sb.WriteString(fmt.Sprintf("Policy A conditions: %v\n", csA))
-	sb.WriteString(fmt.Sprintf("Policy B conditions: %v\n", csB))
+	// A still has full budget (5 successes + throttle)
+	for i := 1; i <= 5; i++ {
+		resp := sendMCP(t, gw, tpPort, hostA, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "a"},
+		})
+		t.Logf("Route A call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Route A call #%d should succeed (B exhausted, A independent)", i))
+	}
+	throttleA := sendMCP(t, gw, tpPort, hostA, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "a"},
+	})
+	t.Logf("Route A #6 (throttle): HTTP %d, body=%s", throttleA.code, throttleA.body)
+	requireThrottle(t, throttleA, "Route A #6 should be throttled")
 
-	sb.WriteString(fmt.Sprintf("\n**VERDICT: %d/5 tools/call succeeded, 6th HTTP %d (throttled=%v)**\n",
-		successCount, throttledResp.code, throttledResp.code == 429 || isError))
+	// --- Phase 3: Second source Pod has own bucket ---
+	t.Log("Phase 3: Second source Pod has own bucket")
+	hostP3 := tpHost("g4-p3")
+	_, _ = createLimitedRoute("p3", hostP3, 5)
 
-	t.Logf("G4 results:\n%s", sb.String())
+	// Exhaust Pod 1's bucket (5 successes + throttle)
+	for i := 1; i <= 5; i++ {
+		resp := sendMCPFrom(t, tpCurlPod, gw, tpPort, hostP3, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "pod1"},
+		})
+		t.Logf("Pod 1 call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Pod 1 call #%d should succeed", i))
+	}
+	throttlePod1 := sendMCPFrom(t, tpCurlPod, gw, tpPort, hostP3, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "pod1"},
+	})
+	t.Logf("Pod 1 #6 (throttle): HTTP %d, body=%s", throttlePod1.code, throttlePod1.body)
+	requireThrottle(t, throttlePod1, "Pod 1 #6 should be throttled")
 
-	if err := appendToResearch(t, sb.String()); err != nil {
-		t.Logf("WARNING: could not append to research file: %v", err)
+	// Pod 2 gets independent bucket (5 successes + throttle)
+	for i := 1; i <= 5; i++ {
+		resp := sendMCPFrom(t, tpCurlPod2, gw, tpPort, hostP3, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "pod2"},
+		})
+		t.Logf("Pod 2 call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Pod 2 call #%d should succeed (independent bucket)", i))
+	}
+	throttlePod2 := sendMCPFrom(t, tpCurlPod2, gw, tpPort, hostP3, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "pod2"},
+	})
+	t.Logf("Pod 2 #6 (throttle): HTTP %d, body=%s", throttlePod2.code, throttlePod2.body)
+	requireThrottle(t, throttlePod2, "Pod 2 #6 should be throttled")
+
+	// --- Phase 4: Control with 100 requests (6 all succeed) ---
+	t.Log("Phase 4: Control with high limit")
+	hostCtrl := tpHost("g4-ctrl")
+	_, _ = createLimitedRoute("ctrl", hostCtrl, 100)
+
+	for i := 1; i <= 6; i++ {
+		resp := sendMCP(t, gw, tpPort, hostCtrl, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "ctrl"},
+		})
+		t.Logf("High limit call #%d: HTTP %d", i, resp.code)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("High limit call #%d should succeed", i))
 	}
 }
 
-// TestSliceToolPolicyG5TrafficOverride measures whether a Gateway-level traffic Override
-// replaces a route's limiter while the route policy still reads Attached=True.
+// TestSliceToolPolicyG5TrafficOverride measures whether a Gateway-level traffic
+// Override replaces a route's limiter while the route policy still reads Attached=True.
+// Uses the SAME route throughout with fresh buckets per phase (via fresh client source).
 func TestSliceToolPolicyG5TrafficOverride(t *testing.T) {
-	gw := toolPolicyFixture(t)
-	route := "g5-route-" + toolPolicyRunID
-	policyRoute := "g5-pol-route-" + toolPolicyRunID
-	policyGateway := "g5-pol-gw-" + toolPolicyRunID
-	host := "g5-" + toolPolicyRunID + ".tools.local"
+	gw := tpFixture(t)
+
+	route := "g5-route-" + tpRunID
+	policyRoute := "g5-pol-route-" + tpRunID
+	policyGateway := "g5-pol-gw-" + tpRunID
+	host := tpHost("g5")
+
+	// Use unique client "sources" by using different hosts to get fresh buckets
+	// (key is source.address, but we'll recreate the limiter policy to reset)
 
 	t.Cleanup(func() {
-		kubectl(t, "delete", "httproute", route, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyRoute, "-n", toolPolicyNS, "--ignore-not-found", "--wait=false")
-		kubectl(t, "delete", "agentgatewaypolicy", policyGateway, "-n", toolPolicyGatewayNS, "--ignore-not-found", "--wait=false")
+		cleanupRoute(t, route, policyRoute)
+		_, _ = kubectl(t, "delete", "agentgatewaypolicy", policyGateway, "-n", tpGatewayNS, "--ignore-not-found", "--wait=false")
 	})
-
-	var sb strings.Builder
-	sb.WriteString("## G5: Traffic Override\n\n")
 
 	// Create route with backend
 	if err := apply(t, fmt.Sprintf(`
@@ -849,11 +1092,14 @@ spec:
   rules:
   - matches: [{path: {type: PathPrefix, value: /}}]
     backendRefs: [{group: agentgateway.dev, kind: AgentgatewayBackend, name: %s}]`,
-		route, toolPolicyNS, toolPolicyGateway, toolPolicyGatewayNS, host, toolPolicyBackend)); err != nil {
+		route, tpGatewayNS, tpGateway, tpGatewayNS, host, tpBackend)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Route-level rate limit: 3 requests per minute
+	waitForMCP(t, gw, tpPort, host, 2*time.Minute)
+
+	// --- Phase 1: Route limit 3 ---
+	t.Log("Phase 1: Route limit 3")
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -870,30 +1116,66 @@ spec:
           - requests: 3
             unit: Minutes
             key: source.address`,
-		policyRoute, toolPolicyNS, route)); err != nil {
+		policyRoute, tpGatewayNS, route)); err != nil {
 		t.Fatal(err)
 	}
 
-	time.Sleep(5 * time.Second)
-	initializeMCP(t, gw, toolPolicyPort, host)
+	requirePolicyConvergedCurrent(t, policyRoute, "route policy phase 1")
+	time.Sleep(3 * time.Second)
 
-	// Make 3 calls (should succeed), 4th should fail under route policy
+	// 3 succeed, 4th throttled
 	for i := 1; i <= 3; i++ {
-		resp := sendMCP(t, gw, toolPolicyPort, host, "tools/call", map[string]any{
-			"name": "echo_text", "arguments": map[string]any{"text": fmt.Sprintf("call-%d", i)},
+		resp := sendMCP(t, gw, tpPort, host, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "p1"},
 		})
-		sb.WriteString(fmt.Sprintf("Before Override - tools/call #%d: HTTP %d\n", i, resp.code))
+		t.Logf("Phase 1 call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Phase 1 call #%d should succeed", i))
 	}
-	resp4Before := sendMCP(t, gw, toolPolicyPort, host, "tools/call", map[string]any{
-		"name": "echo_text", "arguments": map[string]any{"text": "call-4"},
+	throttleP1 := sendMCP(t, gw, tpPort, host, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "p1"},
 	})
-	sb.WriteString(fmt.Sprintf("Before Override - tools/call #4 (should be throttled by route): HTTP %d\n", resp4Before.code))
+	t.Logf("Phase 1 #4 (throttle): HTTP %d, body=%s", throttleP1.code, throttleP1.body)
+	requireThrottle(t, throttleP1, "Phase 1 #4 should be throttled")
 
-	// Record route policy status
-	csRouteBefore, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyRoute)
-	sb.WriteString(fmt.Sprintf("Route policy before Override: %v\n", csRouteBefore))
+	// Check route policy is Attached=True
+	rep1, raw1, _ := readPolicyReport(t, policyRoute)
+	t.Logf("Route policy phase 1: %s", raw1)
+	if rep1.Conds["Attached"].Status != "True" {
+		t.Errorf("Route policy should be Attached=True in phase 1")
+	}
 
-	// Add Gateway-level Override policy with higher limit (100)
+	// --- Phase 2: Gateway Override limit 5 ---
+	// First, delete and recreate route policy to reset bucket
+	t.Log("Phase 2: Gateway Override limit 5 (recreate route policy for fresh bucket)")
+	if _, err := kubectl(t, "delete", "agentgatewaypolicy", policyRoute, "-n", tpGatewayNS, "--wait=true"); err != nil {
+		t.Fatalf("failed to delete route policy: %v", err)
+	}
+	time.Sleep(2 * time.Second)
+
+	// Recreate route policy
+	if err := apply(t, fmt.Sprintf(`
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: %s, namespace: %s}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: %s}
+  traffic:
+    rateLimit:
+      conditional:
+      - condition: 'mcp.methodName == "tools/call"'
+        policy:
+          local:
+          - requests: 3
+            unit: Minutes
+            key: source.address`,
+		policyRoute, tpGatewayNS, route)); err != nil {
+		t.Fatal(err)
+	}
+
+	requirePolicyConvergedCurrent(t, policyRoute, "route policy phase 2")
+
+	// Add Gateway Override with limit 5
 	if err := apply(t, fmt.Sprintf(`
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -909,55 +1191,90 @@ spec:
       - condition: 'mcp.methodName == "tools/call"'
         policy:
           local:
-          - requests: 100
+          - requests: 5
             unit: Minutes
             key: source.address`,
-		policyGateway, toolPolicyGatewayNS, toolPolicyGateway)); err != nil {
+		policyGateway, tpGatewayNS, tpGateway)); err != nil {
 		t.Fatal(err)
 	}
 
+	requirePolicyConvergedCurrent(t, policyGateway, "Gateway Override policy")
 	time.Sleep(5 * time.Second)
 
-	// Now make more calls - if Override works, they should succeed
-	for i := 5; i <= 8; i++ {
-		resp := sendMCP(t, gw, toolPolicyPort, host, "tools/call", map[string]any{
-			"name": "echo_text", "arguments": map[string]any{"text": fmt.Sprintf("call-%d", i)},
+	// 5 calls should succeed (Override replaces route limit)
+	for i := 1; i <= 5; i++ {
+		resp := sendMCP(t, gw, tpPort, host, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "p2"},
 		})
-		sb.WriteString(fmt.Sprintf("After Override - tools/call #%d: HTTP %d\n", i, resp.code))
+		t.Logf("Phase 2 call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Phase 2 call #%d should succeed (Override active)", i))
+	}
+	throttleP2 := sendMCP(t, gw, tpPort, host, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "p2"},
+	})
+	t.Logf("Phase 2 #6 (throttle): HTTP %d, body=%s", throttleP2.code, throttleP2.body)
+	requireThrottle(t, throttleP2, "Phase 2 #6 should be throttled at Override limit 5")
+
+	// Route policy still Attached=True
+	rep2, raw2, _ := readPolicyReport(t, policyRoute)
+	t.Logf("Route policy phase 2: %s", raw2)
+	if rep2.Conds["Attached"].Status != "True" {
+		t.Errorf("Route policy should still be Attached=True with Override")
 	}
 
-	// Check route policy status - should still be Attached=True
-	csRouteAfter, _ := condsIn(t, toolPolicyNS, "agentgatewaypolicy", policyRoute)
-	sb.WriteString(fmt.Sprintf("Route policy after Override: %v\n", csRouteAfter))
-
-	csGateway, _ := condsIn(t, toolPolicyGatewayNS, "agentgatewaypolicy", policyGateway)
-	sb.WriteString(fmt.Sprintf("Gateway Override policy: %v\n", csGateway))
-
-	sb.WriteString("\n**VERDICT: See above for Override behavior. Route policy Attached after Override: %s**\n")
-	t.Logf("G5 results:\n%s", sb.String())
-
-	if err := appendToResearch(t, sb.String()); err != nil {
-		t.Logf("WARNING: could not append to research file: %v", err)
+	// --- Phase 3: Remove Override, route limit resumes ---
+	t.Log("Phase 3: Remove Override (recreate route policy for fresh bucket)")
+	if _, err := kubectl(t, "delete", "agentgatewaypolicy", policyGateway, "-n", tpGatewayNS, "--wait=true"); err != nil {
+		t.Fatalf("failed to delete Gateway Override: %v", err)
 	}
-}
 
-// appendToResearch appends content to the research document.
-func appendToResearch(t *testing.T, content string) error {
-	t.Helper()
-	// Find the repo root by looking for go.mod
-	path := "docs/research/tool-policy-gate-agw-1.8.1-2026-12.md"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		// Try from the workspace root
-		out, _ := exec.Command("git", "rev-parse", "--show-toplevel").Output()
-		if len(out) > 0 {
-			path = strings.TrimSpace(string(out)) + "/" + path
-		}
+	// Delete and recreate route policy for fresh bucket
+	if _, err := kubectl(t, "delete", "agentgatewaypolicy", policyRoute, "-n", tpGatewayNS, "--wait=true"); err != nil {
+		t.Fatalf("failed to delete route policy: %v", err)
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
+	time.Sleep(2 * time.Second)
+
+	if err := apply(t, fmt.Sprintf(`
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: %s, namespace: %s}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: %s}
+  traffic:
+    rateLimit:
+      conditional:
+      - condition: 'mcp.methodName == "tools/call"'
+        policy:
+          local:
+          - requests: 3
+            unit: Minutes
+            key: source.address`,
+		policyRoute, tpGatewayNS, route)); err != nil {
+		t.Fatal(err)
 	}
-	defer f.Close()
-	_, err = f.WriteString("\n" + content + "\n")
-	return err
+
+	requirePolicyConvergedCurrent(t, policyRoute, "route policy phase 3")
+	time.Sleep(3 * time.Second)
+
+	// Route limit 3 resumes: 3 succeed, 4th throttled
+	for i := 1; i <= 3; i++ {
+		resp := sendMCP(t, gw, tpPort, host, "tools/call", map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": "p3"},
+		})
+		t.Logf("Phase 3 call #%d: HTTP %d, body=%s", i, resp.code, resp.body)
+		requireSuccess(t, resp, "echo:", fmt.Sprintf("Phase 3 call #%d should succeed", i))
+	}
+	throttleP3 := sendMCP(t, gw, tpPort, host, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "p3"},
+	})
+	t.Logf("Phase 3 #4 (throttle): HTTP %d, body=%s", throttleP3.code, throttleP3.body)
+	requireThrottle(t, throttleP3, "Phase 3 #4 should be throttled (Override removed)")
+
+	// Route policy still Attached=True
+	rep3, raw3, _ := readPolicyReport(t, policyRoute)
+	t.Logf("Route policy phase 3: %s", raw3)
+	if rep3.Conds["Attached"].Status != "True" {
+		t.Errorf("Route policy should be Attached=True after Override removed")
+	}
 }

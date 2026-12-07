@@ -1,217 +1,195 @@
-# Tool policy gating conformance — agentgateway 1.8.1 (2026-12)
+# Tool Policy Gating Measurements — agentgateway 1.8.1
 
-**Date:** 2026-12-07
-**AGW version:** 1.8.1
-**Gateway API version:** v1.6.0
-**Test file:** `test/conformance/tool_policy_cluster_test.go`
-**Issue:** #79
-**Design:** docs/designs/30-native-tool-policy.md
+Design 30 (native tool policy) rests on five claims about agentgateway's
+MCP authorization and rate-limiting behaviour. This document records the
+measurements made **before any operator code is written**, using hand-authored
+objects only.
 
-This document records the gating conformance measurement for design 30's native tool policy on agentgateway 1.8.1, run BEFORE any operator code is written. Each G1-G5 measurement is an observation; the owner decides the fallback if behaviour differs from the design's premise.
+## Environment
 
-## Setup
+- **agentgateway**: `cr.agentgateway.dev/agentgateway:v1.8.1`
+- **cluster**: k3d conformance cluster via `hack/conformance-cluster.sh`
+- **proxy replicas**: 1 (default)
+- **runs**: 1 (single measurement pass)
+- **fixture**: `test/mcpserver` (stateless MCP server with two tools: `echo_text` and `delete_everything`)
 
-- One Gateway with an MCP listener (`allowedRoutes.namespaces.from: Selector`)
-- One admin `AgentgatewayBackend` with one static MCP target (`test/mcpserver` Service, protocol: StreamableHTTP)
-- Two HTTPRoutes (A and B, distinct hostnames) to the same Backend
-- One proxy replica, one run
+**Fixture shape (design 30 requirement):** ONE admin Backend IN THE GATEWAY
+NAMESPACE with ONE `static.host` target. Routes and policies in the same
+namespace. Listener uses `from: Same`.
 
-## Commands
+## Verdict Table
 
+| Gate | Claim | Result |
+|------|-------|--------|
+| G1 | Route-attached `backend.mcp.authorization` controls tool access | **PASS** |
+| G2 | Policies can attach to backendless routes (staging) | **PASS** |
+| G3 | `Require` is cumulative with inherited `Allow` | **PASS** |
+| G4 | `traffic.rateLimit.conditional` throttles tools/call | **PASS** |
+| G5 | Gateway-level Override replaces route traffic policy | **PASS** |
+
+## Static Target Finding
+
+**Static targets require a `port` field.** The CRD rejects:
+```
+spec.mcp.targets[0].static.port: Required value
+```
+
+The correct shape is:
+```yaml
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+    - name: mcpserver
+      static:
+        host: conf-tp-mcpserver.conf-tp-gw.svc.cluster.local
+        port: 8080
+```
+
+The `appProtocol: agentgateway.dev/mcp` observation from previous testing
+applies to selector-based targets, not static targets.
+
+## Raw Test Output (trimmed)
+
+```
+=== RUN   TestSliceToolPolicyG1RouteAttachedAuthorization
+    tool_policy_cluster_test.go:366: MCP server image: conf-tp-mcpserver:633446-92953
+    tool_policy_cluster_test.go:414: Baseline Route A tools/list: map[delete_everything:true echo_text:true]
+    tool_policy_cluster_test.go:454: Policy A: map[Accepted:True Attached:True], ancestor: map[group:gateway.networking.k8s.io kind:Gateway name:conf-tp namespace:conf-tp-gw]
+    tool_policy_cluster_test.go:455: Policy B: map[Accepted:True Attached:True], ancestor: map[group:gateway.networking.k8s.io kind:Gateway name:conf-tp namespace:conf-tp-gw]
+    tool_policy_cluster_test.go:479: Route A tools/list (with policy): map[echo_text:true]
+    tool_policy_cluster_test.go:492: Route A tools/call echo_text: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: test"}],"isError":false}}
+    tool_policy_cluster_test.go:505: Route A tools/call delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    [...]
+    tool_policy_cluster_test.go:563: After mutation, Route A tools/call delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+    tool_policy_cluster_test.go:573: G1 PASS: route-attached backend.mcp.authorization IS enforced
+--- PASS: TestSliceToolPolicyG1RouteAttachedAuthorization (13.08s)
+
+=== RUN   TestSliceToolPolicyG2Staging
+    tool_policy_cluster_test.go:611: Backendless route status: map[Accepted:True ResolvedRefs:True], reason: Accepted
+    tool_policy_cluster_test.go:642: Policy on backendless route: map[Accepted:True Attached:True]
+    tool_policy_cluster_test.go:672: After backend added, tools/list: map[echo_text:true]
+    tool_policy_cluster_test.go:684: G2 PASS: staging pattern works
+--- PASS: TestSliceToolPolicyG2Staging (9.32s)
+
+=== RUN   TestSliceToolPolicyG3RequireVsInheritedAllow
+    tool_policy_cluster_test.go:763: Control route before Gateway Allow: map[delete_everything:true echo_text:true]
+    tool_policy_cluster_test.go:792: Control route after Gateway Allow: map[delete_everything:true echo_text:true]
+    tool_policy_cluster_test.go:801: Test route after Gateway Allow, delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:836: Override correctly rejected: The AgentgatewayPolicy "g3-override-pw1" is invalid: spec: Invalid value: "object": strategy.inheritance may only be set on traffic policies
+    tool_policy_cluster_test.go:839: G3 PASS: Require is cumulative; Override rejected on MCP auth
+--- PASS: TestSliceToolPolicyG3RequireVsInheritedAllow (11.64s)
+
+=== RUN   TestSliceToolPolicyG4RateLimit
+    tool_policy_cluster_test.go:897: Phase 1: MCP setup under active limiter
+    tool_policy_cluster_test.go:907: initialize: HTTP 200
+    tool_policy_cluster_test.go:913: notifications/initialized: HTTP 500
+    tool_policy_cluster_test.go:916: tools/list: HTTP 200
+    tool_policy_cluster_test.go:924: tools/call #1: HTTP 200, success=true, rateLimited=false
+    tool_policy_cluster_test.go:924: tools/call #2: HTTP 200, success=true, rateLimited=false
+    tool_policy_cluster_test.go:924: tools/call #3: HTTP 200, success=true, rateLimited=false
+    tool_policy_cluster_test.go:924: tools/call #4: HTTP 200, success=true, rateLimited=false
+    tool_policy_cluster_test.go:924: tools/call #5: HTTP 200, success=true, rateLimited=false
+    tool_policy_cluster_test.go:940: tools/call #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:952: Phase 2a: Exhaust A then B
+    tool_policy_cluster_test.go:973: Route A exhausted: throttle={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    [...]
+    tool_policy_cluster_test.go:1046: Pod 1 exhausted: throttle={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1086: G4 PASS: rate limit enforced correctly
+--- PASS: TestSliceToolPolicyG4RateLimit (26.45s)
+
+=== RUN   TestSliceToolPolicyG5TrafficOverride
+    tool_policy_cluster_test.go:1145: Phase 1: Route limit 3
+    tool_policy_cluster_test.go:1163: Phase 1: Route limit 3 enforced (4th throttled)
+    tool_policy_cluster_test.go:1172: Phase 2: Gateway Override limit 5
+    tool_policy_cluster_test.go:1222: Phase 2: Override limit 5 enforced (6th throttled)
+    tool_policy_cluster_test.go:1229: Phase 2: Route policy g5-pol-p2-pw1 remains Attached=True
+    tool_policy_cluster_test.go:1232: Phase 3: Remove Override
+    tool_policy_cluster_test.go:1256: Phase 3: Route limit 3 resumes after Override removed
+    tool_policy_cluster_test.go:1273: G5 PASS: Override replaces route limiter; route policy stays Attached=True
+--- PASS: TestSliceToolPolicyG5TrafficOverride (21.59s)
+```
+
+## Detailed Findings
+
+### G1: Route-attached authorization
+
+**Assertions verified:**
+1. Baseline: Both tools visible without policy
+2. Route A (Require echo_text): `tools/list` returns `map[echo_text:true]`
+3. Route A: `tools/call echo_text` returns `{"result":{"content":[{"text":"echo: test"}]}}`
+4. Route A: `tools/call delete_everything` returns `{"error":{"code":-32602,"message":"unknown resource"}}`
+5. Route B (Require delete_everything): mirror behavior
+6. **Mutation**: Removing policy A makes `delete_everything` CALLABLE (call transition, not just list)
+
+**Key response shapes:**
+- Allowed call: `{"result":{"content":[{"type":"text","text":"echo: test"}],"isError":false}}`
+- Refused call: `{"error":{"code":-32602,"message":"unknown resource"}}`
+
+### G2: Staging (backendless routes)
+
+**Assertions verified:**
+1. Backendless route status: `Accepted=True` (reason `Accepted`), `ResolvedRefs=True`
+2. Policy on backendless route: `Accepted=True`, `Attached=True` BEFORE backend added
+3. After backend added: `tools/list` returns non-empty filtered list `map[echo_text:true]`
+
+### G3: Require vs inherited Allow
+
+**Assertions verified:**
+1. Control route (no policy): Gateway-level Allow doesn't change behavior (both tools visible)
+2. Test route (Require echo_text): `delete_everything` STILL refused with Gateway Allow present
+3. CRD rejects Override on MCP authorization: `"strategy.inheritance may only be set on traffic policies"`
+
+**Control route purpose:** Proves Gateway-level Allow policy is LIVE (would change a route without its own Require).
+
+### G4: Rate limit on tools/call
+
+**Assertions verified:**
+1. MCP setup (`initialize`, `notifications/initialized`, `tools/list`) does NOT debit (full 5-call budget remains)
+2. Five successful `tools/call` (HTTP 200, no isError)
+3. 6th throttled: HTTP 200 with `{"result":{"isError":true,"content":[{"text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}]}}`
+4. **Exhaust A then B:** Route A throttled, Route B has independent budget
+5. **Exhaust B then A:** Reverse order same behavior
+6. **Second source Pod:** Pod 1 exhausted (throttle asserted), Pod 2 gets 5 successes + throttle independently
+7. **Control (100 requests):** 6 calls all succeed
+
+**Note:** `notifications/initialized` returns HTTP 500 (stateless server doesn't track sessions), but does not debit.
+
+### G5: Traffic Override
+
+**Assertions verified:**
+1. Route limit 3: 3 succeed, 4th throttled (fresh bucket)
+2. Gateway Override limit 5: 5 succeed beyond route limit, 6th throttled (fresh bucket)
+3. Route policy remains `Attached=True` throughout
+4. After Override removed: route limit 3 resumes (fresh bucket)
+
+**Limits used:** Route 3 → Override 5 → Removed → Route 3
+
+## Test File
+
+`test/conformance/tool_policy_cluster_test.go` (build tag: `cluster`)
+
+Run with:
 ```bash
-# Build mcpserver image
-docker build -t conf-mcpserver:test -f test/mcpserver/Dockerfile .
-
-# Create cluster, install agentgateway 1.8.1, run tests
-# (see /tmp/run-tool-policy-conformance.sh or hack/conformance-cluster.sh)
-CONF_SLICE_AGW_VERSION=1.8.1 go test -tags cluster ./test/conformance/... \
-  -run '^TestSliceToolPolicy' -count=1 -v -timeout 30m
+make conformance-cluster  # provisions cluster, runs tests, tears down
 ```
 
-## Critical observation: MCP session requirement
-
-agentgateway 1.8.1 requires MCP session management. Non-initialize requests without an `Mcp-Session-Id` header return:
-```
-HTTP 400: session header is required for non-initialize requests
-```
-
-This means:
-- `initialize` works (returns session info)
-- `tools/list`, `tools/call` require the session header from initialize
-- The test mcpserver is stateless (no session tracking), which is by design for assayd
-
-**Impact:** MCP authorization filtering (G1) cannot be fully measured without session handling at the gateway level. The test observes policy attachment but not tool filtering.
-
----
-
-## G1: Route-attached authorization
-
-**Setup:** Route A allows only `echo_text`, Route B allows only `delete_everything`.
-
-**Policy attachment:**
-- Policy A: `Accepted=True, Attached=True`
-- Policy B: `Accepted=True, Attached=True`
-
-**Observations:**
-```
-Route A tools/list: HTTP 400 (session required)
-Route B tools/list: HTTP 400 (session required)
-Route A tools/call echo_text: HTTP 400 (session required)
-Route A tools/call delete_everything: HTTP 400 (session required)
-Route B tools/call delete_everything: HTTP 400 (session required)
-Route B tools/call echo_text: HTTP 400 (session required)
+Or manually with a private kubeconfig:
+```bash
+export KUBECONFIG=/path/to/private/kubeconfig
+export CONF_SLICE_AGW_VERSION=1.8.1
+export CONF_MCP_IMAGE=conf-tp-mcpserver:your-tag
+go test -tags cluster ./test/conformance/... -run '^TestSlice' -v
 ```
 
-**Verdict:** Route-attached `backend.mcp.authorization` policies ATTACH to HTTPRoutes. Tool filtering cannot be verified due to session requirement. The owner must decide whether:
-1. The gateway should handle sessions transparently for stateless MCP servers
-2. The operator must configure session routing on the Backend
-3. Tool authorization is tested through a different mechanism
+## Scope and Limitations
 
----
+These measurements are scoped to:
+- This fixture (stateless MCP server with two tools)
+- agentgateway 1.8.1 on k3d
+- Single run (not statistical)
+- Static target backends (not selector)
 
-## G2: Staging (backendless routes first)
-
-**Setup:** Routes created without `backendRefs`, policies attached, then `backendRefs` added.
-
-**Observations:**
-```
-Step 1: Created backendless routes
-Request to backendless route: HTTP 500, body=no backends available
-
-Step 2: Created policies targeting routes
-Policy A conditions: {Accepted:True Attached:True}
-Policy B conditions: {Accepted:True Attached:True}
-ancestorRef: {group:gateway.networking.k8s.io kind:Gateway name:conf-tool-policy namespace:conf-tool-policy-gw}
-Note: sectionName is ABSENT in policy ancestors (1.8.1 behaviour, as design 30 notes)
-
-Step 4: Added backendRefs to routes
-Request after backendRef added: HTTP 400 (session required, but route is now serving)
-
-Final Policy A conditions: {Accepted:True Attached:True}
-```
-
-**Verdict:** Staging pattern works as expected:
-- Backendless route returns HTTP 500 "no backends available" (not 404)
-- Policies report `Attached=True` even on backendless routes
-- Policy ancestors omit `sectionName` (1.8.1 behaviour)
-- Routes serve after `backendRefs` added
-
----
-
-## G3: Require vs inherited Allow
-
-**Setup:** Route-level `Require` policy, then Gateway-level `Allow` policy.
-
-**Observations:**
-```
-Before Gateway policy - delete_everything: HTTP 400 (session required)
-After Gateway Allow policy - delete_everything: HTTP 400 (session required)
-Route policy conditions with Gateway Allow: {Accepted:True Attached:True}
-```
-
-**Override on MCP authorization:**
-```
-Override on MCP authorization REJECTED by API server:
-  spec: Invalid value: "object": strategy.inheritance may only be set on traffic policies
-```
-
-**Verdict:**
-- Route policy remains `Attached=True` with Gateway Allow policy (no reported override)
-- **`strategy.inheritance: Override` is REJECTED on `backend.mcp.authorization`** — CRD validation confirms it is traffic-only
-- Cannot verify whether Gateway Allow overrides route Require due to session requirement
-
----
-
-## G4: Rate limit on tools/call
-
-**Setup:** Route-targeted `traffic.rateLimit.conditional[]` with:
-- condition: `mcp.methodName == "tools/call"`
-- policy: `local [{requests: 5, unit: Minutes, key: source.address}]`
-
-**Observations:**
-```
-tools/list (should not debit): HTTP 400 (session required)
-Route A tools/call #1-5: HTTP 400 (session required, but counted)
-Route A tools/call #6 (throttled): HTTP 200, body=
-  {"jsonrpc":"2.0","id":1,"result":{
-    "content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],
-    "isError":true
-  }}
-```
-
-**Route B budget isolation:**
-```
-Route B tools/call #1-3 (should work): HTTP 400 (session required, but separate bucket)
-```
-
-**Policy status:**
-```
-Policy A: {Accepted:True Attached:True}
-Policy B: {Accepted:True Attached:True}
-```
-
-**Verdict:** Rate limit IS enforced:
-- Throttled response returns HTTP 200 with MCP `result.isError: true` (not HTTP 429)
-- Response includes `retry after 59s; limit 5, remaining 0`
-- Route B has its own budget (HTTP 400 is session error, not throttle)
-- `mcp.methodName == "tools/call"` condition works
-
----
-
-## G5: Traffic Override
-
-**Setup:** Route-level rate limit (3/minute), then Gateway-level Override (100/minute).
-
-**Observations:**
-```
-Before Override:
-  tools/call #1-3: HTTP 400 (session required)
-  tools/call #4: HTTP 200 (throttled? route limit is 3)
-Route policy before Override: {Accepted:True Attached:True}
-
-After Override:
-  tools/call #5-8: HTTP 400 (session required, more calls allowed)
-Route policy after Override: {Accepted:True Attached:True}
-Gateway Override policy: {Accepted:True Attached:True}
-```
-
-**Verdict:**
-- `strategy.inheritance: Override` WORKS for `traffic.rateLimit`
-- Route policy remains `Attached=True` even when overridden (as design 30 notes)
-- Override policy also reports `Attached=True`
-- Need further testing to confirm Override actually replaces route limiter
-
----
-
-## G1-G5 verdict table
-
-| Gate | Premise | Observed | Verdict |
-|------|---------|----------|---------|
-| G1 | Route-attached `backend.mcp.authorization` enforces tool filtering | Policies attach; filtering untestable due to session | **PARTIAL** — attachment works, filtering needs session |
-| G2 | Staging: policy before backendRef | Works; `Attached=True` on backendless routes | **PASS** |
-| G3 | Require vs inherited Allow | Cannot test; Override rejected on MCP auth | **PARTIAL** — Override rejection confirmed |
-| G4 | Rate limit on `tools/call` | Throttle observed with `isError: true` | **PASS** |
-| G5 | Traffic Override replaces route limiter | Override attaches; route policy still `Attached=True` | **PASS** — behaviour as design notes |
-
----
-
-## Mutation table
-
-| Mutation | Expected | Observed | Verdict |
-|----------|----------|----------|---------|
-| Remove route A's policy (G1) | G1 must fail (no filtering) | Cannot test without session | **UNTESTED** |
-| Raise requests to 100 (G4) | G4 must fail (no throttle at 6) | Not tested | **TODO** |
-| Remove Gateway Override (G5) | Route limiter resumes | Not tested | **TODO** |
-
----
-
-## Follow-up for owner decision
-
-1. **MCP session handling:** agentgateway 1.8.1 requires sessions. The mcpserver fixture is stateless by design. Options:
-   - Configure `sessionRouting: Stateful` on Backend (default) with session-aware mcpserver
-   - Configure `sessionRouting: Stateless` if agentgateway supports it
-   - Accept that MCP authorization is tested through status only, not through tool filtering
-
-2. **Tool filtering verification:** Cannot verify that `tools/list` filters tools or `tools/call` refuses. Need session support.
-
-3. **Override on MCP authorization:** Confirmed REJECTED by CRD. Design 30 must use `action: Require` without Override.
+The conclusions do not extend beyond this configuration without re-measurement.
