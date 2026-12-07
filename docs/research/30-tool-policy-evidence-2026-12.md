@@ -52,6 +52,7 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | OBSERVED loss withdraws published routes and removes the token; after repair a fresh epoch is written before the token is published, and the old approval reads `ToolBackendNotReattested` | envtest | Republish the old epoch after repair (the old approval still publishes) |
 | Operator restart after `lossPending` is written but before withdrawal finishes, then an in-place repair keeping the binding UID: withdrawal completes and the old approval stays `ToolBackendNotReattested` | envtest | Write `lossPending` after withdrawal instead of before (the restarted operator republishes the old token) |
 | A pre-existing foreign policy targeting the managed route with a local limiter blocks publication (`ToolPolicyOverridden`) | envtest | Match only Gateway-level policies (the foreign route policy is ignored) |
+| A Gateway-level MCP `Allow` policy on the `tools` listener is reported as `ToolPolicyNarrowed`, and the route is not withdrawn | envtest | Skip `backend.mcp.authorization` policies in the conflict list (no report) |
 | Two Agents in the SAME namespace whose names differ only after character 46 get distinct managed names | unit | Hash `<namespace>/<truncated name>` instead of the full name |
 | A managed name held by an object with a different Agent UID is refused (`ToolNameCollision`) and never adopted | envtest | Skip the UID check on the existing object |
 | Backend missing → refused | envtest | Remove existence check |
