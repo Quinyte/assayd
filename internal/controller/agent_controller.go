@@ -2733,6 +2733,10 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := IndexAgentRunNamespace(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return fmt.Errorf("index Agents by run namespace: %w", err)
 	}
+	// Design 30: tool Backend watch maps through this index (backendToAgents).
+	if err := IndexAgentToolBackend(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return fmt.Errorf("index Agents by tool backend: %w", err)
+	}
 	// A ResourceQuota or LimitRange change in a source namespace must reach its
 	// run namespace (A60): every Agent in that namespace is enqueued, and the
 	// first to reconcile mirrors it.
@@ -2797,6 +2801,16 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		agents = agents.Watches(&gatewayv1.HTTPRoute{}, byAgentLabels)
 		for _, src := range sources {
+			agents = agents.WatchesRawSource(src)
+		}
+		// Design 30: tool policy watches — Backends, the attestation ConfigMap,
+		// and the Gateway. Each requeues Agents whose tool policy may need to
+		// change when the watched object changes.
+		toolSources, err := r.toolSources(mgr)
+		if err != nil {
+			return err
+		}
+		for _, src := range toolSources {
 			agents = agents.WatchesRawSource(src)
 		}
 	}

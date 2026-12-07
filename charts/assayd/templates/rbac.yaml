@@ -69,12 +69,12 @@ subjects:
     name: {{ include "assayd.operator.name" . }}
     namespace: {{ .Values.namespace | quote }}
 ---
-# Design 03 A75: before it credits a 401, the operator reads the assayd
-# Gateway: its labels, for a policy that selects it; its listeners, to know
-# which can take an Agent's traffic; and spec.allowedListeners. `get` on that
-# one Gateway only, by name: nothing lists or watches Gateways, and nothing
-# reads a ListenerSet. Without it, every -auth transaction holds, because a
-# Gateway that cannot be read rules nothing out.
+# Design 03 A75 + Design 30: before it credits a 401, the operator reads the
+# assayd Gateway: its labels, for a policy that selects it; its listeners, to
+# know which can take an Agent's traffic; and spec.allowedListeners. Design 30
+# adds a watch on the Gateway for tool policy (labels and listeners change →
+# requeue Agents with tool bindings). Still one Gateway by name: nothing lists
+# or watches all Gateways, and nothing reads a ListenerSet.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -86,7 +86,7 @@ rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways"]
     resourceNames: [{{ .Values.gateway.name | quote }}]
-    verbs: ["get"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

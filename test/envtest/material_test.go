@@ -5,6 +5,7 @@ package envtest
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -1122,5 +1123,171 @@ func TestEveryConditionTheOperatorSetsCanAlsoClear(t *testing.T) {
 	}
 	if cond := condition(&got, assaydv1alpha1.CondReady); cond == nil || cond.Status != metav1.ConditionTrue {
 		t.Fatalf("setup: the agent is not Ready, so this proves nothing about clearing: %+v", got.Status.Conditions)
+	}
+}
+
+// --- Tool material GC tests (design 30) ---
+
+// TestToolMaterialGCKeepsRetainedRevision verifies that the `-tools-0` ConfigMap
+// of retained revisions is kept by both GC sweeps, and retired revisions'
+// tool material is deleted.
+//
+// Killing mutation: GC treats tool material the same as env material (using
+// -env-N pattern), which would miss tool material entirely.
+func TestToolMaterialGCKeepsRetainedRevision(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"P": "v0"})
+
+	// Create an Agent with a tool binding.
+	a := mustCreateAgent(t, ns, "toolgc", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "gc-test-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "nonexistent-backend"},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+	settle(t, r, a)
+
+	// Record the initial revision's tool material name.
+	rev0 := revisionOf(t, ns, a.Spec)
+	toolMat0 := controller.ToolMaterialName("toolgc", ns, rev0)
+
+	// Walk the agent through several revisions.
+	for i := 0; i < 5; i++ {
+		var cm corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: ns, Name: "prompt"}, &cm); err != nil {
+			t.Fatalf("get source: %v", err)
+		}
+		cm.Data["P"] = fmt.Sprintf("v%d", i+1)
+		if err := k8s.Update(context.Background(), &cm); err != nil {
+			t.Fatalf("edit source: %v", err)
+		}
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		settle(t, r, &live)
+		rev := revisionOf(t, ns, live.Spec)
+		markAvailable(t, ns, controller.WorkloadName("toolgc", rev), 1)
+		settle(t, r, &live)
+	}
+
+	// The first revision's tool material should be GC'd (not in retained set).
+	var toolCM corev1.ConfigMap
+	err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: runNS(ns), Name: toolMat0}, &toolCM)
+	if err == nil {
+		// If it still exists, check it was actually supposed to be retained.
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		// Check if rev0 is active or candidate (the only retained ones visible in status).
+		if rev0 != live.Status.ActiveRevision && rev0 != live.Status.CandidateRevision {
+			t.Errorf("tool material %s for retired revision %s was not GC'd", toolMat0, rev0)
+		}
+	}
+
+	// List tool material ConfigMaps for the agent.
+	var cms corev1.ConfigMapList
+	if err := k8s.List(context.Background(), &cms, client.InNamespace(runNS(ns)),
+		client.MatchingLabels{
+			controller.MaterialAgentUIDLabel: string(a.UID),
+			controller.ToolMaterialLabel:     "true",
+		}); err != nil {
+		t.Fatalf("list tool material: %v", err)
+	}
+
+	// Should have at most 4 (active + candidate + revisionHistoryLimit).
+	if len(cms.Items) > 4 {
+		var got []string
+		for _, c := range cms.Items {
+			got = append(got, c.Name)
+		}
+		t.Errorf("%d tool material objects survive; want ≤4: %v", len(cms.Items), got)
+	}
+
+	// Verify at least one tool material exists (the active revision's).
+	if len(cms.Items) == 0 {
+		t.Error("no tool material ConfigMaps exist; active revision's should be retained")
+	}
+}
+
+// TestSecretMatchingToolMaterialNameIsNotTreated verifies that a Secret with a
+// name matching the tool material pattern is NOT treated as tool material and
+// is not GC'd or collected.
+//
+// Killing mutation: GC treats Secrets with tool material naming as tool material.
+func TestSecretMatchingToolMaterialNameIsNotTreated(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"P": "v0"})
+
+	a := mustCreateAgent(t, ns, "toolsecret", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "secret-test-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "nonexistent-backend"},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+	settle(t, r, a)
+
+	rev := revisionOf(t, ns, a.Spec)
+	// Create a Secret that LOOKS like tool material but isn't.
+	rns := provisionRunNamespace(t, ns)
+	toolMaterialName := controller.ToolMaterialName("toolsecret", ns, rev)
+	fakeToolSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      toolMaterialName, // Same name as tool ConfigMap would have
+			Namespace: rns,
+			Labels: map[string]string{
+				controller.MaterialAgentUIDLabel: string(a.UID),
+				controller.MaterialRevisionLabel: rev,
+				// Note: does NOT have ToolMaterialLabel
+			},
+		},
+		Data: map[string][]byte{"secret": []byte("data")},
+	}
+	if err := k8s.Create(context.Background(), fakeToolSecret); err != nil {
+		t.Fatalf("create fake tool secret: %v", err)
+	}
+
+	// Reconcile multiple times and walk through revisions.
+	for i := 0; i < 5; i++ {
+		var cm corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: ns, Name: "prompt"}, &cm); err != nil {
+			t.Fatalf("get source: %v", err)
+		}
+		cm.Data["P"] = fmt.Sprintf("secret-v%d", i+1)
+		if err := k8s.Update(context.Background(), &cm); err != nil {
+			t.Fatalf("edit source: %v", err)
+		}
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		settle(t, r, &live)
+		newRev := revisionOf(t, ns, live.Spec)
+		markAvailable(t, ns, controller.WorkloadName("toolsecret", newRev), 1)
+		settle(t, r, &live)
+	}
+
+	// The fake Secret should still exist - it should NOT be treated as tool material.
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: rns, Name: toolMaterialName}
+	if err := k8s.Get(context.Background(), key, &secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			t.Errorf("Secret %s was deleted; Secrets should NOT be treated as tool material even if "+
+				"they match the tool material naming pattern", toolMaterialName)
+		} else {
+			t.Fatalf("get fake tool secret: %v", err)
+		}
 	}
 }

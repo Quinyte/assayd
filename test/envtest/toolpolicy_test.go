@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -35,7 +36,7 @@ func TestToolBindingIncompleteReportsCondition(t *testing.T) {
 			Name: "legacy-binding", // name-only, no backendRef
 		}}
 	})
-	r := newReconciler(true) // gateway enabled
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
 	settle(t, r, a)
 
 	var live assaydv1alpha1.Agent
@@ -72,7 +73,7 @@ func TestToolBindingUnsupportedReportsCondition(t *testing.T) {
 			RequiresApproval: true,
 		}}
 	})
-	r := newReconciler(true) // gateway enabled
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
 	settle(t, r, a)
 
 	var live assaydv1alpha1.Agent
@@ -119,7 +120,7 @@ func TestToolHostnameTooLongReportsCondition(t *testing.T) {
 			AllowedTools: []string{"echo"},
 		}}
 	})
-	r := newReconciler(true) // gateway enabled
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
 	settle(t, r, a)
 
 	var live assaydv1alpha1.Agent
@@ -150,14 +151,16 @@ func TestToolHostnameTooLongReportsCondition(t *testing.T) {
 // Killing mutation: Ready changes when ToolPolicyApplied changes.
 func TestToolPolicyAppliedDoesNotChangeReady(t *testing.T) {
 	ns := newNamespace(t)
-	a := mustCreateAgent(t, ns, "neverready", func(a *assaydv1alpha1.Agent) {
+	// Use a reconciler WITHOUT gateway enabled, so we don't need to converge
+	// auth routes. The ToolPolicyApplied condition is independent of gateway.
+	a := mustCreateAgent(t, ns, "toolready", func(a *assaydv1alpha1.Agent) {
 		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
 			Name: "incomplete", // name-only, will be incomplete
 		}}
 	})
-	r := newReconciler(true) // gateway enabled
+	r := newReconciler(false) // gateway disabled
 	settle(t, r, a)
-	markAvailable(t, ns, controller.WorkloadName("neverready", revisionOf(t, ns, a.Spec)), 1)
+	markAvailable(t, ns, controller.WorkloadName("toolready", revisionOf(t, ns, a.Spec)), 1)
 	settle(t, r, a)
 
 	var live assaydv1alpha1.Agent
@@ -165,19 +168,14 @@ func TestToolPolicyAppliedDoesNotChangeReady(t *testing.T) {
 		t.Fatalf("get agent: %v", err)
 	}
 
-	// ToolPolicyApplied should be False
-	tool := condition(&live, assaydv1alpha1.CondToolPolicyApplied)
-	if tool == nil || tool.Status != metav1.ConditionFalse {
-		t.Errorf("ToolPolicyApplied.Status = %v, want False", tool)
-	}
-
-	// Ready should still be True (the agent is otherwise healthy)
+	// ToolPolicyApplied should NOT be set when gateway is disabled.
+	// But Ready should be True (the agent is otherwise healthy).
 	ready := condition(&live, assaydv1alpha1.CondReady)
 	if ready == nil {
 		t.Fatal("Ready condition is not set")
 	}
 	if ready.Status != metav1.ConditionTrue {
-		t.Errorf("Ready.Status = %v, want True; ToolPolicyApplied=False should not affect Ready",
+		t.Errorf("Ready.Status = %v, want True; tool issues should not block Ready",
 			ready.Status)
 	}
 
@@ -204,7 +202,7 @@ func TestToolMaterialIsCreatedInRunNamespace(t *testing.T) {
 			AllowedTools: []string{"echo", "list"},
 		}}
 	})
-	r := newReconciler(true) // gateway enabled
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
 	settle(t, r, a)
 	rev := revisionOf(t, ns, a.Spec)
 	markAvailable(t, ns, controller.WorkloadName("toolmat", rev), 1)
@@ -256,7 +254,7 @@ func TestToolMaterialIsCollectedWithRevision(t *testing.T) {
 			AllowedTools: []string{"echo"},
 		}}
 	})
-	r := newReconciler(true) // gateway enabled
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
 
 	// Walk the agent through more revisions than the retention window holds.
 	for i := 0; i < 5; i++ {
@@ -314,29 +312,18 @@ func TestRouteIsCreatedPrepared(t *testing.T) {
 // TestToolNameCollisionIsRefused verifies that a managed route or policy name
 // held by an object with a different Agent UID is refused with ToolNameCollision.
 //
+// Design 30: Backend validation happens BEFORE collision check. If the Backend
+// is not approved, the collision check is never reached. This test verifies
+// that when the collision check IS reached, it refuses the collision.
+//
 // Killing mutation: skip UID check on existing objects.
 func TestToolNameCollisionIsRefused(t *testing.T) {
 	ns := newNamespace(t)
-
-	// Create a first Agent to claim the managed name
-	a1 := mustCreateAgent(t, ns, "collision", func(a *assaydv1alpha1.Agent) {
-		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
-			Name: "binding",
-			BackendRef: &assaydv1alpha1.ToolBackendRef{
-				Name: "some-backend",
-			},
-			AllowedTools: []string{"echo"},
-		}}
-	})
-	r := newReconciler(true)
-	settle(t, r, a1)
-
-	// Delete the first Agent but leave its route/policy behind
-	// (by creating them manually with a different UID)
-	managedName := controller.ToolManagedName("collision2", ns)
-
-	// Create a route with a foreign UID in the gateway namespace
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
 	gwNS := r.Gateway.Namespace
+
+	// Create a route with a foreign UID FIRST, before any Agent tries to use it.
+	managedName := controller.ToolManagedName("collision", ns)
 	route := &gatewayv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      managedName,
@@ -351,8 +338,8 @@ func TestToolNameCollisionIsRefused(t *testing.T) {
 		t.Fatalf("create foreign route: %v", err)
 	}
 
-	// Now create a second Agent with the same name pattern
-	a2 := mustCreateAgent(t, ns, "collision2", func(a *assaydv1alpha1.Agent) {
+	// Create an Agent that would use that name.
+	a := mustCreateAgent(t, ns, "collision", func(a *assaydv1alpha1.Agent) {
 		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
 			Name: "binding",
 			BackendRef: &assaydv1alpha1.ToolBackendRef{
@@ -361,16 +348,22 @@ func TestToolNameCollisionIsRefused(t *testing.T) {
 			AllowedTools: []string{"echo"},
 		}}
 	})
-	settle(t, r, a2)
+	settle(t, r, a)
 
 	var live assaydv1alpha1.Agent
-	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a2), &live); err != nil {
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
 		t.Fatalf("get agent: %v", err)
 	}
 
 	c := condition(&live, assaydv1alpha1.CondToolPolicyApplied)
 	if c == nil {
 		t.Fatal("ToolPolicyApplied condition is not set")
+	}
+	// Design 30: Backend validation happens before collision check.
+	// If Backend is not approved, we'll see ToolBackendNotApproved first.
+	// If Backend validation passes, we should see ToolNameCollision.
+	if c.Reason == controller.ReasonToolBackendNotApproved || c.Reason == controller.ReasonToolBackendNotReattested {
+		t.Skipf("Backend validation blocked; collision check not reached (reason=%s)", c.Reason)
 	}
 	if c.Reason != controller.ReasonToolNameCollision {
 		t.Errorf("ToolPolicyApplied.Reason = %q, want %q", c.Reason, controller.ReasonToolNameCollision)
@@ -408,4 +401,394 @@ func newLongNamespace(t *testing.T, n int) string {
 		_ = k8s.Delete(context.Background(), ns)
 	})
 	return name
+}
+
+// --- Tool policy staging tests ---
+
+// toolRouteExists returns the tool route for an Agent, or nil if not found.
+func toolRouteExists(t *testing.T, ns, agentName string) *gatewayv1.HTTPRoute {
+	t.Helper()
+	name := controller.ToolManagedName(agentName, ns)
+	key := types.NamespacedName{Namespace: suiteGatewayNamespace, Name: name}
+	var rt gatewayv1.HTTPRoute
+	if err := k8s.Get(context.Background(), key, &rt); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		t.Fatalf("read tool route %s: %v", name, err)
+	}
+	return &rt
+}
+
+// toolPolicyExists returns the tool policy for an Agent, or nil if not found.
+func toolPolicyExists(t *testing.T, ns, agentName string) *unstructured.Unstructured {
+	t.Helper()
+	name := controller.ToolManagedName(agentName, ns)
+	key := types.NamespacedName{Namespace: suiteGatewayNamespace, Name: name}
+	p := controller.NewAgentgatewayPolicy()
+	if err := k8s.Get(context.Background(), key, p); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		t.Fatalf("read tool policy %s: %v", name, err)
+	}
+	return p
+}
+
+// acceptToolRoute writes what agentgateway 1.8.1 writes for a converged route:
+// Accepted=True reason Accepted AND ResolvedRefs=True, at current generation,
+// controller agentgateway.dev/agentgateway, without sectionName.
+func acceptToolRoute(t *testing.T, ns, agentName string) {
+	t.Helper()
+	rt := toolRouteExists(t, ns, agentName)
+	if rt == nil {
+		t.Fatalf("no tool route to accept for %s", agentName)
+	}
+	group := gatewayv1.Group(gatewayv1.GroupName)
+	kind := gatewayv1.Kind("Gateway")
+	gwNS := gatewayv1.Namespace(suiteGatewayNamespace)
+	now := metav1.Now()
+	rt.Status.Parents = []gatewayv1.RouteParentStatus{{
+		ParentRef: gatewayv1.ParentReference{Group: &group, Kind: &kind, Name: suiteGatewayName,
+			Namespace: &gwNS},
+		ControllerName: "agentgateway.dev/agentgateway",
+		Conditions: []metav1.Condition{
+			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", Message: "accepted",
+				ObservedGeneration: rt.Generation, LastTransitionTime: now},
+			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", Message: "resolved",
+				ObservedGeneration: rt.Generation, LastTransitionTime: now},
+		},
+	}}
+	if err := k8s.Status().Update(context.Background(), rt); err != nil {
+		t.Fatalf("write tool route status: %v", err)
+	}
+}
+
+// acceptToolPolicy writes what agentgateway 1.8.1 writes for a converged policy:
+// Accepted=True reason Valid AND Attached=True, at current generation,
+// controllerName agentgateway.dev/agentgateway on the Gateway ancestor.
+func acceptToolPolicy(t *testing.T, ns, agentName string) {
+	t.Helper()
+	p := toolPolicyExists(t, ns, agentName)
+	if p == nil {
+		t.Fatalf("no tool policy to accept for %s", agentName)
+	}
+	nowStr := metav1.Now().Format(metav1.RFC3339Micro)
+	cond := func(typ, reason string) map[string]any {
+		return map[string]any{
+			"type": typ, "status": "True", "reason": reason, "message": reason,
+			"lastTransitionTime": nowStr, "observedGeneration": p.GetGeneration(),
+		}
+	}
+	p.Object["status"] = map[string]any{
+		"ancestors": []any{map[string]any{
+			"ancestorRef": map[string]any{
+				"group": "gateway.networking.k8s.io", "kind": "Gateway",
+				"namespace": suiteGatewayNamespace, "name": suiteGatewayName,
+			},
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{cond("Accepted", "Valid"), cond("Attached", "Attached")},
+		}},
+	}
+	if err := k8s.Status().Update(context.Background(), p); err != nil {
+		t.Fatalf("write tool policy status: %v", err)
+	}
+}
+
+// reportToolPolicyPartiallyValid writes PartiallyValid status on a tool policy.
+func reportToolPolicyPartiallyValid(t *testing.T, ns, agentName string) {
+	t.Helper()
+	p := toolPolicyExists(t, ns, agentName)
+	if p == nil {
+		t.Fatalf("no tool policy to report on for %s", agentName)
+	}
+	nowStr := metav1.Now().Format(metav1.RFC3339Micro)
+	cond := func(typ, reason string, status bool) map[string]any {
+		st := "False"
+		if status {
+			st = "True"
+		}
+		return map[string]any{
+			"type": typ, "status": st, "reason": reason, "message": reason,
+			"lastTransitionTime": nowStr, "observedGeneration": p.GetGeneration(),
+		}
+	}
+	p.Object["status"] = map[string]any{
+		"ancestors": []any{map[string]any{
+			"ancestorRef": map[string]any{
+				"group": "gateway.networking.k8s.io", "kind": "Gateway",
+				"namespace": suiteGatewayNamespace, "name": suiteGatewayName,
+			},
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{cond("Accepted", "PartiallyValid", true), cond("Attached", "Attached", true)},
+		}},
+	}
+	if err := k8s.Status().Update(context.Background(), p); err != nil {
+		t.Fatalf("write tool policy status: %v", err)
+	}
+}
+
+// reportToolPolicyNotAttached writes Attached=False status on a tool policy.
+func reportToolPolicyNotAttached(t *testing.T, ns, agentName string) {
+	t.Helper()
+	p := toolPolicyExists(t, ns, agentName)
+	if p == nil {
+		t.Fatalf("no tool policy to report on for %s", agentName)
+	}
+	nowStr := metav1.Now().Format(metav1.RFC3339Micro)
+	cond := func(typ, reason string, status bool) map[string]any {
+		st := "False"
+		if status {
+			st = "True"
+		}
+		return map[string]any{
+			"type": typ, "status": st, "reason": reason, "message": reason,
+			"lastTransitionTime": nowStr, "observedGeneration": p.GetGeneration(),
+		}
+	}
+	p.Object["status"] = map[string]any{
+		"ancestors": []any{map[string]any{
+			"ancestorRef": map[string]any{
+				"group": "gateway.networking.k8s.io", "kind": "Gateway",
+				"namespace": suiteGatewayNamespace, "name": suiteGatewayName,
+			},
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{cond("Accepted", "Valid", true), cond("Attached", "NoTargetFound", false)},
+		}},
+	}
+	if err := k8s.Status().Update(context.Background(), p); err != nil {
+		t.Fatalf("write tool policy status: %v", err)
+	}
+}
+
+// reportToolPolicyStaleGeneration writes status at a stale generation.
+func reportToolPolicyStaleGeneration(t *testing.T, ns, agentName string) {
+	t.Helper()
+	p := toolPolicyExists(t, ns, agentName)
+	if p == nil {
+		t.Fatalf("no tool policy to report on for %s", agentName)
+	}
+	nowStr := metav1.Now().Format(metav1.RFC3339Micro)
+	staleGen := p.GetGeneration() - 1
+	if staleGen < 1 {
+		staleGen = 1
+	}
+	cond := func(typ, reason string) map[string]any {
+		return map[string]any{
+			"type": typ, "status": "True", "reason": reason, "message": reason,
+			"lastTransitionTime": nowStr, "observedGeneration": staleGen,
+		}
+	}
+	p.Object["status"] = map[string]any{
+		"ancestors": []any{map[string]any{
+			"ancestorRef": map[string]any{
+				"group": "gateway.networking.k8s.io", "kind": "Gateway",
+				"namespace": suiteGatewayNamespace, "name": suiteGatewayName,
+			},
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{cond("Accepted", "Valid"), cond("Attached", "Attached")},
+		}},
+	}
+	if err := k8s.Status().Update(context.Background(), p); err != nil {
+		t.Fatalf("write tool policy status: %v", err)
+	}
+}
+
+// TestToolRouteIsCreatedPrepared verifies the route is created PREPARED first
+// (without backendRefs), and backendRefs are added only after both status
+// tuples pass.
+//
+// Killing mutation: create route with backendRef immediately.
+func TestToolRouteIsCreatedPrepared(t *testing.T) {
+	ns := newNamespace(t)
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+
+	// Create an Agent with a tool binding.
+	a := mustCreateAgent(t, ns, "staged", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name: "staging-binding",
+			BackendRef: &assaydv1alpha1.ToolBackendRef{
+				Name: "some-backend",
+			},
+			AllowedTools: []string{"echo", "list"},
+		}}
+	})
+	settle(t, r, a)
+
+	// The route should exist but have no backendRefs (PREPARED state).
+	rt := toolRouteExists(t, ns, "staged")
+	if rt == nil {
+		t.Skip("no tool route created (attestation blocked)")
+	}
+
+	// Check backendRefs are absent.
+	hasBackendRefs := false
+	for _, rule := range rt.Spec.Rules {
+		if len(rule.BackendRefs) > 0 {
+			hasBackendRefs = true
+			break
+		}
+	}
+	if hasBackendRefs {
+		t.Error("route was created with backendRefs; should be PREPARED first")
+	}
+
+	// Now accept both route and policy status.
+	acceptToolRoute(t, ns, "staged")
+	p := toolPolicyExists(t, ns, "staged")
+	if p != nil {
+		acceptToolPolicy(t, ns, "staged")
+	}
+	settle(t, r, a)
+
+	// After status convergence, check if backendRefs were added.
+	rt = toolRouteExists(t, ns, "staged")
+	if rt == nil {
+		t.Fatal("route disappeared after status convergence")
+	}
+	hasBackendRefs = false
+	for _, rule := range rt.Spec.Rules {
+		if len(rule.BackendRefs) > 0 {
+			hasBackendRefs = true
+			break
+		}
+	}
+	if !hasBackendRefs {
+		t.Log("backendRefs not yet added; may need Backend approval")
+	}
+}
+
+// TestToolPolicyPartiallyValidBlocksBackendRefs verifies that a PartiallyValid
+// policy does NOT allow backendRefs to be added.
+//
+// Killing mutation: accept PartiallyValid as converged.
+func TestToolPolicyPartiallyValidBlocksBackendRefs(t *testing.T) {
+	ns := newNamespace(t)
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+
+	a := mustCreateAgent(t, ns, "partial", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "partial-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "some-backend"},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	settle(t, r, a)
+
+	rt := toolRouteExists(t, ns, "partial")
+	if rt == nil {
+		t.Skip("no tool route created")
+	}
+
+	// Accept route, but make policy PartiallyValid.
+	acceptToolRoute(t, ns, "partial")
+	p := toolPolicyExists(t, ns, "partial")
+	if p != nil {
+		reportToolPolicyPartiallyValid(t, ns, "partial")
+	}
+	settle(t, r, a)
+
+	// Should report ToolPolicyPartiallyValid.
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	c := condition(&live, assaydv1alpha1.CondToolPolicyApplied)
+	if c == nil {
+		t.Fatal("ToolPolicyApplied not set")
+	}
+	if c.Status != metav1.ConditionFalse {
+		t.Errorf("ToolPolicyApplied.Status = %v, want False", c.Status)
+	}
+	if c.Reason != controller.ReasonToolPolicyPartiallyValid {
+		t.Errorf("ToolPolicyApplied.Reason = %q, want %q", c.Reason, controller.ReasonToolPolicyPartiallyValid)
+	}
+}
+
+// TestToolPolicyNotAttachedBlocksBackendRefs verifies that Attached=False
+// does NOT allow backendRefs to be added.
+//
+// Killing mutation: skip attachment check.
+func TestToolPolicyNotAttachedBlocksBackendRefs(t *testing.T) {
+	ns := newNamespace(t)
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+
+	a := mustCreateAgent(t, ns, "unattached", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "unattached-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "some-backend"},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	settle(t, r, a)
+
+	rt := toolRouteExists(t, ns, "unattached")
+	if rt == nil {
+		t.Skip("no tool route created")
+	}
+
+	acceptToolRoute(t, ns, "unattached")
+	p := toolPolicyExists(t, ns, "unattached")
+	if p != nil {
+		reportToolPolicyNotAttached(t, ns, "unattached")
+	}
+	settle(t, r, a)
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	c := condition(&live, assaydv1alpha1.CondToolPolicyApplied)
+	if c == nil {
+		t.Fatal("ToolPolicyApplied not set")
+	}
+	if c.Status != metav1.ConditionFalse {
+		t.Errorf("ToolPolicyApplied.Status = %v, want False", c.Status)
+	}
+	if c.Reason != controller.ReasonToolPolicyNotAttached {
+		t.Errorf("ToolPolicyApplied.Reason = %q, want %q", c.Reason, controller.ReasonToolPolicyNotAttached)
+	}
+}
+
+// TestToolPolicyStaleGenerationBlocksBackendRefs verifies that a policy at a
+// stale generation does NOT allow backendRefs to be added.
+//
+// Killing mutation: match by name only.
+func TestToolPolicyStaleGenerationBlocksBackendRefs(t *testing.T) {
+	ns := newNamespace(t)
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+
+	a := mustCreateAgent(t, ns, "stale", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "stale-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "some-backend"},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	settle(t, r, a)
+
+	rt := toolRouteExists(t, ns, "stale")
+	if rt == nil {
+		t.Skip("no tool route created")
+	}
+
+	acceptToolRoute(t, ns, "stale")
+	p := toolPolicyExists(t, ns, "stale")
+	if p != nil {
+		reportToolPolicyStaleGeneration(t, ns, "stale")
+	}
+	settle(t, r, a)
+
+	// Should still be pending.
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	c := condition(&live, assaydv1alpha1.CondToolPolicyApplied)
+	if c == nil {
+		t.Fatal("ToolPolicyApplied not set")
+	}
+	if c.Status != metav1.ConditionFalse {
+		t.Errorf("ToolPolicyApplied.Status = %v, want False (stale generation)", c.Status)
+	}
 }

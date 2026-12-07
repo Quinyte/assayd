@@ -2057,7 +2057,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
 - `internal/controller/toolpolicy.go:437` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/toolbackend_test.go`, `test/envtest/toolbackend_test.go`
+**Referenced by a test:** `internal/controller/toolbackend_test.go`, `test/envtest/toolbackend_test.go`, `test/envtest/toolpolicy_test.go`
 
 **State:** The Backend named by spec.tools[].backendRef is missing, in the wrong namespace, non-MCP, uses selector or backendRef target, has >1 target, or uses Stateful routing (design 30 v0.6 approved shape).
 
@@ -2083,7 +2083,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
 - `internal/controller/toolpolicy.go:437` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
 
-**Referenced by a test:** `test/envtest/toolattest_test.go`, `test/envtest/toolbackend_test.go`
+**Referenced by a test:** `test/envtest/toolattest_test.go`, `test/envtest/toolbackend_test.go`, `test/envtest/toolpolicy_test.go`
 
 **State:** The Backend's approval label does not equal the current attestation token, or no token exists because the operator is in lossPending state (design 30).
 
@@ -2262,7 +2262,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/toolpolicy.go:613` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** `internal/controller/toolstatus_test.go`
+**Referenced by a test:** `internal/controller/toolstatus_test.go`, `test/envtest/toolpolicy_test.go`
 
 **State:** The tool policy reads Attached=False at the current generation.
 
@@ -2302,7 +2302,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/toolpolicy.go:608` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** `internal/controller/toolstatus_test.go`
+**Referenced by a test:** `internal/controller/toolstatus_test.go`, `test/envtest/toolpolicy_test.go`
 
 **State:** The tool policy reads Accepted=True with reason PartiallyValid, meaning only part of it was translated (design 30).
 
