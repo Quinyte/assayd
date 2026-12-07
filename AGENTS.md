@@ -33,7 +33,7 @@ These are not style preferences. Each one is here because it was violated and so
 - **Every PR names its issue** (`Closes #N`, or `Refs #N` when it does not finish it). Work with no issue gets one before it starts; a typo fix may say `No issue` instead.
 - **An issue points at the document that owns the item** — a design section, an ADR, a review record — and does not restate it. Where the two disagree, the document wins and the issue is the one to fix.
 - **An owed item recorded in a design, ADR or review gets an issue in the same change**, labelled `follow-up`.
-- **`needs-human-decision` marks what only the human can unblock.** No agent removes it; the human's answer is recorded in the owning document first.
+- **`needs-human-decision` marks what only the human can unblock.** The human's answer is recorded in the owning document first. Since 2026-12-07 an agent may then remove the label itself, at the owner's instruction, after checking the impact: the decision must be explicit and recorded, and removing the label must not signal an approval that has not been given. The agent comments on the issue saying where the decision is recorded. An agent never removes it from an item the human has not decided.
 - **Issues are public.** A `security-gap` issue names the gap and links the design; it never carries reproduction steps.
 
 ## Commands
