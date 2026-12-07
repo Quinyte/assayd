@@ -409,37 +409,40 @@ A listed Namespace without a live `keep` is deleted, with everything in it, by t
 Wait for a Ready pod from the NEW ReplicaSet:
 
 ```bash
-# The ReplicaSet for the Deployment's CURRENT template: wait until the
-# Deployment has observed the upgrade, then match its revision. (The newest
-# ReplicaSet by creation time is wrong when Kubernetes reuses an older one.)
+# Record the current revision BEFORE helm upgrade, then poll until it changes.
+# Recreate can advance observedGeneration before the revision changes, so
+# checking observedGeneration alone can report "ready" with only the OLD leader.
 DEPLOY=assayd-agent-operator
-observed=""
-for _ in $(seq 1 30); do
-  gen=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
-  obs=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
-  if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then observed=1; break; fi
+OLD_REV=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" \
+  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+echo "Current revision: $OLD_REV (run helm upgrade, then continue)"
+# --- run helm upgrade here ---
+
+# Poll until revision changes and find the new ReplicaSet's hash
+NEW_HASH=""
+for _ in $(seq 1 90); do  # 3 minutes
+  REV=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" \
+    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null) || true
+  if [ -n "$REV" ] && [ "$REV" != "$OLD_REV" ]; then
+    NEW_HASH=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get rs \
+      -l app.kubernetes.io/component=agent-operator \
+      -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}" 2>/dev/null) || true
+    [ -n "$NEW_HASH" ] && break
+  fi
   sleep 2
 done
-REV=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" \
-  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
-NEW_HASH=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get rs -l app.kubernetes.io/component=agent-operator \
-  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
+if [ -z "$NEW_HASH" ]; then echo "Revision did not change within 3 minutes."; exit 1; fi
+echo "New revision: $REV, hash: $NEW_HASH"
 
-ready=""
-if [ -z "$observed" ]; then
-  echo "The Deployment did not observe the upgrade within 60 seconds; not checking readiness."
-else
-for _ in $(seq 1 150); do   # up to 5 minutes
+# Wait for a Ready pod carrying that hash
+for _ in $(seq 1 150); do  # 5 minutes
   if kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get pods \
       -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
-      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-      | grep -qx True; then ready=1; break; fi
+      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null \
+      | grep -qx True; then echo "Operator ready"; exit 0; fi
   sleep 2
 done
-if [ -n "$ready" ]; then echo "Operator ready"; else
-  echo "No new operator pod became Ready within 5 minutes."
-fi
-fi
+echo "No new operator pod became Ready within 5 minutes."
 ```
 
 **If it stalls (chart 0.5.0 and earlier)**: the old leader keeps running, the new pods stay unready. Scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:

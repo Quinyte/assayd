@@ -801,9 +801,35 @@ kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" delete agent test-smoke --ignore-not
 # =============================================================================
 log "TEST 5: prod-profile upgrade (2 replicas, Recreate strategy)"
 
-# Uninstall the TEST 4 release to start fresh with prod profile
+# Uninstall the TEST 4 release to start fresh with prod profile.
+# Foreground wait; fail if it fails (do not ignore errors).
 log "  uninstalling TEST 4 release"
-helm --kubeconfig "${ACTIVE_KUBECONFIG}" uninstall assayd --wait --timeout 2m >/dev/null 2>&1 || true
+helm --kubeconfig "${ACTIVE_KUBECONFIG}" uninstall assayd --wait --timeout 2m >/dev/null
+
+# Assert no operator pods from the previous release remain (bounded, one snapshot).
+log "  verifying no leftover pods"
+LEFTOVER_DEADLINE=$((SECONDS + 30))
+leftover_ok=""
+while [ $SECONDS -lt $LEFTOVER_DEADLINE ]; do
+  remaining=$((LEFTOVER_DEADLINE - SECONDS))
+  timeout=$((remaining < 10 ? remaining : 10))
+  [ $timeout -lt 1 ] && timeout=1
+  pods_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
+    -l app.kubernetes.io/component=agent-operator -o json --request-timeout="${timeout}s" 2>/dev/null) || { sleep 1; continue; }
+  pod_count=$(echo "${pods_json}" | jq '.items | length')
+  if [ "${pod_count}" = "0" ]; then
+    leftover_ok=1
+    break
+  fi
+  sleep 1
+done
+if [ $SECONDS -ge $LEFTOVER_DEADLINE ]; then
+  die "TEST 5 FAIL: leftover pods from TEST 4 still present after uninstall"
+fi
+if [ -z "${leftover_ok}" ]; then
+  die "TEST 5 FAIL: could not verify leftover pods cleared"
+fi
+log "  PASS: no leftover pods"
 
 # Apply CRDs (required for HEAD install)
 kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
@@ -833,13 +859,19 @@ log "  waiting for initial state: 2 pods, 1 Ready"
 INSTALL_DEADLINE=$((SECONDS + 180))  # 3 minutes
 install_ok=""
 while [ $SECONDS -lt $INSTALL_DEADLINE ]; do
+  remaining=$((INSTALL_DEADLINE - SECONDS))
+  timeout=$((remaining < 10 ? remaining : 10))
+  [ $timeout -lt 1 ] && timeout=1
   pods_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator -o json --request-timeout=10s 2>/dev/null) || { sleep 1; continue; }
+    -l app.kubernetes.io/component=agent-operator -o json --request-timeout="${timeout}s" 2>/dev/null) || { sleep 1; continue; }
   pod_count=$(echo "${pods_json}" | jq '.items | length')
   ready_count=$(echo "${pods_json}" | jq '[.items[].status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
   if [ "${pod_count}" = "2" ] && [ "${ready_count}" = "1" ]; then
-    install_ok=1
-    break
+    # Recheck deadline before accepting success
+    if [ $SECONDS -lt $INSTALL_DEADLINE ]; then
+      install_ok=1
+      break
+    fi
   fi
   sleep 1
 done
@@ -877,21 +909,30 @@ REV_DEADLINE=$((SECONDS + 60))
 NEW_REV=""
 NEW_HASH=""
 while [ $SECONDS -lt $REV_DEADLINE ]; do
+  remaining=$((REV_DEADLINE - SECONDS))
+  timeout=$((remaining < 10 ? remaining : 10))
+  [ $timeout -lt 1 ] && timeout=1
   deploy_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get deploy assayd-agent-operator \
-    -o json --request-timeout=10s 2>/dev/null) || { sleep 1; continue; }
+    -o json --request-timeout="${timeout}s" 2>/dev/null) || { sleep 1; continue; }
   gen=$(echo "${deploy_json}" | jq -r '.metadata.generation // empty')
   obs=$(echo "${deploy_json}" | jq -r '.status.observedGeneration // empty')
   rev=$(echo "${deploy_json}" | jq -r '.metadata.annotations["deployment.kubernetes.io/revision"] // empty')
   if [ -n "${gen}" ] && [ "${gen}" = "${obs}" ] && [ -n "${rev}" ] && [ "${rev}" != "${OLD_REV}" ]; then
-    # Get the new ReplicaSet's pod-template-hash
+    # Get the new ReplicaSet's pod-template-hash (capped timeout)
+    rs_timeout=$((REV_DEADLINE - SECONDS))
+    [ $rs_timeout -gt 10 ] && rs_timeout=10
+    [ $rs_timeout -lt 1 ] && rs_timeout=1
     hash=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get rs \
       -l app.kubernetes.io/component=agent-operator \
       -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"${rev}\")]}{.metadata.labels.pod-template-hash}{end}" \
-      --request-timeout=10s 2>/dev/null) || true
+      --request-timeout="${rs_timeout}s" 2>/dev/null) || true
     if [ -n "${hash}" ]; then
-      NEW_REV="${rev}"
-      NEW_HASH="${hash}"
-      break
+      # Recheck deadline before accepting success
+      if [ $SECONDS -lt $REV_DEADLINE ]; then
+        NEW_REV="${rev}"
+        NEW_HASH="${hash}"
+        break
+      fi
     fi
   fi
   sleep 1
@@ -908,26 +949,32 @@ log "  waiting for upgrade to complete (all pods from new RS, 1 Ready)"
 UPGRADE_DEADLINE=$((SECONDS + 180))  # 3 minutes
 upgrade_ok=""
 while [ $SECONDS -lt $UPGRADE_DEADLINE ]; do
+  remaining=$((UPGRADE_DEADLINE - SECONDS))
+  timeout=$((remaining < 10 ? remaining : 10))
+  [ $timeout -lt 1 ] && timeout=1
   # Single snapshot: all assertions derive from this one read
   pods_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
-    -l app.kubernetes.io/component=agent-operator -o json --request-timeout=10s 2>/dev/null) || { sleep 1; continue; }
-  
+    -l app.kubernetes.io/component=agent-operator -o json --request-timeout="${timeout}s" 2>/dev/null) || { sleep 1; continue; }
+
   # Derive all counts from the snapshot using jq
   total_pods=$(echo "${pods_json}" | jq '.items | length')
   new_pods=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] == $h)] | length')
   new_ready=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] == $h) | .status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
   old_pods=$(echo "${pods_json}" | jq --arg h "${NEW_HASH}" '[.items[] | select(.metadata.labels["pod-template-hash"] != $h)] | length')
-  
+
   if [ "${total_pods}" = "2" ] && [ "${new_pods}" = "2" ] && [ "${new_ready}" = "1" ] && [ "${old_pods}" = "0" ]; then
-    upgrade_ok=1
-    break
+    # Recheck deadline before accepting success
+    if [ $SECONDS -lt $UPGRADE_DEADLINE ]; then
+      upgrade_ok=1
+      break
+    fi
   fi
   sleep 1
 done
 
 if [ -z "${upgrade_ok}" ]; then
+  # No extra GET: derive debug from last snapshot (already captured)
   log "  DEBUG: total=${total_pods:-?}, new_pods=${new_pods:-?}, new_ready=${new_ready:-?}, old_pods=${old_pods:-?}"
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods -l app.kubernetes.io/component=agent-operator -o wide 2>/dev/null || true
   die "TEST 5 FAIL: upgrade did not complete within deadline"
 fi
 log "  PASS: 2 pods from new ReplicaSet, 1 Ready, no old pods"
