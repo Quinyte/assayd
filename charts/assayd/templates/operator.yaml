@@ -28,10 +28,11 @@ spec:
   # during upgrades; agents keep serving because the operator is not on the data
   # path. (#229, design 07 A7)
   #
-  # Local profile: RollingUpdate, maxSurge 0 / maxUnavailable 1 — only one
-  # replica, so the same ordering applies (old stops before new starts). Both
-  # strategies are equivalent for replicas=1; RollingUpdate is kept here for
-  # compatibility with existing local installs.
+  # Local profile: RollingUpdate, maxSurge 0 / maxUnavailable 1, one replica.
+  # The old ReplicaSet is scaled down first, but the replacement can start
+  # while the old Pod is still terminating; it takes the lease once the old
+  # leader releases it or the lease expires. No rollout can stall on it,
+  # because a single replica is the whole Deployment.
   {{- if eq .Values.profile "local" }}
   strategy:
     type: RollingUpdate

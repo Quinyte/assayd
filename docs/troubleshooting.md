@@ -368,17 +368,12 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-ready=""
-for i in $(seq 90); do  # 3 minutes
-  d=$(kubectl -n assayd-system get deploy "$DEPLOY" \
-    -o json --request-timeout=5s 2>/dev/null) || { sleep 2; continue; }
-  gen=$(echo "$d" | jq -r '.metadata.generation // 0')
-  obs=$(echo "$d" | jq -r '.status.observedGeneration // 0')
-  spec=$(echo "$d" | jq -r '.spec.replicas // 0')
-  upd=$(echo "$d" | jq -r '.status.updatedReplicas // 0')
-  rep=$(echo "$d" | jq -r '.status.replicas // 0')
-  rdy=$(echo "$d" | jq -r '.status.readyReplicas // 0')
-  if [ "$obs" = "$gen" ] && [ "$upd" = "$spec" ] && [ "$rep" = "$spec" ] && [ "$rdy" -ge 1 ]; then
+ready=""; end=$((SECONDS + 180))  # 3 minutes, wall clock
+while [ "$SECONDS" -lt "$end" ]; do
+  t=$(( end - SECONDS )); [ "$t" -gt 5 ] && t=5
+  IFS='|' read -r gen obs spec upd rep rdy <<<"$(kubectl -n assayd-system get deploy "$DEPLOY" \
+    --request-timeout="${t}s" -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>/dev/null)"
+  if [ -n "$gen" ] && [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
     echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
   fi
   sleep 2
