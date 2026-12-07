@@ -48,6 +48,9 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | Verify #79 reservations | envtest | Skip reservation check |
 | Recheck after authority change | envtest | Check only at startup |
 | Approval label must equal the effective binding UID | envtest | Accept any label value (a pre-reservation label passes) |
+| A pass that finds authority not effective bumps the epoch, withdraws published routes, and the old approval reads `ToolBackendNotReattested` | envtest | Skip the epoch bump (the old approval still publishes) |
+| A pre-existing foreign policy targeting the managed route with a local limiter blocks publication (`ToolPolicyOverridden`) | envtest | Match only Gateway-level policies (the foreign route policy is ignored) |
+| Two Agents whose names agree in their first 46 characters, in different namespaces, get distinct managed names | unit | Hash the truncated name instead of the full `<namespace>/<name>` |
 | Backend missing → refused | envtest | Remove existence check |
 | Backend in wrong namespace → refused | envtest | Remove namespace check |
 | Backend unlabelled → refused | envtest | Remove label check |
