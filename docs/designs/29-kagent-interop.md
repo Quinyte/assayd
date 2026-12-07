@@ -1,6 +1,6 @@
 # Design 29: kagent interop — scope decision for v0.6
 
-- **Status**: proposed · scope cut after two critique rounds (ADR-0036) · awaiting the owner's decision on #84 · The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: not approved — scope decided: option (A), chosen by the owner on 2026-12-07 (#84), after two critique rounds (ADR-0036). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Author**: WS-5 agent · **Date**: 2026-12-05
 
 ## 1. Facts (pinned to kagent v1.0.1)
@@ -35,10 +35,4 @@ Defer WS-5's kagent guide until revision gating of external agents is in scope. 
 
 ## 3. Owner decision
 
-**If (A):** roadmap §1's "It is also meant to gate agents that other runtimes run, such as kagent" is replaced with the governance-only scope, and §2.7 / WS-5 are updated accordingly.
-
-**If (B):** the kagent guide is deferred; the agentgateway guide proceeds.
-
----
-
-**The owner decides.**
+**Decided 2026-12-07: option (A).** The owner chose the recommended option. Roadmap §1's "It is also meant to gate agents that other runtimes run, such as kagent" is replaced with the governance-only scope, and §2.7 and WS-5 are updated to match: the guide shows gateway governance of one kagent agent's route, says plainly that nothing gates kagent revisions, and carries the test row above. Option (B) was not taken.
