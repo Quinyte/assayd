@@ -195,8 +195,18 @@ func (r *ToolAttestationRunnable) initialize(ctx context.Context) error {
 		return err
 	}
 
-	// NotFound: recreate with lossPending=true and no token (design 30).
-	return r.recreateWithLossPending(ctx)
+	// NotFound at startup: check if authority is effective. If so, we can
+	// issue a fresh token because there's nothing to withdraw (this is a
+	// fresh operator install or the ConfigMap was deleted after a clean stop).
+	// If authority is not effective, create with lossPending.
+	bindingUID, effective, verifyErr := r.authorityVerifier.VerifyAuthority(ctx)
+	if verifyErr != nil || !effective {
+		// Authority not effective or unreadable: start with lossPending.
+		return r.recreateWithLossPending(ctx)
+	}
+
+	// Authority is effective: create with fresh token.
+	return r.createWithFreshToken(ctx, bindingUID)
 }
 
 // loadStateFromConfigMap parses the ConfigMap and sets state.
@@ -252,10 +262,77 @@ func (r *ToolAttestationRunnable) recreateWithLossPending(ctx context.Context) e
 	return r.Create(ctx, cm)
 }
 
+// createWithFreshToken creates the ConfigMap with a fresh token for the given binding.
+// Called at startup when authority is effective and there's no existing ConfigMap.
+func (r *ToolAttestationRunnable) createWithFreshToken(ctx context.Context, bindingUID types.UID) error {
+	epoch, err := generateEpoch()
+	if err != nil {
+		return fmt.Errorf("generate epoch: %w", err)
+	}
+	token := string(bindingUID) + "-" + epoch
+
+	r.state.mu.Lock()
+	r.state.token = token
+	r.state.bindingUID = bindingUID
+	r.state.epoch = epoch
+	r.state.lossPending = false
+	r.state.withdrawalVerified = false
+	r.state.lastOutcome = OutcomeEffective
+	r.state.mu.Unlock()
+
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: r.operatorNamespace,
+			Name:      ToolAttestationConfigMap,
+		},
+		Data: map[string]string{
+			ToolAttestationKeyToken: token,
+		},
+	}
+
+	return r.Create(ctx, cm)
+}
+
 // CheckAuthority verifies the admission authority and updates state accordingly.
 // Called by the reconcile loop on each pass that involves tools.
 func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttestationOutcome {
 	log := log.FromContext(ctx).WithName("tool-attestation")
+
+	// LIVE-read the ConfigMap every pass (design 30). The in-memory state may
+	// be stale if another replica or manual edit changed the ConfigMap.
+	cm := &corev1.ConfigMap{}
+	key := types.NamespacedName{
+		Namespace: r.operatorNamespace,
+		Name:      ToolAttestationConfigMap,
+	}
+	if err := r.uncached.Get(ctx, key, cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			// NotFound: recreate as pending only.
+			if err := r.recreateWithLossPending(ctx); err != nil {
+				log.Error(err, "failed to recreate ConfigMap with lossPending")
+				r.state.mu.Lock()
+				r.state.lastError = err
+				r.state.lastOutcome = OutcomeUnreadable
+				r.state.mu.Unlock()
+				return OutcomeUnreadable
+			}
+			// After recreating, state is lossPending with no token.
+			r.state.mu.Lock()
+			r.state.lastOutcome = OutcomeLossPending
+			r.state.mu.Unlock()
+			return OutcomeLossPending
+		}
+		// Unreadable: fail closed.
+		log.Error(err, "failed to read attestation ConfigMap")
+		r.state.mu.Lock()
+		r.state.lastError = err
+		r.state.lastOutcome = OutcomeUnreadable
+		r.state.mu.Unlock()
+		return OutcomeUnreadable
+	}
+
+	// Update in-memory state from the live ConfigMap.
+	_ = r.loadStateFromConfigMap(cm)
 
 	// If lossPending and not yet verified, check if we can recover.
 	r.state.mu.RLock()

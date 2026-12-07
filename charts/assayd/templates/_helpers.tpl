@@ -150,3 +150,84 @@ policies.
 {{- define "assayd.gatewayNamespace" -}}
 {{- .Values.gateway.namespace | default .Values.namespace -}}
 {{- end -}}
+
+{{/*
+Computes the canonical digest of the tool admission policies.
+
+The canonical format matches what the Go code computes:
+- p:<policy>:fp:<failurePolicy>
+- p:<policy>:mc:ns:exp:<key>:<operator>:<values-comma-sep>
+- p:<policy>:mc:ns:lab:<key>:<value>
+- p:<policy>:mc:rr:<apiGroups-comma-sep>:<resources-comma-sep>
+- p:<policy>:val:<expression>
+- p:<policy>:var:<name>:<expression>
+- b:<binding>:va:<validationActions-comma-sep>
+
+Lines are sorted and joined with newlines, then SHA-256 hashed.
+*/}}
+{{- define "assayd.toolAdmissionDigest" -}}
+{{- $lines := list -}}
+{{- $operators := list (printf "system:serviceaccount:%s:%s" .Values.namespace (include "assayd.operator.name" .)) -}}
+{{- range .Values.admission.extraOperators }}{{ $operators = append $operators . }}{{ end -}}
+{{- $backendWriters := .Values.admission.backendWriters | default dict -}}
+{{- $backendUsers := concat $operators ($backendWriters.users | default list) -}}
+{{- $backendGroups := $backendWriters.groups | default list -}}
+{{- $gwNS := include "assayd.gatewayNamespace" . -}}
+{{- $suffix := .Values.gateway.hostnameSuffix | default "assayd.internal" | toString -}}
+{{/*
+assayd-gateway-backends policy
+*/}}
+{{- $policyName := "assayd-gateway-backends" -}}
+{{- $lines = append $lines (printf "p:%s:fp:Fail" $policyName) -}}
+{{/* matchConstraints: resourceRules only, no namespaceSelector */}}
+{{- $lines = append $lines (printf "p:%s:mc:rr:%s:%s" $policyName "agentgateway.dev" "agentgatewaybackends") -}}
+{{/* variables */}}
+{{- $lines = append $lines (printf "p:%s:var:writer:%s" $policyName (printf "request.userInfo.username in %s || (has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in %s))" (toJson $backendUsers) (toJson $backendGroups))) -}}
+{{- $lines = append $lines (printf "p:%s:var:addedFinalizer:%s" $policyName "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))") -}}
+{{- $lines = append $lines (printf "p:%s:var:addedOwner:%s" $policyName "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))") -}}
+{{- $lines = append $lines (printf "p:%s:var:touched:%s" $policyName "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner") -}}
+{{/* validation */}}
+{{- $lines = append $lines (printf "p:%s:val:%s" $policyName "!variables.touched || variables.writer") -}}
+{{/* binding */}}
+{{- $lines = append $lines (printf "b:%s:va:Deny" $policyName) -}}
+{{/*
+assayd-tool-objects policy
+*/}}
+{{- $policyName = "assayd-tool-objects" -}}
+{{- $lines = append $lines (printf "p:%s:fp:Fail" $policyName) -}}
+{{/* matchConstraints: namespaceSelector + resourceRules */}}
+{{- $lines = append $lines (printf "p:%s:mc:ns:exp:%s:%s:%s" $policyName "kubernetes.io/metadata.name" "In" $gwNS) -}}
+{{- $lines = append $lines (printf "p:%s:mc:rr:%s:%s" $policyName "gateway.networking.k8s.io" "grpcroutes,httproutes") -}}
+{{- $lines = append $lines (printf "p:%s:mc:rr:%s:%s" $policyName "agentgateway.dev" "agentgatewaypolicies") -}}
+{{/* variables - must match admission.yaml exactly */}}
+{{- $lines = append $lines (printf "p:%s:var:operator:%s" $policyName (printf "request.userInfo.username in %s" (toJson $operators))) -}}
+{{- $lines = append $lines (printf "p:%s:var:managedNamePattern:%s" $policyName "'^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$'") -}}
+{{- $lines = append $lines (printf "p:%s:var:isManagedName:%s" $policyName "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && object.metadata.name.matches(variables.managedNamePattern)") -}}
+{{- $lines = append $lines (printf "p:%s:var:wasManagedName:%s" $policyName "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && oldObject.metadata.name.matches(variables.managedNamePattern)") -}}
+{{- $lines = append $lines (printf "p:%s:var:toolsSuffix:%s" $policyName (printf "'.tools.%s'" $suffix)) -}}
+{{- $lines = append $lines (printf "p:%s:var:hasToolsHostname:%s" $policyName "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && has(object.spec.hostnames) && object.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))") -}}
+{{- $lines = append $lines (printf "p:%s:var:hadToolsHostname:%s" $policyName "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && oldObject != null && has(oldObject.spec.hostnames) && oldObject.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))") -}}
+{{- $lines = append $lines (printf "p:%s:var:uidLabelKey:%s" $policyName "'assayd.dev/agent-uid'") -}}
+{{- $lines = append $lines (printf "p:%s:var:newHasUidLabel:%s" $policyName "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && has(object.metadata.labels) && variables.uidLabelKey in object.metadata.labels") -}}
+{{- $lines = append $lines (printf "p:%s:var:oldHasUidLabel:%s" $policyName "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && has(oldObject.metadata.labels) && variables.uidLabelKey in oldObject.metadata.labels") -}}
+{{- $lines = append $lines (printf "p:%s:var:newUidLabel:%s" $policyName "variables.newHasUidLabel ? object.metadata.labels[variables.uidLabelKey] : ''") -}}
+{{- $lines = append $lines (printf "p:%s:var:oldUidLabel:%s" $policyName "variables.oldHasUidLabel ? oldObject.metadata.labels[variables.uidLabelKey] : ''") -}}
+{{- $lines = append $lines (printf "p:%s:var:uidLabelTouched:%s" $policyName "variables.newHasUidLabel != variables.oldHasUidLabel || variables.newUidLabel != variables.oldUidLabel") -}}
+{{- $lines = append $lines (printf "p:%s:var:targetsManagedRoute:%s" $policyName "request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetRefs) && object.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))") -}}
+{{- $lines = append $lines (printf "p:%s:var:targetedManagedRoute:%s" $policyName "request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetRefs) && oldObject.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))") -}}
+{{- $lines = append $lines (printf "p:%s:var:managedLabelKeys:%s" $policyName "['assayd.dev/agent-uid', 'assayd.dev/agent-namespace', 'assayd.dev/agent']") -}}
+{{- $lines = append $lines (printf "p:%s:var:selectorCouldMatchManaged:%s" $policyName "request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetSelectors) && object.spec.targetSelectors.exists(s, s.kind == 'HTTPRoute' && ( !has(s.matchLabels) || size(s.matchLabels) == 0 || s.matchLabels.all(k, k in variables.managedLabelKeys) ))") -}}
+{{- $lines = append $lines (printf "p:%s:var:selectorMatchedManaged:%s" $policyName "request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetSelectors) && oldObject.spec.targetSelectors.exists(s, s.kind == 'HTTPRoute' && ( !has(s.matchLabels) || size(s.matchLabels) == 0 || s.matchLabels.all(k, k in variables.managedLabelKeys) ))") -}}
+{{- $lines = append $lines (printf "p:%s:var:isManagedObject:%s" $policyName "variables.isManagedName || variables.wasManagedName || variables.hasToolsHostname || variables.hadToolsHostname || variables.uidLabelTouched || variables.targetsManagedRoute || variables.targetedManagedRoute || variables.selectorCouldMatchManaged || variables.selectorMatchedManaged") -}}
+{{- $lines = append $lines (printf "p:%s:var:addedFinalizer:%s" $policyName "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))") -}}
+{{- $lines = append $lines (printf "p:%s:var:addedOwner:%s" $policyName "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))") -}}
+{{- $lines = append $lines (printf "p:%s:var:touched:%s" $policyName "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner") -}}
+{{/* validation */}}
+{{- $lines = append $lines (printf "p:%s:val:%s" $policyName "!variables.touched || !variables.isManagedObject || variables.operator") -}}
+{{/* binding */}}
+{{- $lines = append $lines (printf "b:%s:va:Deny" $policyName) -}}
+{{/* Sort and hash */}}
+{{- $sorted := $lines | sortAlpha -}}
+{{- $canonical := join "\n" $sorted -}}
+{{- sha256sum $canonical -}}
+{{- end -}}

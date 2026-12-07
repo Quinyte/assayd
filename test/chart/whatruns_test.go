@@ -68,16 +68,17 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		{"default", nil, with("PodDisruptionBudget/assayd-agent-operator"), 2},
 		{"gateway enabled", []string{"--set", "gateway.enabled=true",
 			"--set", "gateway.servingUrl=http://assayd-gateway.agentgateway-system.svc"},
+			// Design 30: tool-attestation Role for the operator is redundant since
+			// the ClusterRole grants configmaps cluster-wide. Only the readers Role
+			// for backendWriters is rendered.
 			with("PodDisruptionBudget/assayd-agent-operator",
 				"Role/assayd-agent-operator-gateway-backends",
 				"Role/assayd-agent-operator-gateway-events",
 				"Role/assayd-agent-operator-gateway-labels",
-				"Role/assayd-agent-operator-tool-attestation",
 				"Role/assayd-agent-operator-tool-attestation-readers",
 				"RoleBinding/assayd-agent-operator-gateway-backends",
 				"RoleBinding/assayd-agent-operator-gateway-events",
 				"RoleBinding/assayd-agent-operator-gateway-labels",
-				"RoleBinding/assayd-agent-operator-tool-attestation",
 				"RoleBinding/assayd-agent-operator-tool-attestation-readers"), 2},
 		{"local profile", []string{"-f", filepath.Join(chartPath, "values-local.yaml")}, core, 1},
 	} {

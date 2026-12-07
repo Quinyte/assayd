@@ -161,10 +161,9 @@ func expectedBindings(p bindingProfile) []expectedBinding {
 				"Role", operatorName + "-gateway-events", operator},
 			expectedBinding{"RoleBinding", operatorName + "-gateway-labels", p.gatewayNamespace,
 				"Role", operatorName + "-gateway-labels", operator},
-			// Design 30: tool attestation ConfigMap — operator owns it (gateway-enabled only).
-			expectedBinding{"RoleBinding", operatorName + "-tool-attestation", p.namespace,
-				"Role", operatorName + "-tool-attestation", operator},
 			// Design 30: tool attestation ConfigMap — backendWriters can read it.
+			// The operator's ClusterRole already grants configmaps cluster-wide, so
+			// no additional Role is needed for the operator (operator-rules.yaml).
 			// system:masters is in the default backendWriters.groups.
 			expectedBinding{"RoleBinding", operatorName + "-tool-attestation-readers", p.namespace,
 				"Role", operatorName + "-tool-attestation-readers",

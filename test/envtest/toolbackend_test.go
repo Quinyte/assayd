@@ -299,6 +299,111 @@ func TestBackendStatefulRefused(t *testing.T) {
 	}
 }
 
+// TestBackendSSEProtocolRefused verifies that a Backend with SSE protocol is refused.
+// MUTATION: allow SSE protocol → this FAILS
+func TestBackendSSEProtocolRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	// Create a Backend with SSE protocol (protocol is inside static per CRD)
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "sse-protocol-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: token},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name":   "sse-target",
+						"static": map[string]any{"host": "mcp.example.svc", "port": int64(8080), "protocol": "SSE"},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "sse-protocol-backend", token)
+	if result.Approved {
+		t.Error("SSE protocol Backend should be refused")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotApproved)
+	}
+}
+
+// TestBackendStreamableHTTPAllowed verifies that a Backend with explicit StreamableHTTP protocol is allowed.
+func TestBackendStreamableHTTPAllowed(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-streamablehttptokenxx"
+
+	// Create a Backend with explicit StreamableHTTP protocol (protocol is inside static per CRD)
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "streamablehttp-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: token},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name":   "streamablehttp-target",
+						"static": map[string]any{"host": "mcp.example.svc", "port": int64(8080), "protocol": "StreamableHTTP"},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "streamablehttp-backend", token)
+	if !result.Approved {
+		t.Errorf("StreamableHTTP protocol Backend should be approved: %s: %s", result.Reason, result.Message)
+	}
+}
+
+// TestBackendEmptyCurrentTokenRefused verifies that a valid Backend is refused
+// when the current token is empty (lossPending or unreadable state).
+// MUTATION: skip empty token check → this FAILS
+func TestBackendEmptyCurrentTokenRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	validToken := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	// Create a valid Backend with a valid token label
+	backend := validBackendForTest("empty-token-backend", suiteGatewayNamespace, validToken)
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("create Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	// Verify with empty current token (simulating lossPending state)
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "empty-token-backend", "")
+	if result.Approved {
+		t.Error("Backend should be refused when current token is empty")
+	}
+	if result.Reason != controller.ReasonToolBackendNotReattested {
+		t.Errorf("reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotReattested)
+	}
+}
+
 // TestBackendValidApproved verifies that a valid Backend is approved.
 func TestBackendValidApproved(t *testing.T) {
 	ctx := context.Background()

@@ -95,6 +95,16 @@ func VerifyToolBackend(ctx context.Context, reader client.Reader, gateway Gatewa
 		return result
 	}
 
+	// Reject if there's no current token (design 30). An empty token means we're
+	// in lossPending or unreadable state, and no Backend can be approved.
+	if currentToken == "" {
+		return ToolBackendResult{
+			Approved: false,
+			Reason:   ReasonToolBackendNotReattested,
+			Message:  fmt.Sprintf("Backend %s cannot be approved: no attestation token (lossPending or unreadable state)", name),
+		}
+	}
+
 	// Verify the label equals the current token.
 	labels := backend.GetLabels()
 	labelValue := labels[LabelToolBackend]
@@ -197,6 +207,16 @@ func verifyBackendShape(backend *unstructured.Unstructured) ToolBackendResult {
 			Approved: false,
 			Reason:   ReasonToolBackendNotApproved,
 			Message:  fmt.Sprintf("Backend %s target uses selector (not allowed)", name),
+		}
+	}
+
+	// Check the static target does NOT use SSE protocol (design 30: only Streamable HTTP).
+	// The protocol field is at spec.mcp.targets[].static.protocol.
+	if protocol, hasProtocol := static["protocol"].(string); hasProtocol && protocol == "SSE" {
+		return ToolBackendResult{
+			Approved: false,
+			Reason:   ReasonToolBackendNotApproved,
+			Message:  fmt.Sprintf("Backend %s static target uses SSE protocol (only StreamableHTTP allowed)", name),
 		}
 	}
 

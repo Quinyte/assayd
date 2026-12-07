@@ -103,40 +103,14 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "assayd.operator.name" . }}
     namespace: {{ .Values.namespace | quote }}
----
-# Design 30: tool attestation ConfigMap — operator owns it.
-# get/update/create on the specific ConfigMap by resourceNames.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ include "assayd.operator.name" . }}-tool-attestation
-  namespace: {{ .Values.namespace | quote }}
-  labels:
-    {{- include "assayd.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames: ["assayd-tool-attestation"]
-    verbs: ["get", "update"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["create"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ include "assayd.operator.name" . }}-tool-attestation
-  namespace: {{ .Values.namespace | quote }}
-  labels:
-    {{- include "assayd.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ include "assayd.operator.name" . }}-tool-attestation
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "assayd.operator.name" . }}
-    namespace: {{ .Values.namespace | quote }}
+{{- /*
+Design 30: the operator's ClusterRole already grants configmaps: create, delete,
+get, list, update, watch cluster-wide (operator-rules.yaml), so no additional
+Role is needed for the operator to access the assayd-tool-attestation ConfigMap.
+
+However, backendWriters (admission.backendWriters) need read-only access to
+read the current token for label validation.
+*/ -}}
 {{- $backendWriters := .Values.admission.backendWriters | default dict -}}
 {{- $backendUsers := $backendWriters.users | default list -}}
 {{- /* Use values.yaml default groups directly; system:masters is the default in values.yaml */ -}}

@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Quinyte/assayd/internal/controller"
@@ -334,4 +335,207 @@ type unreadableVerifier struct{}
 func (unreadableVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
 	return "", false, apierrors.NewForbidden(
 		corev1.Resource("validatingadmissionpolicies"), "test", nil)
+}
+
+// toggleableVerifier is a test verifier that can be toggled between effective and not.
+type toggleableVerifier struct {
+	uid       types.UID
+	effective bool
+}
+
+func (v *toggleableVerifier) VerifyAuthority(ctx context.Context) (types.UID, bool, error) {
+	return v.uid, v.effective, nil
+}
+
+// TestStateMachineHealthyToLossToRecovery verifies the full state machine:
+// healthy → loss → ONE write (lossPending + remove token) → withdrawal →
+// repair → ONE write (epoch + token + clear lossPending) → old token rejected
+// MUTATION: skip any transition → this FAILS
+func TestStateMachineHealthyToLossToRecovery(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	uid := types.UID("12345678-1234-1234-1234-123456789012")
+
+	// Use a toggleable verifier
+	verifier := &toggleableVerifier{uid: uid, effective: true}
+
+	runnable := controller.NewToolAttestationRunnable(k8s, k8s, ns,
+		controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName},
+		verifier)
+
+	// Start the runnable
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	go func() { _ = runnable.Start(startCtx) }()
+	time.Sleep(500 * time.Millisecond)
+
+	// STEP 1: Initial state should be effective with a token
+	outcome := runnable.CheckAuthority(ctx)
+	if outcome != controller.OutcomeEffective {
+		t.Fatalf("step 1: outcome = %d, want OutcomeEffective", outcome)
+	}
+
+	// Get the initial token
+	var cm1 corev1.ConfigMap
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}, &cm1); err != nil {
+		t.Fatalf("step 1: get ConfigMap: %v", err)
+	}
+	initialToken := cm1.Data[controller.ToolAttestationKeyToken]
+	if initialToken == "" {
+		t.Fatal("step 1: expected token to be set")
+	}
+	initialResourceVersion := cm1.ResourceVersion
+	t.Logf("step 1: initial token = %s, rv = %s", initialToken, initialResourceVersion)
+
+	// STEP 2: Toggle authority to not effective (simulate loss)
+	verifier.effective = false
+	outcome = runnable.CheckAuthority(ctx)
+	if outcome != controller.OutcomeNotEffective {
+		t.Fatalf("step 2: outcome = %d, want OutcomeNotEffective", outcome)
+	}
+
+	// Verify ONE write happened: lossPending=true, token removed
+	var cm2 corev1.ConfigMap
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}, &cm2); err != nil {
+		t.Fatalf("step 2: get ConfigMap: %v", err)
+	}
+	if cm2.Data[controller.ToolAttestationKeyLossPending] != "true" {
+		t.Errorf("step 2: lossPending = %q, want true", cm2.Data[controller.ToolAttestationKeyLossPending])
+	}
+	if cm2.Data[controller.ToolAttestationKeyToken] != "" {
+		t.Errorf("step 2: token should be removed, got %q", cm2.Data[controller.ToolAttestationKeyToken])
+	}
+	// ResourceVersion should have changed (one write)
+	if cm2.ResourceVersion == initialResourceVersion {
+		t.Error("step 2: resourceVersion should have changed after loss")
+	}
+	lossResourceVersion := cm2.ResourceVersion
+	t.Logf("step 2: lossPending=true, token removed, rv = %s", lossResourceVersion)
+
+	// STEP 3: Authority still not effective, check again - should stay in lossPending, NO additional write
+	outcome = runnable.CheckAuthority(ctx)
+	// OutcomeNotEffective is returned because authority is not effective
+	if outcome != controller.OutcomeNotEffective {
+		t.Fatalf("step 3: outcome = %d, want OutcomeNotEffective", outcome)
+	}
+	var cm3 corev1.ConfigMap
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}, &cm3); err != nil {
+		t.Fatalf("step 3: get ConfigMap: %v", err)
+	}
+	// No additional write should have happened
+	if cm3.ResourceVersion != lossResourceVersion {
+		t.Errorf("step 3: unexpected write: rv changed from %s to %s", lossResourceVersion, cm3.ResourceVersion)
+	}
+
+	// STEP 4: Authority becomes effective again, but withdrawal not verified
+	verifier.effective = true
+	outcome = runnable.CheckAuthority(ctx)
+	if outcome != controller.OutcomeLossPending {
+		t.Fatalf("step 4: outcome = %d, want OutcomeLossPending (withdrawal not verified)", outcome)
+	}
+	// No write should happen
+	var cm4 corev1.ConfigMap
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}, &cm4); err != nil {
+		t.Fatalf("step 4: get ConfigMap: %v", err)
+	}
+	if cm4.ResourceVersion != lossResourceVersion {
+		t.Errorf("step 4: unexpected write before withdrawal verified: rv changed from %s to %s", lossResourceVersion, cm4.ResourceVersion)
+	}
+
+	// STEP 5: Set withdrawal verified
+	runnable.SetWithdrawalVerified(true)
+	outcome = runnable.CheckAuthority(ctx)
+	if outcome != controller.OutcomeEffective {
+		t.Fatalf("step 5: outcome = %d, want OutcomeEffective after withdrawal verified", outcome)
+	}
+
+	// Verify ONE write happened: lossPending cleared, fresh token set
+	var cm5 corev1.ConfigMap
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: controller.ToolAttestationConfigMap}, &cm5); err != nil {
+		t.Fatalf("step 5: get ConfigMap: %v", err)
+	}
+	if cm5.Data[controller.ToolAttestationKeyLossPending] == "true" {
+		t.Error("step 5: lossPending should be cleared")
+	}
+	newToken := cm5.Data[controller.ToolAttestationKeyToken]
+	if newToken == "" {
+		t.Error("step 5: token should be set after recovery")
+	}
+	if newToken == initialToken {
+		t.Errorf("step 5: new token %q should differ from initial token (fresh epoch)", newToken)
+	}
+	if cm5.ResourceVersion == lossResourceVersion {
+		t.Error("step 5: resourceVersion should have changed after recovery")
+	}
+	t.Logf("step 5: recovered with new token = %s", newToken)
+
+	// STEP 6: Verify old token is rejected
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+
+	// Create a Backend with the OLD token
+	oldTokenBackend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "old-token-sm-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: initialToken},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name":   "target",
+						"static": map[string]any{"host": "mcp.example.svc", "port": int64(8080)},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, oldTokenBackend); err != nil {
+		t.Fatalf("step 6: create old token Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), oldTokenBackend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "old-token-sm-backend", newToken)
+	if result.Approved {
+		t.Error("step 6: Backend with old token should be rejected after recovery")
+	}
+	if result.Reason != controller.ReasonToolBackendNotReattested {
+		t.Errorf("step 6: reason = %s, want %s", result.Reason, controller.ReasonToolBackendNotReattested)
+	}
+	t.Logf("step 6: old token rejected as expected")
+
+	// STEP 7: Verify new token is accepted
+	newTokenBackend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "new-token-sm-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: newToken},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{
+					map[string]any{
+						"name":   "target",
+						"static": map[string]any{"host": "mcp.example.svc", "port": int64(8080)},
+					},
+				},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, newTokenBackend); err != nil {
+		t.Fatalf("step 7: create new token Backend: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), newTokenBackend) })
+
+	result = controller.VerifyToolBackend(ctx, k8s, gateway, "new-token-sm-backend", newToken)
+	if !result.Approved {
+		t.Errorf("step 7: Backend with new token should be approved: %s: %s", result.Reason, result.Message)
+	}
+	t.Logf("step 7: new token accepted")
 }
