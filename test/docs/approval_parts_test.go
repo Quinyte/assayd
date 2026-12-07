@@ -109,6 +109,7 @@ var humanDecidedParts = []grant{
 	{"16", "A27", "2026-11-03"}, // design 16 §14 A27, decided as recommended on PR #156; A27.3 and A27.6 folded by its record, the rest by the code PRs for #137, #154 and #155
 	{"16", "A28", "2026-11-05"}, // design 16 §14 A28, decided as recommended on PR #162, A28.4 (b); folded by the code PR for #144, with design 02 A80
 	{"16", "A29", "2026-11-19"}, // design 16 §14 A29, option (b), recorded and folded with the code PR for #139
+	{"30", "A1", "2026-12-07"},  // design 30 A1, three implementation gaps, each decided as recommended
 }
 
 // humanApprovals reduces humanApprovedParts to the claim each design may make
@@ -762,7 +763,7 @@ func TestBareDatedClaimMatcherFixtures(t *testing.T) {
 			[]datedClaim{{grant{"16", "A22", "2026-10-22"}, "decided"}}},
 		{"pointer text no match", "`docs/designs/README.md` carries the approval index", nil},
 		{"no design ref", "A22 was decided on 2026-10-22", nil}, // no design → skipped
-	}{
+	} {
 		got := bareDatedClaims(tc.text, "")
 		if len(got) != len(tc.want) {
 			t.Errorf("%s: got %d claims, want %d: %v", tc.name, len(got), len(tc.want), got)
@@ -808,7 +809,7 @@ func TestFalseClaimDetection(t *testing.T) {
 		{"A22 true decided date", grant{"16", "A22", "2026-10-22"}, "decided", true},
 		{"A84 true approved date", grant{"03", "A84", "2026-09-23"}, "approved", true},
 		{"A80 extraDecided", grant{"02", "A80", "2026-11-05"}, "decided", true},
-	}{
+	} {
 		got := validClaimCheck(tc.grant, tc.verb, approved, decided, extra)
 		if got != tc.want {
 			t.Errorf("%s: validClaimCheck(%+v, %s) = %v, want %v", tc.name, tc.grant, tc.verb, got, tc.want)

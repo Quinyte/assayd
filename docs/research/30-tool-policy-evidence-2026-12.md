@@ -81,7 +81,7 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | Policy `Attached=True` required | envtest | Skip attachment check |
 | Refuse `PartiallyValid` | envtest | Accept PartiallyValid |
 | Status matched by Gateway, controller, generation | envtest | Match by name only |
-| `ToolPolicyApplied` after Backend confirmed in live spec | envtest | Report before confirmation |
+| `ToolPolicyApplied=True` only after Backend confirmed in live spec; `False` with its reason before | envtest | Report `True` before confirmation |
 | `action: Require` compiled | envtest | Use Allow action |
 | ListenerSets disallowed | envtest | Allow ListenerSets |
 

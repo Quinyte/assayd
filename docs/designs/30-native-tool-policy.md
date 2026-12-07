@@ -1,6 +1,6 @@
 # Design 30: Native tool policy (tool allowlist and rate limit)
 
-- **Status**: **The first slice, which is the whole of this document, was approved by the human on 2026-12-07 (ADR-0036 Amendment 1).** Eleven critique rounds under the human's exception to ADR-0036's two-round limit; pre-code gate measured on agentgateway 1.8.1 (#267); open questions answered by the human on 2026-12-07.
+- **Status**: **The first slice was approved by the human on 2026-12-07 (ADR-0036 Amendment 1).** The first slice is the whole of this document as merged with that amendment; later amendments are decided, not approved (see §Amendments). Eleven critique rounds under the human's exception to ADR-0036's two-round limit; pre-code gate measured on agentgateway 1.8.1 (#267); open questions answered by the human on 2026-12-07.
 - **Phase**: P1 · **Size**: M · **Author**: WS-2b · **Date**: 2026-12 · **Issues**: #79, #176
 
 The operator emits native agentgateway objects — an `HTTPRoute` and `AgentgatewayPolicy` in the Gateway namespace — to compile `spec.tools` into a tool allowlist and rate limit for the SERVING revision. Admin-authored `AgentgatewayBackend`s name the destinations; the operator never writes a Backend. This design requires #176's admission reservation.
@@ -32,7 +32,7 @@ Reuse the `-auth` staging pattern, not its transaction or probe. Create the rout
 
 **Route status.** Require route `Accepted=True` reason `Accepted` (not `Valid`; 1.8.1 uses `Accepted`, `route_collections.go:747-752`) AND `ResolvedRefs=True`, current generation, intended controller. Verify the sole `tools` parent from the live SPEC.
 
-**Policy status.** Require policy `Accepted=True` reason `Valid` AND `Attached=True`, current generation. `Accepted=True/PartiallyValid` means only part translated (`traffic_plugin.go:336-345`); refuse it. Report `ToolPolicyApplied` only after the published route's intended Backend is confirmed in the live spec.
+**Policy status.** Require policy `Accepted=True` reason `Valid` AND `Attached=True`, current generation. `Accepted=True/PartiallyValid` means only part translated (`traffic_plugin.go:336-345`); refuse it. Report `ToolPolicyApplied=True` only after the published route's intended Backend is confirmed in the live spec; before that the condition is `False` with the reason that applies (A1.1).
 
 **MCP authorization semantics.** MCP auth cannot inherit `Override`; `Require` is cumulative (`authorization.rs:254-274`). A Gateway-level Allow cannot widen our Require (G3). It can very likely NARROW it: in #267's run, a Gateway-level `Allow` that does not list a tool was followed by that tool being refused on a route whose `Require` admits it (an inference: the run did not observe the same route before the Allow, nor its attachment after). The conflict check below therefore also lists Gateway- and listener-level `backend.mcp.authorization` policies on the `tools` listener and reports any as `ToolPolicyNarrowed`, naming the policy. It does not withdraw, because narrowing fails closed: it removes tool access, never adds it.
 
@@ -68,7 +68,7 @@ If `gateway.namespace` changes, cleanup using the current config misses the old 
 
 ## Digest projection
 
-Extend `revision.go:360-362`: canonical projection `{backendRef.name, sorted allowedTools, rateLimitPerMinute}` with per-field mutations.
+Extend `revision.go:360-362`: canonical projection `{backendRef.name, sorted allowedTools, rateLimitPerMinute}` with per-field mutations, keeping the binding's existing `name` in the projection (A1.3).
 
 ## API
 
@@ -104,3 +104,10 @@ PR #267 measures the v0.6 shape. G1 isolation via Require; G2 backendless stagin
 ## Charter
 
 Fast-plane data compiled by the slow-plane controller. Tool (MCP), Resource (CRD). No sixth primitive. **Size: M** (narrowed to one Backend shape). Full evidence: `docs/research/30-tool-policy-evidence-2026-12.md`.
+
+## Amendments
+
+- **A1 (2026-12-07, decided by the human on 2026-12-07) — three gaps the implementation plan found, each answered as recommended.** The plan for #79 found three points the approved text does not settle; the human answered each as recommended.
+  - **A1.1 Readiness.** Every tool reason is carried by a new condition type, `ToolPolicyApplied`, which is `True` only when the published route and policy meet the status rules above. A tool-policy problem never changes `Ready`, `Degraded` or A2A serving. Two reasons are added to those above: `ToolPolicyPending`, while publication has not converged, and `ToolStatusNotKept`, when the Agent CRD is too old to keep `status.toolPolicy`, so the read-back fails and nothing is published.
+  - **A1.2 Tool names.** Each `allowedTools` entry matches `^[A-Za-z0-9_.-]{1,64}$`, and a binding lists at most 64. Admission refuses anything else. The worst-case rendered membership expression is about 5,000 characters, inside the CRD's 16,384.
+  - **A1.3 API details.** `rateLimitPerMinute` is optional: unset means no limiter, and removing it removes the live limiter. The binding's `name` stays in the revision digest projection, so existing Agents with a name-only binding do not mint new revisions on upgrade.
