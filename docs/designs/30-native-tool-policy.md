@@ -84,6 +84,19 @@ Refuse >1 binding (XValidation). Legacy Name-only: `ToolBindingIncomplete`. Empt
 
 Route first; verify LIVE ABSENCE before deleting the policy. Distinguish absent CRD (skip) from failed read (retry). Cleanup runs independently of run-namespace existence and gateway enablement.
 
+## Owner decisions (2026-12-07)
+
+Recorded decisions, not an approval of this design.
+
+| # | Question | Decision |
+|---|---|---|
+| Q1 | The policy is per Agent, not caller isolation: any Pod that reaches the gateway and knows the host gets that Agent's tool policy, held or retained revisions included, and a Pod that calls the MCP server directly bypasses the gateway (#78 adds ingress rules only, not egress). | Accepted for v0.6; documented as a limit. |
+| Q2 | The limiter counts per downstream IP (`source.address`) at each proxy: callers behind one NAT or load balancer share a budget, and replicas count separately. | Accepted for v0.6; documented. |
+| Q3 | An approved tool Backend can be used by any Agent, in any namespace, that names it. | Cluster-wide approval for v0.6; documented. Per-namespace grants are later work. |
+| Q4 | Approvals must be redone after the binding is deleted and recreated, or after an observed loss of the reservation. | Accepted. |
+
+Settled elsewhere: `extraOperators` may write Backends (#266, design 07 A8); the injected variable is the single `ASSAYD_TOOL_HOST`.
+
 ## Pre-code gate
 
 PR #267 measures the v0.6 shape. G1 isolation via Require; G2 backendless staging with route's two current conditions; G3 inherited Allow can't widen Require; G4 five successes and a sixth throttle on both routes in both orders, plus a second source; G5 traffic Override changes the limiter. See `docs/research/tool-policy-gate-agw-1.8.1-2026-12.md`.
