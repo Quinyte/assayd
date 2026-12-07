@@ -84,7 +84,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "correct identity",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group:          "gateway.networking.k8s.io", Kind: "Gateway",
+				Group:          ptr("gateway.networking.k8s.io"), Kind: ptr("Gateway"),
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -94,7 +94,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "WRONG controller",
 			data: routeParentData{
 				ControllerName: "some-other-controller",
-				Group:          "gateway.networking.k8s.io", Kind: "Gateway",
+				Group:          ptr("gateway.networking.k8s.io"), Kind: ptr("Gateway"),
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -104,7 +104,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "WRONG group",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group:          "some.other.group", Kind: "Gateway",
+				Group:          ptr("some.other.group"), Kind: ptr("Gateway"),
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -114,31 +114,51 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "WRONG kind",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group:          "gateway.networking.k8s.io", Kind: "HTTPRoute",
+				Group:          ptr("gateway.networking.k8s.io"), Kind: ptr("HTTPRoute"),
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
 			wantOK: false, // MUTATION: drop strict kind check → this passes
 		},
 		{
-			name: "empty group defaults to gateway.networking.k8s.io",
+			name: "OMITTED group defaults to gateway.networking.k8s.io",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group:          "", Kind: "Gateway",
-				Name: "my-gw", Namespace: "my-ns",
+				Kind:           ptr("Gateway"),
+				Name:           "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
 			wantOK: true,
 		},
 		{
-			name: "empty kind defaults to Gateway",
+			name: "EXPLICIT empty group is the core group, not Gateway API",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group:          "gateway.networking.k8s.io", Kind: "",
+				Group:          ptr(""), Kind: ptr("Gateway"),
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
+			wantOK: false, // MUTATION: default an explicit "" like an omitted group → this passes
+		},
+		{
+			name: "OMITTED kind defaults to Gateway",
+			data: routeParentData{
+				ControllerName: controller.AgentgatewayControllerName,
+				Group:          ptr("gateway.networking.k8s.io"),
+				Name:           "my-gw", Namespace: "my-ns",
+			},
+			gwNS: "my-ns", gw: "my-gw",
 			wantOK: true,
+		},
+		{
+			name: "EXPLICIT empty kind is not Gateway",
+			data: routeParentData{
+				ControllerName: controller.AgentgatewayControllerName,
+				Group:          ptr("gateway.networking.k8s.io"), Kind: ptr(""),
+				Name: "my-gw", Namespace: "my-ns",
+			},
+			gwNS: "my-ns", gw: "my-gw",
+			wantOK: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,3 +169,5 @@ func TestStrictRouteIdentity(t *testing.T) {
 		})
 	}
 }
+
+func ptr(s string) *string { return &s }

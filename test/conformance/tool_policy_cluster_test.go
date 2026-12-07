@@ -371,13 +371,8 @@ func readRouteReportStrictTP(t *testing.T, route string) (map[string]ancestorCon
 			pns = *p.ParentRef.Namespace
 		}
 		// STRICT: check group, kind, and controller name
-		pd := routeParentData{ControllerName: p.ControllerName, Name: p.ParentRef.Name, Namespace: pns}
-		if p.ParentRef.Group != nil {
-			pd.Group = *p.ParentRef.Group
-		}
-		if p.ParentRef.Kind != nil {
-			pd.Kind = *p.ParentRef.Kind
-		}
+		pd := routeParentData{ControllerName: p.ControllerName, Group: p.ParentRef.Group,
+			Kind: p.ParentRef.Kind, Name: p.ParentRef.Name, Namespace: pns}
 		if !strictRouteIdentityOK(pd, tpGatewayNS, tpGateway) {
 			continue
 		}

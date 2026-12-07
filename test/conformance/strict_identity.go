@@ -22,11 +22,14 @@ type conditionData struct {
 	ObservedGeneration            int64
 }
 
-// routeParentData is a parsed route parent for the strict reader.
+// routeParentData is a parsed route parent for the strict reader. Group and
+// Kind are pointers because Gateway API defaults only an OMITTED field: an
+// explicit empty group is the core API group, not gateway.networking.k8s.io.
 type routeParentData struct {
-	ControllerName               string
-	Group, Kind, Name, Namespace string
-	Conditions                   []conditionData
+	ControllerName  string
+	Group, Kind     *string
+	Name, Namespace string
+	Conditions      []conditionData
 }
 
 // strictPolicyIdentityOK checks that the policy ancestor has the expected
@@ -49,13 +52,13 @@ func strictPolicyIdentityOK(a policyAncestorData, gwNS, gw string) bool {
 // group, kind, and controller name. Returns false if the identity is wrong.
 func strictRouteIdentityOK(p routeParentData, gwNS, gw string) bool {
 	// Gateway API defaults: group defaults to gateway.networking.k8s.io, kind to Gateway.
-	pGroup := p.Group
-	if pGroup == "" {
-		pGroup = "gateway.networking.k8s.io"
+	pGroup := "gateway.networking.k8s.io"
+	if p.Group != nil {
+		pGroup = *p.Group
 	}
-	pKind := p.Kind
-	if pKind == "" {
-		pKind = "Gateway"
+	pKind := "Gateway"
+	if p.Kind != nil {
+		pKind = *p.Kind
 	}
 	pns := p.Namespace
 	// An absent namespace means the route's namespace (not relevant here, we pass explicitly)

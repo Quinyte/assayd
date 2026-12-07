@@ -38,7 +38,7 @@ After mutation, Route A tools/call delete_everything: HTTP 200, body=event: mess
 
 ## G2 — Staging pattern
 
-Asserts that a policy can attach to a backendless route (Accepted=True, ResolvedRefs=True, Attached=True) BEFORE the backend is added, and that `tools/list` is filtered once the backend is added: either on the first successful response or, within 30 s, eventually. Which of the two happened is recorded in the run log ("FIRST tools/list was already filtered" or "was NOT filtered"); the gate does not require the first response to be filtered. Identity checks verify parent group `gateway.networking.k8s.io`, kind `Gateway`, and controller name `agentgateway.dev/agentgateway`.
+Asserts that a policy can attach to a backendless route (Accepted=True, ResolvedRefs=True, Attached=True) BEFORE the backend is added, and that `tools/list` is filtered once the backend is added: either on the first successful response or eventually: the test polls for up to 30 s and then makes one final check, so 30 s is a polling window, not a bound on when filtering began. Runs from `65dd13b` onward record which of the two happened ("FIRST tools/list was already filtered" or "was NOT filtered"); earlier logs do not. The gate does not require the first response to be filtered. Identity checks verify parent group `gateway.networking.k8s.io`, kind `Gateway`, and controller name `agentgateway.dev/agentgateway`.
 
 ```
 After backend added, tools/list: map[echo_text:true]
