@@ -216,6 +216,9 @@ var specLeafClass = map[string]leafClass{
 	"spec.Knowledge[].Version":                                               mints,
 	"spec.Knowledge[].Scope.EntityTypes[]":                                   mints,
 	"spec.Tools[].Name":                                                      mints,
+	"spec.Tools[].BackendRef.Name":                                           mints, // design 30
+	"spec.Tools[].AllowedTools[]":                                            mints, // design 30
+	"spec.Tools[].RateLimitPerMinute":                                        mints, // design 30
 	"spec.Tools[].RequiresApproval":                                          mints, // A30
 	"spec.LLM.Providers[].Arm":                                               mints,
 	"spec.LLM.Providers[].Model":                                             mints,
