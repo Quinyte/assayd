@@ -11,19 +11,30 @@ Extracted from `test/conformance/testdata/agentgateway-crds-1.8.1.tgz`:
 | `backend.mcp` on HTTPRoute target | `backend.mcp may not be used with a Service target` | Non-Service targets |
 | `traffic` on HTTPRoute target | `the 'traffic' field can only target a Gateway, ListenerSet, GRPCRoute, HTTPRoute, or InferencePool` | HTTPRoute |
 | `backend` + `traffic` together | No rule forbids it | Permitted |
+| `action: Require` | CRD enum `["Allow","Deny","Require"]` | Supported for cumulative membership |
 
 ## Gating conformance measurement
 
-**All three checks must pass on a real cluster before any code is written.**
+**All checks must pass on a real cluster before any code is written.**
 
 ### Setup
 
 Two routes to the SAME Backend, with OPPOSITE allowlists:
 
-- Route A: `allowedTools: ["echo_text"]` — allows echo_text, refuses delete_everything
-- Route B: `allowedTools: ["delete_everything"]` — allows delete_everything, refuses echo_text
+- Route A: `allowedTools: ["echo_text"]` with `action: Require` — allows echo_text only
+- Route B: `allowedTools: ["delete_everything"]` with `action: Require` — allows delete_everything only
 
 Both carry the same local rate limit: `requests: 5, unit: Minutes, key: source.address`.
+
+**Use fresh buckets.** Each test run uses unique source addresses or waits for bucket expiry.
+
+### Staging (B2 fix)
+
+1. Create routes PREPARED (no `backendRefs`)
+2. Write policies targeting the routes
+3. Wait for policy `Accepted=True/Valid` AND `Attached=True` at current generation
+4. Only then add `backendRefs` to routes
+5. Verify routes serve
 
 ### Authorization checks
 
@@ -31,128 +42,149 @@ Both carry the same local rate limit: `requests: 5, unit: Minutes, key: source.a
 |---|---|---|---|---|
 | A | `tools/list` | — | `echo_text` present, `delete_everything` absent | List filtering works |
 | A | `tools/call` | `echo_text` | Success | Allowed tool executes |
-| A | `tools/call` | `delete_everything` | MCP error | Refused tool blocked |
+| A | `tools/call` | `delete_everything` | MCP error | Refused tool blocked (NEGATIVE check) |
 | B | `tools/list` | — | `delete_everything` present, `echo_text` absent | Opposite filter |
 | B | `tools/call` | `delete_everything` | Success | Allowed tool executes |
-| B | `tools/call` | `echo_text` | MCP error | Refused tool blocked |
+| B | `tools/call` | `echo_text` | MCP error | Refused tool blocked (NEGATIVE check) |
+
+**Count MCP setup requests** (`initialize`, `notifications/initialized`) separately from tool calls to verify the throttle targets `tools/call` only.
 
 ### Rate limit checks
 
 From one stable source (a single Pod) through one proxy:
 
-1. Exhaust route A: 6 rapid `tools/call` requests for `echo_text`
-2. Record the actual throttle response (expected: MCP `result.isError` with HTTP 200, not 429)
-3. Prove route B still works: `tools/call` for `delete_everything` succeeds
-4. Prove A2A control still works: an A2A task through the serving listener completes
+1. Make 5 successful `tools/call` requests on route A for `echo_text`
+2. Make the 6th request — record the actual throttle response
+3. Expected: MCP `result.isError` with HTTP 200 (not HTTP 429)
+4. Prove route B still works: `tools/call` for `delete_everything` succeeds
+5. Prove A2A control still works: an A2A task through the serving listener completes
 
 ### Per-route isolation
 
-The route A limiter exhaustion must NOT affect route B or the A2A control, proving the policy is per-route, not shared.
+Route A limiter exhaustion must NOT affect route B or the A2A control, proving the policy is per-route.
+
+### Override check (BLOCKER fix)
+
+If a Gateway- or listener-level policy with `backend.mcp.authorization` or `traffic.rateLimit` exists:
+1. Verify it overrides the route-attached policy
+2. Operator must detect this and report `ToolPolicyOverridden`
 
 ### Fallback path
 
-If route-attached `backend.mcp.authorization` does NOT enforce, use admin per-Agent Backends with `spec.mcp.authorization` inline. A `backendWriter` provisions the Backend. The route-attached `traffic.rateLimit` is retained and re-measured.
+If route-attached `backend.mcp.authorization` does NOT enforce:
+- The fallback field is `spec.mcp.authorization` on the Backend (NOT `spec.policies.mcp.authorization`)
+- **This is the OWNER's decision**, including how it would track revision intent
+- Do not pre-decide it; stop and report
 
 **If either authorization or rate-limit check fails, STOP for an owner decision.**
 
 ## Test matrix
 
-Each row: behaviour | layer | killing mutation (must change product code, not fixtures).
+Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fixtures).
 
-### Destination authority
+### Admission and destination
 
 | Behaviour | Layer | Killing mutation |
 |---|---|---|
+| Admission binding effective check | envtest | Remove binding validation in startup |
 | Backend missing → refused | envtest | Remove existence check in eligibility |
 | Backend in wrong namespace → refused | envtest | Remove namespace check |
 | Backend unlabelled → refused | envtest | Remove label check |
 | Backend unreadable (error) → `ToolBackendUnreadable` | envtest | Remove error handling branch |
-| Admission blocks non-allowlisted Backend writer | envtest | Remove admission rule |
-| Admission blocks opt-in label by non-writer | envtest | Remove label reservation |
+| Non-MCP Backend → `ToolBackendNotApproved` | envtest | Remove `spec.mcp` check |
+| Backend with `selector` targets → refused | envtest | Allow selector targets |
+| Tool hostname reservation enforced | envtest | Remove hostname admission check |
 
-### Revocation
+### Staging and status (BLOCKER fixes)
+
+| Behaviour | Layer | Killing mutation |
+|---|---|---|
+| Route created PREPARED (no backendRefs) | envtest | Create with backendRef |
+| Policy written before backendRef added | envtest | Write policy after route published |
+| Backend added only after policy `Accepted=True/Valid` | envtest | Skip policy status check |
+| Backend added only after policy `Attached=True` | envtest | Skip attachment check |
+| Route spec has exactly one parent (tools listener) | envtest | Accept multiple parents |
+| Status matched by Gateway, controller, generation | envtest | Match by name only |
+| `ResolvedRefs=True` required before Applied | envtest | Ignore ResolvedRefs |
+| Intended backendRef verified before Applied | envtest | Accept any backendRef |
+| `action: Require` compiled (not Allow) | envtest | Use Allow action |
+| Conflicting Gateway policy → `ToolPolicyOverridden` | envtest | Ignore Gateway policies |
+| Conflicting listener limiter → `ToolPolicyOverridden` | envtest | Ignore listener policies |
+
+### Revocation and withdrawal
 
 | Behaviour | Layer | Killing mutation |
 |---|---|---|
 | Backend deleted → route withdrawn | envtest | Remove Backend watch reconcile |
 | Backend unlabelled → route withdrawn | envtest | Remove label-loss detection |
+| Revocation runs BEFORE early exits | envtest | Move revocation after env-resolution |
 | Same-name replacement (UID differs) → withdraw + re-publish | envtest | Remove UID check in status |
-| Active material names deleted Backend → withdrawn | envtest | Use only current spec, not material |
+| Active material names deleted Backend → withdrawn | envtest | Use only current spec |
 | Pinned material names deleted Backend → withdrawn | envtest | Skip pinned material check |
-| Live recheck on every pass | envtest | Cache eligibility across passes |
+| Withdrawal idempotent (no restart on retry) | envtest | Reset state on each reconcile |
+| Equivalent allowlist edit → no restart | envtest | Restart on any status event |
+| Wait for route generation before policy change | envtest | Change policy immediately |
+| Limiter-only change triggers withdrawal cycle | envtest | In-place limiter update |
 
-### Publication order
-
-| Behaviour | Layer | Killing mutation |
-|---|---|---|
-| Route created PREPARED (no backendRefs) | envtest | Create with backendRef |
-| Backend added only after policy `Accepted=True/Valid` | envtest | Skip policy status check |
-| Backend added only after policy `Attached=True` | envtest | Skip attachment check |
-| Allowlist change → withdraw, update, re-publish | envtest | In-place update |
-| Backend change → withdraw, update, re-publish | envtest | In-place update |
-
-### Revision intent
+### Serving revision selection (MAJOR fix)
 
 | Behaviour | Layer | Killing mutation |
 |---|---|---|
-| `backendRef.name` in revision digest | unit | Remove field from projection |
-| `allowedTools` in revision digest | unit | Remove field from projection |
-| `rateLimitPerMinute` in revision digest | unit | Remove field from projection |
-| `ASSAYD_TOOL_HOST` from intent, not live eligibility | envtest | Render from live check |
-| Empty `allowedTools` → refused at admission | admission | Remove validation |
-| `requiresApproval: true` → condition, not silent | envtest | Silently ignore field |
+| Intent from committed serving route's revision | envtest | Use desired revision |
+| Tools withdrawn during route/status mismatch | envtest | Use pre-reconcile status |
 
-### Material
+### Material and GC
 
 | Behaviour | Layer | Killing mutation |
 |---|---|---|
-| Tool intent immutable record created | envtest | Skip record creation |
+| Tool intent record created (`-tools-0` name) | envtest | Skip record creation |
+| Record has format marker annotation | envtest | Omit marker |
 | Record verified against full digest | envtest | Skip digest verification |
-| Pre-upgrade absence → emit nothing, report reason | envtest | Treat as loss |
-| Lost material → withdrawn, reported | envtest | Treat as absence |
-| Select by `status.activeRevision`, not spec | envtest | Use spec.release.targetRevisionDigest |
-| Held candidate sees old policy | envtest | Apply candidate's intent |
+| Status checksum distinguishes deleted from pre-upgrade | envtest | Use only ConfigMap presence |
+| Pre-upgrade absence → emit nothing, `ToolIntentAbsent` | envtest | Treat as loss |
+| Lost material → withdrawn, `ToolIntentLost` | envtest | Treat as absence |
+| GC sweep accepts `-tools-0` names | envtest | Only accept `-env-N` |
 
-### Route identity and teardown
+### API validation
 
 | Behaviour | Layer | Killing mutation |
 |---|---|---|
-| Admission blocks non-operator route writes (managed labels) | envtest | Remove admission rule |
-| Admission blocks non-operator route deletes | envtest | Remove delete protection |
-| Admission blocks non-operator policy writes | envtest | Remove admission rule |
-| Collision-safe name: UID label check before write | envtest | Accept any matching name |
+| >1 binding refused (XValidation) | admission | Remove maxItems/XValidation |
+| Legacy Name-only → `ToolBindingIncomplete` | envtest | Silently ignore |
+| Empty allowedTools → refused at admission | admission | Allow empty |
+| `requiresApproval: true` → `ToolBindingUnsupported` | envtest | Silently ignore |
+| `rateLimitPerMinute` min 1 | admission | Allow 0 |
+| `rateLimitPerMinute` max 10000 | admission | Allow unbounded |
+| Rendered allowlist expression correct | unit | Change CEL expression (product code) |
+| Rendered limiter value correct | unit | Change limiter config (product code) |
+| Rendered targetRef correct | unit | Change targetRef group/kind (product code) |
+
+### Teardown
+
+| Behaviour | Layer | Killing mutation |
+|---|---|---|
 | Route deleted first, before policy | envtest | Reverse deletion order |
 | Live absence verified before policy delete | envtest | Delete without verification |
+| Absent CRD on gateway-free install → skip | envtest | Treat as read error |
+| Failed read → retry (not wedge) | envtest | Treat as absent |
 | Cleanup runs with gateway disabled | envtest | Skip cleanup when disabled |
 | Cleanup runs with run-namespace gone | envtest | Require run-namespace |
-
-### Status
-
-| Behaviour | Layer | Killing mutation |
-|---|---|---|
-| Match exact Gateway name | envtest | Accept any Gateway |
-| Match `tools` listener | envtest | Accept any listener |
-| Match agentgateway controller | envtest | Accept any controller |
-| Explicit `Accepted=False` → `ToolRouteNotAccepted` | envtest | Treat as pending |
-| Explicit `ResolvedRefs=False` → reason in message | envtest | Ignore field |
-| Stale evidence → `ToolPolicyPending` | envtest | Report as healthy |
-| Synthetic-only `Attached=False` → `ToolPolicyNotAttached` | envtest | Treat as pending |
-| Serving digest in message | envtest | Omit digest |
-| `ToolBackendUnreadable` vs `ToolBackendNotApproved` | envtest | Conflate reasons |
 
 ### E2E
 
 | Behaviour | Layer | Killing mutation |
 |---|---|---|
-| Allowlist via operator's route (replaces hand-authored ~117, ~305) | e2e | Revert to hand-authored |
-| Rate-limit boundary with A2A control | e2e | Disable rate limit |
-| Isolation: second Agent's route on same Backend | e2e | Use shared policy |
+| Allowlist via operator's route | e2e | Rendered allowlist expression (product code) |
+| Rate-limit boundary with A2A control | e2e | Limiter config (product code) |
+| Isolation: second Agent's route on same Backend | e2e | Use shared policy (product code) |
+| Test uses `requireGateway()` or alias | e2e | Hardcoded namespace |
+| Unmanaged-writer positive control preserved | e2e | Remove writer test |
 
 ## Work estimate
 
 - **Size:** M (medium)
 - **PRs:** ~3-4
-  1. #176 admission rules (prerequisite)
-  2. API + revision projection + material
-  3. Route/policy emission + status
-  4. E2E migration + conformance
+  1. #176 admission rules (prerequisite): Backend reservation, label reservation, hostname reservation, binding check
+  2. API + revision projection + material: `spec.tools` validation, digest fields, intent records
+  3. Route/policy emission + status: staging, revocation, status matching
+  4. E2E migration + conformance: test updates, gate measurements
