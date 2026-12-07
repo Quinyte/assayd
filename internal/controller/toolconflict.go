@@ -150,8 +150,42 @@ func toolsCapturingListeners(gw *gatewayv1.Gateway) map[string]bool {
 // Gateway is known to be readable when this is called.
 func targetsGatewayTools(p *unstructured.Unstructured, gwName string, gwLabels map[string]string,
 	capture map[string]bool) bool {
-	// Reuse existing targetsGateway helper with known=true
-	return targetsGateway(p, gwName, gwLabels, capture, true)
+	// Reuse targetsGateway, but first drop every targetSelector naming a key
+	// the Gateway does not carry. targetsGateway's labelsMatch reads an absent
+	// label as "", which the frozen -auth path keeps; a selector requiring
+	// key: "" does not select a Gateway that lacks the key, so the tool path
+	// must not report a conflict for it.
+	return targetsGateway(withPresentSelectorKeys(p, gwLabels), gwName, gwLabels, capture, true)
+}
+
+// withPresentSelectorKeys returns p, or a copy of p whose spec.targetSelectors
+// keeps only selectors whose matchLabels keys are all present in have.
+func withPresentSelectorKeys(p *unstructured.Unstructured, have map[string]string) *unstructured.Unstructured {
+	sels, found, _ := unstructured.NestedSlice(p.Object, "spec", "targetSelectors")
+	if !found {
+		return p
+	}
+	kept := make([]any, 0, len(sels))
+	for _, x := range sels {
+		m, _ := x.(map[string]any)
+		want, _ := m["matchLabels"].(map[string]any)
+		ok := true
+		for k := range want {
+			if _, present := have[k]; !present {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			kept = append(kept, x)
+		}
+	}
+	if len(kept) == len(sels) {
+		return p
+	}
+	c := p.DeepCopy()
+	_ = unstructured.SetNestedSlice(c.Object, kept, "spec", "targetSelectors")
+	return c
 }
 
 // targetsHTTPRouteByNameOrLabels reports whether a policy targets a specific

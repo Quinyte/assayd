@@ -832,3 +832,38 @@ func TestLabelsMatchRoute_KeyPresenceRequired(t *testing.T) {
 		t.Fatal("selector {env: ''} should NOT match route with {env: 'prod'}")
 	}
 }
+
+// A Gateway-kind selector requiring key: "" must not select a Gateway that
+// lacks the key: targetsGateway's shared labelsMatch reads an absent label as
+// "", so the tool path filters selectors by key presence first.
+func TestCheckToolConflicts_GatewaySelectorEmptyValueRequiresKeyPresence(t *testing.T) {
+	gwConfig := GatewayConfig{Name: "test-gw", Namespace: "gw-ns"}
+	spec := map[string]any{
+		"targetSelectors": []any{
+			map[string]any{
+				"group":       gatewayv1.GroupName,
+				"kind":        "Gateway",
+				"matchLabels": map[string]any{"env": ""},
+			},
+		},
+		"traffic": map[string]any{
+			"rateLimit": map[string]any{
+				"local": []any{map[string]any{"requests": int64(5), "unit": "Minutes"}},
+			},
+		},
+	}
+	policy := makeTestPolicy("gw-selector-limiter", "gw-ns", spec)
+
+	gw := makeTestGateway("test-gw", "gw-ns", []gatewayv1.Listener{{Name: "tools", Port: 8080}})
+	gw.Labels = map[string]string{"app": "gateway"}
+	if got := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true,
+		"managed-policy", "agent-uid", "managed-route", map[string]string{"app": "myagent"}); got.HasOverride() {
+		t.Fatal("a Gateway selector requiring env=\"\" selected a Gateway that has no env label")
+	}
+
+	gw.Labels = map[string]string{"app": "gateway", "env": ""}
+	if got := CheckToolConflicts(gw, gwConfig, []unstructured.Unstructured{policy}, true,
+		"managed-policy", "agent-uid", "managed-route", map[string]string{"app": "myagent"}); !got.HasOverride() {
+		t.Fatal("a Gateway selector requiring env=\"\" did not select a Gateway labelled env=\"\"")
+	}
+}

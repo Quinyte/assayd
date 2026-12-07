@@ -497,8 +497,8 @@ func TestRenderToolPolicy_SchemaValidation(t *testing.T) {
 	gw := gwConfigForTest()
 
 	cases := []struct {
-		name     string
-		tools    []string
+		name      string
+		tools     []string
 		rateLimit int32
 	}{
 		{"no limiter", []string{"echo_text"}, 0},

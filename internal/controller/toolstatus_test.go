@@ -718,7 +718,7 @@ func TestCheckToolRouteStatus_CurrentAcceptedStaleResolvedRefs(t *testing.T) {
 		},
 		ControllerName: AgentgatewayControllerName,
 		Conditions: []metav1.Condition{
-			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},  // CURRENT
+			{Type: "Accepted", Status: metav1.ConditionTrue, Reason: "Accepted", ObservedGeneration: 2},         // CURRENT
 			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, Reason: "ResolvedRefs", ObservedGeneration: 1}, // STALE
 		},
 	}})
