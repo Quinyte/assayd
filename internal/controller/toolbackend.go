@@ -220,13 +220,10 @@ func verifyBackendShape(backend *unstructured.Unstructured) ToolBackendResult {
 		}
 	}
 
-	// P1-8: The CRD 1.8.1 schema for `static` requires EITHER `unixPath` OR both
-	// `host` AND `port`. There is NO `backendRef` field inside `static`; the
-	// API server rejects any object with that shape before the operator sees it.
-	// A runtime check for static.backendRef is therefore unreachable and was
-	// removed per AGENTS.md rule 5. The design 30 v0.6 shape (literal host+port)
-	// is enforced by the checks above; backendRef is a different target type at
-	// the top level, not inside static.
+	// The vendored 1.8.1 CRD lets a static target name a Service by
+	// backendRef instead of host (exactly one of the two; port required).
+	// Design 30's v0.6 shape is a literal host, so the host check above
+	// refuses a ref-only target (TestBackendRefOnlyStaticTargetRefused).
 
 	return ToolBackendResult{Approved: true}
 }

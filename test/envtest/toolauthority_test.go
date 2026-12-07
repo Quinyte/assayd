@@ -12,9 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -598,7 +600,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		if err := k8s.Update(ctx, &p); err != nil {
 			t.Fatalf("%s: update policy: %v", what, err)
 		}
-		if got := verifier.VerifyAuthority(ctx).Outcome; got == controller.ToolAuthorityEffective {
+		if got := verifier.VerifyAuthority(ctx).Outcome; got != controller.ToolAuthorityNotEffective {
 			t.Errorf("%s: the verifier read a narrowed policy as effective", what)
 		}
 		var cur admissionv1.ValidatingAdmissionPolicy
@@ -643,7 +645,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		}()
 
 		result := verifier.VerifyAuthority(ctx)
-		if result.Outcome == controller.ToolAuthorityEffective {
+		if result.Outcome != controller.ToolAuthorityNotEffective {
 			t.Error("failurePolicy: Ignore should return not effective")
 		}
 	})
@@ -665,7 +667,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		}()
 
 		result := verifier.VerifyAuthority(ctx)
-		if result.Outcome == controller.ToolAuthorityEffective {
+		if result.Outcome != controller.ToolAuthorityNotEffective {
 			t.Error("validationActions: [Warn] should return not effective")
 		}
 	})
@@ -691,7 +693,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		}()
 
 		result := verifier.VerifyAuthority(ctx)
-		if result.Outcome == controller.ToolAuthorityEffective {
+		if result.Outcome != controller.ToolAuthorityNotEffective {
 			t.Error("binding matchResources added should return not effective")
 		}
 	})
@@ -713,7 +715,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		}()
 
 		result := verifier.VerifyAuthority(ctx)
-		if result.Outcome == controller.ToolAuthorityEffective {
+		if result.Outcome != controller.ToolAuthorityNotEffective {
 			t.Error("binding policyName changed should return not effective")
 		}
 	})
@@ -735,7 +737,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		}()
 
 		result := verifier.VerifyAuthority(ctx)
-		if result.Outcome == controller.ToolAuthorityEffective {
+		if result.Outcome != controller.ToolAuthorityNotEffective {
 			t.Error("policy matchConditions added should return not effective")
 		}
 	})
@@ -757,7 +759,7 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		}()
 
 		result := verifier.VerifyAuthority(ctx)
-		if result.Outcome == controller.ToolAuthorityEffective {
+		if result.Outcome != controller.ToolAuthorityNotEffective {
 			t.Error("policy paramKind added should return not effective")
 		}
 	})
@@ -795,6 +797,58 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 			p.Spec.Variables[0].Expression = "true"
 		})
 	})
+	t.Run("binding matchResources {} added", func(t *testing.T) {
+		requireEffective(t)
+		var bb admissionv1.ValidatingAdmissionPolicyBinding
+		if err := k8s.Get(ctx, types.NamespacedName{Name: controller.BackendsPolicyName}, &bb); err != nil {
+			t.Fatalf("get binding: %v", err)
+		}
+		orig := bb.Spec.DeepCopy()
+		bb.Spec.MatchResources = &admissionv1.MatchResources{}
+		if err := k8s.Update(ctx, &bb); err != nil {
+			t.Fatalf("update binding: %v", err)
+		}
+		if got := verifier.VerifyAuthority(ctx).Outcome; got != controller.ToolAuthorityNotEffective {
+			t.Errorf("an added empty matchResources read as %d, want ToolAuthorityNotEffective", got)
+		}
+		var cur admissionv1.ValidatingAdmissionPolicyBinding
+		if err := k8s.Get(ctx, types.NamespacedName{Name: controller.BackendsPolicyName}, &cur); err != nil {
+			t.Fatalf("re-get binding: %v", err)
+		}
+		cur.Spec = *orig
+		if err := k8s.Update(ctx, &cur); err != nil {
+			t.Fatalf("restore binding: %v", err)
+		}
+		requireEffective(t)
+	})
+	t.Run("expected spec is JSON null", func(t *testing.T) {
+		requireEffective(t)
+		var cm corev1.ConfigMap
+		key := types.NamespacedName{Namespace: ns, Name: controller.ToolAdmissionExpectedConfigMap}
+		if err := k8s.Get(ctx, key, &cm); err != nil {
+			t.Fatalf("get expected ConfigMap: %v", err)
+		}
+		k := controller.BackendsPolicyName + ".policy"
+		orig := cm.Data[k]
+		cm.Data[k] = "null"
+		if err := k8s.Update(ctx, &cm); err != nil {
+			t.Fatalf("update expected ConfigMap: %v", err)
+		}
+		if got := verifier.VerifyAuthority(ctx).Outcome; got != controller.ToolAuthorityUnconfigured {
+			t.Errorf("a null expected spec read as %d, want ToolAuthorityUnconfigured", got)
+		}
+		if err := k8s.Get(ctx, key, &cm); err != nil {
+			t.Fatalf("re-get expected ConfigMap: %v", err)
+		}
+		cm.Data[k] = orig
+		if err := k8s.Update(ctx, &cm); err != nil {
+			t.Fatalf("restore expected ConfigMap: %v", err)
+		}
+		requireEffective(t)
+	})
+	// Every case above checks the baseline before it edits; this catches a
+	// failed restore in the last of them.
+	t.Run("baseline restored", func(t *testing.T) { requireEffective(t) })
 }
 
 // renderedAdmissionAll renders the chart and returns ALL objects, including ConfigMaps.
@@ -837,8 +891,38 @@ func TestAuthorityUnreadableWithImpersonation(t *testing.T) {
 	// Create the policies/bindings so they exist.
 	createMatchingPolicies(t, ctx)
 
-	// Use the impersonating client with no RBAC.
-	impersonatingClient := as(t, "no-rbac-user")
+	// The user may read the expected ConfigMap and nothing else, so the
+	// Forbidden comes from the policy read, not the ConfigMap read.
+	const user = "assayd-envtest-expected-cm-reader"
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "expected-cm-reader", Namespace: ns},
+		Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"},
+			ResourceNames: []string{controller.ToolAdmissionExpectedConfigMap}, Verbs: []string{"get"}}},
+	}
+	if err := k8s.Create(ctx, role); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	rb := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "expected-cm-reader", Namespace: ns},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role.Name},
+		Subjects:   []rbacv1.Subject{{Kind: "User", Name: user}},
+	}
+	if err := k8s.Create(ctx, rb); err != nil {
+		t.Fatalf("create rolebinding: %v", err)
+	}
+	impersonatingClient := as(t, user)
+	var probe corev1.ConfigMap
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := impersonatingClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: controller.ToolAdmissionExpectedConfigMap}, &probe)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the reader cannot read the expected ConfigMap, so this test would not reach the policy read: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 
 	verifier := controller.NewToolAuthorityVerifier(impersonatingClient, gateway, ns)
 

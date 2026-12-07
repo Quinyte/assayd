@@ -139,6 +139,7 @@ func TestADefaultInstallRunsOneOperatorAndNothingElse(t *testing.T) {
 		// gateway-backends, tool-attestation-readers (4 Roles, 4 RoleBindings).
 		// Pin the website claim exactly.
 		"four Roles and four RoleBindings",
+		"names no users or groups", // the qualification TestToolAttestationReadersCount measures
 	} {
 		if !strings.Contains(prose, phrase) {
 			t.Errorf("what-runs-today.mdx does not say %q; the rendered chart above does", phrase)

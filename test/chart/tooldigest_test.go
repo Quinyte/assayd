@@ -449,3 +449,34 @@ func TestToolAttestationReadersRoleBindingSubjects(t *testing.T) {
 		})
 	}
 }
+
+// TestToolAttestationReadersCount pins the website's count: four Roles and
+// RoleBindings with gateway.enabled, three when backendWriters names no one,
+// whether the empty lists come from a values file or from `--set x={}`
+// (which Helm parses as [""]); no subject is ever rendered with an empty name.
+func TestToolAttestationReadersCount(t *testing.T) {
+	gw := []string{"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://x"}
+	count := func(t *testing.T, args ...string) (roles, bindings int) {
+		t.Helper()
+		for _, d := range render(t, append(append([]string{}, gw...), args...)...) {
+			switch d["kind"] {
+			case "Role":
+				roles++
+			case "RoleBinding":
+				bindings++
+				for _, s := range toList(d["subjects"]) {
+					if m, _ := s.(map[string]any); m != nil && toStr(m["name"]) == "" {
+						t.Errorf("RoleBinding %v renders a subject with an empty name", dig(d, "metadata")["name"])
+					}
+				}
+			}
+		}
+		return
+	}
+	if r, b := count(t); r != 4 || b != 4 {
+		t.Errorf("default: %d Roles and %d RoleBindings, want 4 and 4", r, b)
+	}
+	if r, b := count(t, "--set", "admission.backendWriters.users={}", "--set", "admission.backendWriters.groups={}"); r != 3 || b != 3 {
+		t.Errorf("empty backendWriters via --set: %d Roles and %d RoleBindings, want 3 and 3", r, b)
+	}
+}

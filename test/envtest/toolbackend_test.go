@@ -5,6 +5,7 @@ package envtest
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -202,30 +203,50 @@ func TestBackendSelectorRefused(t *testing.T) {
 	}
 }
 
-// P1-8: TestBackendBackendRefInsideStaticUnreachable documents that the CRD 1.8.1
-// schema for `static` requires EITHER `unixPath` OR both `host` AND `port`.
-// There is NO `backendRef` field inside `static`; the API server rejects such
-// objects before the operator sees them. A runtime check for static.backendRef
-// was removed per AGENTS.md rule 5 ("Defensive code no test can pin is a
-// liability"). This test documents the unreachable shape but does NOT test
-// runtime code.
-func TestBackendBackendRefInsideStaticUnreachable(t *testing.T) {
-	// The CRD validation rule:
-	// - must specify either unixPath or both host and port
-	// - unixPath and host/port are mutually exclusive
-	// There is no backendRef field inside static.
-	//
-	// A Backend with static.backendRef would be refused by CRD validation:
-	// "unknown field 'backendRef' in agentgateway.dev.v1alpha1.Static"
-	//
-	// The design 30 v0.6 shape (literal host+port in static) is enforced by
-	// the host and port checks. backendRef is a different target type at the
-	// top level (spec.mcp.targets[].backendRef), not inside static; that shape
-	// uses `selector` or `backendRef` at target level, not static.backendRef.
-	//
-	// This test passes by documenting the unreachable shape; it does not
-	// exercise any runtime code.
-	t.Log("static.backendRef is unreachable: the CRD rejects it before the operator sees it")
+// TestBackendRefOnlyStaticTargetRefused: the vendored 1.8.1 CRD lets a
+// static target name a Service by backendRef instead of host (exactly one of
+// the two, with port required). Design 30's v0.6 shape is a literal host, so
+// the operator refuses a ref-only target: the object is admitted by the API
+// server and refused by the host check.
+// MUTATION: drop the host check → this FAILS
+func TestBackendRefOnlyStaticTargetRefused(t *testing.T) {
+	ctx := context.Background()
+	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	token := "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": controller.AgentgatewayBackendAPIVersion,
+		"kind":       controller.AgentgatewayBackendKind,
+		"metadata": map[string]any{
+			"name":      "ref-only-backend",
+			"namespace": suiteGatewayNamespace,
+			"labels":    map[string]any{controller.LabelToolBackend: token},
+		},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{map[string]any{
+					"name": "ref",
+					"static": map[string]any{
+						"backendRef": map[string]any{"name": "mcp-svc"},
+						"port":       int64(8080),
+					},
+				}},
+			},
+		},
+	}}
+	if err := k8s.Create(ctx, backend); err != nil {
+		t.Fatalf("the API server refused a ref-only static target, which the vendored CRD admits: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), backend) })
+
+	result := controller.VerifyToolBackend(ctx, k8s, gateway, "ref-only-backend", token)
+	if result.Approved {
+		t.Fatal("a ref-only static target was approved; design 30 requires a literal host")
+	}
+	if result.Reason != controller.ReasonToolBackendNotApproved || !strings.Contains(result.Message, "no host") {
+		t.Errorf("reason=%s message=%q, want %s naming the missing host", result.Reason, result.Message, controller.ReasonToolBackendNotApproved)
+	}
 }
 
 // TestBackendMultipleTargetsRefused verifies that >1 target is refused.

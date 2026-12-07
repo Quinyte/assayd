@@ -333,11 +333,12 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 	// Update in-memory state from the live ConfigMap.
 	_ = r.loadStateFromConfigMap(cm)
 
-	// If lossPending, check if we can recover.
-	// P0-3: Recovery requires verifiedLossID to match the live lossID.
+	// Decide from THIS pass's snapshot, the object any update below carries
+	// the resourceVersion of. Reading lossPending and lossID back from shared
+	// state would let an overlapping pass that loaded another loss swap them.
+	lossPending := cm.Data[ToolAttestationKeyLossPending] == "true"
+	lossID := cm.Data[ToolAttestationKeyLossID]
 	r.state.mu.RLock()
-	lossPending := r.state.lossPending
-	lossID := r.state.lossID
 	verifiedLossID := r.state.verifiedLossID
 	r.state.mu.RUnlock()
 

@@ -112,12 +112,14 @@ However, backendWriters (admission.backendWriters) need read-only access to
 read the current token for label validation.
 */ -}}
 {{- $backendWriters := .Values.admission.backendWriters | default dict -}}
-{{- $backendUsers := $backendWriters.users | default list -}}
+{{- /* Names that are empty strings are dropped: `--set x={}` yields [""], and
+       a subject with an empty name is refused by the API server. */ -}}
+{{- $backendUsers := without ($backendWriters.users | default list) "" -}}
 {{- /* P1-4: With an explicit empty groups list, do NOT default to system:masters.
        Mirror how admission treats an explicit empty list vs an absent key. */ -}}
 {{- $backendGroups := list -}}
 {{- if hasKey $backendWriters "groups" -}}
-{{- $backendGroups = $backendWriters.groups -}}
+{{- $backendGroups = without ($backendWriters.groups | default list) "" -}}
 {{- else -}}
 {{- $backendGroups = list "system:masters" -}}
 {{- end -}}

@@ -151,7 +151,7 @@ func (v *ToolAuthorityVerifierImpl) readExpectedSpecs(ctx context.Context) (*exp
 			return nil, ToolAuthorityUnconfigured
 		}
 		var policySpec map[string]any
-		if err := json.Unmarshal([]byte(policyJSON), &policySpec); err != nil {
+		if err := json.Unmarshal([]byte(policyJSON), &policySpec); err != nil || policySpec == nil {
 			return nil, ToolAuthorityUnconfigured
 		}
 		specs.policies[name] = policySpec
@@ -161,7 +161,7 @@ func (v *ToolAuthorityVerifierImpl) readExpectedSpecs(ctx context.Context) (*exp
 			return nil, ToolAuthorityUnconfigured
 		}
 		var bindingSpec map[string]any
-		if err := json.Unmarshal([]byte(bindingJSON), &bindingSpec); err != nil {
+		if err := json.Unmarshal([]byte(bindingJSON), &bindingSpec); err != nil || bindingSpec == nil {
 			return nil, ToolAuthorityUnconfigured
 		}
 		specs.bindings[name] = bindingSpec
@@ -219,7 +219,8 @@ func (v *ToolAuthorityVerifierImpl) verifyPolicyAndBinding(ctx context.Context, 
 	// Normalize removes fields from live that equal their default value AND
 	// are absent from expected. Any extra field in live fails closed.
 	normalizedPolicy := normalizePolicy(livePolicy, expectedPolicy)
-	normalizedBinding := normalizeBinding(liveBinding, expectedBinding)
+	// Bindings carry no API defaults (1.31, 1.36): compare as stored.
+	normalizedBinding := liveBinding
 
 	if !deepEqual(expectedPolicy, normalizedPolicy) {
 		return "", ToolAuthorityNotEffective
@@ -380,25 +381,6 @@ func normalizeResourceRules(live, expected []any) []any {
 	return result
 }
 
-// normalizeBinding removes API server defaults from binding spec.
-func normalizeBinding(live, expected map[string]any) map[string]any {
-	result := make(map[string]any)
-	for k, v := range live {
-		result[k] = v
-	}
-
-	// Known VAP binding spec defaults:
-	// - matchResources: empty
-
-	if _, inExpected := expected["matchResources"]; !inExpected {
-		if mr, ok := result["matchResources"].(map[string]any); ok && isEmptyMatchResources(mr) {
-			delete(result, "matchResources")
-		}
-	}
-
-	return result
-}
-
 // isEmptySelector checks if a label selector is empty (all fields nil or empty).
 func isEmptySelector(s map[string]any) bool {
 	if len(s) == 0 {
@@ -412,32 +394,6 @@ func isEmptySelector(s map[string]any) bool {
 			}
 		case "matchExpressions":
 			if a, ok := v.([]any); !ok || len(a) > 0 {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// isEmptyMatchResources checks if matchResources is effectively empty.
-func isEmptyMatchResources(mr map[string]any) bool {
-	if len(mr) == 0 {
-		return true
-	}
-	for k, v := range mr {
-		switch k {
-		case "namespaceSelector", "objectSelector":
-			if s, ok := v.(map[string]any); !ok || !isEmptySelector(s) {
-				return false
-			}
-		case "resourceRules", "excludeResourceRules":
-			if a, ok := v.([]any); !ok || len(a) > 0 {
-				return false
-			}
-		case "matchPolicy":
-			if mp, ok := v.(string); !ok || mp != "Equivalent" {
 				return false
 			}
 		default:
