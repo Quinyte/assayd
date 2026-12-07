@@ -35,8 +35,8 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 30 rules on 11 schema
-nodes the tables carry 8 nodes' worth. A field with no `Validations` row in a table is therefore
+never for an array item's schema, and never for the root — so of this CRD's 32 rules on 13 schema
+nodes the tables carry 9 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
 
@@ -251,6 +251,8 @@ this spec computes to (ADR-0031 decision 2).<br/>
         <td>
           Tools grants MCP tool servers. This is the only agent-facing connector
 surface (ADR-0009).<br/>
+          <br/>
+            <i>Validations</i>:<ul><li>self.size() &lt;= 1: spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.</li></ul>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -2291,9 +2293,42 @@ ReferenceGrant shape) — a design change, not a field.
         <td><b>name</b></td>
         <td>string</td>
         <td>
-          <br/>
+          Name is a logical identifier for this binding, used in the revision digest.<br/>
         </td>
         <td>true</td>
+      </tr><tr>
+        <td><b>allowedTools</b></td>
+        <td>[]string</td>
+        <td>
+          AllowedTools is the allowlist of tool names this binding grants. Each
+entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
+whose name is not in this list (design 30).
+REFUSED at admission until native tool policy is enforced (#79).<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b><a href="#agentspectoolsindexbackendref">backendRef</a></b></td>
+        <td>object</td>
+        <td>
+          BackendRef names an AgentgatewayBackend in the Gateway namespace that
+carries the MCP server's address. The operator never writes a Backend;
+an administrator authors one per approved MCP server (design 30).
+REFUSED at admission until native tool policy is enforced (#79).<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>rateLimitPerMinute</b></td>
+        <td>integer</td>
+        <td>
+          RateLimitPerMinute caps how many tool calls this binding allows per
+minute, per downstream IP, per proxy replica. Unset means no limiter.
+REFUSED at admission until native tool policy is enforced (#79).<br/>
+          <br/>
+            <i>Format</i>: int32<br/>
+            <i>Minimum</i>: 1<br/>
+            <i>Maximum</i>: 10000<br/>
+        </td>
+        <td>false</td>
       </tr><tr>
         <td><b>requiresApproval</b></td>
         <td>boolean</td>
@@ -2303,6 +2338,38 @@ returns a retryable typed pending and issues a single-use voucher the
 gateway consumes (design 22).<br/>
         </td>
         <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
+
+#### Agent.spec.tools[index].backendRef
+<sup><sup>[↩ Parent](#agentspectoolsindex)</sup></sup>
+
+
+
+BackendRef names an AgentgatewayBackend in the Gateway namespace that
+carries the MCP server's address. The operator never writes a Backend;
+an administrator authors one per approved MCP server (design 30).
+REFUSED at admission until native tool policy is enforced (#79).
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.tools[index].backendRef. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>name</b></td>
+        <td>string</td>
+        <td>
+          Name is a DNS-1123 subdomain name of the AgentgatewayBackend.<br/>
+        </td>
+        <td>true</td>
       </tr></tbody>
 </table>
 </div>
@@ -3505,7 +3572,7 @@ this operator's create, or as read from the object when it was adopted.<br/>
 
 ## Every validation rule
 
-All 30 `x-kubernetes-validations` rules in the CRD, on all 11 schema nodes that carry any.
+All 32 `x-kubernetes-validations` rules in the CRD, on all 13 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3605,6 +3672,26 @@ oldSelf.hasValue()
 ```
 
 > envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables.
+
+### Rules on `Agent.spec.tools`
+
+[Fields of `Agent.spec`](#agentspec)
+
+```cel
+self.size() <= 1
+```
+
+> spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.
+
+### Rules on `Agent.spec.tools[index]`
+
+[Fields of `Agent.spec.tools[index]`](#agentspectoolsindex)
+
+```cel
+!has(self.backendRef) && !has(self.allowedTools) && !has(self.rateLimitPerMinute)
+```
+
+> native tool policy is not enforced yet (#79): backendRef, allowedTools and rateLimitPerMinute are refused until the route and policy compiler ships. Use a name-only binding.
 
 ### Rules on `Agent.spec.card.path`
 

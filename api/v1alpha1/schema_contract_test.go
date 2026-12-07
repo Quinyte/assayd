@@ -84,6 +84,7 @@ func TestOnlyTheUnavoidableFieldsAreRequired(t *testing.T) {
 		"knowledge.name":          true,
 		"knowledge.version":       true, // an unpinned graph is the thing we refuse
 		"tools.name":              true,
+		"tools.backendRef.name":   true, // design 30: a backendRef without a name names nothing
 		"gates.evalSuiteRef":      true,
 		"runtime.sandbox.profile": true,
 
@@ -151,6 +152,48 @@ func TestOnlyTheUnavoidableFieldsAreRequired(t *testing.T) {
 			t.Errorf("spec.%s is required and not on the allowed list — default it, make "+
 				"it optional, or justify it by adding it to this test", f)
 		}
+	}
+}
+
+// Design 30: ToolBackendRef.name is required and has maxLength 253.
+// Mutation: drop required: [name] → this test fails.
+// Mutation: drop maxLength: 253 → this test fails.
+func TestToolBackendRefNameSchemaConstraints(t *testing.T) {
+	backendRef := descend(t, agentSchema(t), "spec.tools.backendRef")
+
+	// Assert name is required
+	required, ok := backendRef["required"].([]any)
+	if !ok {
+		t.Fatal("backendRef has no required array")
+	}
+	nameRequired := false
+	for _, r := range required {
+		if r.(string) == "name" {
+			nameRequired = true
+		}
+	}
+	if !nameRequired {
+		t.Error("backendRef.name is not required: a backendRef without a name names nothing")
+	}
+
+	// Assert name has maxLength 253 (DNS-1123 subdomain max)
+	nameProps := descend(t, backendRef, "name")
+	maxLen, ok := nameProps["maxLength"]
+	if !ok {
+		t.Fatal("backendRef.name has no maxLength")
+	}
+	// YAML decoder uses int64 for integers
+	var maxLenInt int
+	switch v := maxLen.(type) {
+	case int64:
+		maxLenInt = int(v)
+	case float64:
+		maxLenInt = int(v)
+	default:
+		t.Fatalf("maxLength is unexpected type %T", maxLen)
+	}
+	if maxLenInt != 253 {
+		t.Errorf("backendRef.name maxLength is %v, want 253 (DNS-1123 subdomain)", maxLen)
 	}
 }
 

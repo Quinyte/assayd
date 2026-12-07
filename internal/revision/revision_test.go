@@ -246,3 +246,71 @@ func TestPolicySurfaceDoesNotMintARevision(t *testing.T) {
 		})
 	}
 }
+
+// Design 30: a name-only tool binding's digest is unchanged from before the new
+// fields existed. This is a golden test: the hash is computed once and pinned.
+// Mutation: drop omitempty on backendRefName, allowedTools or rateLimitPerMinute
+// → the hash changes → this test fails.
+func TestNameOnlyToolBindingDigestUnchanged(t *testing.T) {
+	spec := baseSpec()
+	spec.Tools = []assaydv1alpha1.ToolBinding{{Name: "claims-db"}}
+	// This hash was computed on main before PR2 added the new fields; the
+	// omitempty tags keep it unchanged.
+	const wantHash = "e6b7919c96"
+	got := HashWithFixed(spec)
+	if got != wantHash {
+		t.Errorf("name-only tool binding hash changed from %q to %q. "+
+			"Check that backendRefName, allowedTools and rateLimitPerMinute have omitempty.",
+			wantHash, got)
+	}
+}
+
+// Design 30 §Digest projection: each new field changes the digest.
+func TestToolBindingNewFieldsChangeDigest(t *testing.T) {
+	for _, tc := range []struct {
+		field  string
+		mutate func(*assaydv1alpha1.AgentSpec)
+	}{
+		{field: "tools.backendRef.name", mutate: func(s *assaydv1alpha1.AgentSpec) {
+			s.Tools[0].BackendRef = &assaydv1alpha1.ToolBackendRef{Name: "payments"}
+		}},
+		{field: "tools.allowedTools", mutate: func(s *assaydv1alpha1.AgentSpec) {
+			s.Tools[0].AllowedTools = []string{"get_balance", "transfer"}
+		}},
+		{field: "tools.rateLimitPerMinute", mutate: func(s *assaydv1alpha1.AgentSpec) {
+			rate := int32(100)
+			s.Tools[0].RateLimitPerMinute = &rate
+		}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			before := baseSpec()
+			before.Tools = []assaydv1alpha1.ToolBinding{{Name: "claims-db"}}
+			after := baseSpec()
+			after.Tools = []assaydv1alpha1.ToolBinding{{Name: "claims-db"}}
+			tc.mutate(&after)
+			if HashWithFixed(before) == HashWithFixed(after) {
+				t.Errorf("changing %s did not mint a revision, so a tool policy change "+
+					"would reach production through no gate at all", tc.field)
+			}
+		})
+	}
+}
+
+// Design 30: reordered allowedTools give the same digest.
+// Mutation: drop the sort in revision.go → this test fails.
+func TestReorderedAllowedToolsSameDigest(t *testing.T) {
+	spec1 := baseSpec()
+	spec1.Tools = []assaydv1alpha1.ToolBinding{{
+		Name:         "claims-db",
+		AllowedTools: []string{"get_balance", "transfer", "audit"},
+	}}
+	spec2 := baseSpec()
+	spec2.Tools = []assaydv1alpha1.ToolBinding{{
+		Name:         "claims-db",
+		AllowedTools: []string{"transfer", "audit", "get_balance"},
+	}}
+	if HashWithFixed(spec1) != HashWithFixed(spec2) {
+		t.Error("reordering allowedTools minted a new revision. " +
+			"The list must be sorted before hashing so order does not matter.")
+	}
+}

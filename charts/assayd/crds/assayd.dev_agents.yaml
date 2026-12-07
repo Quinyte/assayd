@@ -1058,9 +1058,48 @@ spec:
                     another. Cross-namespace tool use needs consent from the target namespace (the
                     ReferenceGrant shape) — a design change, not a field.
                   properties:
+                    allowedTools:
+                      description: |-
+                        AllowedTools is the allowlist of tool names this binding grants. Each
+                        entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
+                        whose name is not in this list (design 30).
+                        REFUSED at admission until native tool policy is enforced (#79).
+                      items:
+                        pattern: ^[A-Za-z0-9_.-]{1,64}$
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                    backendRef:
+                      description: |-
+                        BackendRef names an AgentgatewayBackend in the Gateway namespace that
+                        carries the MCP server's address. The operator never writes a Backend;
+                        an administrator authors one per approved MCP server (design 30).
+                        REFUSED at admission until native tool policy is enforced (#79).
+                      properties:
+                        name:
+                          description: Name is a DNS-1123 subdomain name of the AgentgatewayBackend.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                      required:
+                      - name
+                      type: object
                     name:
+                      description: Name is a logical identifier for this binding,
+                        used in the revision digest.
                       minLength: 1
                       type: string
+                    rateLimitPerMinute:
+                      description: |-
+                        RateLimitPerMinute caps how many tool calls this binding allows per
+                        minute, per downstream IP, per proxy replica. Unset means no limiter.
+                        REFUSED at admission until native tool policy is enforced (#79).
+                      format: int32
+                      maximum: 10000
+                      minimum: 1
+                      type: integer
                     requiresApproval:
                       description: |-
                         RequiresApproval routes calls through the approval interceptor, which
@@ -1070,7 +1109,17 @@ spec:
                   required:
                   - name
                   type: object
+                  x-kubernetes-validations:
+                  - message: 'native tool policy is not enforced yet (#79): backendRef,
+                      allowedTools and rateLimitPerMinute are refused until the route
+                      and policy compiler ships. Use a name-only binding.'
+                    rule: '!has(self.backendRef) && !has(self.allowedTools) && !has(self.rateLimitPerMinute)'
                 type: array
+                x-kubernetes-validations:
+                - message: 'spec.tools holds at most one binding in this release (design
+                    30): native tool policy compiles one binding. Remove the extra
+                    bindings.'
+                  rule: self.size() <= 1
             type: object
             x-kubernetes-validations:
             - message: set exactly one of spec.runtime (an agent this cluster runs)

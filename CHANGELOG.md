@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`spec.tools[].backendRef`, `allowedTools` and `rateLimitPerMinute` fields exist but are refused at admission** until the native tool policy route and policy compiler ships (#79). The fields are part of design 30's tool allowlist and rate limit feature. A name-only binding (the existing shape) is still admitted; `requiresApproval` is unchanged. At most one binding is accepted. The fields are projected into the revision digest with omitempty, so an existing Agent with a name-only binding does not mint a new revision on upgrade. ([#79](https://github.com/Quinyte/assayd/issues/79))
 - **`admission.backendWriters` reserves AgentgatewayBackend writes**, closing the gap where an `AgentgatewayBackend`'s static host could name an Agent's revision Service. Routes in run namespaces are now refused to non-operators. **Upgrade note:** existing Backends and routes are not re-validated until their next update. ([#176](https://github.com/Quinyte/assayd/issues/176))
 
 ### Changed

@@ -52,6 +52,7 @@ type AgentSpec struct {
 
 	// Tools grants MCP tool servers. This is the only agent-facing connector
 	// surface (ADR-0009).
+	// +kubebuilder:validation:XValidation:rule="self.size() <= 1",message="spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings."
 	// +optional
 	Tools []ToolBinding `json:"tools,omitempty"`
 
@@ -271,14 +272,52 @@ type KGScope struct {
 // itself: whoever may create an Agent in one namespace could reach a tool in
 // another. Cross-namespace tool use needs consent from the target namespace (the
 // ReferenceGrant shape) — a design change, not a field.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.backendRef) && !has(self.allowedTools) && !has(self.rateLimitPerMinute)",message="native tool policy is not enforced yet (#79): backendRef, allowedTools and rateLimitPerMinute are refused until the route and policy compiler ships. Use a name-only binding."
 type ToolBinding struct {
+	// Name is a logical identifier for this binding, used in the revision digest.
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
+
+	// BackendRef names an AgentgatewayBackend in the Gateway namespace that
+	// carries the MCP server's address. The operator never writes a Backend;
+	// an administrator authors one per approved MCP server (design 30).
+	// REFUSED at admission until native tool policy is enforced (#79).
+	// +optional
+	BackendRef *ToolBackendRef `json:"backendRef,omitempty"`
+
+	// AllowedTools is the allowlist of tool names this binding grants. Each
+	// entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
+	// whose name is not in this list (design 30).
+	// REFUSED at admission until native tool policy is enforced (#79).
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_.-]{1,64}$`
+	// +optional
+	AllowedTools []string `json:"allowedTools,omitempty"`
+
+	// RateLimitPerMinute caps how many tool calls this binding allows per
+	// minute, per downstream IP, per proxy replica. Unset means no limiter.
+	// REFUSED at admission until native tool policy is enforced (#79).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=10000
+	// +optional
+	RateLimitPerMinute *int32 `json:"rateLimitPerMinute,omitempty"`
+
 	// RequiresApproval routes calls through the approval interceptor, which
 	// returns a retryable typed pending and issues a single-use voucher the
 	// gateway consumes (design 22).
 	// +optional
 	RequiresApproval bool `json:"requiresApproval,omitempty"`
+}
+
+// ToolBackendRef names an AgentgatewayBackend in the Gateway namespace.
+type ToolBackendRef struct {
+	// Name is a DNS-1123 subdomain name of the AgentgatewayBackend.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
 }
 
 // LLMArm discriminates an endpoint identity. Design 02 A24: an endpoint is
