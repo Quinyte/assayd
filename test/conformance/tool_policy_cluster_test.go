@@ -317,18 +317,20 @@ func requireNotification202Empty(t *testing.T, resp mcpResp, context string) {
 	}
 }
 
-// waitForMCP retries until the MCP backend answers (not 503).
-func waitForMCP(t *testing.T, gw string, port int, host string, timeout time.Duration) {
+// waitForMCP retries until the MCP backend answers a tools/list with a result,
+// and returns that first successful response so a caller can classify it.
+func waitForMCP(t *testing.T, gw string, port int, host string, timeout time.Duration) mcpResp {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		resp := sendMCP(t, gw, port, host, "tools/list", nil)
 		if resp.code == 200 && resp.jsonRPC["result"] != nil {
-			return
+			return resp
 		}
 		time.Sleep(3 * time.Second)
 	}
 	t.Fatalf("MCP backend at %s never became ready", host)
+	return mcpResp{}
 }
 
 // readRouteReportStrictTP reads the route's status for the specified Gateway,
@@ -369,17 +371,14 @@ func readRouteReportStrictTP(t *testing.T, route string) (map[string]ancestorCon
 			pns = *p.ParentRef.Namespace
 		}
 		// STRICT: check group, kind, and controller name
-		pGroup := "gateway.networking.k8s.io"
+		pd := routeParentData{ControllerName: p.ControllerName, Name: p.ParentRef.Name, Namespace: pns}
 		if p.ParentRef.Group != nil {
-			pGroup = *p.ParentRef.Group
+			pd.Group = *p.ParentRef.Group
 		}
-		pKind := "Gateway"
 		if p.ParentRef.Kind != nil {
-			pKind = *p.ParentRef.Kind
+			pd.Kind = *p.ParentRef.Kind
 		}
-		if p.ControllerName != controller.AgentgatewayControllerName ||
-			pGroup != "gateway.networking.k8s.io" || pKind != "Gateway" ||
-			p.ParentRef.Name != tpGateway || pns != tpGatewayNS {
+		if !strictRouteIdentityOK(pd, tpGatewayNS, tpGateway) {
 			continue
 		}
 		got := map[string]ancestorCondition{}
@@ -455,16 +454,15 @@ func readPolicyReportStrictTP(t *testing.T, policy string) (ancestorReport, stri
 	chosen := -1
 	for i, a := range obj.Status.Ancestors {
 		r := a.AncestorRef
-		if r.Group == "agentgateway.dev" && r.Name == "StatusSummary" {
-			// The synthetic ancestor is internal; controllerName is not checked.
-			chosen = i
-			break
+		ad := policyAncestorData{Group: r.Group, Kind: r.Kind, Name: r.Name, Namespace: r.Namespace,
+			ControllerName: a.ControllerName}
+		if !strictPolicyIdentityOK(ad, tpGatewayNS, tpGateway) {
+			continue
 		}
-		// STRICT: check controller name on the real Gateway ancestor.
-		if r.Group == "gateway.networking.k8s.io" && r.Kind == "Gateway" &&
-			r.Name == tpGateway && r.Namespace == tpGatewayNS &&
-			a.ControllerName == controller.AgentgatewayControllerName {
-			chosen = i
+		chosen = i
+		if r.Group == "agentgateway.dev" && r.Name == "StatusSummary" {
+			// The synthetic ancestor outranks the real one, as in the shared reader.
+			break
 		}
 	}
 	if chosen < 0 {
@@ -939,9 +937,8 @@ spec:
 
 	// Step 5: Check filtering on the FIRST successful tools/list (no extra sleep).
 	// If the first success is unfiltered, record it and wait for eventual filtering.
-	waitForMCP(t, gw, tpPort, host, 2*time.Minute)
-
-	firstList := sendMCP(t, gw, tpPort, host, "tools/list", nil)
+	// The readiness wait's own response IS the first successful tools/list.
+	firstList := waitForMCP(t, gw, tpPort, host, 2*time.Minute)
 	firstNames := toolNames(firstList)
 	t.Logf("FIRST tools/list after backend added: %v", firstNames)
 

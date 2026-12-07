@@ -14,64 +14,6 @@ import (
 	"github.com/Quinyte/assayd/internal/controller"
 )
 
-// policyAncestorData is a parsed policy ancestor for the strict reader.
-type policyAncestorData struct {
-	Group, Kind, Name, Namespace string
-	ControllerName               string
-	Conditions                   []conditionData
-}
-
-type conditionData struct {
-	Type, Status, Reason, Message string
-	ObservedGeneration            int64
-}
-
-// routeParentData is a parsed route parent for the strict reader.
-type routeParentData struct {
-	ControllerName               string
-	Group, Kind, Name, Namespace string
-	Conditions                   []conditionData
-}
-
-// strictPolicyIdentityOK checks that the policy ancestor has the expected
-// controller name. Returns false if the identity is wrong.
-func strictPolicyIdentityOK(a policyAncestorData, gwNS, gw string) bool {
-	// The synthetic ancestor is internal; controllerName is not checked.
-	if a.Group == "agentgateway.dev" && a.Name == "StatusSummary" {
-		return true
-	}
-	// The real Gateway ancestor must match the agentgateway controller name.
-	if a.Group == "gateway.networking.k8s.io" && a.Kind == "Gateway" &&
-		a.Name == gw && a.Namespace == gwNS &&
-		a.ControllerName == controller.AgentgatewayControllerName {
-		return true
-	}
-	return false
-}
-
-// strictRouteIdentityOK checks that the route parent has the expected
-// group, kind, and controller name. Returns false if the identity is wrong.
-func strictRouteIdentityOK(p routeParentData, gwNS, gw string) bool {
-	// Gateway API defaults: group defaults to gateway.networking.k8s.io, kind to Gateway.
-	pGroup := p.Group
-	if pGroup == "" {
-		pGroup = "gateway.networking.k8s.io"
-	}
-	pKind := p.Kind
-	if pKind == "" {
-		pKind = "Gateway"
-	}
-	pns := p.Namespace
-	// An absent namespace means the route's namespace (not relevant here, we pass explicitly)
-
-	if p.ControllerName != controller.AgentgatewayControllerName ||
-		pGroup != "gateway.networking.k8s.io" || pKind != "Gateway" ||
-		p.Name != gw || pns != gwNS {
-		return false
-	}
-	return true
-}
-
 func TestStrictPolicyIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -142,7 +84,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "correct identity",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group: "gateway.networking.k8s.io", Kind: "Gateway",
+				Group:          "gateway.networking.k8s.io", Kind: "Gateway",
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -152,7 +94,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "WRONG controller",
 			data: routeParentData{
 				ControllerName: "some-other-controller",
-				Group: "gateway.networking.k8s.io", Kind: "Gateway",
+				Group:          "gateway.networking.k8s.io", Kind: "Gateway",
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -162,7 +104,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "WRONG group",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group: "some.other.group", Kind: "Gateway",
+				Group:          "some.other.group", Kind: "Gateway",
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -172,7 +114,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "WRONG kind",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group: "gateway.networking.k8s.io", Kind: "HTTPRoute",
+				Group:          "gateway.networking.k8s.io", Kind: "HTTPRoute",
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -182,7 +124,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "empty group defaults to gateway.networking.k8s.io",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group: "", Kind: "Gateway",
+				Group:          "", Kind: "Gateway",
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
@@ -192,7 +134,7 @@ func TestStrictRouteIdentity(t *testing.T) {
 			name: "empty kind defaults to Gateway",
 			data: routeParentData{
 				ControllerName: controller.AgentgatewayControllerName,
-				Group: "gateway.networking.k8s.io", Kind: "",
+				Group:          "gateway.networking.k8s.io", Kind: "",
 				Name: "my-gw", Namespace: "my-ns",
 			},
 			gwNS: "my-ns", gw: "my-gw",
