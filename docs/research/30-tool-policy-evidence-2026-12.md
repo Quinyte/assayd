@@ -72,7 +72,7 @@ If a Gateway- or listener-level policy with `backend.mcp.authorization` or `traf
 ### Fallback path
 
 If route-attached `backend.mcp.authorization` does NOT enforce:
-- The fallback field is `spec.mcp.authorization` on the Backend (NOT `spec.policies.mcp.authorization`)
+- The fallback field is `spec.policies.mcp.authorization` on the Backend. The vendored 1.8.1 CRD has no `authorization` under `spec.mcp` (its keys are `failureMode`, `prefixMode`, `sessionRouting`, `targets`); `spec.policies.mcp` carries `authentication`, `authorization` and `guardrails`
 - **This is the OWNER's decision**, including how it would track revision intent
 - Do not pre-decide it; stop and report
 

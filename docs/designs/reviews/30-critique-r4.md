@@ -20,7 +20,7 @@ Round 4 edit-level critique. The admin-owned Backend model stands.
 
 2. **D:40 — Serving revision selection.** The selected revision is not always the serving one: `agent_controller.go:1097,1184` selects the new revision before gateway reconciliation, and a missing-policy Lock can leave A2A on the old backend (`authtxn.go:1905-1944`). Take tool intent from the revision the serving route's backendRef actually names (the committed serving route), or keep tools withdrawn during the mismatch.
 
-3. **E:21-56 — Gate staging.** Start with backendless routes, establish attachment, then publish. Use fresh buckets, count MCP setup requests, and assert successful calls followed by a throttle on BOTH routes. The fallback field is `spec.mcp.authorization` (not `spec.policies.mcp.authorization`). If route authorization fails, the fallback is the OWNER's decision; do not pre-decide it.
+3. **E:21-56 — Gate staging.** Start with backendless routes, establish attachment, then publish. Use fresh buckets, count MCP setup requests, and assert successful calls followed by a throttle on BOTH routes. The fallback field is `spec.policies.mcp.authorization`, not `spec.mcp.authorization`. If route authorization fails, the fallback is the OWNER's decision; do not pre-decide it.
 
 4. **D:22,26 — Withdrawal idempotency.** Make withdrawal idempotent and revocation reachable. Status events, retries and equivalent allowlist edits must not restart withdrawal: compare canonical intent plus the Backend UID and the relevant spec, include limiter-only changes, and wait for the withdrawn route's generation before changing the policy. Test restart and no-op behaviour. A Backend wake-up can hit an unrelated env-resolution return (`agent_controller.go:433-456`), so run live revocation BEFORE such early exits. For in-place administrator retargets: document as remove label, wait for withdrawal, THEN edit.
 
@@ -30,7 +30,7 @@ Round 4 edit-level critique. The admin-owned Backend model stands.
 
 7. **D:38; E:88-114,147-149 — API validation.** `spec.tools` admits multiple entries today (`agent_types.go:53-56`): refuse more than one explicitly, and define legacy Name-only handling. Specify the rate bounds (min, max) and the counting: per source, per proxy, HTTP requests matched by the `tools/call` condition. Add product-code mutations for the rendered allowlist, limiter and targetRef; "revert to hand-authored" changes the fixture, not the compiler.
 
-8. **E fallback path.** The fallback field is `spec.mcp.authorization`, not `spec.policies.mcp.authorization`. If route authorization fails, the fallback is the OWNER's decision, including how it would track revision intent; do not pre-decide it.
+8. **E fallback path.** The fallback field is `spec.policies.mcp.authorization`, not `spec.mcp.authorization`. If route authorization fails, the fallback is the OWNER's decision, including how it would track revision intent; do not pre-decide it.
 
 ### MINOR
 
