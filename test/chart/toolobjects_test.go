@@ -49,12 +49,11 @@ func TestToolObjectsPolicySelectsGatewayNamespace(t *testing.T) {
 			t.Errorf("%s: binding validationActions = %v, want [Deny]", name, got)
 		}
 
-		// No narrowing matchResources (or if present, no namespaceSelector that narrows)
-		// MUTATION: add matchResources.namespaceSelector to binding → this FAILS
-		if mr := dig(bindSpec, "matchResources"); len(mr) > 0 {
-			if ns := dig(mr, "namespaceSelector"); len(ns) > 0 {
-				t.Errorf("%s: binding has narrowing matchResources.namespaceSelector: %v", name, ns)
-			}
+		// No matchResources at all: any selector there (namespace or object)
+		// narrows the policy's own matchConstraints.
+		// MUTATION: add matchResources (namespaceSelector or objectSelector) → this FAILS
+		if mr, ok := bindSpec["matchResources"]; ok {
+			t.Errorf("%s: binding sets matchResources %v; it must be absent, or it narrows the policy", name, mr)
 		}
 	}
 
