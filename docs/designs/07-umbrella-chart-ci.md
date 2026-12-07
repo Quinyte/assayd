@@ -780,7 +780,7 @@ Issue #114 tracks this amendment.
 - **`maxUnavailable: 2`.** Equivalent effect but implicit: the reader has to know that two unavailable at once means both stop together. `Recreate` says what it does.
 - **A pre-upgrade lease handoff.** Adds machinery (a pre-upgrade hook that patches the lease owner to a non-existent identity, or a sidecar that participates in leader election). The benefit over `Recreate` is a shorter pause; the cost is complexity and failure modes.
 
-**Local profile.** Keeps `RollingUpdate` with `maxSurge: 0, maxUnavailable: 1`. Local profile forces `replicas: 1`, so both strategies are equivalent (one Pod stops, then one starts). RollingUpdate is kept for compatibility with existing local installs.
+**Local profile.** Keeps `RollingUpdate` with `maxSurge: 0, maxUnavailable: 1`. Local profile forces `replicas: 1`. The old ReplicaSet is scaled down first, but the replacement can start while the old Pod is still terminating; it takes the lease once the old leader releases it or the lease expires. No rollout can stall on it, because the single replica is the whole Deployment, so the strategy is left as it was.
 
 **Measured.** The chart test `TestOperatorDeploymentStrategyPerProfile` asserts `Recreate` for prod and `RollingUpdate` with the correct parameters for local. Mutation: reverting prod to `RollingUpdate` fails the test.
 

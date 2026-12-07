@@ -368,17 +368,24 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-ready=""; end=$((SECONDS + 180))  # 3 minutes, wall clock
-while [ "$SECONDS" -lt "$end" ]; do
-  t=$(( end - SECONDS )); [ "$t" -gt 5 ] && t=5
-  IFS='|' read -r gen obs spec upd rep rdy <<<"$(kubectl -n assayd-system get deploy "$DEPLOY" \
-    --request-timeout="${t}s" -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>/dev/null)"
-  if [ -n "$gen" ] && [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
-    echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
+ready=""; err="no read attempted"; end=$((SECONDS + 180))  # stop polling after 3 minutes
+while :; do
+  t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
+  if out=$(kubectl -n assayd-system get deploy "$DEPLOY" --request-timeout="${t}s" \
+      -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>&1); then
+    err=""; IFS='|' read -r gen obs spec upd rep rdy <<<"$out"
+    if [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
+      echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
+    fi
+  else
+    err=$out
   fi
   sleep 2
 done
-[ -n "$ready" ] || echo "Operator not ready within 3 minutes. STOP here."
+if [ -z "$ready" ]; then
+  if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
+  else echo "Operator not ready within 3 minutes. STOP here."; fi
+fi
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
