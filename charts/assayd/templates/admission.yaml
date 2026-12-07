@@ -527,3 +527,135 @@ metadata:
 spec:
   policyName: assayd-run-namespace-routes
   validationActions: ["Deny"]
+---
+{{- /*
+Design 07 A9: tool-object reservations for managed routes and policies.
+
+The operator emits HTTPRoutes and AgentgatewayPolicies in the Gateway namespace
+for each Agent's tool policy. These objects follow a managed naming shape
+(<prefix>-<hash>-tools) and carry the assayd.dev/agent-uid label. This policy
+reserves writes to those objects: non-operators may not create or update them.
+
+The checks cover:
+  (a) a hostname ending in `.tools.<suffix>` on old OR new object (HTTPRoute, GRPCRoute)
+  (b) a name matching the managed shape `^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$` (HTTPRoute, AgentgatewayPolicy)
+  (c) any create, change or removal of `assayd.dev/agent-uid` label (HTTPRoute, AgentgatewayPolicy)
+  (d) an AgentgatewayPolicy whose targetRefs name an HTTPRoute matching the managed name shape
+  (e) an AgentgatewayPolicy whose targetSelectors could select managed routes
+
+The policy applies only to the Gateway namespace. DELETE is RBAC's (A6.10);
+a non-operator with RBAC can still delete a managed route, and PR5 recreates it.
+*/ -}}
+# Tool-managed routes and policies in the Gateway namespace are authored by the
+# assayd operator only (design 07 A9). CREATE and UPDATE; DELETE is RBAC's.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: assayd-tool-objects
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [{{ $gwNS | quote }}]
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes", "grpcroutes"]
+      - apiGroups: ["agentgateway.dev"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["agentgatewaypolicies"]
+  variables:
+    - name: operator
+      expression: {{ printf "request.userInfo.username in %s" (toJson $operators) | quote }}
+    # The managed name shape: <prefix 1-46>-<hash 10 hex>-tools
+    # Gated to HTTPRoute and AgentgatewayPolicy per A9 (GRPCRoute covered by hostname check only)
+    - name: managedNamePattern
+      expression: "'^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$'"
+    - name: isManagedName
+      expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && object.metadata.name.matches(variables.managedNamePattern)"
+    - name: wasManagedName
+      expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && oldObject.metadata.name.matches(variables.managedNamePattern)"
+    # The tools hostname suffix
+    - name: toolsSuffix
+      expression: {{ printf "'.tools.%s'" $suffix | quote }}
+    # (a) Hostname ending in .tools.<suffix> on HTTPRoute/GRPCRoute
+    - name: hasToolsHostname
+      expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && has(object.spec.hostnames) && object.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
+    - name: hadToolsHostname
+      expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && oldObject != null && has(oldObject.spec.hostnames) && oldObject.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
+    # (c) The agent-uid label on HTTPRoute and AgentgatewayPolicy
+    # Gated to HTTPRoute and AgentgatewayPolicy per A9 (GRPCRoute covered by hostname check only)
+    # Compare both key PRESENCE and value - an absent key and an empty value are different
+    - name: uidLabelKey
+      expression: "'assayd.dev/agent-uid'"
+    - name: newHasUidLabel
+      expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && has(object.metadata.labels) && variables.uidLabelKey in object.metadata.labels"
+    - name: oldHasUidLabel
+      expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && has(oldObject.metadata.labels) && variables.uidLabelKey in oldObject.metadata.labels"
+    - name: newUidLabel
+      expression: "variables.newHasUidLabel ? object.metadata.labels[variables.uidLabelKey] : ''"
+    - name: oldUidLabel
+      expression: "variables.oldHasUidLabel ? oldObject.metadata.labels[variables.uidLabelKey] : ''"
+    - name: uidLabelTouched
+      expression: "variables.newHasUidLabel != variables.oldHasUidLabel || variables.newUidLabel != variables.oldUidLabel"
+    # (d) AgentgatewayPolicy targetRefs naming a managed-shape HTTPRoute
+    # Check OLD and NEW so retargeting away from a managed route is also refused
+    - name: targetsManagedRoute
+      expression: "request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetRefs) && object.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
+    - name: targetedManagedRoute
+      expression: "request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetRefs) && oldObject.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
+    # (e) AgentgatewayPolicy targetSelectors that could select managed routes.
+    # An empty selector or one whose matchLabels keys are all among the managed-route
+    # label keys could select managed routes. Managed routes carry assayd.dev/agent-uid,
+    # assayd.dev/agent-namespace, and assayd.dev/agent.
+    # Check OLD and NEW so retargeting away from managed routes is also refused.
+    # Use single-variable all() macro for k8s 1.31 compatibility.
+    - name: managedLabelKeys
+      expression: "['assayd.dev/agent-uid', 'assayd.dev/agent-namespace', 'assayd.dev/agent']"
+    - name: selectorCouldMatchManaged
+      expression: >-
+        request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetSelectors) && object.spec.targetSelectors.exists(s,
+          s.kind == 'HTTPRoute' && (
+            !has(s.matchLabels) || size(s.matchLabels) == 0 ||
+            s.matchLabels.all(k, k in variables.managedLabelKeys)
+          )
+        )
+    - name: selectorMatchedManaged
+      expression: >-
+        request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetSelectors) && oldObject.spec.targetSelectors.exists(s,
+          s.kind == 'HTTPRoute' && (
+            !has(s.matchLabels) || size(s.matchLabels) == 0 ||
+            s.matchLabels.all(k, k in variables.managedLabelKeys)
+          )
+        )
+    # Combined: does this write involve a managed tool object?
+    - name: isManagedObject
+      expression: "variables.isManagedName || variables.wasManagedName || variables.hasToolsHostname || variables.hadToolsHostname || variables.uidLabelTouched || variables.targetsManagedRoute || variables.targetedManagedRoute || variables.selectorCouldMatchManaged || variables.selectorMatchedManaged"
+    # The touched check: spec, labels, annotations, added finalizers/owners
+    - name: addedFinalizer
+      expression: "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))"
+    - name: addedOwner
+      expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
+    - name: touched
+      expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+  validations:
+    - expression: "!variables.touched || !variables.isManagedObject || variables.operator"
+      message: "managed tool routes and policies are authored by the assayd operator only (design 07 A9, design 30)"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: assayd-tool-objects
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  policyName: assayd-tool-objects
+  validationActions: ["Deny"]

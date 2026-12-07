@@ -32,10 +32,10 @@ installs. <ClaimClass claim="measured" test="TestADefaultInstallRunsOneOperatorA
 The `local` profile renders the same Deployment at one replica, and no
 PodDisruptionBudget. <ClaimClass claim="measured" test="TestADefaultInstallRunsOneOperatorAndNothingElse" />
 
-Admission is seven `ValidatingAdmissionPolicy` objects written in CEL, each with
+Admission is eight `ValidatingAdmissionPolicy` objects written in CEL, each with
 its binding: `assayd-namespace-labels`, `assayd-gateway-routes`,
 `assayd-gateway-policies`, `assayd-api-keys`, `assayd-evalsuite-writers`,
-`assayd-gateway-backends` and `assayd-run-namespace-routes`. No
+`assayd-gateway-backends`, `assayd-run-namespace-routes` and `assayd-tool-objects`. No
 webhook is registered, and
 no Service is rendered to serve one. <ClaimClass claim="measured" test="TestADefaultInstallRunsOneOperatorAndNothingElse" />
 
