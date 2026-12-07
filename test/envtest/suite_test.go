@@ -60,49 +60,62 @@ func gatewayAPICRDDir() (string, error) {
 	return dir, nil
 }
 
-// agentgatewayCRDDir extracts the AgentgatewayPolicy CRD from the agentgateway
-// chart test/conformance vendors and pins by digest, into a directory envtest
-// installs from. The same artifact rather than a second copy here, which could
-// drift from the one whose contract the conformance suite reads.
+// agentgatewayCRDDir extracts the AgentgatewayPolicy and AgentgatewayBackend
+// CRDs from the agentgateway chart test/conformance vendors and pins by digest,
+// into a directory envtest installs from. The same artifact rather than a
+// second copy here, which could drift from the one whose contract the
+// conformance suite reads.
 //
-// Only that CRD: it is the one agentgateway kind the operator touches (the
-// slice's `<agent>-auth`), and with the gateway enabled the finalizer reads
-// it, so a control plane without it could delete no Agent.
+// Policy: the one agentgateway kind the operator touches (the slice's
+// `<agent>-auth`), and with the gateway enabled the finalizer reads it, so a
+// control plane without it could delete no Agent.
+// Backend: needed for the admission_backends_test.go tests (design 07 A8).
 func agentgatewayCRDDir() (string, error) {
 	raw, err := os.ReadFile(filepath.Join("..", "conformance", "testdata", "agentgateway-crds-1.4.1.tgz"))
 	if err != nil {
 		return "", fmt.Errorf("read the pinned agentgateway chart: %w", err)
 	}
+	dir, err := os.MkdirTemp("", "assayd-envtest-agentgateway-")
+	if err != nil {
+		return "", err
+	}
+	want := map[string]bool{
+		"agentgateway.dev_agentgatewaypolicies.yaml": true,
+		"agentgateway.dev_agentgatewaybackends.yaml": true,
+	}
+	found := map[string]bool{}
 	gz, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
 		return "", fmt.Errorf("open the pinned agentgateway chart: %w", err)
 	}
-	const want = "agentgateway.dev_agentgatewaypolicies.yaml"
 	tr := tar.NewReader(gz)
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
-			return "", fmt.Errorf("the pinned agentgateway chart carries no %s", want)
+			break
 		}
 		if err != nil {
 			return "", fmt.Errorf("read the pinned agentgateway chart: %w", err)
 		}
-		if path.Base(h.Name) != want {
+		base := path.Base(h.Name)
+		if !want[base] {
 			continue
 		}
 		b, err := io.ReadAll(tr)
 		if err != nil {
-			return "", fmt.Errorf("read %s: %w", want, err)
+			return "", fmt.Errorf("read %s: %w", base, err)
 		}
-		dir, err := os.MkdirTemp("", "assayd-envtest-agentgateway-")
-		if err != nil {
+		if err := os.WriteFile(filepath.Join(dir, base), b, 0o600); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(dir, want), b, 0o600); err != nil {
-			return "", err
-		}
-		return dir, nil
+		found[base] = true
 	}
+	for w := range want {
+		if !found[w] {
+			return "", fmt.Errorf("the pinned agentgateway chart carries no %s", w)
+		}
+	}
+	return dir, nil
 }
 
 var (

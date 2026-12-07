@@ -111,3 +111,12 @@ admission:
   toolRouteWriters:
     users: []
     groups: []
+  # Identities permitted to create or update AgentgatewayBackends in any
+  # namespace. An AgentgatewayBackend's static host can name any in-cluster
+  # Service, an Agent's revision Service included, so writing one is reserved
+  # to operators and explicitly trusted administrators (design 07 A8).
+  # Grants no RBAC; the writer still needs agentgatewaybackends verbs.
+  # See https://github.com/Quinyte/assayd/blob/main/docs/install.md#admission-identities
+  backendWriters:
+    users: []
+    groups: ["system:masters"]

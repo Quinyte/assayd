@@ -457,6 +457,8 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 
 **CRD validation after upgrade:** `spec.card.path` gains validation—paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
 
+**Admission policies after upgrade:** `admission.backendWriters` reserves `AgentgatewayBackend` creates and updates to operators and listed identities; `assayd-run-namespace-routes` reserves HTTPRoute and GRPCRoute in run namespaces to operators. Existing Backends and routes are not re-validated until their next update. If you have hand-authored Backends or routes in run namespaces, ensure the authoring identity is in `backendWriters` or is an operator before updating them.
+
 ## 7. Uninstalling
 
 ```bash
