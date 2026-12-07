@@ -87,7 +87,7 @@ Override correctly rejected: … spec: Invalid value: "object": strategy.inherit
 
 ## G4: the rate limit counts `tools/call` per source, per route
 
-The limiter is a route-targeted `traffic.rateLimit.conditional[]` on `mcp.methodName == "tools/call"`, with `local {requests: 5, unit: Minutes, key: source.address}`. Each phase starts from a fresh bucket.
+The limiter is a route-targeted `traffic.rateLimit.conditional[]` on `mcp.methodName == "tools/call"`, with `local {requests: 5, unit: Minutes, key: source.address}`. Each phase starts from a fresh bucket, except Phase 1b, which deliberately reuses the bucket Phase 1 exhausted.
 
 ```
 Phase 1: MCP setup under active limiter
@@ -109,7 +109,7 @@ Route B calls #1-#5: HTTP 200; Route B #6 (throttle); Route A calls #1-#5: HTTP 
 Phase 4: Second source Pod has own bucket
 Pod 1 calls #1-#5: HTTP 200; Pod 1 #6 (throttle); Pod 2 calls #1-#5: HTTP 200; Pod 2 #6 (throttle)   [condensed]
 Phase 5: Control with high limit
-High limit call #1 … #6: HTTP 200
+High limit call #1 … #6: HTTP 200   [condensed]
 ```
 
 The condensed lines summarise lines the raw log prints one per call (lines 1335-1427 of the test).
