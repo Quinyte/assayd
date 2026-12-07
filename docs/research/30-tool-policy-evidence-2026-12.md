@@ -47,7 +47,7 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | Verify writer-validation expression | envtest | Skip expression check |
 | Verify #79 reservations | envtest | Skip reservation check |
 | Recheck after authority change | envtest | Check only at startup |
-| Re-attestation annotation required | envtest | Accept old label alone |
+| Approval label must equal the effective binding UID | envtest | Accept any label value (a pre-reservation label passes) |
 | Backend missing → refused | envtest | Remove existence check |
 | Backend in wrong namespace → refused | envtest | Remove namespace check |
 | Backend unlabelled → refused | envtest | Remove label check |
