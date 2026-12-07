@@ -34,6 +34,7 @@ Design-first: every component gets a design doc (per `TEMPLATE.md`) approved **b
 | 26 | Tenant CR fan-out | ent | L | **HYPOTHESIS (ADR-0030)** · r3 — critique **PASS** (`26-…`, `reviews/26-review.md`; **R3-a required pre-ADR-0026**: cross-cluster ownerRef lifecycle); **A1 (2026-09-03) uncritiqued** — run namespace ownership per mode |
 | 27 | Compliance profile packs | ent | M | **HYPOTHESIS (ADR-0030)** · r2 — critique **PASS** (`27-…`, `reviews/27-review.md`; **R2-a required pre-ADR-0026**: chainer runtime home); **A1 (2026-09-03) uncritiqued** — hard-mode gate integrity is an attested exception |
 | 28 | CRD validation message cap | P1 | S | **not approved** — proposed, scope cut after two critique rounds (ADR-0036 §2); see `reviews/28-critique-r1.md`, `reviews/28-critique-r2.md`. Caps CRD XValidation messages at 200 chars; runtime condition messages and chart admission messages deferred. WS-4b (#202) |
+| 29 | kagent interop — scope decision for v0.6 | P1 | S | **not approved** — scope decided: option (A), governance-only guide, chosen by the owner on 2026-12-07 (#84), after two critique rounds (ADR-0036) (`29-…`, `reviews/29-critique-r1.md`, `reviews/29-critique-r2.md`). WS-5 (#84) |
 
 Update this table when a design starts / lands. Decisions made during design → new ADR.
 
