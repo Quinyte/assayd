@@ -176,6 +176,10 @@ type AgentReconciler struct {
 	// AuthProbe sends `Create`'s anonymous probe (design 03 §3.3.3). Nil means
 	// the HTTP probe to Gateway.ServingURL; envtest injects §8.1's oracle.
 	AuthProbe AuthProber
+	// ToolAttestation is the tool attestation runnable (design 30). It manages
+	// the attestation token and verifies the admission authority. Nil means tool
+	// attestation is disabled.
+	ToolAttestation *ToolAttestationRunnable
 	// AuthDeadline is the `-auth` transaction's deadline. Zero means
 	// AuthTransactionDeadline, the design's constant; only tests set it.
 	AuthDeadline time.Duration
@@ -481,6 +485,15 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// derives, so that a pass returning before it does not clear them.
 	r.seedStoredAbove(&agent, status, conds)
 
+	// Design 30 Hook A: revoke tool routes BEFORE any early exit. It uses only
+	// status.toolPolicy coordinates and runs even when attestation reports loss,
+	// the Backend loses approval, the policy drifts, or the gateway is disabled.
+	if r.Gateway.Enabled {
+		if err := r.revokeTools(ctx, &agent, status, conds); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// A42/A60: everything below goes into the operator-owned run namespace, and
 	// the operator must be able to prove it created that namespace before it
 	// writes a single copy into it.
@@ -512,6 +525,16 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// Terminating clears by itself; nothing watches the binding record, so
 		// poll rather than wait for an event that never comes.
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+
+	// Design 30 Hook B: reconcile tool routes after ensureRunNamespace succeeds.
+	// It stages the route PREPARED, writes the policy, and adds backendRefs when
+	// status tuples pass, attestation is effective, the Backend verifies, and no
+	// conflict blocks it.
+	if r.Gateway.Enabled {
+		if err := r.reconcileTools(ctx, &agent, runNS, status, conds); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	owned, err := r.ownedWorkloads(ctx, &agent, runNS)
@@ -2070,7 +2093,7 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 						Name:      "agent",
 						Image:     rt.Image,
 						Resources: rt.Resources,
-						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.InjectedEnv),
+						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.injectedEnvFor(agent)),
 						EnvFrom:   rewriteEnvFrom(rt.EnvFrom, material),
 						Ports: []corev1.ContainerPort{{
 							Name:          "a2a",
@@ -2101,6 +2124,21 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			},
 		},
 	}
+}
+
+// injectedEnvFor returns the per-Agent InjectedEnvConfig, with ToolHost set
+// when the gateway is enabled and the tool binding is complete (design 30).
+func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEnvConfig {
+	cfg := r.InjectedEnv
+	// Design 30: ASSAYD_TOOL_HOST is injected only when the gateway URL is set
+	// and the tool binding is complete (backendRef and allowedTools present).
+	if r.Gateway.Enabled && cfg.GatewayURL != "" && len(agent.Spec.Tools) > 0 {
+		binding := &agent.Spec.Tools[0]
+		if binding.BackendRef != nil && len(binding.AllowedTools) > 0 && !binding.RequiresApproval {
+			cfg.ToolHost = ToolHostname(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix)
+		}
+	}
+	return cfg
 }
 
 // workloadAvailable reports whether a revision has at least one available
@@ -2473,6 +2511,22 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 	if !containsString(agent.Finalizers, Finalizer) {
 		return ctrl.Result{}, nil
 	}
+
+	// Design 30: tool route teardown runs FIRST, BEFORE the run-namespace switch
+	// and outside the gateway.enabled guard, using status.toolPolicy coordinates.
+	// Route first; verify live absence before deleting the policy. An absent CRD
+	// is skipped; a failed read is retried.
+	if agent.Status.ToolPolicy != nil && agent.Status.ToolPolicy.RouteName != "" {
+		waiting, err := r.revokeToolRoute(ctx, agent)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if waiting != "" {
+			return ctrl.Result{RequeueAfter: teardownPendingRequeue},
+				r.reportTeardownWaiting(ctx, agent, waiting)
+		}
+	}
+
 	// Nothing here goes with an ownerReference: workloads and material live in
 	// the run namespace (A42) and a cross-namespace owner is treated as absent
 	// (A44/A60), so this step is the only thing that collects them. A copy left

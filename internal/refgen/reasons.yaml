@@ -1647,6 +1647,194 @@ reasons:
       the binding, or deleting the stale binding or namespace.
     traffic: not-withdrawn
 
+  - reason: ToolAdmissionNotEffective
+    state: >-
+      The admission binding for Backend writes is absent, narrowed, not Deny, or
+      has a different expression than expected (design 30 re-attestation).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason, writes `lossPending` to
+      the attestation ConfigMap and removes the token, then withdraws every
+      published tool route. Does not change Ready, Degraded or A2A serving.
+    traffic: withdrawn
+    note: >-
+      Tool routes are withdrawn; the A2A serving route is not affected.
+
+  - reason: ToolAdmissionUnverifiable
+    state: >-
+      The admission binding for Backend writes could not be read — timeout,
+      Forbidden, or a failed list (design 30 re-attestation).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Leaves the epoch unchanged,
+      withdraws nothing, publishes nothing new. Does not change Ready, Degraded
+      or A2A serving.
+    traffic: not-withdrawn
+    note: >-
+      Tool routes already published are left as they are; nothing new is published.
+
+  - reason: ToolBackendNotApproved
+    state: >-
+      The Backend named by spec.tools[].backendRef is missing, in the wrong
+      namespace, non-MCP, uses selector or backendRef target, has >1 target,
+      or uses Stateful routing (design 30 v0.6 approved shape).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: withdrawn
+    note: >-
+      Any existing tool route is withdrawn for this binding.
+
+  - reason: ToolBackendNotReattested
+    state: >-
+      The Backend's approval label does not equal the current attestation token,
+      or no token exists because the operator is in lossPending state (design 30).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: withdrawn
+    note: >-
+      Any existing tool route is withdrawn until the Backend is re-approved.
+
+  - reason: ToolBackendUnreadable
+    state: >-
+      The Backend named by spec.tools[].backendRef could not be read.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: not-withdrawn
+    note: >-
+      Existing tool routes are left as they are; nothing new is published.
+
+  - reason: ToolBindingComplete
+    state: >-
+      The tool binding has backendRef, allowedTools, and optionally rateLimitPerMinute,
+      and the route and policy are published and confirmed in live spec/status.
+    operator: >-
+      Sets `ToolPolicyApplied=True` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: not-withdrawn
+
+  - reason: ToolBindingIncomplete
+    state: >-
+      The tool binding has only a name, no backendRef or allowedTools (design 30
+      legacy name-only binding).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving. No route or policy is emitted.
+    traffic: not-withdrawn
+    note: >-
+      This is a transitional state for Agents created before native tool policy.
+
+  - reason: ToolBindingUnsupported
+    state: >-
+      The tool binding has requiresApproval: true, which is not supported yet.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving. No route or policy is emitted.
+    traffic: not-withdrawn
+
+  - reason: ToolHostnameTooLong
+    state: >-
+      The tool hostname (<agent>.<namespace>.tools.<suffix>) exceeds 253 characters.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving. No route or policy is emitted.
+    traffic: not-withdrawn
+
+  - reason: ToolNameCollision
+    state: >-
+      A managed route or policy name is held by an object carrying a different
+      Agent UID (design 30 collision-safe naming).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving. The operator never adopts the foreign object.
+    traffic: not-withdrawn
+
+  - reason: ToolPolicyNarrowed
+    state: >-
+      A Gateway- or listener-level backend.mcp.authorization policy exists on
+      the tools listener (design 30 MCP authorization semantics).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason, naming the narrowing
+      policy. Does not change Ready, Degraded or A2A serving. The route is
+      NOT withdrawn because narrowing fails closed.
+    traffic: not-withdrawn
+    note: >-
+      Narrowing removes tool access, never adds it, so the route is left.
+
+  - reason: ToolPolicyNotAttached
+    state: >-
+      The tool policy reads Attached=False at the current generation.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: withdrawn
+
+  - reason: ToolPolicyOverridden
+    state: >-
+      A foreign policy with a local rate limiter targets the managed route or
+      the Gateway/tools listener (design 30 limiter override detection).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason, naming the overriding
+      policy. Withdraws the tool route. Does not change Ready, Degraded or
+      A2A serving.
+    traffic: withdrawn
+
+  - reason: ToolPolicyPartiallyValid
+    state: >-
+      The tool policy reads Accepted=True with reason PartiallyValid, meaning
+      only part of it was translated (design 30).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: withdrawn
+
+  - reason: ToolPolicyPending
+    state: >-
+      The tool route or policy has no current status yet — absent entry, missing
+      condition, or observedGeneration behind (design 30 A1.1).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: not-withdrawn
+    note: >-
+      This is the initial state before the route and policy converge.
+
+  - reason: ToolPolicyRejected
+    state: >-
+      The tool policy reads Accepted=False at the current generation.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: withdrawn
+
+  - reason: ToolPolicyUnverifiable
+    state: >-
+      The Gateway or policies in the Gateway namespace could not be read.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving. Withdraws on a potential conflict.
+    traffic: withdrawn
+
+  - reason: ToolRouteNotAccepted
+    state: >-
+      The tool route reads Accepted=False or ResolvedRefs=False at the current
+      generation, or Accepted=True with wrong reason.
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
+      Degraded or A2A serving.
+    traffic: withdrawn
+
+  - reason: ToolStatusNotKept
+    state: >-
+      The Agent CRD is too old to keep status.toolPolicy, so the read-back
+      after persisting coordinates fails (design 30 A1.1).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Does not publish any
+      tool route or policy. Does not change Ready, Degraded or A2A serving.
+    traffic: not-withdrawn
+    note: >-
+      This happens on installs with an old CRD; apply the new CRD to fix.
+
   - reason: Unresolved
     state: >-
       The same state as `EnvSourceUnresolved`: a referenced ConfigMap or Secret is

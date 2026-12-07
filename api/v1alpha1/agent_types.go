@@ -272,8 +272,6 @@ type KGScope struct {
 // itself: whoever may create an Agent in one namespace could reach a tool in
 // another. Cross-namespace tool use needs consent from the target namespace (the
 // ReferenceGrant shape) — a design change, not a field.
-//
-// +kubebuilder:validation:XValidation:rule="!has(self.backendRef) && !has(self.allowedTools) && !has(self.rateLimitPerMinute)",message="native tool policy is not enforced yet (#79): backendRef, allowedTools and rateLimitPerMinute are refused until the route and policy compiler ships. Use a name-only binding."
 type ToolBinding struct {
 	// Name is a logical identifier for this binding, used in the revision digest.
 	// +kubebuilder:validation:MinLength=1
@@ -282,14 +280,12 @@ type ToolBinding struct {
 	// BackendRef names an AgentgatewayBackend in the Gateway namespace that
 	// carries the MCP server's address. The operator never writes a Backend;
 	// an administrator authors one per approved MCP server (design 30).
-	// REFUSED at admission until native tool policy is enforced (#79).
 	// +optional
 	BackendRef *ToolBackendRef `json:"backendRef,omitempty"`
 
 	// AllowedTools is the allowlist of tool names this binding grants. Each
 	// entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
 	// whose name is not in this list (design 30).
-	// REFUSED at admission until native tool policy is enforced (#79).
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_.-]{1,64}$`
@@ -298,7 +294,6 @@ type ToolBinding struct {
 
 	// RateLimitPerMinute caps how many tool calls this binding allows per
 	// minute, per downstream IP, per proxy replica. Unset means no limiter.
-	// REFUSED at admission until native tool policy is enforced (#79).
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=10000
 	// +optional
@@ -694,6 +689,12 @@ const (
 	// namespace labels to the operator are not installed). All but Terminating
 	// are terminal until a human acts, and the message says what to do.
 	CondRunNamespaceUnavailable = ConditionType("RunNamespaceUnavailable")
+	// CondToolPolicyApplied reports whether the tool policy (design 30) is
+	// applied. True only after the published route's intended Backend is
+	// confirmed in the live spec AND status predicates pass; otherwise False
+	// with the reason that applies (A1.1). It NEVER changes Ready, Degraded or
+	// A2A serving.
+	CondToolPolicyApplied = ConditionType("ToolPolicyApplied")
 )
 
 type AgentStatus struct {
@@ -800,6 +801,11 @@ type AgentStatus struct {
 	// is pruned without an error.
 	// +optional
 	Auth *AuthStatus `json:"auth,omitempty"`
+	// ToolPolicy is the publication coordinates for the tool policy (design 30).
+	// It is used for cleanup after gateway.namespace changes and to refuse
+	// publication when the read-back lacks coordinates.
+	// +optional
+	ToolPolicy *ToolPolicyStatus `json:"toolPolicy,omitempty"`
 	// Eval carries the last gate result. It is a printer column because it answers
 	// "why is this Held?", which a developer would otherwise reconstruct by
 	// reading conditions.
@@ -1206,6 +1212,43 @@ type AuthProbe struct {
 	After *int32 `json:"after,omitempty"`
 }
 
+// ToolPolicyStatus is design 30's publication coordinates: the route and policy
+// namespace, names and UIDs; the Backend name and UID; the serving digest; the
+// format marker and intent checksum. Used for cleanup after migration and to
+// refuse publication when the read-back lacks coordinates.
+type ToolPolicyStatus struct {
+	// RouteNamespace is the Gateway namespace where the route and policy live.
+	// +optional
+	RouteNamespace string `json:"routeNamespace,omitempty"`
+	// RouteName is the managed HTTPRoute's name in RouteNamespace.
+	// +optional
+	RouteName string `json:"routeName,omitempty"`
+	// RouteUID is the managed HTTPRoute's UID.
+	// +optional
+	RouteUID types.UID `json:"routeUID,omitempty"`
+	// PolicyName is the managed AgentgatewayPolicy's name in RouteNamespace.
+	// +optional
+	PolicyName string `json:"policyName,omitempty"`
+	// PolicyUID is the managed AgentgatewayPolicy's UID.
+	// +optional
+	PolicyUID types.UID `json:"policyUID,omitempty"`
+	// BackendName is the AgentgatewayBackend's name the route's backendRef names.
+	// +optional
+	BackendName string `json:"backendName,omitempty"`
+	// BackendUID is the AgentgatewayBackend's UID when the route was published.
+	// +optional
+	BackendUID types.UID `json:"backendUID,omitempty"`
+	// ServingDigest is the full revision digest whose tool intent is published.
+	// +optional
+	ServingDigest string `json:"servingDigest,omitempty"`
+	// IntentChecksum is the SHA-256 of the tool intent ConfigMap's content.
+	// +optional
+	IntentChecksum string `json:"intentChecksum,omitempty"`
+	// MaterialName is the tool intent ConfigMap's name in the run namespace.
+	// +optional
+	MaterialName string `json:"materialName,omitempty"`
+}
+
 // Agent names are capped so that `<name>-<revision>` — the workload name the
 // operator derives — stays inside the 63-character DNS-1123 label limit. 52 + 1
 // + 10 = 63 exactly. Without this an agent could be created and then fail at
@@ -1312,5 +1355,6 @@ func designConditions() []ConditionType {
 		CondRevisionRecordUnsupported,
 		CondRevisionMaterialUnavailable,
 		CondRunNamespaceUnavailable,
+		CondToolPolicyApplied,
 	}
 }

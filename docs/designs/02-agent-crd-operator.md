@@ -107,7 +107,8 @@ status:
                PolicyInputDrifted, CapabilityUnavailable,
                LLMFallbackUnavailable, RevisionHashCollision,
                RevisionMaterialCollision, RevisionRecordUnsupported,
-               RevisionMaterialUnavailable, RunNamespaceUnavailable]
+               RevisionMaterialUnavailable, RunNamespaceUnavailable,
+               ToolPolicyApplied]
 ```
 
 **Two names this design uses elsewhere are not fields of this schema**, and they are not the same kind of absence. `revisionHistoryLimit` — which §3.3's retention arithmetic is written in terms of — is an **operator constant defaulting to 2**, so the arithmetic holds and only the tunability is missing. `registrationDeadline` (§3.4) is **neither a field nor a constant**: registration and card handling are unimplemented, so nothing counts down and nothing frees a retention slot. Adding either is an additive schema change; §5 carries both.

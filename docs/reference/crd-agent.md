@@ -35,7 +35,7 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 32 rules on 13 schema
+never for an array item's schema, and never for the root — so of this CRD's 31 rules on 12 schema
 nodes the tables carry 9 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
@@ -2302,8 +2302,7 @@ ReferenceGrant shape) — a design change, not a field.
         <td>
           AllowedTools is the allowlist of tool names this binding grants. Each
 entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
-whose name is not in this list (design 30).
-REFUSED at admission until native tool policy is enforced (#79).<br/>
+whose name is not in this list (design 30).<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -2312,8 +2311,7 @@ REFUSED at admission until native tool policy is enforced (#79).<br/>
         <td>
           BackendRef names an AgentgatewayBackend in the Gateway namespace that
 carries the MCP server's address. The operator never writes a Backend;
-an administrator authors one per approved MCP server (design 30).
-REFUSED at admission until native tool policy is enforced (#79).<br/>
+an administrator authors one per approved MCP server (design 30).<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -2321,8 +2319,7 @@ REFUSED at admission until native tool policy is enforced (#79).<br/>
         <td>integer</td>
         <td>
           RateLimitPerMinute caps how many tool calls this binding allows per
-minute, per downstream IP, per proxy replica. Unset means no limiter.
-REFUSED at admission until native tool policy is enforced (#79).<br/>
+minute, per downstream IP, per proxy replica. Unset means no limiter.<br/>
           <br/>
             <i>Format</i>: int32<br/>
             <i>Minimum</i>: 1<br/>
@@ -2351,7 +2348,6 @@ gateway consumes (design 22).<br/>
 BackendRef names an AgentgatewayBackend in the Gateway namespace that
 carries the MCP server's address. The operator never writes a Backend;
 an administrator authors one per approved MCP server (design 30).
-REFUSED at admission until native tool policy is enforced (#79).
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.tools[index].backendRef. Scroll or use the arrow keys to pan.">
 <table>
@@ -2584,6 +2580,15 @@ Entries are `<name>@<digest>` (A50). A bare name is not an audit record of
 WHICH revision was abandoned — two colliding projections share the name,
 so the trail would be unable to distinguish the one that was superseded
 from the one that superseded it.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b><a href="#agentstatustoolpolicy">toolPolicy</a></b></td>
+        <td>object</td>
+        <td>
+          ToolPolicy is the publication coordinates for the tool policy (design 30).
+It is used for cleanup after gateway.namespace changes and to refuse
+publication when the read-back lacks coordinates.<br/>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -3568,11 +3573,105 @@ this operator's create, or as read from the object when it was adopted.<br/>
 </table>
 </div>
 
+
+#### Agent.status.toolPolicy
+<sup><sup>[↩ Parent](#agentstatus)</sup></sup>
+
+
+
+ToolPolicy is the publication coordinates for the tool policy (design 30).
+It is used for cleanup after gateway.namespace changes and to refuse
+publication when the read-back lacks coordinates.
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.status.toolPolicy. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>backendName</b></td>
+        <td>string</td>
+        <td>
+          BackendName is the AgentgatewayBackend's name the route's backendRef names.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>backendUID</b></td>
+        <td>string</td>
+        <td>
+          BackendUID is the AgentgatewayBackend's UID when the route was published.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>intentChecksum</b></td>
+        <td>string</td>
+        <td>
+          IntentChecksum is the SHA-256 of the tool intent ConfigMap's content.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>materialName</b></td>
+        <td>string</td>
+        <td>
+          MaterialName is the tool intent ConfigMap's name in the run namespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyName</b></td>
+        <td>string</td>
+        <td>
+          PolicyName is the managed AgentgatewayPolicy's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyUID</b></td>
+        <td>string</td>
+        <td>
+          PolicyUID is the managed AgentgatewayPolicy's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeName</b></td>
+        <td>string</td>
+        <td>
+          RouteName is the managed HTTPRoute's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeNamespace</b></td>
+        <td>string</td>
+        <td>
+          RouteNamespace is the Gateway namespace where the route and policy live.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeUID</b></td>
+        <td>string</td>
+        <td>
+          RouteUID is the managed HTTPRoute's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>servingDigest</b></td>
+        <td>string</td>
+        <td>
+          ServingDigest is the full revision digest whose tool intent is published.<br/>
+        </td>
+        <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
 ---
 
 ## Every validation rule
 
-All 32 `x-kubernetes-validations` rules in the CRD, on all 13 schema nodes that carry any.
+All 31 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3682,16 +3781,6 @@ self.size() <= 1
 ```
 
 > spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.
-
-### Rules on `Agent.spec.tools[index]`
-
-[Fields of `Agent.spec.tools[index]`](#agentspectoolsindex)
-
-```cel
-!has(self.backendRef) && !has(self.allowedTools) && !has(self.rateLimitPerMinute)
-```
-
-> native tool policy is not enforced yet (#79): backendRef, allowedTools and rateLimitPerMinute are refused until the route and policy compiler ships. Use a name-only binding.
 
 ### Rules on `Agent.spec.card.path`
 

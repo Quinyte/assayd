@@ -151,11 +151,6 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 		"spec.Budget.USDPerDay":            "ADR-0034 B2",
 		"spec.Budget.TaskTimeout.Duration": "ADR-0034 B2",
 		"spec.Budget.MaxHops":              "ADR-0034 B2",
-		// #79 PR2: tool policy fields are refused until native tool policy ships.
-		// Removed by #79 PR5 when the route and policy compiler is wired.
-		"spec.Tools[].BackendRef.Name":    "#79 PR2",
-		"spec.Tools[].AllowedTools[]":     "#79 PR2",
-		"spec.Tools[].RateLimitPerMinute": "#79 PR2",
 	}
 	// WS-4a: spec.knowledge, spec.llm and spec.loop are refused at admission
 	// while nothing enforces them (transition rules: stored values still pass,
