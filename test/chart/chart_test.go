@@ -1715,15 +1715,19 @@ func TestEveryRenderedDocumentHasAnAPIVersion(t *testing.T) {
 // replicas=1, making both strategies equivalent.
 func TestOperatorDeploymentStrategyPerProfile(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		args         []string
-		wantType     string
-		checkRolling bool
+		name           string
+		args           []string
+		wantType       string
+		wantMaxSurge   string
+		wantMaxUnavail string
 	}{
-		{"prod", nil, "Recreate", false},
-		{"prod explicit", []string{"--set", "profile=prod"}, "Recreate", false},
-		{"local", []string{"-f", filepath.Join(chartPath, "values-local.yaml")}, "RollingUpdate", true},
-		{"local explicit", []string{"--set", "profile=local"}, "RollingUpdate", true},
+		// Prod: RollingUpdate with maxSurge 0, maxUnavailable 100%.
+		// Mutation: maxUnavailable 1 -> FAIL (the #229 stall); Recreate -> FAIL (Helm --wait).
+		{"prod", nil, "RollingUpdate", "0", "100%"},
+		{"prod explicit", []string{"--set", "profile=prod"}, "RollingUpdate", "0", "100%"},
+		// Local: RollingUpdate with maxSurge 0, maxUnavailable 1, one replica.
+		{"local", []string{"-f", filepath.Join(chartPath, "values-local.yaml")}, "RollingUpdate", "0", "1"},
+		{"local explicit", []string{"--set", "profile=local"}, "RollingUpdate", "0", "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docs := render(t, tc.args...)
@@ -1740,22 +1744,16 @@ func TestOperatorDeploymentStrategyPerProfile(t *testing.T) {
 			if gotType != tc.wantType {
 				t.Errorf("strategy.type = %q, want %q", gotType, tc.wantType)
 			}
-			if tc.checkRolling {
-				rolling := dig(strat, "rollingUpdate")
-				if rolling == nil {
-					t.Fatal("local profile must have rollingUpdate block")
-				}
-				// maxSurge and maxUnavailable are integers in YAML, not strings
-				if maxSurge := fmt.Sprintf("%v", rolling["maxSurge"]); maxSurge != "0" {
-					t.Errorf("maxSurge = %q, want 0", maxSurge)
-				}
-				if maxUnavail := fmt.Sprintf("%v", rolling["maxUnavailable"]); maxUnavail != "1" {
-					t.Errorf("maxUnavailable = %q, want 1", maxUnavail)
-				}
-			} else {
-				if strat["rollingUpdate"] != nil {
-					t.Error("Recreate strategy must not have rollingUpdate block")
-				}
+			rolling := dig(strat, "rollingUpdate")
+			if rolling == nil {
+				t.Fatalf("%s profile must have rollingUpdate block", tc.name)
+			}
+			// maxSurge is an integer, maxUnavailable may be integer or string
+			if maxSurge := fmt.Sprintf("%v", rolling["maxSurge"]); maxSurge != tc.wantMaxSurge {
+				t.Errorf("maxSurge = %q, want %q", maxSurge, tc.wantMaxSurge)
+			}
+			if maxUnavail := fmt.Sprintf("%v", rolling["maxUnavailable"]); maxUnavail != tc.wantMaxUnavail {
+				t.Errorf("maxUnavailable = %q, want %q", maxUnavail, tc.wantMaxUnavail)
 			}
 		})
 	}

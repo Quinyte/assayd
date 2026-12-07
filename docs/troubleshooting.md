@@ -356,19 +356,19 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 
 **Wait for the operator.** Under the `prod` profile:
 
-- **Chart versions after 0.5.0** (containing #229): the operator uses `strategy: Recreate`. All old pods stop before any new one starts, so the new ReplicaSet always takes the lease. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+- **Chart versions after 0.5.0** (containing #229): the operator uses `RollingUpdate` with `maxUnavailable: 100%`. All old pods are removed at once; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path. **`helm --wait` does not prove the operator is ready** (Helm waits for `replicas − maxUnavailable` Ready, which is zero); use the snippet below.
 - **Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
 
 Paste this AFTER `helm install` or `helm upgrade`:
 
 ```bash
 # Wait for the operator Deployment to have a Ready pod of the CURRENT template.
-# Works for first installs and upgrades. With Recreate, all old pods are gone
-# before any new pod is created, so these four together prove readiness:
+# Works for first installs and upgrades. These four together prove readiness:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-ready=""; err="no read attempted"; errf=$(mktemp) || errf=/dev/null; end=$((SECONDS + 180))  # starts no new read after 3 minutes
+ready=""; err="no read attempted"; errf=$(mktemp) && errok=1 || { errf=/dev/null; errok=""; }
+end=$((SECONDS + 180))  # starts no new read after 3 minutes
 while :; do
   t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
   if out=$(kubectl -n assayd-system get deploy "$DEPLOY" --request-timeout="${t}s" \
@@ -378,11 +378,12 @@ while :; do
       echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
     fi
   else
-    err=$(cat "$errf"); [ -n "$err" ] || err="kubectl failed and printed no error"
+    if [ -n "$errok" ]; then err=$(cat "$errf"); [ -n "$err" ] || err="kubectl failed and printed no error"
+    else err="kubectl failed; its error was not captured because mktemp failed"; fi
   fi
   sleep 2
 done
-[ "$errf" = /dev/null ] || rm -f "$errf"
+[ -z "$errok" ] || rm -f "$errf"
 if [ -z "$ready" ]; then
   if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
   else echo "Operator not ready within 3 minutes. STOP here."; fi

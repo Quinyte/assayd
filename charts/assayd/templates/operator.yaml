@@ -23,10 +23,17 @@ spec:
   # Readiness is gated on leader election (cmd/operator: the "reconciling"
   # readyz check waits for mgr.Elected).
   #
-  # Prod profile: Recreate. All old Pods stop before any new one starts, so the
-  # new ReplicaSet always acquires the lease. Cost: a short reconciliation pause
-  # during upgrades; agents keep serving because the operator is not on the data
-  # path. (#229, design 07 A7)
+  # Prod profile: RollingUpdate, maxSurge 0 / maxUnavailable 100%.
+  # With two replicas and maxUnavailable 1, the upgrade can remove the standby
+  # first; the new Pod cannot become Ready while the old leader holds the lease,
+  # the unavailable budget is spent, and the rollout stalls (#229).
+  # maxUnavailable 100% lets all old Pods terminate at once; a replacement can
+  # start while an old Pod is terminating and takes the lease once it is
+  # released or expires. Recreate was tried first, but Helm's --wait/--atomic
+  # times out or rolls back: Helm waits for replicas − MaxUnavailable ready,
+  # and MaxUnavailable returns 0 for non-RollingUpdate strategies (Helm v3.19
+  # pkg/kube/ready.go deploymentReady; k8s.io/kubernetes pkg/controller/
+  # deployment/util/deployment_util.go MaxUnavailable). (#229, design 07 A7)
   #
   # Local profile: RollingUpdate, maxSurge 0 / maxUnavailable 1, one replica.
   # The old ReplicaSet is scaled down first, but the replacement can start
@@ -41,7 +48,10 @@ spec:
       maxUnavailable: 1
   {{- else }}
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: "100%"
   {{- end }}
   selector:
     matchLabels:

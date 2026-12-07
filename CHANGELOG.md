@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `strategy: Recreate` instead of `RollingUpdate`. All old pods stop before any new one starts, ensuring the new ReplicaSet always takes the lease. Cost: a short reconciliation pause during upgrades; agents keep serving. ([#229](https://github.com/Quinyte/assayd/issues/229))
+- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `RollingUpdate` with `maxUnavailable: 100%`. All old pods are removed at once; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. Cost: a short reconciliation pause during upgrades; agents keep serving. Note: `helm --wait` does not prove the operator is ready under the prod profile (Helm waits for `replicas − maxUnavailable` Ready, which is zero); use the wait snippet in install.md. ([#229](https://github.com/Quinyte/assayd/issues/229))
 
 ### Changed
 

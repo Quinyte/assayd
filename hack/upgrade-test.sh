@@ -796,10 +796,10 @@ log "  PASS: workload smoke upgrade completed"
 kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" delete agent test-smoke --ignore-not-found --timeout=30s --wait=false >/dev/null 2>&1
 
 # =============================================================================
-# TEST 5: PROD-PROFILE upgrade (2 replicas, Recreate strategy) (#229)
+# TEST 5: PROD-PROFILE upgrade (2 replicas, maxUnavailable 100%) (#229)
 # Reuses CLUSTER_3 since TEST 4 cleaned up its test resources.
 # =============================================================================
-log "TEST 5: prod-profile upgrade (2 replicas, Recreate strategy)"
+log "TEST 5: prod-profile upgrade (2 replicas, maxUnavailable 100%)"
 
 # Uninstall the TEST 4 release to start fresh with prod profile.
 # Foreground wait; fail if it fails (do not ignore errors).
@@ -906,7 +906,7 @@ helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
   --timeout 5m >/dev/null
 
 # Poll until revision changed AND new pod-template-hash is non-empty.
-# Recreate can publish the new observedGeneration before it assigns the new
+# The rollout can publish the new observedGeneration before it assigns the new
 # revision, so we poll both together under a deadline.
 log "  waiting for new revision and pod-template-hash"
 REV_DEADLINE=$((SECONDS + 60))
@@ -1023,7 +1023,7 @@ echo "  - Installed with prod profile (2 replicas) and old image"
 echo "  - Upgraded to HEAD image"
 echo "  - All pods from new ReplicaSet, 1 Ready (leader)"
 echo "  - No pods from old ReplicaSet remain"
-echo "  - Recreate strategy prevents upgrade stall (#229)"
+echo "  - maxUnavailable 100% prevents upgrade stall (#229)"
 echo ""
 }
 
