@@ -868,9 +868,12 @@ while [ $SECONDS -lt $INSTALL_DEADLINE ]; do
   pods_json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get pods \
     -l app.kubernetes.io/component=agent-operator,app.kubernetes.io/instance=assayd \
     -o json --request-timeout="${timeout}s" 2>/dev/null) || { sleep 1; continue; }
-  pod_count=$(echo "${pods_json}" | jq '.items | length')
-  ready_count=$(echo "${pods_json}" | jq '[.items[].status.conditions[]? | select(.type=="Ready" and .status=="True")] | length')
-  if [ "${pod_count}" = "2" ] && [ "${ready_count}" = "1" ]; then
+  # Count only non-terminating Pods: a terminating Pod cannot be the baseline
+  # whose handoff this test exercises.
+  pod_count=$(echo "${pods_json}" | jq '[.items[] | select(.metadata.deletionTimestamp == null)] | length')
+  ready_count=$(echo "${pods_json}" | jq '[.items[] | select(.metadata.deletionTimestamp == null) | select(any(.status.conditions[]?; .type=="Ready" and .status=="True"))] | length')
+  all_count=$(echo "${pods_json}" | jq '.items | length')
+  if [ "${all_count}" = "2" ] && [ "${pod_count}" = "2" ] && [ "${ready_count}" = "1" ]; then
     # Recheck deadline before accepting success
     if [ $SECONDS -lt $INSTALL_DEADLINE ]; then
       install_ok=1
@@ -880,7 +883,7 @@ while [ $SECONDS -lt $INSTALL_DEADLINE ]; do
   sleep 1
 done
 if [ -z "${install_ok}" ]; then
-  die "TEST 5 FAIL: install did not reach 2 pods with 1 Ready within deadline (got ${pod_count:-?} pods, ${ready_count:-?} Ready)"
+  die "TEST 5 FAIL: install did not reach 2 non-terminating pods with 1 Ready within deadline (got ${pod_count:-?} non-terminating of ${all_count:-?}, ${ready_count:-?} Ready)"
 fi
 log "  PASS: 2 pods running, 1 Ready (leader)"
 

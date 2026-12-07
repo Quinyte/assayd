@@ -1709,11 +1709,12 @@ func TestEveryRenderedDocumentHasAnAPIVersion(t *testing.T) {
 // the prod profile, a RollingUpdate with maxUnavailable=1 can remove the standby
 // first; the new pod cannot become ready while the old leader holds the lease,
 // and the upgrade stalls. maxUnavailable=100% lets Kubernetes scale down all old
-// replicas without waiting for a replacement to be Ready, so the new ReplicaSet
-// always takes the lease and Helm --wait completes. (#229, design 07 A7)
+// replicas without waiting for a replacement to be Ready, so the old leader can
+// leave and a new Pod can take the lease, and Helm's --wait does not wait for
+// operator Pods (its Ready threshold is zero). (#229, design 07 A7)
 //
-// Local profile keeps RollingUpdate with maxSurge=0, maxUnavailable=1 because
-// replicas=1, making both strategies equivalent.
+// Local profile keeps RollingUpdate with maxSurge=0, maxUnavailable=1: with one
+// replica, removing that replica is the whole rollout, so it cannot stall.
 func TestOperatorDeploymentStrategyPerProfile(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

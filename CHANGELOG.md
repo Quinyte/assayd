@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `RollingUpdate` with `maxUnavailable: 100%`. All old pods are removed at once; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. Cost: a short reconciliation pause during upgrades; agents keep serving. Note: `helm --wait` does not prove the operator is ready under the prod profile (Helm waits for `replicas − maxUnavailable` Ready, which is zero); use the wait snippet in install.md. ([#229](https://github.com/Quinyte/assayd/issues/229))
+- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `RollingUpdate` with `maxUnavailable: 100%`. Kubernetes may scale every old pod down without waiting for a replacement, so the old leader can leave and a new pod can take the lease once it is released or expires; a replacement can start while an old pod is still terminating. Cost: a short reconciliation pause during upgrades; agents keep serving. Note: `helm --wait` does not prove the operator is ready under the prod profile (its Ready threshold for the Deployment, `replicas − maxUnavailable`, is zero, and other resources can still make it time out); use the wait snippet in install.md. ([#229](https://github.com/Quinyte/assayd/issues/229))
 
 ### Changed
 
