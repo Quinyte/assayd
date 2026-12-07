@@ -1,74 +1,88 @@
 # Design 30: Native tool policy (tool allowlist and rate limit)
 
-- **Status**: not approved — round 6 under an owner exception to ADR-0036's two-round limit (2026-12-07). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: not approved — round 7 under an owner exception to ADR-0036's two-round limit (2026-12-07). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Author**: WS-2b · **Date**: 2026-12 · **Issues**: #79, #176
 
 The operator emits native agentgateway objects — an `HTTPRoute` and `AgentgatewayPolicy` in the Gateway namespace — to compile `spec.tools` into a tool allowlist and rate limit for the SERVING revision. Admin-authored `AgentgatewayBackend`s name the destinations; the operator never writes a Backend. This design requires #176's admission reservation.
 
-**Owner-accepted limit (2026-12-07).** A candidate's evals cannot exercise the tool policy it will inherit: one shared tool hostname carries only the serving revision's policy. Tool policy takes effect AFTER PUBLICATION CONVERGES; the eval gate checks A2A answers, not the allowlist. Direct MCP egress remains ungoverned (NetworkPolicy #78 covers ingress only). Held or retained revisions, and any Pod that knows the hostname, share the same policy.
+**v0.6 slice.** ONE Backend shape: one literal-host `static` Streamable HTTP target, `sessionRouting: Stateless`. The gate (#267) measures exactly this shape. Control-plane convergence only; proxy withdrawal is not proven.
+
+**Owner-accepted limit (2026-12-07).** A candidate's evals cannot exercise the tool policy it will inherit. Tool policy takes effect AFTER PUBLICATION CONVERGES. Direct MCP egress remains ungoverned (#78 is ingress). Approved destinations are available to ALL Agent authors.
 
 ## Destination authority
 
-An administrator authors one `AgentgatewayBackend` per MCP server in the Gateway namespace, with `spec.mcp.targets[]`. **Approved Backends must use `static` targets only** with `host` entries (not `backendRef` to a Service, and not `selector`). v0.6 requires exactly ONE `static` target per approved Backend, else `ToolBackendNotApproved`; this ensures the RAW tool name matches the authorization check (`handler.rs:879-892`). Reject labelled non-MCP Backends with `ToolBackendNotApproved` and a message.
+An administrator authors one `AgentgatewayBackend` per MCP server in the Gateway namespace, with `spec.mcp.targets[]`. **v0.6 approved shape:** exactly ONE `static` target with a literal `host` (not `backendRef`), `sessionRouting: Stateless` (the default is Stateful; `backend_plugin.go:349-411`). Reject non-MCP Backends, `selector` targets, `backendRef` targets, multiple targets, or Stateful routing with `ToolBackendNotApproved` and a message.
 
-**#176 admission rules (prerequisite).** The same allowlist (the operator, `extraOperators`, `admission.backendWriters`) reserves Backend CREATE/UPDATE in EVERY namespace, and reserves the opt-in label `assayd.dev/tool-backend`. On every publishing pass, live-read BOTH the #176 policy AND its binding and verify the policy's coverage (CEL covers create/update of `agentgatewaybackends`, `validationActions: [Deny]`); a no-op policy under the right name does not satisfy it. Withdraw if the authority is lost and report `ToolAdmissionNotEffective`.
+**#176 admission rules (prerequisite).** Reserves Backend writes in EVERY namespace (the operator, `extraOperators`, `admission.backendWriters`), reserves the opt-in label `assayd.dev/tool-backend`. On every publishing pass, verify the EXACT supported policy and EFFECTIVE binding: correct `policyName`, match scope with no `matchResources` narrowing (a narrowed `Deny` binding still passes a name-only check), `validationActions: [Deny]`, and the writer-validation expression. Verify the #79 reservations too. Recheck after any authority change. If verification fails, refuse and report `ToolAdmissionNotEffective`.
 
-**Tool hostname reservation (#79 admission).** Reserve `*.<namespace>.tools.<suffix>` on old AND new objects. #176 does NOT add this rule; the #79 code PR adds it. Validate the rendered host does not exceed 253 characters (a 131-character suffix + 52-char agent + 63-char namespace + separators yields 254); refuse with `ToolHostnameTooLong`.
+**Re-attestation.** #266 reserves Backend WRITES, not historical approvals (A8 excludes existing objects), so an old label is not evidence. Require the approval label to carry an annotation written after the reservation became effective (a timestamp the operator wrote on first seeing the binding). Pick: compare `assayd.dev/tool-approved-after` timestamp annotation against the binding's `creationTimestamp`. Without it, report `ToolBackendNotReattested`.
 
-**Managed route and policy identity (#79 admission).** In the Gateway namespace, reserve the operator's managed route and policy names and targets on old AND new objects (the existing policy reservation is run-namespace-only, `admission.yaml:215-224`). Restrict deletes via RBAC. Verify the UID and the exact live spec; withdraw the route on a missing or drifted policy.
+**Tool hostname reservation (#79 admission).** Reserve `*.<namespace>.tools.<suffix>` on old AND new objects. Validate the rendered host ≤253 characters; refuse with `ToolHostnameTooLong`.
+
+**Managed route and policy identity (#79 admission).** Collision-safe naming: `<agent>-<ns-hash>-tools` fits 63 characters (agent ≤52, hash ≤10). Cover policy `targetSelectors` as well as `targetRefs` in the reservation. Durable UID labels (`assayd.dev/agent-uid`). Restrict deletes via RBAC. Verify the UID and the exact live spec; withdraw on a missing or drifted policy.
 
 ## Route and policy staging
 
-Reuse the `-auth` staging pattern (`authtxn.go:1306-1375`), not its transaction or probe. Create the route PREPARED (no `backendRefs`). Write the policy with `targetRefs` naming the route. Wait for BOTH route conditions current and True: `Accepted=True` reason `Valid` AND `ResolvedRefs=True` at current generation (1.8.1 can report `Accepted=False` and `ResolvedRefs=True` together, `route_collections.go:747-796`). Wait for policy `Accepted=True` AND `Attached=True` at current generation. Only then add `backendRefs`.
+Reuse the `-auth` staging pattern, not its transaction or probe. Create the route PREPARED (no `backendRefs`). Write the policy with `targetRefs` naming the route.
 
-**MCP authorization semantics.** MCP authorization cannot inherit `Override` (the CRD allows `strategy.inheritance` only on traffic-only policies); backend MCP rules compose with `Require` cumulative: every Require must pass before any Allow admits (`authorization.rs:254-274`). A Gateway-level Allow cannot widen our Require (G3 confirms). But a route-phase local limiter CAN be overridden by a Gateway- or listener-level traffic policy with Override, without changing the route policy's attachment status. `ToolPolicyOverridden` must live-read the Gateway (labels and listeners) and list/watch policies in its namespace, matching `targetRefs`, `targetSelectors`, section, phase and local limiter; fail closed on unreadable inputs. Disallow ListenerSets for this slice (refuse to publish while the Gateway admits them, as A75 does).
+**Route status.** Require route `Accepted=True` reason `Accepted` (not `Valid`; 1.8.1 uses `Accepted`, `route_collections.go:747-752`) AND `ResolvedRefs=True`, current generation, intended controller. Verify the sole `tools` parent from the live SPEC.
+
+**Policy status.** Require policy `Accepted=True` reason `Valid` AND `Attached=True`, current generation. `Accepted=True/PartiallyValid` means only part translated (`traffic_plugin.go:336-345`); refuse it. Report `ToolPolicyApplied` only after the published route's intended Backend is confirmed in the live spec.
+
+**MCP authorization semantics.** MCP auth cannot inherit `Override`; `Require` is cumulative (`authorization.rs:254-274`). A Gateway-level Allow cannot widen our Require (G3).
+
+**Limiter override detection.** Reuse the Gateway target matcher. Include unconditional AND conditional `traffic.rateLimit` local limits at an unset or `PostRouting` phase. Requeue on Gateway label and listener changes as well as policy changes. Withdraw on a POTENTIAL conflict. Distinguish reasons: unreadable config (`ToolPolicyUnverifiable`) vs a proven override (`ToolPolicyOverridden`). Disallow ListenerSets (as A75 does).
 
 ## Revocation and withdrawal
 
-Index the PUBLISHED Backend from the owned route and status, and retain its intent until withdrawal, so revocation reaches it even when a Lock leaves an older revision serving. Run live revocation BEFORE early exits like env-resolution returns (`agent_controller.go:433-456`).
+**Spec change precedence.** Removing the binding and disabling the gateway take PRECEDENCE over committed intent: a pin serving a revision with a binding, after the current `spec.tools` is cleared, still withdraws. Test that the route stays withdrawn on the next reconcile.
 
-**Idempotency.** Compare canonical intent plus the Backend UID and the relevant spec; include limiter-only changes. Status events, retries and equivalent allowlist edits must not restart withdrawal. A retry is not a restart: require the route's `observedGeneration` at its stripped generation with no `backendRef` in status, or live absence, before changing the policy. Tests: restart mid-withdrawal, equivalent spec edit (no withdrawal).
+Index the PUBLISHED Backend from the route's live spec and status, retain its intent until withdrawal. Run live revocation BEFORE early exits.
 
-**Steady-state withdrawal.** A live Agent removes its binding or disables the gateway while an external Gateway keeps serving: test that the old route stops forwarding.
+**Withdrawal verification.** `HTTPRoute.status` has no `backendRef`, so that field cannot be checked. Require the live stripped SPEC (no `backendRefs`) plus the intended controller's conditions AT that generation, or live absence. State that NEITHER proves proxy withdrawal; we promise control-plane convergence, not dataplane acknowledgement. Only then change the policy.
+
+**Idempotency.** Compare canonical intent plus the Backend UID and the relevant spec. Status events, retries and equivalent edits must not restart withdrawal. Test restart mid-withdrawal and equivalent spec edit (no restart).
+
+**Steady-state withdrawal.** A live Agent removes its binding or disables the gateway while an external Gateway keeps serving: test that the old route stops forwarding (control-plane).
 
 ## Serving revision selection
 
-The selected revision is not always the serving one: `agent_controller.go:1097,1184` selects the new revision before gateway reconciliation, and a missing-policy Lock can leave A2A on the old backend (`authtxn.go:1905-1944`). **Take tool intent from the revision the serving route's backendRef actually names** (the committed serving route), or keep tools withdrawn during the mismatch.
+Take tool intent from the revision the serving route's backendRef actually names (the committed serving route), or keep tools withdrawn during the mismatch.
 
 ## Material and GC
 
-A dedicated immutable record of tool intent per revision: ConfigMap `<agent>-<rev>-tools-0` in the run namespace. Add a ConfigMap-specific branch in the shared GC predicate (`material.go:258-276`). **Two roles**: the authoritative version and checksum live in Agent status keyed by the full digest; the ConfigMap annotation is a copy used to verify contents. Test that both sweeps keep retained records and remove retired ones.
+ConfigMap `<agent>-<ns-hash>-<rev>-tools-0` in the run namespace. ConfigMap-specific branch in the GC predicate. Two roles: authoritative checksum in Agent status keyed by the full digest; ConfigMap annotation verifies contents.
 
-Persist and read back the full-digest-keyed marker and checksum BEFORE publication, so a stale CRD that prunes the status field cannot silently drop it (`agent_types.go:759-761`); refuse to publish if the read-back lacks it.
+**Retained intent.** GC protects the status active and candidate revisions, not the committed route's revision (`agent_controller.go:2326-2368`), so a Lock can leave the route on an older revision whose intent gets swept. Keep the verified serving digest and its published intent until withdrawal. Prune the status markers with retired material.
+
+Persist and read back the marker/checksum BEFORE publication; refuse to publish if the read-back lacks it.
+
+## Publication coordinates
+
+If `gateway.namespace` changes, cleanup using the current config misses the old route. Persist the publication coordinates (namespace, names, UIDs) in `status.toolPolicy` before forwarding. Retain cleanup permissions (RBAC and the finalizer) across disable and migration. Test both: gateway disabled, gateway migrated.
 
 ## Digest projection
 
-`revision.go:360-362` currently hashes only name and approval. Extend to ONE canonical projection: `{backendRef.name, sorted allowedTools, rateLimitPerMinute}` into the revision digest, with per-field mutations.
+Extend `revision.go:360-362`: canonical projection `{backendRef.name, sorted allowedTools, rateLimitPerMinute}` with per-field mutations.
 
 ## API
 
-`spec.tools[]` admits multiple entries today (`agent_types.go:53-56`). **Refuse more than one explicitly** (XValidation, message ≤200 runes). Legacy Name-only bindings: compile to nothing, report `ToolBindingIncomplete`. Empty `allowedTools`: refused at admission. `requiresApproval: true`: visibly refused with `ToolBindingUnsupported`.
+Refuse >1 binding (XValidation). Legacy Name-only: `ToolBindingIncomplete`. Empty `allowedTools`: refused at admission. `requiresApproval: true`: `ToolBindingUnsupported`.
 
-**Rate limit bounds.** `rateLimitPerMinute` is int32, min 1 (vendored), max 10000 (assayd's cap). Counting: per `source.address` (the downstream IP string), per proxy, using `traffic.rateLimit.conditional[].policy.local`. MCP CEL context is populated before route filters.
+**Rate limit.** `rateLimitPerMinute` int32, min 1 (vendored), max 10000 (assayd's cap). Counting: per `source.address`, per proxy, `traffic.rateLimit.conditional[].policy.local`. CRD caps CEL at 16,384 characters; enforce at admission.
 
-**CEL bounds.** The CRD caps the CEL string at 16,384 characters. Compute the worst case from maxItems × max name length plus escaping and set limits that fit, enforced at admission.
+**Throttle contract.** HTTP 200 with MCP `result.isError: true` and rate-limit text, not 429.
 
-**Env var.** A fixed `ASSAYD_TOOL_HOST`, single binding, rendered from revision intent.
+**Env var.** `ASSAYD_TOOL_HOST` is the Host header used with `ASSAYD_GATEWAY_URL`. Document in `agent-contract.md`.
 
 ## Teardown
 
-Route first, because the route must not outlive its policy. Verify LIVE ABSENCE of the route (a `Get` returning `NotFound`) before deleting the policy. Distinguish an absent CRD on a gateway-free install (skip cleanup) from a failed live read (retry). Cleanup runs independently of run-namespace existence and gateway enablement.
-
-## Harness and tests
-
-Switch `hack/e2e.sh`'s tools listener to `from: Same` (the Gateway namespace), not just the tests; keep the unmanaged-writer positive control. Use `requireGateway()` or keep an alias.
-
-Product-code mutations: rendered allowlist expression, limiter value, route targetRef, Backend namespace lookup. See `docs/research/30-tool-policy-evidence-2026-12.md`.
+Route first; verify LIVE ABSENCE before deleting the policy. Distinguish absent CRD (skip) from failed read (retry). Cleanup runs independently of run-namespace existence and gateway enablement.
 
 ## Pre-code gate
 
-The gate measurement runs on branch `ws2b-tool-policy-gate` and writes `docs/research/tool-policy-gate-agw-1.8.1-2026-12.md`. It confirms: G1 isolation via Require, G2 backendless staging status, G3 inherited Allow can't widen Require plus MCP Override rejected, G4 the throttle response with fresh buckets in both exhaustion orders and from a second source, G5 a traffic Override changes the limiter while the route policy stays attached. Detection and withdrawal move to post-code tests.
+PR #267 measures the v0.6 shape. G1 isolation via Require; G2 backendless staging with route's two current conditions; G3 inherited Allow can't widen Require; G4 five successes and a sixth throttle on both routes in both orders, plus a second source; G5 traffic Override changes the limiter. See `docs/research/tool-policy-gate-agw-1.8.1-2026-12.md`.
 
 ## Charter
 
-Fast-plane data (gateway filter) compiled by the existing slow-plane controller, on the gateway-filter socket. Existing primitives: Tool (MCP), Resource (CRD). No sixth primitive. Work estimate: M, ~3-4 PRs. Full evidence and test matrix: `docs/research/30-tool-policy-evidence-2026-12.md`.
+Fast-plane data compiled by the slow-plane controller. Tool (MCP), Resource (CRD). No sixth primitive. **Size: M** (narrowed to one Backend shape). Full evidence: `docs/research/30-tool-policy-evidence-2026-12.md`.

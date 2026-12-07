@@ -54,7 +54,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 These are v0.6 work items, not shipped yet:
 
 - **#176 admission rules** — reserve `AgentgatewayBackend` writes in EVERY namespace (operator, `extraOperators`, `admission.backendWriters`); reserve the opt-in label `assayd.dev/tool-backend`; protect HTTPRoute/GRPCRoute in run namespaces from non-operators.
-- **Native tool policy (#79)** — tool allowlist and rate limit as native agentgateway objects. Owner exception to ADR-0036's two-round limit (2026-12-07); design 30 round 6 proceeds after #176. Pre-code gate running on branch `ws2b-tool-policy-gate`.
+- **Native tool policy (#79)** — tool allowlist and rate limit as native agentgateway objects. Owner exception to ADR-0036's two-round limit (2026-12-07); design 30 round 7 proceeds after #176. Pre-code gate: PR #267.
 - **Operator-managed NetworkPolicy (#78)** — the ingress rule is hand-authored today.
 - **kagent route governance guide (#84)** — one administrator-authored route and policy on the chart's `tools` listener that put API-key authentication and group authorization in front of one kagent agent. It does not gate kagent revisions (design 29, option A).
 
