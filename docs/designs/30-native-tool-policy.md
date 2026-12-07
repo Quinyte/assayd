@@ -1,202 +1,180 @@
 # Design 30: Native tool policy (tool allowlist and rate limit)
 
 - **Status**: not approved — proposed. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
-- **Phase**: P1 · **Size**: S · **Author**: WS-2b · **Date**: 2026-12
-- **Issues**: #79, #176
+- **Phase**: P1 · **Size**: S · **Author**: WS-2b · **Date**: 2026-12 · **Issues**: #79, #176
 
-## 1. Decision
+## 1. What this design does NOT guarantee
 
-**The operator emits native agentgateway objects — an `AgentgatewayBackend` and an `AgentgatewayPolicy` — to compile `spec.tools` into a tool allowlist and rate limit, for the serving revision only.** The gateway's `Accepted` and `Attached` status is reported; no probing. No grants are emitted for retained revisions. `spec.budget` stays refused (ADR-0030 step 1, design 03 §3.1).
+**Rule 7: state the bound honestly.** The operator compiles tool configuration from the ACTIVE revision's `spec.tools` into one per-Agent tool endpoint. That is NOT caller isolation: any Pod that reaches that endpoint gets the same policy. Held candidates and retained revisions are not excluded by identity — they reach the same Backend if they reach the hostname. The rate limit's `source.address` key is the downstream IP per proxy instance, not an Agent or caller identity; a NAT or load balancer collapses distinct callers. This bound is the owner's call: **Q1**.
 
-## 2. Objects emitted
+## 2. Charter
 
-For each eligible Agent the operator emits:
+**Plane**: fast (technique). **Socket**: gateway-filter (AgentgatewayPolicy targeting a route and backend). **Pods added**: 0. **Stateful deps touched**: none. **Primitives used**: Tool (MCP).
 
-| Object | Name | Namespace | Owner |
-|--------|------|-----------|-------|
-| `AgentgatewayBackend` | `<agent>-tools` | run namespace | Agent |
-| `AgentgatewayPolicy` | `<agent>-tools-policy` | run namespace | Agent |
+## 3. Object path (agentgateway 1.8.1)
 
-**Eligibility**: a gateway-enabled Agent with at least one entry in `spec.tools`. An Agent with `spec.tools: []` or `spec.tools` absent emits neither object.
-
-**Ownership**: the Agent is the `ownerReference` controller, so deletion cascades.
-
-### 2.1 AgentgatewayBackend
-
-```yaml
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayBackend
-metadata:
-  name: <agent>-tools
-  namespace: <run-namespace>
-  ownerReferences: [{ apiVersion: assayd.dev/v1alpha1, kind: Agent, name: <agent>, controller: true }]
-  labels:
-    assayd.dev/agent: <agent>
-    assayd.dev/managed-by: assayd-operator
-spec:
-  mcp:
-    url: <tool-binding-target>   # resolved from spec.tools[0].name via Connector or MCPServer
+```
+           ┌─────────────────────────────────────────────────────────────────┐
+           │  Agent (spec.tools[0] binding)                                 │
+           └────────────────────┬────────────────────────────────────────────┘
+                                │ compiles
+                                ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ HTTPRoute  <agent>-tools                                                │
+  │   parentRefs: Gateway/<gw>, sectionName: tools                          │
+  │   hostnames: ["<agent>.tools.<suffix>"]                                 │
+  │   backendRefs: [{kind: AgentgatewayBackend, name: <agent>-tools}]       │
+  └────────────────────┬────────────────────────────────────────────────────┘
+                       │ routes to
+                       ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ AgentgatewayBackend  <agent>-tools                                      │
+  │   spec.static: {host, port}   # from admin-approved ToolBinding.target │
+  │   spec.policies.mcp.authorization:                                      │
+  │     action: Allow                                                       │
+  │     policy.matchExpressions: ["mcp.tool.name in [...]"]                │
+  └────────────────────┬────────────────────────────────────────────────────┘
+                       │ if rateLimitPerMinute > 0
+                       ▼
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │ AgentgatewayPolicy  <agent>-tools-ratelimit                             │
+  │   targetRefs: [{kind: HTTPRoute, name: <agent>-tools}]                  │
+  │   spec.traffic.rateLimit.conditional:                                   │
+  │     - condition: 'mcp.methodName == "tools/call"'                       │
+  │       policy.local: [{requests: N, unit: Minutes, key: source.address}] │
+  └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Target resolution**: each `ToolBinding.Name` resolves in the Agent's namespace to a Connector tool facet or an `MCPServer` CR; names are unique across both kinds (design 11 §4). The `<agent>-tools` backend targets the first entry's resolved URL. Multiple tool servers require one Backend per server; a future change may fan out.
+| Field path (1.8.1 CRD) | Evidence |
+|------------------------|----------|
+| `AgentgatewayBackend.spec.static.{host,port}` | Backend CRD `static` block; e2e `mcp_test.go:449` |
+| `AgentgatewayBackend.spec.policies.mcp.authorization.action` | Backend CRD; enum `Allow`/`Deny`/`Require` |
+| `AgentgatewayBackend.spec.policies.mcp.authorization.policy.matchExpressions` | CEL string array, maxItems 256 |
+| `AgentgatewayPolicy.spec.traffic.rateLimit.conditional[].condition` | CEL, max 16384 chars |
+| `AgentgatewayPolicy.spec.traffic.rateLimit.conditional[].policy.local[].{requests,unit,key}` | `unit` enum `Hours`/`Minutes`/`Seconds` |
+| `AgentgatewayBackend.status.conditions[].type=Accepted` | Backend status; `observedGeneration` available |
+| `AgentgatewayPolicy.status.ancestors[].conditions[].type` | `Accepted`, `Attached`; ancestor carries `controllerName` |
 
-### 2.2 AgentgatewayPolicy
+**Rate-limit throttling behaviour (1.8.1)**: exceeding the limit returns HTTP 200 with an MCP JSON-RPC error (`result.isError`), not HTTP 429. The e2e asserts this.
 
-```yaml
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayPolicy
-metadata:
-  name: <agent>-tools-policy
-  namespace: <run-namespace>
-  ownerReferences: [{ apiVersion: assayd.dev/v1alpha1, kind: Agent, name: <agent>, controller: true }]
-  labels:
-    assayd.dev/agent: <agent>
-    assayd.dev/managed-by: assayd-operator
-spec:
-  targetRefs:
-    - group: agentgateway.dev
-      kind: AgentgatewayBackend
-      name: <agent>-tools
-  backend:
-    mcp:
-      authorization:
-        action: Allow
-        policy:
-          matchExpressions:
-            - <CEL expression from compiled spec.tools allowlist>
-  traffic:
-    rateLimit:
-      local:
-        - key: "jwt.sub"           # per-caller bucket, once JWT auth is wired
-          requests: <compiled limit>
-          unit: Minutes
-```
-
-**Tool allowlist**: compiled from `spec.tools[].name` into a CEL `matchExpressions` allow rule. Example: `mcp.tool.name in ['get_weather', 'search']`. Tools not listed are filtered from `tools/list` and refused on `tools/call` with an MCP error.
-
-**Rate limit**: the `traffic.rateLimit.local` block emits a per-caller bucket using a CEL key (e.g. `jwt.sub` or `source.address`). The rate is compiled from a new `ToolBinding.RateLimit` field (see §4). If no rate limit is specified, the block is omitted.
-
-## 3. Attachment and serving revision
-
-### 3.1 What they attach to
-
-The `AgentgatewayPolicy` targets the `<agent>-tools` `AgentgatewayBackend` via `targetRefs`. The Backend is reachable from a tool route the administrator authors (or that `admission.toolRouteWriters` creates) on the Gateway's `tools` listener. The serving route (`<agent>-serving`) does NOT use this Backend; it reaches the Agent's revision Service directly.
-
-### 3.2 Serving revision selection
-
-The objects are emitted **only for the serving revision** — the revision named by `status.activeRevision`. No Backend or Policy is emitted for a candidate under evaluation or for retained revisions the rollback mechanism keeps.
-
-**Rationale**: a retained revision's bindings may differ from the current spec, and design 03's decision (ADR-0034 §3.2) is that `-auth` follows the current spec. Extending grants to retained revisions would require intersection logic the scope excludes.
-
-### 3.3 On promotion and rollback
-
-| Event | Behaviour |
-|-------|-----------|
-| **Promotion** | The pass that writes `status.activeRevision` to the new revision also updates `<agent>-tools` and `<agent>-tools-policy` to reflect the new revision's compiled `spec.tools`. The objects are updated in place (patch by name + UID label). |
-| **Rollback (pin)** | A rollback is a spec edit that sets `spec.release.pin`; it does NOT re-emit old bindings. The current spec's `spec.tools` compiles the policy, matching `-auth`'s rule. |
-| **Deletion** | `ownerReference` cascade deletes both objects. |
-
-## 4. API addition: spec.tools rate limit
-
-`ToolBinding` gains an optional `rateLimit` field:
+## 4. API addition
 
 ```go
+// ToolBinding grants one MCP tool server. At most ONE binding is accepted in v0.6;
+// more than one is refused at admission with reason "spec.tools holds at most one
+// binding in this release".
 type ToolBinding struct {
-    Name             string `json:"name"`
-    RequiresApproval bool   `json:"requiresApproval,omitempty"`
-    // RateLimit is calls per minute for this tool binding. Zero or absent means no limit compiled.
-    // +optional
-    RateLimit int32 `json:"rateLimit,omitempty"`
+    // Name of the MCP server (Connector tool facet or MCPServer CR), resolved in
+    // the Agent's namespace.
+    Name string `json:"name"`
+    // Target is the administrator-approved destination: {host, port}.
+    // +kubebuilder:validation:Required
+    Target ToolTarget `json:"target"`
+    // AllowedTools names the MCP tools this Agent may call; others are filtered
+    // from tools/list and refused on tools/call. Empty means all tools allowed.
+    // +kubebuilder:validation:MaxItems=64
+    // +kubebuilder:validation:items:Pattern=^[a-z][a-z0-9_]*$
+    AllowedTools []string `json:"allowedTools,omitempty"`
+    // RateLimitPerMinute is calls/minute for tools/call on this binding.
+    // Zero or absent means no rate limit compiled.
+    // +kubebuilder:validation:Minimum=0
+    RateLimitPerMinute int32 `json:"rateLimitPerMinute,omitempty"`
+    RequiresApproval   bool  `json:"requiresApproval,omitempty"`
+}
+type ToolTarget struct {
+    Host string `json:"host"`
+    Port int32  `json:"port"`
 }
 ```
 
-The CRD validation ensures `rateLimit >= 0`. Budgets (`spec.budget`) remain refused at admission.
+**Revision projection**: `tools[].target`, `tools[].allowedTools`, and `tools[].rateLimitPerMinute` are classified as minting fields in `internal/revision/revision.go`. A change to any mints a new revision.
 
-## 5. Status conditions
+**Admission**: `spec.tools.size() > 1` is refused. The destination is `ToolTarget`, not a Connector/MCPServer reference (the control plane is unbuilt).
 
-| Condition | Reason | Trigger | Consequence |
-|-----------|--------|---------|-------------|
-| `ToolPolicyApplied=True` | `ToolPolicyAccepted` | Gateway reports `Accepted=True` on `<agent>-tools-policy` | Informational |
-| `ToolPolicyApplied=False` | `ToolBackendNotAccepted` | Gateway reports `Accepted=False` on `<agent>-tools` | `Ready=False`, phase `Degraded` |
-| `ToolPolicyApplied=False` | `ToolPolicyNotAccepted` | Gateway reports `Accepted=False` on `<agent>-tools-policy` | `Ready=False`, phase `Degraded` |
-| `ToolPolicyApplied=False` | `ToolPolicyNotAttached` | Gateway reports `Attached=False` on `<agent>-tools-policy` | `Ready=False`, phase `Degraded`; `GovernanceSkipped=True` with reason `ToolPolicyNotAttached` |
+## 5. Lifecycle
 
-**No probing**. Unlike `-auth`, the tool policy is reported from the Gateway's status alone. `Attached=True` is trusted without a request through the backend. The e2e validates enforcement with real MCP calls.
+| Event | Behaviour |
+|-------|-----------|
+| **Source of intent** | The ACTIVE revision's stored `spec.tools` (from `status.activeRevision`'s material). |
+| **Candidate held** | The active revision's intent stands; candidate gets nothing. |
+| **Pin (`spec.release.targetRevisionDigest`)** | The PINNED revision's tool intent, recorded in its revision material. |
+| **Promotion** | The pass that writes `status.activeRevision` patches the Backend and Policy to the new spec; NO atomic cutover claim. |
+| **Removal of last binding** | The objects are deleted. |
+| **Loss of eligibility** (gateway disabled, `tools` absent) | The objects are deleted. |
 
-**Unknown readings hold a standing report** (design 03 A80's rule): if the Gateway has not reported at the current generation, a prior broken report is re-asserted rather than cleared.
+**Ownership and cleanup**: explicit teardown using the name + Agent-UID label model (`httproute.go` pattern). No cross-namespace `ownerReferences`. Objects carry `assayd.dev/agent-uid: <Agent.metadata.uid>`. On reconcile, labelled objects in the run namespace whose Agent is gone are deleted.
 
-## 6. Closing #176: Backend reservation and route scoping
+**Exact reconciliation (rule 6)**: removing `rateLimitPerMinute` removes the Policy live; reducing `allowedTools` updates the Backend's CEL live. A drift between the stored revision and the objects is corrected on the next pass.
 
-Design 07 A6.15 recorded two gaps. This design closes both:
+**RBAC**: the operator ServiceAccount needs `agentgatewaybackends` and `agentgatewaypolicies` in `agentgateway.dev`, verbs `get`, `list`, `watch`, `create`, `update`, `patch`, `delete`.
 
-### 6.1 AgentgatewayBackend admission reservation
+## 6. Status: `ToolPolicyApplied`
 
-**Gap**: an `AgentgatewayBackend` is not reserved by admission and can name an Agent's revision Service as a static host.
+A tool-specific condition that does NOT touch `GovernanceSkipped` or A2A `Ready`.
 
-**Fix**: add `AgentgatewayBackend` to the chart's admission policy, reserved to `admission.toolRouteWriters` plus the operator's own ServiceAccount. The rule:
+| Reason | Trigger | Consequence |
+|--------|---------|-------------|
+| `ToolPolicyHealthy` | Backend `Accepted=True` at current gen AND (no Policy OR Policy `Accepted=True/Valid` AND `Attached=True` on Gateway ancestor) | `ToolPolicyApplied=True` |
+| `ToolBackendRejected` | Backend `Accepted=False` | `ToolPolicyApplied=False`; message carries Gateway reason |
+| `ToolBackendPartiallyValid` | Backend `Accepted=True` with `reason=PartiallyValid` | `ToolPolicyApplied=False` |
+| `ToolPolicyRejected` | Policy `Accepted=False` | `ToolPolicyApplied=False`; message carries Gateway reason |
+| `ToolPolicyNotAttached` | Policy `Attached=False` on Gateway ancestor (not synthetic StatusSummary) | `ToolPolicyApplied=False` |
+| `ToolPolicyPending` | Gateway has not reported at current generation | `ToolPolicyApplied=Unknown`; holds prior broken report |
+| `ToolPolicyReadError` | Local read/list error | `ToolPolicyApplied=Unknown`; requeue |
 
-- `agentgatewaybackends` in `agentgateway.dev` is refused for identities NOT in `admission.toolRouteWriters` and NOT the operator ServiceAccount.
-- The refusal message names the reservation and the values flag.
+Requeue on status-only changes via the Backend and Policy watches. Every reason lives in `internal/refgen/reasons.yaml`.
 
-This prevents a tool route writer from authoring a Backend whose `spec.static.host` reaches an Agent's Service, bypassing `-auth`.
+## 7. Closing #176
 
-### 6.2 Tool route in run namespace
+### 7.1 Backend admission reservation
 
-**Gap**: a tool route in a run namespace can reach an Agent on a tool listener without its `<agent>-auth`.
+`AgentgatewayBackend` writes in labelled run namespaces (`assayd.dev/run-namespace: "true"`) are reserved to the operator ServiceAccount and `admission.extraOperators`. `toolRouteWriters` stays ROUTE-ONLY.
 
-**Fix**: the chart's admission policy refuses an HTTPRoute in a namespace labelled `assayd.dev/run-namespace: "true"` from any identity in `admission.toolRouteWriters`. The operator reserves that label (design 07 A5.9). The rule:
+```yaml
+# admission.yaml addition
+- expression: |
+    !(request.namespace in namespaces.filter(n, n.metadata.labels.?['assayd.dev/run-namespace'].orValue('') == 'true'))
+    || variables.operator
+  message: "AgentgatewayBackends in labelled run namespaces are authored by the assayd operator alone..."
+```
 
-- An HTTPRoute in a run namespace is refused unless authored by the operator ServiceAccount.
-- A tool route writer who also holds `httproutes` RBAC in a run namespace is blocked at admission, not just RBAC.
+### 7.2 HTTPRoute and GRPCRoute in run namespaces
 
-This closes the path where a writer creates a route in a run namespace whose `backendRefs` name an Agent's Service with no `ReferenceGrant` and no `-auth` policy.
+HTTPRoute and GRPCRoute writes in labelled run namespaces from non-operators are refused, matching `admission.yaml:~107-130,155-169`. Finalizer-removal updates and garbage collection are preserved by the existing `variables.touched` check.
 
-## 7. What is NOT guaranteed
+**Positive case**: a listed `toolRouteWriters` identity still publishes on `tools` from the tools namespace (not a run namespace), with a non-serving hostname.
 
-Rule 7: state only what the code enforces.
+## 8. Test matrix
 
-- **Multiple tool servers per Agent**: this design emits one Backend for `spec.tools[0]`. Multiple servers require a fan-out change.
-- **Tool-level rate limits**: the rate limit applies per-binding, not per-tool-name. A single-tool binding is equivalent.
-- **Cross-namespace tool references**: `ToolBinding` resolves in the Agent's namespace only (design 24 §4.1 reasoning).
-- **Retained-revision grants**: a rollback or retained revision gets no policy of its own.
-- **Probed enforcement**: the tool policy is reported from status, not measured by a request. The e2e is the enforcement proof.
+| Behaviour | Layer | Killing mutation |
+|-----------|-------|------------------|
+| Backend + route emitted for eligible Agent | envtest | Delete emit call → no objects |
+| No objects for `tools: []` | envtest | Remove eligibility check → objects exist |
+| Objects deleted when last binding removed | envtest | Remove teardown call → objects remain |
+| Rate-limit removal updates Policy live | envtest | Skip Policy patch → stale Policy |
+| `ToolPolicyApplied=False` on `Accepted=False` | envtest | Remove status read → no condition |
+| `Attached=True` required for healthy | envtest | Accept on `Accepted` alone → false healthy |
+| Allowlist filters tools/list | e2e | Set CEL to `true` → all tools visible |
+| Allowlist refuses tools/call | e2e | Remove allowlist → tool callable |
+| Rate limit returns MCP error (not 429) | e2e | Remove rateLimit → no throttle; A2A control task completes |
+| Backend in run namespace refused for non-operator | conformance | Grant RBAC first → admission refuses |
+| Route in run namespace refused for toolWriter | conformance | GC control: finalizer removal allowed |
+| >1 binding refused at admission | envtest | Remove size check → >1 accepted |
 
-## 8. Testing
-
-### 8.1 envtest
-
-| Row | Asserts | Mutation that must kill it |
-|-----|---------|---------------------------|
-| `TestToolPolicyEmittedForEligibleAgent` | An Agent with `spec.tools` gets `<agent>-tools` and `<agent>-tools-policy` | Delete the emit call; row fails (no objects) |
-| `TestToolPolicyNotEmittedForEmptyTools` | An Agent with `spec.tools: []` gets neither object | Delete the eligibility check; row fails (objects exist) |
-| `TestToolPolicyOwnerReference` | Both objects have `ownerReferences` controller=true | Drop the ownerRef; row fails (cascade broken) |
-| `TestToolBackendNotAcceptedDegraded` | `Accepted=False` on Backend → `ToolPolicyApplied=False/ToolBackendNotAccepted`, `Ready=False` | Remove the status read; row fails (no condition) |
-| `TestToolPolicyNotAttachedGovernanceSkipped` | `Attached=False` → `GovernanceSkipped=True/ToolPolicyNotAttached` | Remove the composition; row fails (wrong reason) |
-
-### 8.2 e2e
-
-| Row | Asserts | Mutation that must kill it |
-|-----|---------|---------------------------|
-| `TestToolAllowlistFiltersDisallowedTools` | A tool not in `spec.tools` is absent from `tools/list` and refused on `tools/call` | Drop the allowlist CEL; row fails (tool visible) |
-| `TestToolRateLimitEnforced` | Exceeding `rateLimit` returns `429` | Drop the rateLimit block; row fails (no 429) |
-
-The e2e's hand-authored `backend.mcp.authorization` allowlist in `test/e2e/mcp_test.go` (~line 519) is removed; the operator-emitted policy replaces it.
-
-### 8.3 conformance-cluster (owed)
-
-| Row | Asserts |
-|-----|---------|
-| `TestBackendReservationPreventsStaticHostBypass` | An identity in `toolRouteWriters` cannot create an `AgentgatewayBackend` whose `spec.static.host` reaches an Agent's Service |
-| `TestRunNamespaceRouteRefusedForToolWriter` | An HTTPRoute in a run namespace from a `toolRouteWriters` identity is refused at admission |
+The e2e replaces BOTH hand-authored allowlists (`test/e2e/mcp_test.go:~117`, `~305`).
 
 ## 9. Open questions
 
 | # | Question | Recommendation |
 |---|----------|----------------|
-| Q1 | Should `spec.tools` grow a tool-name allowlist field (e.g. `tools[].allow: [name1, name2]`) beyond binding-level on/off? | **No for v0.6**: the binding is the allowlist; named tools require a schema change. Revisit post-v0.6 if callers need finer control. |
-| Q2 | Should the rate limit key be configurable, or hardcoded to `source.address` (pre-JWT)? | **Hardcode `source.address` for v0.6**: JWT auth on the tool path is unbuilt. Document the future `jwt.sub` path. |
-| Q3 | The admission reservation names `admission.toolRouteWriters` for Backends. Should there be a separate `admission.backendWriters`? | **No**: keep one list for tool-path authoring. A separate list splits a single concern. |
+| **Q1** | The endpoint policy is NOT caller isolation (§1). Accept this bound for v0.6? | **Yes**: caller identity needs JWT or mTLS on the tool path, neither built. State the bound in `docs/status.md`. |
+| **Q2** | Rate-limit key: should it be configurable, or hardcoded `source.address`? | **Hardcode** for v0.6. `jwt.sub` awaits JWT auth on the tool path. |
+| **Q3** | Should `extraOperators` be allowed to write Backends? | **Yes**: they are already trusted for routes, same posture. |
 
-## 10. Resulting ADRs
+## 10. Scope cut if this fails
 
-None required. This design operates under ADR-0036's lightweight track and ADR-0034's scope (design 03 frozen; new work gets its own design).
+Ship #176 alone (the admission rules), defer #79 (the tool policy objects). The admission changes are standalone and close the security gap. `toolRouteWriters` can still publish hand-authored backends and policies in the tools namespace.
+
+## 11. Resulting ADRs
+
+None required. This design operates under ADR-0036's lightweight track.
