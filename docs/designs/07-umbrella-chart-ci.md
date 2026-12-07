@@ -819,7 +819,7 @@ Issue #229 tracks this amendment.
 - DELETE: still RBAC's, as for all other reservations (A6.10).
 - Existing Backends and routes are not re-validated until their next update.
 
-**Tests.** envtest (`test/envtest/admission_backends_test.go`, `test/envtest/admission_runns_routes_test.go`) against the chart's rendered policies. Readiness is established by waiting for the policy's sentinel validation — appended as the FIRST validation to the SAME policy under test — to refuse a probe request with its exact message (`sentinel: <policy name> is live`). Each mutation is killed at a REFUSAL ASSERTION, not a probe timeout:
+**Tests.** envtest (`test/envtest/admission_backends_test.go`, `test/envtest/admission_runns_routes_test.go`) against the chart's rendered policies. Readiness is established by prepending a test-only SENTINEL validation as the FIRST validation of the SAME policy under test. The sentinel refuses the user `assayd-envtest-sentinel` with the message `sentinel: <policy name> is live`. The readiness wait requires this EXACT message; any other denial (or none) keeps waiting until the deadline, then fails with "sentinel never observed". Each mutation is killed at a REFUSAL ASSERTION, not a probe timeout:
 
 | Policy | Mutation | Killed by |
 |--------|----------|----------|

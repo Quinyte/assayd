@@ -193,7 +193,7 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 ### Admission identities
 
-**Never list a broad group** (such as `system:authenticated` or `system:serviceaccounts`) in `admission.apiKeyWriters` or `admission.toolRouteWriters`. `system:serviceaccounts` covers all service accounts, not just the operator's. Identities matching these groups, given RBAC on the resource, pass the writer check in the admission policy. For tool routes, the policy's listener and hostname checks and the Gateway's `allowedRoutes` still apply (see [troubleshooting § route refused by admission](troubleshooting.md#route-refused-by-admission)), but for key sets those are the only guardrails. Keep these lists to explicit administrators and automation identities.
+**Never list a broad group** (such as `system:authenticated` or `system:serviceaccounts`) in `admission.apiKeyWriters`, `admission.toolRouteWriters`, or `admission.backendWriters`. `system:serviceaccounts` covers all service accounts, not just the operator's. Identities matching these groups, given RBAC on the resource, pass the writer check in the admission policy. For tool routes, the policy's listener and hostname checks and the Gateway's `allowedRoutes` still apply (see [troubleshooting § route refused by admission](troubleshooting.md#route-refused-by-admission)), but for key sets and backends those are the only guardrails. Keep these lists to explicit administrators and automation identities.
 
 **Where to write them:** a `ConfigMap` in the run namespace (`assayd-run-<agent-namespace>`), labelled `assayd.dev/api-keys: "true"`. Each `data` entry is JSON:
 

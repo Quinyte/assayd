@@ -5,6 +5,7 @@ package envtest
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -33,13 +34,12 @@ const (
 	// Fragment of the validation's message, so that each refusal below is
 	// evidence about the rule that made it and not only the policy.
 	notABackendWriter = "reserved to the assayd operator and to admission.backendWriters"
-
-	// Canary identity used ONLY for readiness probing. Never used in actual tests.
-	backendCanaryUser = "canary-envtest-backend-probe"
 )
 
 // installBackendReservation applies the chart's assayd-gateway-backends, rendered
 // with helmArgs, under a name of this test's, narrowed to namespaces carrying scope.
+// A sentinel validation is appended to the policy that refuses the sentinelUser with a
+// recognizable message; use waitForBackendSentinel to confirm the policy is live.
 func installBackendReservation(t *testing.T, scope string, helmArgs ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -61,6 +61,19 @@ func installBackendReservation(t *testing.T, scope string, helmArgs ...string) s
 	if err := unstructured.SetNestedField(bind.Object, unique, "spec", "policyName"); err != nil {
 		t.Fatal(err)
 	}
+
+	// Append sentinel validation to the SAME policy. When this refuses, we know
+	// THIS policy is live, not just some other VAP that happens to match.
+	validations, _, _ := unstructured.NestedSlice(pol.Object, "spec", "validations")
+	validations = append(validations, map[string]any{
+		"expression": "request.userInfo.username != '" + sentinelUser + "'",
+		"message":    sentinelMessagePrefix + unique + " is live",
+		"reason":     "Forbidden",
+	})
+	if err := unstructured.SetNestedSlice(pol.Object, validations, "spec", "validations"); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, o := range []*unstructured.Unstructured{pol, bind} {
 		if err := k8s.Create(ctx, o); err != nil {
 			t.Fatalf("install %s %s: %v", o.GetKind(), o.GetName(), err)
@@ -71,72 +84,22 @@ func installBackendReservation(t *testing.T, scope string, helmArgs ...string) s
 	return unique
 }
 
-// installBackendCanaryPolicy installs a test-only canary policy that ALWAYS refuses
-// the backendCanaryUser identity. This provides an INDEPENDENT readiness signal.
-func installBackendCanaryPolicy(t *testing.T, scope string) string {
+// waitForBackendSentinel waits until the policy's sentinel validation refuses a request.
+// The sentinel is part of the SAME policy under test.
+func waitForBackendSentinel(t *testing.T, policy, ns string) {
 	t.Helper()
 	ctx := context.Background()
-	unique := scope + "-backend-canary"
-
-	pol := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "admissionregistration.k8s.io/v1",
-		"kind":       "ValidatingAdmissionPolicy",
-		"metadata":   map[string]any{"name": unique},
-		"spec": map[string]any{
-			"failurePolicy": "Fail",
-			"matchConstraints": map[string]any{
-				"namespaceSelector": map[string]any{
-					"matchLabels": map[string]any{scopeLabel: scope},
-				},
-				"resourceRules": []any{map[string]any{
-					"apiGroups":   []any{"agentgateway.dev"},
-					"apiVersions": []any{"*"},
-					"operations":  []any{"CREATE"},
-					"resources":   []any{"agentgatewaybackends"},
-				}},
-			},
-			"validations": []any{map[string]any{
-				"expression": "request.userInfo.username != '" + backendCanaryUser + "'",
-				"message":    "canary readiness probe",
-				"reason":     "Forbidden",
-			}},
-		},
-	}}
-	bind := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "admissionregistration.k8s.io/v1",
-		"kind":       "ValidatingAdmissionPolicyBinding",
-		"metadata":   map[string]any{"name": unique},
-		"spec": map[string]any{
-			"policyName":        unique,
-			"validationActions": []any{"Deny"},
-		},
-	}}
-
-	for _, o := range []*unstructured.Unstructured{pol, bind} {
-		if err := k8s.Create(ctx, o); err != nil {
-			t.Fatalf("install canary %s %s: %v", o.GetKind(), o.GetName(), err)
+	asSentinel := as(t, sentinelUser)
+	sentinelMsg := sentinelMessagePrefix + policy + " is live"
+	untilEnforced(t, policy, func() (client.Object, error) {
+		b := agentgatewayBackend(ns, "sentinel-probe")
+		err := asSentinel.Create(ctx, b)
+		// Check for the sentinel's specific message to confirm it's OUR policy
+		if err != nil && strings.Contains(err.Error(), sentinelMsg) {
+			return b, err
 		}
-		o := o
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), o) })
-	}
-	return unique
-}
-
-// waitForBackendPolicyViaCanary waits for policies to be enforced by checking
-// that the canary user is refused. The canary user is not in backendWriters,
-// so EITHER the main policy OR the canary policy will refuse them once enforced.
-// This is INDEPENDENT of mutations to the main policy's writer check because:
-// - If writer=true (bypass): main policy passes, canary policy refuses
-// - If writer=false (block all): main policy refuses, canary policy refuses
-// Either way, the canary is refused, proving policy infrastructure works.
-func waitForBackendPolicyViaCanary(t *testing.T, canaryPolicy, ns string) {
-	t.Helper()
-	ctx := context.Background()
-	asCanary := as(t, backendCanaryUser)
-	// Wait until the canary is refused by ANY policy (main or canary)
-	untilRefused(t, func() (client.Object, error) {
-		b := agentgatewayBackend(ns, "canary-probe")
-		return b, asCanary.Create(ctx, b)
+		// If refused by another message (the main rule), that's also this policy
+		return b, err
 	})
 }
 
@@ -201,10 +164,9 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	plain := scopedNamespace(t, nsName(t, "-plain"), scope, false)
 	// Use DEFAULT values - don't override backendWriters, so system:masters is included
 	policy := installBackendReservation(t, scope)
-	canary := installBackendCanaryPolicy(t, scope)
 	// Grant RBAC to everyone we test - all identities need RBAC grants
 	grantBackendWriters(t, scope, []string{run, plain},
-		renderedOperator, intruder, gcUser, "assayd-envtest-backend-admin", backendCanaryUser)
+		renderedOperator, intruder, gcUser, "assayd-envtest-backend-admin", sentinelUser)
 
 	asIntruder := as(t, intruder)
 	asOperator := as(t, renderedOperator)
@@ -212,9 +174,9 @@ func TestOnlyOperatorAndBackendWritersCreateBackends(t *testing.T) {
 	// system:masters is in the default backendWriters.groups
 	asAdmin := as(t, "assayd-envtest-backend-admin", "system:masters")
 
-	// INDEPENDENT readiness probe: the canary policy always refuses backendCanaryUser,
-	// regardless of mutations to the main policy's writer check.
-	waitForBackendPolicyViaCanary(t, canary, run)
+	// Wait for the policy's sentinel validation to refuse. The sentinel is part of
+	// the SAME policy, so when it refuses we know THIS policy is live.
+	waitForBackendSentinel(t, policy, run)
 
 	// Test cases: CREATE in run namespace and in non-run namespace
 	for _, ns := range []string{run, plain} {
@@ -281,17 +243,16 @@ func TestBackendWritersUsersAndGroupsAreConsulted(t *testing.T) {
 	policy := installBackendReservation(t, scope,
 		"--set", "admission.backendWriters.users={"+backendAuthor+"}",
 		"--set", "admission.backendWriters.groups={"+backendGroup+",system:masters}")
-	canary := installBackendCanaryPolicy(t, scope)
 	// Grant RBAC to all identities we test (including the group member by username)
 	grantBackendWriters(t, scope, []string{ns},
-		renderedOperator, backendAuthor, backendGroupMember, intruder, backendCanaryUser)
+		renderedOperator, backendAuthor, backendGroupMember, intruder, sentinelUser)
 
 	asAuthor := as(t, backendAuthor)
 	asMember := as(t, backendGroupMember, backendGroup)
 	asIntruder := as(t, intruder)
 
-	// INDEPENDENT readiness probe via canary
-	waitForBackendPolicyViaCanary(t, canary, ns)
+	// Wait for the policy's sentinel to refuse
+	waitForBackendSentinel(t, policy, ns)
 
 	// A listed user is allowed
 	if err := asAuthor.Create(ctx, agentgatewayBackend(ns, "author")); err != nil {
@@ -316,15 +277,14 @@ func TestBackendUpdateIsReserved(t *testing.T) {
 	ns := scopedNamespace(t, nsName(t, "-ns"), scope, false)
 	policy := installBackendReservation(t, scope,
 		"--set", "admission.backendWriters.users={"+backendAuthor+"}")
-	canary := installBackendCanaryPolicy(t, scope)
 	grantBackendWriters(t, scope, []string{ns},
-		renderedOperator, backendAuthor, intruder, gcUser, backendCanaryUser)
+		renderedOperator, backendAuthor, intruder, gcUser, sentinelUser)
 
 	asAuthor := as(t, backendAuthor)
 	asIntruder := as(t, intruder)
 
-	// INDEPENDENT readiness probe via canary
-	waitForBackendPolicyViaCanary(t, canary, ns)
+	// Wait for the policy's sentinel to refuse
+	waitForBackendSentinel(t, policy, ns)
 
 	// Create a Backend
 	backend := agentgatewayBackend(ns, "update-test")

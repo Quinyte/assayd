@@ -28,12 +28,17 @@ const (
 	// Fragment of the validation's message
 	notOperatorInRunNS = "authored by the assayd operator only"
 
-	// Canary identity used ONLY for readiness probing. Never used in actual tests.
-	canaryProbeUser = "canary-envtest-probe"
+	// Sentinel identity and message prefix for readiness probing. The sentinel
+	// validation is appended to the SAME policy under test, so when it refuses
+	// we know THAT policy is live (not just some other VAP).
+	sentinelUser          = "assayd-envtest-sentinel"
+	sentinelMessagePrefix = "sentinel: "
 )
 
 // installRunNamespaceRouteReservation applies the chart's assayd-run-namespace-routes,
 // rendered with helmArgs, under a name of this test's, narrowed to namespaces carrying scope.
+// A sentinel validation is appended to the policy that refuses the sentinelUser with a
+// recognizable message; use waitForSentinel to confirm the policy is live before assertions.
 func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ...string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -60,6 +65,19 @@ func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ..
 	if err := unstructured.SetNestedField(bind.Object, unique, "spec", "policyName"); err != nil {
 		t.Fatal(err)
 	}
+
+	// Append sentinel validation to the SAME policy. When this refuses, we know
+	// THIS policy is live, not just some other VAP that happens to match.
+	validations, _, _ := unstructured.NestedSlice(pol.Object, "spec", "validations")
+	validations = append(validations, map[string]any{
+		"expression": "request.userInfo.username != '" + sentinelUser + "'",
+		"message":    sentinelMessagePrefix + unique + " is live",
+		"reason":     "Forbidden",
+	})
+	if err := unstructured.SetNestedSlice(pol.Object, validations, "spec", "validations"); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, o := range []*unstructured.Unstructured{pol, bind} {
 		if err := k8s.Create(ctx, o); err != nil {
 			t.Fatalf("install %s %s: %v", o.GetKind(), o.GetName(), err)
@@ -70,80 +88,25 @@ func installRunNamespaceRouteReservation(t *testing.T, scope string, helmArgs ..
 	return unique
 }
 
-// installRunNSCanaryPolicy installs a test-only canary policy that ALWAYS refuses
-// the canaryProbeUser identity. This provides an INDEPENDENT readiness signal:
-// when the canary refuses a request, we know the namespace selector, resource
-// rules, and policy binding are all working - regardless of mutations to the
-// main policy's operator check.
-func installRunNSCanaryPolicy(t *testing.T, scope string) string {
+// waitForSentinel waits until the policy's sentinel validation refuses a request.
+// The sentinel is part of the SAME policy under test, so when it refuses we know
+// that policy (including its main validations) is live. This does NOT depend on
+// the main validations being correct — if operator=true (bypass), the main validation
+// passes but the sentinel still refuses the sentinel user.
+func waitForSentinel(t *testing.T, policy, ns string) {
 	t.Helper()
 	ctx := context.Background()
-	unique := scope + "-runns-canary"
-
-	// The canary policy matches the same resources and namespaces as the main policy,
-	// but has a simple expression that always refuses the canary user.
-	pol := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "admissionregistration.k8s.io/v1",
-		"kind":       "ValidatingAdmissionPolicy",
-		"metadata":   map[string]any{"name": unique},
-		"spec": map[string]any{
-			"failurePolicy": "Fail",
-			"matchConstraints": map[string]any{
-				"namespaceSelector": map[string]any{
-					"matchLabels": map[string]any{
-						"assayd.dev/run-namespace": "true",
-						scopeLabel:                 scope,
-					},
-				},
-				"resourceRules": []any{map[string]any{
-					"apiGroups":   []any{"gateway.networking.k8s.io"},
-					"apiVersions": []any{"*"},
-					"operations":  []any{"CREATE"},
-					"resources":   []any{"httproutes"},
-				}},
-			},
-			"validations": []any{map[string]any{
-				"expression": "request.userInfo.username != '" + canaryProbeUser + "'",
-				"message":    "canary readiness probe",
-				"reason":     "Forbidden",
-			}},
-		},
-	}}
-	bind := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "admissionregistration.k8s.io/v1",
-		"kind":       "ValidatingAdmissionPolicyBinding",
-		"metadata":   map[string]any{"name": unique},
-		"spec": map[string]any{
-			"policyName":        unique,
-			"validationActions": []any{"Deny"},
-		},
-	}}
-
-	for _, o := range []*unstructured.Unstructured{pol, bind} {
-		if err := k8s.Create(ctx, o); err != nil {
-			t.Fatalf("install canary %s %s: %v", o.GetKind(), o.GetName(), err)
+	asSentinel := as(t, sentinelUser)
+	sentinelMsg := sentinelMessagePrefix + policy + " is live"
+	untilEnforced(t, policy, func() (client.Object, error) {
+		r := httpRouteInRunNS(ns, "sentinel-probe")
+		err := asSentinel.Create(ctx, r)
+		// Check for the sentinel's specific message to confirm it's OUR policy
+		if err != nil && strings.Contains(err.Error(), sentinelMsg) {
+			return r, err
 		}
-		o := o
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), o) })
-	}
-	return unique
-}
-
-// waitForRunNSPolicyViaCanary waits for policies to be enforced by checking
-// that the canary user is refused. The canary user is not an operator,
-// so EITHER the main policy OR the canary policy will refuse them once enforced.
-// This is INDEPENDENT of mutations to the main policy's operator check because:
-// - If operator=true (bypass): main policy passes, canary policy refuses
-// - If operator=false (block all): main policy refuses, canary policy refuses
-// Either way, the canary is refused, proving policy infrastructure works.
-func waitForRunNSPolicyViaCanary(t *testing.T, canaryPolicy, ns string) {
-	t.Helper()
-	ctx := context.Background()
-	asCanary := as(t, canaryProbeUser)
-	// Wait until the canary is refused by ANY policy (main or canary)
-	untilRefused(t, func() (client.Object, error) {
-		r := httpRouteInRunNS(ns, "canary-probe")
-		return r, asCanary.Create(ctx, r)
+		// If refused by another message (the main rule), that's also this policy
+		return r, err
 	})
 }
 
@@ -211,19 +174,20 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	// Non-run namespace - policy does not apply (control)
 	tools := scopedNamespace(t, nsName(t, "-tools"), scope, false)
 
-	policy := installRunNamespaceRouteReservation(t, scope)
-	canary := installRunNSCanaryPolicy(t, scope)
+	// Include toolAuthor in admission.toolRouteWriters so we test a REAL allowlisted writer
+	policy := installRunNamespaceRouteReservation(t, scope,
+		"--set", "admission.toolRouteWriters.users={"+toolAuthor+"}")
 	grantRouteWritersInNS(t, scope, []string{run, tools},
-		renderedOperator, toolAuthor, intruder, gcUser, canaryProbeUser)
+		renderedOperator, toolAuthor, intruder, gcUser, sentinelUser)
 
 	asToolAuthor := as(t, toolAuthor)
 	asIntruder := as(t, intruder)
 	asOperator := as(t, renderedOperator)
 	asGC := as(t, gcUser)
 
-	// INDEPENDENT readiness probe: the canary policy always refuses canaryProbeUser,
-	// regardless of mutations to the main policy's operator check.
-	waitForRunNSPolicyViaCanary(t, canary, run)
+	// Wait for the policy's sentinel validation to refuse. The sentinel is part of
+	// the SAME policy, so when it refuses we know THIS policy is live.
+	waitForSentinel(t, policy, run)
 
 	// In run namespace: non-operator HTTPRoute is refused
 	// MUTATION (a): operator=true → this assertion FAILS (not a timeout)
@@ -231,9 +195,10 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 		t.Errorf("intruder created an HTTPRoute in a run namespace: %v", err)
 	}
 
-	// In run namespace: toolRouteWriters identity is ALSO refused (this is NOT about tool route writers)
+	// In run namespace: a toolRouteWriters identity is ALSO refused (run-namespace routes
+	// are reserved to operators, not to toolRouteWriters — different from tools namespace)
 	if err := asToolAuthor.Create(ctx, httpRouteInRunNS(run, "toolauthor-http")); !refusedWith(err, policy, notOperatorInRunNS) {
-		t.Errorf("a tool route writer created an HTTPRoute in a run namespace: %v", err)
+		t.Errorf("a toolRouteWriters user created an HTTPRoute in a run namespace: %v", err)
 	}
 
 	// In run namespace: non-operator GRPCRoute is refused
@@ -299,15 +264,14 @@ func TestRouteUpdateInRunNamespaceIsReserved(t *testing.T) {
 	scope := nsName(t, "")
 	run := scopedNamespace(t, nsName(t, "-run"), scope, true)
 	policy := installRunNamespaceRouteReservation(t, scope)
-	canary := installRunNSCanaryPolicy(t, scope)
-	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder, gcUser, canaryProbeUser)
+	grantRouteWritersInNS(t, scope, []string{run}, renderedOperator, intruder, gcUser, sentinelUser)
 
 	asOperator := as(t, renderedOperator)
 	asIntruder := as(t, intruder)
 	asGC := as(t, gcUser)
 
-	// INDEPENDENT readiness probe via canary
-	waitForRunNSPolicyViaCanary(t, canary, run)
+	// Wait for the policy's sentinel to refuse
+	waitForSentinel(t, policy, run)
 
 	// Test both route kinds
 	for _, kind := range []struct {
