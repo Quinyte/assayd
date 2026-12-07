@@ -1,6 +1,6 @@
 # ADR-0036: assayd is the gate and policy layer for A2A agents; new work takes a lightweight design track
 
-- **Status**: accepted · 2026-12-05 · decided by the project owner on 2026-12-05 (handoff on #82) · records the decision behind [`docs/roadmap/v0.6.md`](../roadmap/v0.6.md), milestone `v0.6.0` · supersedes ADR-0030's build steps (5) and (6) only.
+- **Status**: accepted · 2026-12-05 · decided by the project owner on 2026-12-05 (handoff on #82) · **Amended 2026-12-07 (Amendment 1)**: the human excepted design 30 from item 2's two-round limit and approved its first slice, which is the whole of design 30 · records the decision behind [`docs/roadmap/v0.6.md`](../roadmap/v0.6.md), milestone `v0.6.0` · supersedes ADR-0030's build steps (5) and (6) only.
 - **Context**: ADR-0030 narrowed delivery to one end-to-end slice. On k3d, against agentgateway 1.5.0, the slice works end to end: an agent answers through the gateway on a route the operator emits, under API-key authentication and group authorization the operator compiles, and a gated revision takes traffic only on a passing `EvalSuite` verdict. The kind lane installs no gateway, so the gateway path is unverified there. It is hard to adopt: `docs/install.md` walks through a manual install, but there is no packaged quickstart and no example image, and the chart ships no Gateway (#80). Design 03's proposed second slice (PR #187, closed unmerged) recommended a per-revision tool allowlist, trusted only after a differential probe, and drafted fourteen questions for the owner to get there. Its grant for a retained revision was the intersection of that revision's allowlist with the current spec's allowlist for the same binding.
 - **Decision**:
   1. **Positioning.** assayd is the gate and policy layer for A2A agents on Kubernetes. It evaluates a gated Agent's new candidate revision against the revision's own Service, and promotes it blue/green only on a passing verdict, holding a failed one with its reason. It compiles the Agent spec into gateway policy and reports the evidence it has of what the gateway enforces, and that evidence's limits. assayd keeps its own `Agent` CRD and gets no new runtime features. kagent is an interop target, not a dependency. The exceptions to the gate, and what each policy report rests on, are in the roadmap's §1.
@@ -12,3 +12,15 @@
   - ADR-0030's build order changes at its last two steps. Step (5), one real domain on a knowledge snapshot, is deferred (#83). Step (6), a second framework, becomes interop with kagent-managed agents (#84, roadmap WS-5). ADR-0030's Status line marks those two steps as superseded here, and its body is not edited.
   - Text that designs 02 and 07 owe the code (#99, #100) is still written in those designs. A design's own Status line is still the source of truth for its approval (ADR-0030 Amendment 1), and this ADR approves nothing.
   - Whether a native tool-policy object is in fact enforced at agentgateway 1.8.x is not assumed here. #197 checks it, and WS-2b reports only what the gateway's status says.
+
+## Amendment 1 (2026-12-07, the human's exception to item 2 for design 30, and approval of its first slice)
+
+**The exception.** Design 30 (native tool policy, #79) failed its second critique round, so item 2 required its scope to be cut: #79 deferred, #176 shipped alone. On 2026-12-07 the human decided instead that #79 stays in v0.6 and that design 30 may take further rounds ("fix the findings in #79 and #176; no release before the important fixes"). Design 30 then took eleven rounds in all (`docs/designs/reviews/30-critique-r1.md` to `r7.md`, the last holding rounds 7 to 11), and its pre-code gate was measured on agentgateway 1.8.1 (#267, `docs/research/tool-policy-gate-agw-1.8.1-2026-12.md`). The exception covers design 30 only; item 2 is unchanged for every other design.
+
+**The human's decisions on design 30, all on 2026-12-07:**
+- the structural limit that a candidate's evals cannot exercise the tool policy it will inherit is accepted;
+- its open questions Q1 to Q4 are answered as recommended (design 30, "Owner decisions");
+- **its first slice, which is the whole of design 30 as merged with this amendment, is approved for implementation.**
+
+**What it does not change.** Designs 03 and 16 stay frozen (item 3). Item 4's scope gains design 30 for v0.x. Design 30 being longer than one page is recorded here, not excused for other designs.
+
