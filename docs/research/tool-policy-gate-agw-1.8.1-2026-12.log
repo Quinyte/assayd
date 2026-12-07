@@ -1,0 +1,458 @@
+==> checkout SHA: de822fcda29d0bf283b76bff26a633e36375c5de
+==> phase 1: the dependency contract, on agentgateway 1.4.1
+==> creating assayd-cf-636645-2504
+==> Gateway API v1.6.0
+==> agentgateway 1.4.1
+Waiting for deployment "agw-agentgateway" rollout to finish: 0 of 1 updated replicas are available...
+deployment "agw-agentgateway" successfully rolled out
+=== RUN   TestAncestorReportTranscribesPolicyReport
+=== RUN   TestAncestorReportTranscribesPolicyReport/converged:_the_real_Gateway,_Accepted=True/Valid_and_Attached=True
+=== RUN   TestAncestorReportTranscribesPolicyReport/§5_shape_1:_Accepted=False
+=== RUN   TestAncestorReportTranscribesPolicyReport/§5_shape_2:_Accepted=True_with_a_reason_other_than_Valid_—_measured_as_PartiallyValid
+=== RUN   TestAncestorReportTranscribesPolicyReport/§5_shape_3:_Attached=False
+=== RUN   TestAncestorReportTranscribesPolicyReport/§5_shape_4:_the_synthetic_ancestor,_even_reporting_Accepted=True/Valid
+=== RUN   TestAncestorReportTranscribesPolicyReport/the_synthetic_ancestor_with_no_conditions_at_all:_its_PRESENCE_is_the_signal_(§3.3.2,_A81)
+=== RUN   TestAncestorReportTranscribesPolicyReport/the_synthetic_ancestor_reporting_a_PERFECT_tuple_is_still_broken_and_still_not_converged_—_the_ancestor_outranks_its_conditions,_which_is_the_only_row_that_separates_converged's_ancestor_check_from_its_condition_checks
+=== RUN   TestAncestorReportTranscribesPolicyReport/Accepted=Unknown_is_NOT_a_break:_policyReport_counts_it_as_known_and_falls_through_both_arms._This_is_the_row_the_first_transcription_got_wrong
+=== RUN   TestAncestorReportTranscribesPolicyReport/Attached=Unknown_is_not_a_break_either,_and_it_holds_—_but_it_does_not_CONVERGE,_which_is_why_the_two_predicates_are_not_one
+=== RUN   TestAncestorReportTranscribesPolicyReport/Accepted=Unknown_with_the_WRONG_reason_still_holds:_the_reason_arm_needs_an_explicit_True
+=== RUN   TestAncestorReportTranscribesPolicyReport/a_GATEWAY-API_ancestor_that_happens_to_be_named_StatusSummary_is_not_synthetic_—_a_Gateway_may_carry_any_name,_and_reading_the_name_alone_would_call_a_healthy_report_a_break
+=== RUN   TestAncestorReportTranscribesPolicyReport/an_agentgateway.dev_ancestor_that_is_NOT_StatusSummary_is_not_synthetic:_the_signal_is_the_group_AND_the_name,_and_dropping_either_half_of_that_is_the_mutation_this_row_exists_for
+=== RUN   TestAncestorReportTranscribesPolicyReport/unknown:_no_conditions_on_the_real_Gateway's_ancestor
+=== RUN   TestAncestorReportTranscribesPolicyReport/unknown:_Accepted_alone,_Attached_absent
+=== RUN   TestAncestorReportTranscribesPolicyReport/unknown:_Attached_alone,_Accepted_absent
+=== RUN   TestAncestorReportTranscribesPolicyReport/an_absent_condition_does_not_hide_a_break_in_the_other_one
+--- PASS: TestAncestorReportTranscribesPolicyReport (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/converged:_the_real_Gateway,_Accepted=True/Valid_and_Attached=True (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/§5_shape_1:_Accepted=False (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/§5_shape_2:_Accepted=True_with_a_reason_other_than_Valid_—_measured_as_PartiallyValid (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/§5_shape_3:_Attached=False (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/§5_shape_4:_the_synthetic_ancestor,_even_reporting_Accepted=True/Valid (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/the_synthetic_ancestor_with_no_conditions_at_all:_its_PRESENCE_is_the_signal_(§3.3.2,_A81) (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/the_synthetic_ancestor_reporting_a_PERFECT_tuple_is_still_broken_and_still_not_converged_—_the_ancestor_outranks_its_conditions,_which_is_the_only_row_that_separates_converged's_ancestor_check_from_its_condition_checks (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/Accepted=Unknown_is_NOT_a_break:_policyReport_counts_it_as_known_and_falls_through_both_arms._This_is_the_row_the_first_transcription_got_wrong (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/Attached=Unknown_is_not_a_break_either,_and_it_holds_—_but_it_does_not_CONVERGE,_which_is_why_the_two_predicates_are_not_one (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/Accepted=Unknown_with_the_WRONG_reason_still_holds:_the_reason_arm_needs_an_explicit_True (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/a_GATEWAY-API_ancestor_that_happens_to_be_named_StatusSummary_is_not_synthetic_—_a_Gateway_may_carry_any_name,_and_reading_the_name_alone_would_call_a_healthy_report_a_break (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/an_agentgateway.dev_ancestor_that_is_NOT_StatusSummary_is_not_synthetic:_the_signal_is_the_group_AND_the_name,_and_dropping_either_half_of_that_is_the_mutation_this_row_exists_for (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/unknown:_no_conditions_on_the_real_Gateway's_ancestor (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/unknown:_Accepted_alone,_Attached_absent (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/unknown:_Attached_alone,_Accepted_absent (0.00s)
+    --- PASS: TestAncestorReportTranscribesPolicyReport/an_absent_condition_does_not_hide_a_break_in_the_other_one (0.00s)
+=== RUN   TestPolicyOnAbsentRouteIsAcceptedButNotAttached
+--- PASS: TestPolicyOnAbsentRouteIsAcceptedButNotAttached (0.08s)
+=== RUN   TestAttachedPolicyReportsTheRealGatewayAncestor
+--- PASS: TestAttachedPolicyReportsTheRealGatewayAncestor (0.13s)
+=== RUN   TestInertRouteIsAttachableAndAnswers500
+--- PASS: TestInertRouteIsAttachableAndAnswers500 (46.25s)
+=== RUN   TestExactlyOneOfIsEnforcedByAdmission
+--- PASS: TestExactlyOneOfIsEnforcedByAdmission (0.34s)
+=== RUN   TestNegativeBurstIsAcceptedEverywhere
+--- PASS: TestNegativeBurstIsAcceptedEverywhere (0.16s)
+=== RUN   TestDailyUnitIsRejected
+--- PASS: TestDailyUnitIsRejected (0.13s)
+=== RUN   TestNackRetainsTheOldConfigAndReportsConverged
+    cluster_test.go:470: VERIFIED: NACK'd loosening kept rejecting (429) while a clean loosening served (HTTP 503)
+--- PASS: TestNackRetainsTheOldConfigAndReportsConverged (1.04s)
+=== RUN   TestFourCRDsShip
+--- PASS: TestFourCRDsShip (0.04s)
+=== RUN   TestLocalRateLimitShape
+--- PASS: TestLocalRateLimitShape (0.03s)
+=== RUN   TestNoEgressFieldExists
+--- PASS: TestNoEgressFieldExists (0.04s)
+=== RUN   TestAzureOpenAIHasNoModelField
+--- PASS: TestAzureOpenAIHasNoModelField (0.03s)
+=== RUN   TestMCPAuthorizationBounds
+--- PASS: TestMCPAuthorizationBounds (0.03s)
+=== RUN   TestStatusIsCurrent
+=== RUN   TestStatusIsCurrent/matching_generation_is_current
+=== RUN   TestStatusIsCurrent/older_generation_is_not_current
+=== RUN   TestStatusIsCurrent/MISSING_observedGeneration_is_not_current
+=== RUN   TestStatusIsCurrent/one_stale_condition_among_current_ones_is_not_current
+=== RUN   TestStatusIsCurrent/one_MISSING_among_current_ones_is_not_current
+=== RUN   TestStatusIsCurrent/no_conditions_at_all_is_not_current
+--- PASS: TestStatusIsCurrent (0.00s)
+    --- PASS: TestStatusIsCurrent/matching_generation_is_current (0.00s)
+    --- PASS: TestStatusIsCurrent/older_generation_is_not_current (0.00s)
+    --- PASS: TestStatusIsCurrent/MISSING_observedGeneration_is_not_current (0.00s)
+    --- PASS: TestStatusIsCurrent/one_stale_condition_among_current_ones_is_not_current (0.00s)
+    --- PASS: TestStatusIsCurrent/one_MISSING_among_current_ones_is_not_current (0.00s)
+    --- PASS: TestStatusIsCurrent/no_conditions_at_all_is_not_current (0.00s)
+=== RUN   TestTheSliceCasesRunTheE2EsAgentgatewayRelease
+--- PASS: TestTheSliceCasesRunTheE2EsAgentgatewayRelease (0.00s)
+=== RUN   TestTheGatewayVersionsArePinnedOnlyInLib
+--- PASS: TestTheGatewayVersionsArePinnedOnlyInLib (0.00s)
+=== RUN   TestGoModGatewayAPIMatchesLib
+--- PASS: TestGoModGatewayAPIMatchesLib (0.00s)
+PASS
+ok  	github.com/Quinyte/assayd/test/conformance	49.102s
+==> phase 2: the first slice's cases, on agentgateway 1.8.1
+==> creating assayd-cf-636645-2504-slice
+==> Gateway API v1.6.0
+==> agentgateway 1.8.1
+Waiting for deployment "agw-agentgateway" rollout to finish: 0 of 1 updated replicas are available...
+deployment "agw-agentgateway" successfully rolled out
+==> building test/mcpserver as conf-tp-mcpserver:636645-2504
+==> loading conf-tp-mcpserver:636645-2504 into assayd-cf-636645-2504-slice
+=== RUN   TestSliceAPolicyBrokenByItsKeySetStaysAttachedAndKeepsRefusing
+    slice_attach_cluster_test.go:476: the break as agentgateway reports it, 27ms after the ConfigMap was written: ancestor gateway.networking.k8s.io/Gateway conf-slice in conf-slice-gw; Accepted=True reason=PartiallyValid gen=1 (configMap conf-slice-rejected-keys-sec contains invalid key conf-rejected-entry: keys sourced from a ConfigMap must use keyHash, not a raw key, since ConfigMaps are not confidential); Attached=True reason=Attached gen=1 (Attached to all targets)
+--- PASS: TestSliceAPolicyBrokenByItsKeySetStaysAttachedAndKeepsRefusing (83.45s)
+=== RUN   TestSliceAnUnattachedAuthPolicyLeavesAnAcceptedRouteOpen
+--- PASS: TestSliceAnUnattachedAuthPolicyLeavesAnAcceptedRouteOpen (2.56s)
+=== RUN   TestSliceAPartlyResolvedPolicyReportsBothAncestors
+--- PASS: TestSliceAPartlyResolvedPolicyReportsBothAncestors (1.80s)
+=== RUN   TestSliceAPreparedRouteAnswers500Then401OnTheServingListener
+    slice_cluster_test.go:502: prepared route: refused within 52ms of the policy reporting Attached (an upper bound: one probe round trip at 1 s cadence)
+--- PASS: TestSliceAPreparedRouteAnswers500Then401OnTheServingListener (1.41s)
+=== RUN   TestSliceAPublishedRouteLocksFrom200To401
+    slice_cluster_test.go:929: LOCK-HELD trial=1 anonymous_401s_after_the_first=4901 over_ms=1099
+    slice_cluster_test.go:950: LOCK-LATENCY trial=1 from_write_start_ms=19.4 from_write_return_ms=12.4 write_ms=6.9 probe_interval_ms=0.24 bracket_ms=0.34 max_gap_ms=4.44
+    slice_cluster_test.go:929: LOCK-HELD trial=2 anonymous_401s_after_the_first=4967 over_ms=1111
+    slice_cluster_test.go:950: LOCK-LATENCY trial=2 from_write_start_ms=16.1 from_write_return_ms=11.3 write_ms=4.8 probe_interval_ms=0.24 bracket_ms=0.38 max_gap_ms=11.73
+    slice_cluster_test.go:929: LOCK-HELD trial=3 anonymous_401s_after_the_first=4457 over_ms=1119
+    slice_cluster_test.go:950: LOCK-LATENCY trial=3 from_write_start_ms=15.2 from_write_return_ms=11.7 write_ms=3.5 probe_interval_ms=0.27 bracket_ms=0.76 max_gap_ms=9.49
+    slice_cluster_test.go:929: LOCK-HELD trial=4 anonymous_401s_after_the_first=3946 over_ms=1087
+    slice_cluster_test.go:950: LOCK-LATENCY trial=4 from_write_start_ms=14.3 from_write_return_ms=11.4 write_ms=2.9 probe_interval_ms=0.28 bracket_ms=0.00 max_gap_ms=25.24
+    slice_cluster_test.go:929: LOCK-HELD trial=5 anonymous_401s_after_the_first=4991 over_ms=1062
+    slice_cluster_test.go:950: LOCK-LATENCY trial=5 from_write_start_ms=14.5 from_write_return_ms=11.6 write_ms=3.0 probe_interval_ms=0.23 bracket_ms=0.34 max_gap_ms=10.05
+    slice_cluster_test.go:929: LOCK-HELD trial=6 anonymous_401s_after_the_first=4896 over_ms=1120
+    slice_cluster_test.go:950: LOCK-LATENCY trial=6 from_write_start_ms=15.7 from_write_return_ms=11.3 write_ms=4.4 probe_interval_ms=0.23 bracket_ms=0.35 max_gap_ms=4.80
+    slice_cluster_test.go:929: LOCK-HELD trial=7 anonymous_401s_after_the_first=4904 over_ms=1121
+    slice_cluster_test.go:950: LOCK-LATENCY trial=7 from_write_start_ms=17.5 from_write_return_ms=11.7 write_ms=5.8 probe_interval_ms=0.24 bracket_ms=0.20 max_gap_ms=7.05
+    slice_cluster_test.go:929: LOCK-HELD trial=8 anonymous_401s_after_the_first=4598 over_ms=1053
+    slice_cluster_test.go:950: LOCK-LATENCY trial=8 from_write_start_ms=19.5 from_write_return_ms=10.9 write_ms=8.6 probe_interval_ms=0.24 bracket_ms=0.29 max_gap_ms=5.94
+    slice_cluster_test.go:929: LOCK-HELD trial=9 anonymous_401s_after_the_first=4525 over_ms=1132
+    slice_cluster_test.go:950: LOCK-LATENCY trial=9 from_write_start_ms=15.1 from_write_return_ms=11.5 write_ms=3.6 probe_interval_ms=0.27 bracket_ms=0.40 max_gap_ms=5.53
+    slice_cluster_test.go:929: LOCK-HELD trial=10 anonymous_401s_after_the_first=4752 over_ms=1072
+    slice_cluster_test.go:950: LOCK-LATENCY trial=10 from_write_start_ms=14.8 from_write_return_ms=11.8 write_ms=2.9 probe_interval_ms=0.23 bracket_ms=0.47 max_gap_ms=6.30
+    slice_cluster_test.go:960: LOCK-LATENCY n=10 from_write_start: min_ms=14.3 median_ms=15.5 max_ms=19.5; from_write_return: min_ms=10.9 median_ms=11.5 max_ms=12.4; write: median_ms=4.0; probe_interval: median_ms=0.24; bracket: median_ms=0.35 max_ms=0.76; max_gap: median_ms=6.67 max_ms=25.24; deadline=4m0s
+--- PASS: TestSliceAPublishedRouteLocksFrom200To401 (17.13s)
+=== RUN   TestSliceATwoGroupExpressionAdmitsBothGroups
+--- PASS: TestSliceATwoGroupExpressionAdmitsBothGroups (1.50s)
+=== RUN   TestSliceOnePerAgentPolicyCoversAPromotion
+    slice_cluster_test.go:1156: promotion: 21499 anonymous requests across it, 429 between the promotion and the new revision first being seen (longest pause 2.516ms), 21060 after, every one refused with 401
+--- PASS: TestSliceOnePerAgentPolicyCoversAPromotion (6.68s)
+=== RUN   TestSliceAnExplicitStrictBehavesAsTheDefault
+--- PASS: TestSliceAnExplicitStrictBehavesAsTheDefault (2.24s)
+=== RUN   TestSliceAKeySetInAnotherNamespaceDoesNotAdmit
+--- PASS: TestSliceAKeySetInAnotherNamespaceDoesNotAdmit (7.52s)
+=== RUN   TestSliceADuplicateKeyHashIsNotRefused
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 1: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 2: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 3: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 4: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 5: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 6: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 7: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 8: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 9: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 10: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 11: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 12: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 13: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 14: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 15: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 16: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 17: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 18: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 19: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 20: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 21: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 22: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 23: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 24: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 25: a=conf-team b=rogue, written a then b: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 26: a=rogue b=conf-team, written a then b: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 27: a=conf-team b=rogue, written b then a: HTTP 403, so conf-dup-b won
+    slice_keys_cluster_test.go:238: DUPLICATE-KEY write 28: a=rogue b=conf-team, written b then a: HTTP 200, so conf-dup-b won
+    slice_keys_cluster_test.go:241: DUPLICATE-KEY winners by name map[conf-dup-b:28], by write order map[written first:14 written last:14]
+--- PASS: TestSliceADuplicateKeyHashIsNotRefused (92.48s)
+=== RUN   TestSliceARoutePolicyOverridesAGatewayLevelOne
+--- PASS: TestSliceARoutePolicyOverridesAGatewayLevelOne (6.21s)
+=== RUN   TestSliceAGatewayLevelAllowRuleWidensTheRoute
+    slice_keys_cluster_test.go:462: authorization alone: the canary's anonymous answer went from 200 to 403, so the Gateway-level policy enforces
+    slice_keys_cluster_test.go:465: authorization alone: keyRogue on the route, under <agent>-auth and a Gateway-level Allow for its group: [200 200 200 200 200]
+    slice_keys_cluster_test.go:462: case 7's shape: the canary's anonymous answer went from 200 to 401, so the Gateway-level policy enforces
+    slice_keys_cluster_test.go:465: case 7's shape: keyRogue on the route, under <agent>-auth and a Gateway-level Allow for its group: [200 200 200 200 200]
+--- PASS: TestSliceAGatewayLevelAllowRuleWidensTheRoute (7.91s)
+=== RUN   TestSliceAGatewayLevelOverridePolicyTakesTheRoute
+    slice_keys_cluster_test.go:578: the canary's anonymous answer went from 200 to 401, so the Override policy enforces
+    slice_keys_cluster_test.go:581: beside <agent>-auth and a Gateway-level Override policy: the Gateway's key [200 200 200 200 200], keyTeam [401 401 401 401 401]
+--- PASS: TestSliceAGatewayLevelOverridePolicyTakesTheRoute (5.97s)
+=== RUN   TestSliceAKeySourceWithNoKeyRefusesEveryKeyAndReportsValid
+    slice_keysource_cluster_test.go:283: an EMPTY labelled ConfigMap (A86's first shape): the admitted key read 401 within 351ms of the write starting
+    slice_keysource_cluster_test.go:290: an EMPTY labelled ConfigMap (A86's first shape): the policy as agentgateway reports it: ancestor gateway.networking.k8s.io/Gateway conf-keysrc in conf-slice-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+    slice_keysource_cluster_test.go:306: an EMPTY labelled ConfigMap (A86's first shape): the admitted key read 200 again within 323ms of the keys being written
+    slice_keysource_cluster_test.go:283: NO labelled ConfigMap (§8.1 owed item 4): the admitted key read 401 within 261ms of the write starting
+    slice_keysource_cluster_test.go:290: NO labelled ConfigMap (§8.1 owed item 4): the policy as agentgateway reports it: ancestor gateway.networking.k8s.io/Gateway conf-keysrc in conf-slice-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+    slice_keysource_cluster_test.go:306: NO labelled ConfigMap (§8.1 owed item 4): the admitted key read 200 again within 232ms of the keys being written
+--- PASS: TestSliceAKeySourceWithNoKeyRefusesEveryKeyAndReportsValid (40.40s)
+=== RUN   TestSliceAKeySourceWhoseEveryEntryIsRejectedReportsPartiallyValid
+    slice_keysource_cluster_test.go:351: every entry rejected: the policy as agentgateway reports it: ancestor gateway.networking.k8s.io/Gateway conf-keysrc in conf-slice-gw; Accepted=True reason=PartiallyValid gen=1 (configMap conf-ks-keys contains invalid key conf-rejected-a: keys sourced from a ConfigMap must use keyHash, not a raw key, since ConfigMaps are not confidential
+        configMap conf-ks-keys contains invalid key conf-rejected-b: keys sourced from a ConfigMap must use keyHash, not a raw key, since ConfigMaps are not confidential); Attached=True reason=Attached gen=1 (Attached to all targets)
+    slice_keysource_cluster_test.go:370: every entry rejected: the admitted key read 401 within 273ms of the write starting
+--- PASS: TestSliceAKeySourceWhoseEveryEntryIsRejectedReportsPartiallyValid (23.98s)
+=== RUN   TestSliceAKeyHeldOnlyInBinaryDataIsNotRead
+    slice_keysource_cluster_test.go:435: canary under data, admitted key under binaryData: ancestor gateway.networking.k8s.io/Gateway conf-keysrc in conf-slice-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+    slice_keysource_cluster_test.go:450: binaryData only: ancestor gateway.networking.k8s.io/Gateway conf-keysrc in conf-slice-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+    slice_keysource_cluster_test.go:462: the same entry under data: the admitted key read 200 within 242ms of the write starting
+--- PASS: TestSliceAKeyHeldOnlyInBinaryDataIsNotRead (13.35s)
+=== RUN   TestSliceARenamedListenerReportsThePolicyOnTheSyntheticAncestor
+    slice_keysource_cluster_test.go:588: RENAMED: policy at generation 1 reports ancestor agentgateway.dev/Gateway StatusSummary; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=False reason=Pending gen=1 (Policy is not attached: HTTPRoute conf-slice/rename-sec-serving is not attached to any Gateway), controller agentgateway.dev/agentgateway
+    slice_keysource_cluster_test.go:628: RENAMED: route at generation 1 reports map[Accepted:{False NoMatchingParent sectionName "http" not found 1} ResolvedRefs:{True ResolvedRefs  1}]
+--- PASS: TestSliceARenamedListenerReportsThePolicyOnTheSyntheticAncestor (24.15s)
+=== RUN   TestSliceAnAuthRejectedRequestConsumesNoRateLimit
+=== RUN   TestSliceAnAuthRejectedRequestConsumesNoRateLimit/API_keys,_the_slice's_shape
+    slice_keysource_cluster_test.go:757: API keys, the slice's shape: anonymous [401 401 401], then authenticated 200 and 429, then anonymous 401
+=== RUN   TestSliceAnAuthRejectedRequestConsumesNoRateLimit/JWT,_§3.4.3's_shape
+    slice_keysource_cluster_test.go:757: JWT, §3.4.3's shape: anonymous [401 401 401], then authenticated 200 and 429, then anonymous 401
+--- PASS: TestSliceAnAuthRejectedRequestConsumesNoRateLimit (2.57s)
+    --- PASS: TestSliceAnAuthRejectedRequestConsumesNoRateLimit/API_keys,_the_slice's_shape (0.77s)
+    --- PASS: TestSliceAnAuthRejectedRequestConsumesNoRateLimit/JWT,_§3.4.3's_shape (0.86s)
+=== RUN   TestSliceToolPolicyG1RouteAttachedAuthorization
+    tool_policy_cluster_test.go:543: MCP server image: conf-tp-mcpserver:636645-2504
+    tool_policy_cluster_test.go:543: Proxy image ID: sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8
+    tool_policy_cluster_test.go:543: Proxy replicas: 1
+    tool_policy_cluster_test.go:543: Controller name: agentgateway.dev/agentgateway
+    tool_policy_cluster_test.go:590: Baseline Route A tools/list: map[delete_everything:true echo_text:true]
+    tool_policy_cluster_test.go:643: Route A tools/list (with policy): map[echo_text:true]
+    tool_policy_cluster_test.go:656: Route A tools/call echo_text: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: test"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:663: Route A tools/call delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:669: Route B tools/list (with policy): map[delete_everything:true]
+    tool_policy_cluster_test.go:682: Route B tools/call delete_everything: HTTP 200
+    tool_policy_cluster_test.go:689: Route B tools/call echo_text: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:693: Mutation: removing policy A
+    tool_policy_cluster_test.go:702: After mutation, Route A tools/call delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+        
+--- PASS: TestSliceToolPolicyG1RouteAttachedAuthorization (14.24s)
+=== RUN   TestSliceToolPolicyG2Staging
+    tool_policy_cluster_test.go:709: MCP server image: conf-tp-mcpserver:636645-2504
+    tool_policy_cluster_test.go:709: Proxy image ID: sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8
+    tool_policy_cluster_test.go:709: Proxy replicas: 1
+    tool_policy_cluster_test.go:709: Controller name: agentgateway.dev/agentgateway
+    tool_policy_cluster_test.go:780: After backend added, tools/list: map[echo_text:true]
+--- PASS: TestSliceToolPolicyG2Staging (10.54s)
+=== RUN   TestSliceToolPolicyG3RequireVsInheritedAllow
+    tool_policy_cluster_test.go:796: MCP server image: conf-tp-mcpserver:636645-2504
+    tool_policy_cluster_test.go:796: Proxy image ID: sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8
+    tool_policy_cluster_test.go:796: Proxy replicas: 1
+    tool_policy_cluster_test.go:796: Controller name: agentgateway.dev/agentgateway
+    tool_policy_cluster_test.go:845: Control route BASELINE (no policy), delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:853: Test route BASELINE (no policy), delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:883: Control route BEFORE Gateway Allow, delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:891: Test route BEFORE Gateway Allow, delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:929: Control route AFTER Gateway Allow, delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:937: Control route AFTER Gateway Allow, echo_text: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:944: Test route AFTER Gateway Allow, delete_everything: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:952: Test route AFTER Gateway Allow, echo_text: HTTP 400, body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown resource"}}
+    tool_policy_cluster_test.go:956: Mutation: removing test route's Require policy
+    tool_policy_cluster_test.go:977: Test route AFTER mutation (Require removed), delete_everything: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"deleted nothing, as promised"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1010: Override correctly rejected: The AgentgatewayPolicy "g3-override-sec" is invalid: spec: Invalid value: "object": strategy.inheritance may only be set on traffic policies
+--- PASS: TestSliceToolPolicyG3RequireVsInheritedAllow (18.20s)
+=== RUN   TestSliceToolPolicyG4RateLimit
+    tool_policy_cluster_test.go:1015: MCP server image: conf-tp-mcpserver:636645-2504
+    tool_policy_cluster_test.go:1015: Proxy image ID: sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8
+    tool_policy_cluster_test.go:1015: Proxy replicas: 1
+    tool_policy_cluster_test.go:1015: Controller name: agentgateway.dev/agentgateway
+    tool_policy_cluster_test.go:1062: Phase 1: MCP setup under active limiter
+    tool_policy_cluster_test.go:1072: initialize: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"assayd-e2e-mcpserver","version":"0.1.0"}}}
+        
+    tool_policy_cluster_test.go:1077: notifications/initialized: HTTP 202, body=""
+    tool_policy_cluster_test.go:1082: tools/list: HTTP 200
+    tool_policy_cluster_test.go:1090: tools/call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1090: tools/call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1090: tools/call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-3"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1090: tools/call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-4"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1090: tools/call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: call-5"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1098: tools/call #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1102: Phase 1b: MCP setup on exhausted bucket
+    tool_policy_cluster_test.go:1110: initialize on exhausted: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"assayd-e2e-mcpserver","version":"0.1.0"}}}
+        
+    tool_policy_cluster_test.go:1115: notifications/initialized on exhausted: HTTP 202, body=""
+    tool_policy_cluster_test.go:1120: tools/list on exhausted: HTTP 200
+    tool_policy_cluster_test.go:1127: tools/call on exhausted: HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1131: Phase 2: A→B order (create A first, exhaust A first)
+    tool_policy_cluster_test.go:1145: A→B: Route A call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1145: A→B: Route A call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1145: A→B: Route A call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1145: A→B: Route A call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1145: A→B: Route A call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1151: A→B: Route A #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1159: A→B: Route B call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1159: A→B: Route B call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1159: A→B: Route B call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1159: A→B: Route B call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1159: A→B: Route B call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1165: A→B: Route B #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1169: Phase 3: B→A order (create B first, exhaust B first)
+    tool_policy_cluster_test.go:1183: B→A: Route B call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1183: B→A: Route B call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1183: B→A: Route B call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1183: B→A: Route B call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1183: B→A: Route B call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: b2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1189: B→A: Route B #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1197: B→A: Route A call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1197: B→A: Route A call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1197: B→A: Route A call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1197: B→A: Route A call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1197: B→A: Route A call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: a2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1203: B→A: Route A #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1207: Phase 4: Second source Pod has own bucket
+    tool_policy_cluster_test.go:1216: Pod 1 call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1216: Pod 1 call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1216: Pod 1 call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1216: Pod 1 call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1216: Pod 1 call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1222: Pod 1 #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1230: Pod 2 call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1230: Pod 2 call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1230: Pod 2 call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1230: Pod 2 call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1230: Pod 2 call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: pod2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1236: Pod 2 #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1240: Phase 5: Control with high limit
+    tool_policy_cluster_test.go:1248: High limit call #1: HTTP 200
+    tool_policy_cluster_test.go:1248: High limit call #2: HTTP 200
+    tool_policy_cluster_test.go:1248: High limit call #3: HTTP 200
+    tool_policy_cluster_test.go:1248: High limit call #4: HTTP 200
+    tool_policy_cluster_test.go:1248: High limit call #5: HTTP 200
+    tool_policy_cluster_test.go:1248: High limit call #6: HTTP 200
+--- PASS: TestSliceToolPolicyG4RateLimit (27.57s)
+=== RUN   TestSliceToolPolicyG5TrafficOverride
+    tool_policy_cluster_test.go:1257: MCP server image: conf-tp-mcpserver:636645-2504
+    tool_policy_cluster_test.go:1257: Proxy image ID: sha256:a5285a4195a34e30cd88161a3b4d838d1f2a25887478253fb87e6b440570ccb8
+    tool_policy_cluster_test.go:1257: Proxy replicas: 1
+    tool_policy_cluster_test.go:1257: Controller name: agentgateway.dev/agentgateway
+    tool_policy_cluster_test.go:1312: Phase 1: Route limit 3 (Pod 1)
+    tool_policy_cluster_test.go:1319: Phase 1 call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1319: Phase 1 call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1319: Phase 1 call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p1"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1325: Phase 1 #4 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 3, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1330: Route policy phase 1: policy at gen 1: ancestor gateway.networking.k8s.io/Gateway conf-tp in conf-tp-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+    tool_policy_cluster_test.go:1339: Phase 2: Gateway Override limit 5 (Pod 2 for fresh bucket)
+    tool_policy_cluster_test.go:1372: Phase 2 call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1372: Phase 2 call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1372: Phase 2 call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1372: Phase 2 call #4: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1372: Phase 2 call #5: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p2"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1378: Phase 2 #6 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 5, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1383: Route policy phase 2: policy at gen 1: ancestor gateway.networking.k8s.io/Gateway conf-tp in conf-tp-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+    tool_policy_cluster_test.go:1392: Phase 3: Remove Override (Pod 3 for fresh bucket)
+    tool_policy_cluster_test.go:1403: Phase 3 call #1: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p3"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1403: Phase 3 call #2: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p3"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1403: Phase 3 call #3: HTTP 200, body=event: message
+        data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"echo: p3"}],"isError":false}}
+        
+    tool_policy_cluster_test.go:1409: Phase 3 #4 (throttle): HTTP 200, body={"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 59s; limit 3, remaining 0)"}],"isError":true}}
+    tool_policy_cluster_test.go:1414: Route policy phase 3: policy at gen 1: ancestor gateway.networking.k8s.io/Gateway conf-tp in conf-tp-gw; Accepted=True reason=Valid gen=1 (Policy accepted); Attached=True reason=Attached gen=1 (Attached to all targets)
+--- PASS: TestSliceToolPolicyG5TrafficOverride (15.71s)
+PASS
+ok  	github.com/Quinyte/assayd/test/conformance	427.956s
+==> deleting assayd-cf-636645-2504, a cluster this run created
+==> deleting assayd-cf-636645-2504-slice, a cluster this run created
+==> log: /var/folders/29/pnps9zqx71gg87sqt73tnfcr0000gn/T//conformance.V7uV6o

@@ -129,7 +129,8 @@ func readPolicyAncestorOn(t *testing.T, ns, gwNS, gw, name string) (rep ancestor
 				AncestorRef struct {
 					Group, Kind, Name, Namespace string
 				} `json:"ancestorRef"`
-				Conditions []struct {
+				ControllerName string `json:"controllerName"`
+				Conditions     []struct {
 					Type, Status, Reason, Message string
 					ObservedGeneration            int64 `json:"observedGeneration"`
 				} `json:"conditions"`
@@ -154,11 +155,14 @@ func readPolicyAncestorOn(t *testing.T, ns, gwNS, gw, name string) (rep ancestor
 	for i, a := range obj.Status.Ancestors {
 		r := a.AncestorRef
 		if r.Group == "agentgateway.dev" && r.Name == "StatusSummary" {
+			// The synthetic ancestor is internal; controllerName is not checked.
 			chosen = i
 			break
 		}
+		// The real Gateway ancestor must match the agentgateway controller name.
 		if r.Group == "gateway.networking.k8s.io" && r.Kind == "Gateway" &&
-			r.Name == gw && r.Namespace == gwNS {
+			r.Name == gw && r.Namespace == gwNS &&
+			a.ControllerName == controller.AgentgatewayControllerName {
 			chosen = i
 		}
 	}
@@ -273,6 +277,8 @@ func readRouteReportOn(t *testing.T, ns, gwNS, gw, route string) (map[string]anc
 			Parents []struct {
 				ControllerName string `json:"controllerName"`
 				ParentRef      struct {
+					Group     *string `json:"group"`
+					Kind      *string `json:"kind"`
 					Name      string  `json:"name"`
 					Namespace *string `json:"namespace"`
 				} `json:"parentRef"`
@@ -295,7 +301,17 @@ func readRouteReportOn(t *testing.T, ns, gwNS, gw, route string) (map[string]anc
 		if p.ParentRef.Namespace != nil {
 			pns = *p.ParentRef.Namespace
 		}
+		// Gateway API defaults: group defaults to gateway.networking.k8s.io, kind to Gateway.
+		pGroup := "gateway.networking.k8s.io"
+		if p.ParentRef.Group != nil {
+			pGroup = *p.ParentRef.Group
+		}
+		pKind := "Gateway"
+		if p.ParentRef.Kind != nil {
+			pKind = *p.ParentRef.Kind
+		}
 		if p.ControllerName != controller.AgentgatewayControllerName ||
+			pGroup != "gateway.networking.k8s.io" || pKind != "Gateway" ||
 			p.ParentRef.Name != gw || pns != gwNS {
 			continue
 		}
