@@ -368,7 +368,7 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no old-RS pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-ready=""; err="no read attempted"; errf=$(mktemp); end=$((SECONDS + 180))  # starts no new read after 3 minutes
+ready=""; err="no read attempted"; errf=$(mktemp) || errf=/dev/null; end=$((SECONDS + 180))  # starts no new read after 3 minutes
 while :; do
   t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
   if out=$(kubectl -n assayd-system get deploy "$DEPLOY" --request-timeout="${t}s" \
@@ -378,11 +378,11 @@ while :; do
       echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
     fi
   else
-    err=$(cat "$errf")
+    err=$(cat "$errf"); [ -n "$err" ] || err="kubectl failed and printed no error"
   fi
   sleep 2
 done
-rm -f "$errf"
+[ "$errf" = /dev/null ] || rm -f "$errf"
 if [ -z "$ready" ]; then
   if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
   else echo "Operator not ready within 3 minutes. STOP here."; fi
