@@ -75,6 +75,9 @@ KEPT=()
 # is interrupted mid-import: it is image-sized.
 IMG_TAR=""
 
+# The run-scoped MCP server image, global so cleanup removes it on failure/interrupt.
+MCPSERVER_IMAGE=""
+
 # CREATED lists the clusters this run has created, so cleanup deletes exactly
 # those — and their docker networks. `k3d cluster delete` leaves `k3d-<name>`
 # behind when another container is still attached to it, and such networks,
@@ -95,6 +98,10 @@ delete_cluster() {
 }
 cleanup() {
   rm -f "$IMG_TAR"
+  # Remove the run-scoped MCP server image from the host.
+  if [ -n "$MCPSERVER_IMAGE" ]; then
+    docker rmi "$MCPSERVER_IMAGE" >/dev/null 2>&1 || true
+  fi
   if [ "$KEEP" = "1" ]; then
     echo "==> KEEP=1, leaving clusters up with their kubeconfigs: ${KEPT[*]:-none}"
   else
@@ -220,7 +227,27 @@ run_suite -skip '^TestSlice' || status=1
 
 echo "==> phase 2: the first slice's cases, on agentgateway $SLICE_AGW_VERSION"
 provision "$SLICE_CLUSTER" "$SLICE_AGW_VERSION"
-CONF_SLICE_AGW_VERSION="$SLICE_AGW_VERSION" run_suite -run '^TestSlice' || status=1
+
+# Build and load the MCP server for tool policy tests (design 30).
+# Run-scoped tag so parallel runs don't collide.
+MCPSERVER_IMAGE="conf-tp-mcpserver:${RUN_ID}"
+echo "==> building test/mcpserver as $MCPSERVER_IMAGE"
+if ! docker build -t "$MCPSERVER_IMAGE" -f test/mcpserver/Dockerfile . >/dev/null 2>&1; then
+  echo "FAIL: could not build test/mcpserver"
+  exit 1
+fi
+echo "==> loading $MCPSERVER_IMAGE into $SLICE_CLUSTER"
+if ! k3d image import "$MCPSERVER_IMAGE" -c "$SLICE_CLUSTER" >/dev/null 2>&1; then
+  echo "FAIL: could not import $MCPSERVER_IMAGE into k3d cluster $SLICE_CLUSTER"
+  exit 1
+fi
+if ! docker exec "k3d-${SLICE_CLUSTER}-server-0" crictl inspecti "$MCPSERVER_IMAGE" >/dev/null 2>&1; then
+  echo "FAIL: $MCPSERVER_IMAGE is not on the node after import; tool policy tests cannot run"
+  exit 1
+fi
+export CONF_MCP_IMAGE="$MCPSERVER_IMAGE"
+
+CONF_SLICE_AGW_VERSION="$SLICE_AGW_VERSION" CONF_MCP_IMAGE="$MCPSERVER_IMAGE" run_suite -run '^TestSlice' || status=1
 
 # A `-run` that matches nothing is green: `go test` prints "no tests to run"
 # and exits 0, with no SKIP line to catch. So every TestSlice function must
