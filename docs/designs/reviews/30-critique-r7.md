@@ -42,3 +42,11 @@ All five are taken in the round-8 edit commit.
 - **P1:** the unreadable-pass mutation predicted an epoch change the design does not make; it now fails on token removal or withdrawal, and a restart-then-same-UID-repair row is added.
 
 All four are taken in the round-9 edit commit.
+
+## Round 10 (narrow, on `902c4ef`): REVISE, edit-level
+
+- **P0:** a repair could clear `lossPending` before an interrupted withdrawal finished. While it is set, withdrawal is finished and verified first, even if authority recovered or is unreadable, and only then one write rotates the epoch and clears it.
+- **P0:** deleting the ConfigMap erased the pending marker. A `NotFound` read recreates it with `lossPending: "true"` and no token, and blocks publication.
+- **P1:** the operator's ConfigMap RBAC and the planned named `get` must be stated: install RBAC reserves mutation and deletion of the ConfigMap to the operator.
+
+All three are taken verbatim in the round-10 edit commit, which also adds #267's measured `static.port` requirement.
