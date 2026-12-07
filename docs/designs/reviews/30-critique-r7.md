@@ -50,3 +50,7 @@ All four are taken in the round-9 edit commit.
 - **P1:** the operator's ConfigMap RBAC and the planned named `get` must be stated: install RBAC reserves mutation and deletion of the ConfigMap to the operator.
 
 All three are taken verbatim in the round-10 edit commit, which also adds #267's measured `static.port` requirement.
+
+## Round 11 (narrow, on `3f93675`): the round-10 findings are closed; one P0 declined
+
+- **P0, declined:** the operator observes a loss, stops before persisting `lossPending`, and restarts after a same-UID repair, so an old approval still matches. The proposed fix, blocking publication and rotating the token on every start or leader takeover, would invalidate every approval on every restart, upgrade and leader change. The sequence is indistinguishable from a gap the operator never observed, which the design already states as residue with the RBAC fence as the control. The design now names this case as part of that residue and says why rotation on start is not done.
