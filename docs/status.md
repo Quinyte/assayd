@@ -53,6 +53,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 
 These are v0.6 work items, not shipped yet:
 
+- **#176 admission rules** — reserve `AgentgatewayBackend` writes in run namespaces to the operator; protect HTTPRoute/GRPCRoute in run namespaces from non-operators.
 - **Native tool policy (#79)** — tool allowlist and rate limit as native agentgateway objects, for the serving revision. Scope decided by the owner on 2026-12-07; design 30 is being written first.
 - **Operator-managed NetworkPolicy (#78)** — the ingress rule is hand-authored today.
 - **kagent route governance guide (#84)** — one administrator-authored route and policy on the chart's `tools` listener that put API-key authentication and group authorization in front of one kagent agent. It does not gate kagent revisions (design 29, option A).
