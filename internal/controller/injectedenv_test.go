@@ -55,10 +55,10 @@ func TestNothingIsInjectedWithoutAProducer(t *testing.T) {
 // and the tool binding is complete.
 func TestToolHostRequiresBothGatewayURLAndToolHost(t *testing.T) {
 	tests := []struct {
-		name       string
-		cfg        InjectedEnvConfig
-		wantCount  int
-		wantTool   string
+		name      string
+		cfg       InjectedEnvConfig
+		wantCount int
+		wantTool  string
 	}{
 		{
 			name:      "both gateway and tool host set",

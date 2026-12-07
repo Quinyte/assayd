@@ -1063,7 +1063,6 @@ spec:
                         AllowedTools is the allowlist of tool names this binding grants. Each
                         entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
                         whose name is not in this list (design 30).
-                        REFUSED at admission until native tool policy is enforced (#79).
                       items:
                         pattern: ^[A-Za-z0-9_.-]{1,64}$
                         type: string
@@ -1075,7 +1074,6 @@ spec:
                         BackendRef names an AgentgatewayBackend in the Gateway namespace that
                         carries the MCP server's address. The operator never writes a Backend;
                         an administrator authors one per approved MCP server (design 30).
-                        REFUSED at admission until native tool policy is enforced (#79).
                       properties:
                         name:
                           description: Name is a DNS-1123 subdomain name of the AgentgatewayBackend.
@@ -1095,7 +1093,6 @@ spec:
                       description: |-
                         RateLimitPerMinute caps how many tool calls this binding allows per
                         minute, per downstream IP, per proxy replica. Unset means no limiter.
-                        REFUSED at admission until native tool policy is enforced (#79).
                       format: int32
                       maximum: 10000
                       minimum: 1
@@ -1109,11 +1106,6 @@ spec:
                   required:
                   - name
                   type: object
-                  x-kubernetes-validations:
-                  - message: 'native tool policy is not enforced yet (#79): backendRef,
-                      allowedTools and rateLimitPerMinute are refused until the route
-                      and policy compiler ships. Use a name-only binding.'
-                    rule: '!has(self.backendRef) && !has(self.allowedTools) && !has(self.rateLimitPerMinute)'
                 type: array
                 x-kubernetes-validations:
                 - message: 'spec.tools holds at most one binding in this release (design
@@ -1761,6 +1753,50 @@ spec:
                   type: string
                 maxItems: 10
                 type: array
+              toolPolicy:
+                description: |-
+                  ToolPolicy is the publication coordinates for the tool policy (design 30).
+                  It is used for cleanup after gateway.namespace changes and to refuse
+                  publication when the read-back lacks coordinates.
+                properties:
+                  backendName:
+                    description: BackendName is the AgentgatewayBackend's name the
+                      route's backendRef names.
+                    type: string
+                  backendUID:
+                    description: BackendUID is the AgentgatewayBackend's UID when
+                      the route was published.
+                    type: string
+                  intentChecksum:
+                    description: IntentChecksum is the SHA-256 of the tool intent
+                      ConfigMap's content.
+                    type: string
+                  materialName:
+                    description: MaterialName is the tool intent ConfigMap's name
+                      in the run namespace.
+                    type: string
+                  policyName:
+                    description: PolicyName is the managed AgentgatewayPolicy's name
+                      in RouteNamespace.
+                    type: string
+                  policyUID:
+                    description: PolicyUID is the managed AgentgatewayPolicy's UID.
+                    type: string
+                  routeName:
+                    description: RouteName is the managed HTTPRoute's name in RouteNamespace.
+                    type: string
+                  routeNamespace:
+                    description: RouteNamespace is the Gateway namespace where the
+                      route and policy live.
+                    type: string
+                  routeUID:
+                    description: RouteUID is the managed HTTPRoute's UID.
+                    type: string
+                  servingDigest:
+                    description: ServingDigest is the full revision digest whose tool
+                      intent is published.
+                    type: string
+                type: object
             type: object
         required:
         - spec

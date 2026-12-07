@@ -2406,6 +2406,22 @@ func (r *AgentReconciler) collectGarbage(
 	if err := r.collectRevisionMaterial(ctx, agent, runNS, keep); err != nil {
 		return err
 	}
+	// Design 30: tool material ConfigMaps are collected separately, with the same
+	// retention logic. Keep the serving digest from status.ToolPolicy until withdrawal.
+	toolKeep := make(map[string]bool)
+	for k := range keep {
+		toolKeep[k] = true
+	}
+	if status.ToolPolicy != nil && status.ToolPolicy.ServingDigest != "" {
+		// Extract the short revision name from the serving digest.
+		// The keep map uses short names, not full digests.
+		if status.ActiveRevision != "" && status.ActiveRevisionDigest == status.ToolPolicy.ServingDigest {
+			toolKeep[status.ActiveRevision] = true
+		}
+	}
+	if err := r.collectToolMaterial(ctx, agent, runNS, toolKeep); err != nil {
+		return err
+	}
 	// The Service goes with its revision for the same reason: no ownerReference,
 	// so nothing else will collect it.
 	if err := r.collectRevisionServices(ctx, agent, runNS, keep); err != nil {

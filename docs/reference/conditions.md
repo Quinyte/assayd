@@ -2001,12 +2001,12 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:224` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:252` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:272` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:279` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:348` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:352` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:299` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:327` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:347` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:423` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:427` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2028,8 +2028,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:194` in `revokeTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:344` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:269` in `revokeTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:419` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2051,11 +2051,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:224` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:252` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:272` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:279` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:362` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
+- `internal/controller/toolpolicy.go:299` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:327` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:347` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:437` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/toolbackend_test.go`, `test/envtest/toolbackend_test.go`
 
@@ -2077,11 +2077,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:224` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:252` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:272` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:279` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:362` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
+- `internal/controller/toolpolicy.go:299` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:327` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:347` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:437` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/toolattest_test.go`, `test/envtest/toolbackend_test.go`
 
@@ -2103,11 +2103,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:224` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:252` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:272` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:279` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:362` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
+- `internal/controller/toolpolicy.go:299` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:327` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:347` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:437` in `reconcileTools()` — from `result.Reason`, one of the 3 reasons that field can hold
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2123,13 +2123,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=True`
 
-**Constant:** `ReasonToolBindingComplete` (`internal/controller/toolpolicy.go:51`)
+**Constant:** `ReasonToolBindingComplete` (`internal/controller/toolpolicy.go:52`)
 
 > ReasonToolBindingComplete: policy is applied and confirmed.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:574` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:659` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2143,20 +2143,20 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolBindingIncomplete` (`internal/controller/toolpolicy.go:45`)
+**Constant:** `ReasonToolBindingIncomplete` (`internal/controller/toolpolicy.go:46`)
 
 > ReasonToolBindingIncomplete: name-only binding (legacy).
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:224` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:252` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:272` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:279` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:309` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:323` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:299` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:327` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:347` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:384` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:398` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
+**Referenced by a test:** `test/envtest/toolpolicy_test.go`
 
 **State:** The tool binding has only a name, no backendRef or allowedTools (design 30 legacy name-only binding).
 
@@ -2170,15 +2170,15 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolBindingUnsupported` (`internal/controller/toolpolicy.go:48`)
+**Constant:** `ReasonToolBindingUnsupported` (`internal/controller/toolpolicy.go:49`)
 
 > ReasonToolBindingUnsupported: requiresApproval: true.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:316` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:391` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
+**Referenced by a test:** `test/envtest/toolpolicy_test.go`
 
 **State:** The tool binding has requiresApproval: true, which is not supported yet.
 
@@ -2190,15 +2190,15 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolHostnameTooLong` (`internal/controller/toolpolicy.go:54`)
+**Constant:** `ReasonToolHostnameTooLong` (`internal/controller/toolpolicy.go:55`)
 
 > ReasonToolHostnameTooLong: hostname &gt;253 characters.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:332` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:407` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** `internal/controller/toolname_test.go`
+**Referenced by a test:** `internal/controller/toolname_test.go`, `test/envtest/toolpolicy_test.go`
 
 **State:** The tool hostname (<agent>.<namespace>.tools.<suffix>) exceeds 253 characters.
 
@@ -2210,17 +2210,17 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolNameCollision` (`internal/controller/toolpolicy.go:57`)
+**Constant:** `ReasonToolNameCollision` (`internal/controller/toolpolicy.go:58`)
 
 > ReasonToolNameCollision: managed name held by different Agent UID.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:235` in `revokeTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:377` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:391` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:310` in `revokeTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:452` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:466` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
+**Referenced by a test:** `test/envtest/toolpolicy_test.go`
 
 **State:** A managed route or policy name is held by an object carrying a different Agent UID (design 30 collision-safe naming).
 
@@ -2232,13 +2232,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyNarrowed` (`internal/controller/toolpolicy.go:75`)
+**Constant:** `ReasonToolPolicyNarrowed` (`internal/controller/toolpolicy.go:76`)
 
 > ReasonToolPolicyNarrowed: Gateway-level MCP Allow policy detected.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:438` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:513` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2254,13 +2254,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyNotAttached` (`internal/controller/toolpolicy.go:69`)
+**Constant:** `ReasonToolPolicyNotAttached` (`internal/controller/toolpolicy.go:70`)
 
 > ReasonToolPolicyNotAttached: policy Attached=False.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:528` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:613` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/toolstatus_test.go`
 
@@ -2274,13 +2274,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyOverridden` (`internal/controller/toolpolicy.go:78`)
+**Constant:** `ReasonToolPolicyOverridden` (`internal/controller/toolpolicy.go:79`)
 
 > ReasonToolPolicyOverridden: foreign policy with local limiter.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:426` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:501` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2294,13 +2294,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyPartiallyValid` (`internal/controller/toolpolicy.go:66`)
+**Constant:** `ReasonToolPolicyPartiallyValid` (`internal/controller/toolpolicy.go:67`)
 
 > ReasonToolPolicyPartiallyValid: policy Accepted=True reason PartiallyValid.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:523` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:608` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/toolstatus_test.go`
 
@@ -2314,20 +2314,20 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyPending` (`internal/controller/toolpolicy.go:39`)
+**Constant:** `ReasonToolPolicyPending` (`internal/controller/toolpolicy.go:40`)
 
 > ReasonToolPolicyPending: publication has not converged.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:224` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:252` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:272` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:279` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
-- `internal/controller/toolpolicy.go:533` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:551` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:577` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:591` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:299` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:327` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:347` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:354` in `revokeTools()` — from the local `reason`, one of 6 reasons it folds to
+- `internal/controller/toolpolicy.go:618` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:636` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:662` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:676` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/toolstatus_test.go`
 
@@ -2343,13 +2343,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyRejected` (`internal/controller/toolpolicy.go:63`)
+**Constant:** `ReasonToolPolicyRejected` (`internal/controller/toolpolicy.go:64`)
 
 > ReasonToolPolicyRejected: policy Accepted=False.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:518` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:603` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/toolstatus_test.go`
 
@@ -2363,15 +2363,15 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolPolicyUnverifiable` (`internal/controller/toolpolicy.go:81`)
+**Constant:** `ReasonToolPolicyUnverifiable` (`internal/controller/toolpolicy.go:82`)
 
 > ReasonToolPolicyUnverifiable: cannot read Gateway or policies.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:405` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:420` in `reconcileTools()` — constant at the call site
-- `internal/controller/toolpolicy.go:445` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:480` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:495` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:520` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2385,13 +2385,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolRouteNotAccepted` (`internal/controller/toolpolicy.go:60`)
+**Constant:** `ReasonToolRouteNotAccepted` (`internal/controller/toolpolicy.go:61`)
 
 > ReasonToolRouteNotAccepted: route Accepted=False or ResolvedRefs=False.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:513` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:598` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/toolstatus_test.go`
 
@@ -2405,13 +2405,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `ToolPolicyApplied=False`
 
-**Constant:** `ReasonToolStatusNotKept` (`internal/controller/toolpolicy.go:42`)
+**Constant:** `ReasonToolStatusNotKept` (`internal/controller/toolpolicy.go:43`)
 
 > ReasonToolStatusNotKept: the Agent CRD does not keep status.toolPolicy.
 
 **Set at:**
 
-- `internal/controller/toolpolicy.go:492` in `reconcileTools()` — constant at the call site
+- `internal/controller/toolpolicy.go:577` in `reconcileTools()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2525,7 +2525,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 ## Reasons no test in this repository names
 
-19 of the 111 reasons the operator can set are named by no test file
+16 of the 111 reasons the operator can set are named by no test file
 anywhere under `internal/`, `api/` or `test/`. Each is a string this operator will put on a user's
 object, and no test in this repository fails if it changes, stops being set, or is set for the
 wrong state. That is not a claim that the BEHAVIOUR is untested — a test can exercise a path and
@@ -2543,9 +2543,6 @@ unpinned.
 - [`ToolAdmissionUnverifiable`](#tooladmissionunverifiable)
 - [`ToolBackendUnreadable`](#toolbackendunreadable)
 - [`ToolBindingComplete`](#toolbindingcomplete)
-- [`ToolBindingIncomplete`](#toolbindingincomplete)
-- [`ToolBindingUnsupported`](#toolbindingunsupported)
-- [`ToolNameCollision`](#toolnamecollision)
 - [`ToolPolicyNarrowed`](#toolpolicynarrowed)
 - [`ToolPolicyOverridden`](#toolpolicyoverridden)
 - [`ToolPolicyUnverifiable`](#toolpolicyunverifiable)
@@ -2591,5 +2588,5 @@ their own section above. This page reports them; it does not settle them.
 
 **Every reason set is closed.** Each struct reason field the page reads had all of its writes folded, so a `field` row lists every reason that field can hold.
 
-**Coverage of the test reference scan.** 92 of 111 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
+**Coverage of the test reference scan.** 95 of 111 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -123,6 +124,80 @@ func truncateName(name string, maxLen int) string {
 		return name[:maxLen]
 	}
 	return name
+}
+
+// ensureToolMaterial creates or verifies the tool intent ConfigMap for a revision.
+// Design 30: the ConfigMap holds the canonical tool intent and its checksum is
+// stored in status.toolPolicy.intentChecksum.
+func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
+	runNS, rev, revDigest string, binding *assaydv1alpha1.ToolBinding) (string, error) {
+	name := ToolMaterialName(agent.Name, agent.Namespace, rev)
+	checksum := toolIntentChecksum(binding)
+
+	labels := map[string]string{
+		MaterialAgentUIDLabel: string(agent.UID),
+		MaterialRevisionLabel: rev,
+		ToolMaterialLabel:     "true",
+	}
+	annotations := map[string]string{
+		MaterialDigestAnnotation:     revDigest,
+		"assayd.dev/intent-checksum": checksum,
+	}
+
+	// Render the tool intent as JSON for the ConfigMap.
+	sorted := make([]string, len(binding.AllowedTools))
+	copy(sorted, binding.AllowedTools)
+	sort.Strings(sorted)
+
+	intent := toolPolicyIntent{
+		Name:               binding.Name,
+		BackendRef:         binding.BackendRef.Name,
+		AllowedTools:       sorted,
+		RateLimitPerMinute: binding.RateLimitPerMinute,
+	}
+	data, _ := json.Marshal(intent)
+
+	key := types.NamespacedName{Namespace: runNS, Name: name}
+	var existing corev1.ConfigMap
+	switch err := r.Get(ctx, key, &existing); {
+	case apierrors.IsNotFound(err):
+		yes := true
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Namespace:   runNS,
+				Labels:      labels,
+				Annotations: annotations,
+			},
+			Data:      map[string]string{"intent.json": string(data)},
+			Immutable: &yes,
+		}
+		if err := r.Create(ctx, cm); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return name, fmt.Errorf("tool material %s appeared between read and create; requeueing: %w", name, err)
+			}
+			return "", fmt.Errorf("create tool material %s: %w", name, err)
+		}
+		return name, nil
+	case err != nil:
+		return "", fmt.Errorf("read tool material %s: %w", name, err)
+	}
+
+	// Verify the existing ConfigMap matches.
+	if existing.DeletionTimestamp != nil {
+		return "", fmt.Errorf("tool material %s is terminating; requeueing until it is gone", name)
+	}
+
+	// Content first: verify the checksum matches.
+	existingChecksum := existing.Annotations["assayd.dev/intent-checksum"]
+	if existingChecksum != checksum {
+		// Content mismatch - immutable ConfigMaps can't be updated, but we can
+		// report and refuse if the checksum differs.
+		return "", fmt.Errorf("tool material %s has checksum %s but expected %s; delete and recreate",
+			name, existingChecksum, checksum)
+	}
+
+	return name, nil
 }
 
 // revokeTools is Hook A: runs right after finalizer is ensured, before early exits.
@@ -448,8 +523,17 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		return nil
 	}
 
-	// Get the serving revision's digest for material.
+	// Get the serving revision's name and digest for material.
+	servingRev := status.ActiveRevision
 	servingDigest := status.ActiveRevisionDigest
+
+	// Design 30: ensure tool material ConfigMap BEFORE creating route and policy.
+	// The material name is persisted in status.toolPolicy.materialName.
+	materialName, err := r.ensureToolMaterial(ctx, agent, runNS, servingRev, servingDigest, binding)
+	if err != nil {
+		// Don't fail the whole reconcile on material issues - report and continue.
+		logger.Error(err, "failed to ensure tool material")
+	}
 
 	// Create or update the route (PREPARED first, then with backendRefs).
 	route, routeCreated, err := r.ensureToolRoute(ctx, agent, binding, servingDigest, false)
@@ -473,6 +557,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		BackendName:    binding.BackendRef.Name,
 		ServingDigest:  servingDigest,
 		IntentChecksum: toolIntentChecksum(binding),
+		MaterialName:   materialName,
 	}
 
 	status.ToolPolicy = newTP
