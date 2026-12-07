@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -230,4 +231,39 @@ func validStaticBackend(name string) *unstructured.Unstructured {
 			},
 		},
 	}}
+}
+
+// TestRefOnlyStaticTargetIsValidOn181AndRefused pins P1-8 against the version
+// design 30 supports: the envtest suite loads agentgateway 1.4.1's CRDs, so
+// this case validates the ref-only static target against the vendored 1.8.1
+// AgentgatewayBackend schema, then checks the shape check refuses it for its
+// missing literal host.
+// MUTATION: drop the host check → this FAILS
+func TestRefOnlyStaticTargetIsValidOn181AndRefused(t *testing.T) {
+	backend := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": AgentgatewayBackendAPIVersion,
+		"kind":       AgentgatewayBackendKind,
+		"metadata":   map[string]any{"name": "ref-only", "namespace": "gw"},
+		"spec": map[string]any{
+			"mcp": map[string]any{
+				"sessionRouting": "Stateless",
+				"targets": []any{map[string]any{
+					"name": "ref",
+					"static": map[string]any{
+						"backendRef": map[string]any{"name": "mcp-svc"},
+						"port":       int64(8080),
+					},
+				}},
+			},
+		},
+	}}
+	validateAgainstSchema(t, loadAgentgatewayCRDSchema(t, "agentgateway.dev_agentgatewaybackends.yaml"), backend)
+
+	got := verifyBackendShape(backend)
+	if got.Approved {
+		t.Fatal("a ref-only static target passed the shape check; design 30 requires a literal host")
+	}
+	if got.Reason != ReasonToolBackendNotApproved || !strings.Contains(got.Message, "no host") {
+		t.Errorf("reason=%s message=%q, want %s naming the missing host", got.Reason, got.Message, ReasonToolBackendNotApproved)
+	}
 }

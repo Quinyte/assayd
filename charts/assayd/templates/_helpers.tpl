@@ -159,12 +159,15 @@ expected ConfigMap. The two cannot drift because they share this source.
 {{- define "assayd.gatewayBackendsPolicy.spec" -}}
 {{- $operators := list (printf "system:serviceaccount:%s:%s" .Values.namespace (include "assayd.operator.name" .)) -}}
 {{- range .Values.admission.extraOperators }}{{ $operators = append $operators . }}{{ end -}}
+{{- $operators = without $operators "" -}}
 {{- $backendWriters := .Values.admission.backendWriters | default dict -}}
-{{- $backendUsers := concat $operators ($backendWriters.users | default list) -}}
+{{- /* Empty names are dropped here as in rbac.yaml: `--set x={}` yields [""],
+       and an empty user or group must never be admitted as a writer. */ -}}
+{{- $backendUsers := without (concat $operators ($backendWriters.users | default list)) "" -}}
 {{- /* Only include groups if explicitly set (not defaulted to system:masters) */ -}}
 {{- $backendGroups := list -}}
 {{- if hasKey $backendWriters "groups" -}}
-{{- $backendGroups = $backendWriters.groups -}}
+{{- $backendGroups = without ($backendWriters.groups | default list) "" -}}
 {{- end -}}
 failurePolicy: Fail
 matchConstraints:
@@ -202,6 +205,7 @@ Build the spec for assayd-tool-objects ValidatingAdmissionPolicy.
 {{- define "assayd.toolObjectsPolicy.spec" -}}
 {{- $operators := list (printf "system:serviceaccount:%s:%s" .Values.namespace (include "assayd.operator.name" .)) -}}
 {{- range .Values.admission.extraOperators }}{{ $operators = append $operators . }}{{ end -}}
+{{- $operators = without $operators "" -}}
 {{- $gwNS := include "assayd.gatewayNamespace" . -}}
 {{- $suffix := .Values.gateway.hostnameSuffix | default "assayd.internal" | toString -}}
 failurePolicy: Fail

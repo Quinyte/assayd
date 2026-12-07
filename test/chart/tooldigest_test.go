@@ -480,3 +480,25 @@ func TestToolAttestationReadersCount(t *testing.T) {
 		t.Errorf("empty backendWriters via --set: %d Roles and %d RoleBindings, want 3 and 3", r, b)
 	}
 }
+
+// TestNoEmptyWriterNameIsAdmitted: `--set x={}` yields [""]. The reader
+// RoleBinding drops empty names (TestToolAttestationReadersCount); admission
+// must drop them too, or a request whose username or group is "" (possible
+// through token-webhook authentication) would be admitted as a Backend writer
+// the installer never named.
+func TestNoEmptyWriterNameIsAdmitted(t *testing.T) {
+	docs := render(t, "--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://x",
+		"--set", "admission.backendWriters.users={}", "--set", "admission.backendWriters.groups={}",
+		"--set", "admission.extraOperators={}")
+	pol := byName(docs, "ValidatingAdmissionPolicy")["assayd-gateway-backends"]
+	if pol == nil {
+		t.Fatal("no assayd-gateway-backends policy rendered")
+	}
+	b, err := json.Marshal(dig(pol, "spec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec := string(b); strings.Contains(spec, `[\"\"`) || strings.Contains(spec, `,\"\"`) {
+		t.Errorf("assayd-gateway-backends admits an empty user or group name: %s", spec)
+	}
+}

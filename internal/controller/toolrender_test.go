@@ -422,6 +422,13 @@ func TestExtractPolicyAllowedTools(t *testing.T) {
 // from the vendored 1.8.1 tarball and converts it to the internal type.
 func loadAgentgatewayPolicyCRDSchema(t *testing.T) *apiextensions.JSONSchemaProps {
 	t.Helper()
+	return loadAgentgatewayCRDSchema(t, "agentgateway.dev_agentgatewaypolicies.yaml")
+}
+
+// loadAgentgatewayCRDSchema extracts the v1alpha1 schema of the named CRD file
+// from the vendored 1.8.1 tarball and converts it to the internal type.
+func loadAgentgatewayCRDSchema(t *testing.T, file string) *apiextensions.JSONSchemaProps {
+	t.Helper()
 
 	const tgzPath = "../../test/conformance/testdata/agentgateway-crds-1.8.1.tgz"
 	raw, err := os.ReadFile(tgzPath)
@@ -444,7 +451,7 @@ func loadAgentgatewayPolicyCRDSchema(t *testing.T) *apiextensions.JSONSchemaProp
 		if err != nil {
 			t.Fatalf("tar: %v", err)
 		}
-		if !strings.HasSuffix(h.Name, "agentgateway.dev_agentgatewaypolicies.yaml") {
+		if !strings.HasSuffix(h.Name, file) {
 			continue
 		}
 		b, err := io.ReadAll(tr)
@@ -471,7 +478,7 @@ func loadAgentgatewayPolicyCRDSchema(t *testing.T) *apiextensions.JSONSchemaProp
 		}
 		t.Fatal("v1alpha1 version not found in CRD")
 	}
-	t.Fatal("AgentgatewayPolicy CRD not found in tarball")
+	t.Fatalf("%s not found in tarball", file)
 	return nil
 }
 
