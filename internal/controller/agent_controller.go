@@ -715,12 +715,18 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
 				return ctrl.Result{}, r.reportCollision(ctx, &agent, status, conds, collision)
 			}
-			if apierrors.IsInvalid(err) {
+			if refused := (*workloadWriteError)(nil); errors.As(err, &refused) && rejectedByAPIServer(refused.cause) {
 				// The API server rejected the rendered workload. Returning a bare error
 				// here retried forever and wrote NO status, so the Agent sat at an empty
 				// phase with nothing said — the silent degraded path NFR-8 forbids, and
 				// the one an operator is least able to diagnose because the reason lives
 				// only in operator logs. A rejected render is a spec the user can fix.
+				//
+				// NOT `IsInvalid` alone, which is what this branch read: a Forbidden
+				// from an admission policy over deployments fell through to the bare
+				// return (design 02 A78 recorded it). And only a refused WRITE: a
+				// Deployment this operator could not READ is its own access, not the
+				// render, and keeps the returned error (rule 8).
 				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", err.Error())
 				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", err.Error())
 				// Another exit before the -auth step: see carryGatewayReport.
@@ -728,7 +734,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 				status.Phase = assaydv1alpha1.PhaseDegraded
 				status.Conditions = conds.merge(agent.Status.Conditions)
 				status.ObservedGeneration = agent.Generation
-				return ctrl.Result{}, r.writeStatus(ctx, &agent, status)
+				if apierrors.IsInvalid(refused.cause) {
+					return ctrl.Result{}, r.writeStatus(ctx, &agent, status)
+				}
+				// An Invalid render changes only when the spec does, and that is a
+				// watch event. A policy or a role that refused the write is fixed
+				// somewhere this operator does not watch, so the write is tried again.
+				return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
+					r.writeStatus(ctx, &agent, status)
 			}
 			return ctrl.Result{}, err
 		}
@@ -1866,7 +1879,7 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		}
 
 		if err != nil {
-			return fmt.Errorf("create workload %s: %w", desired.Name, err)
+			return &workloadWriteError{verb: "create", name: desired.Name, cause: err}
 		}
 		return nil
 	case err != nil:
@@ -1952,11 +1965,25 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		existing.Spec.Replicas = desired.Spec.Replicas
 		existing.Spec.Template = desired.Spec.Template
 		if err := r.Update(ctx, &existing); err != nil {
-			return fmt.Errorf("converge workload %s: %w", existing.Name, err)
+			return &workloadWriteError{verb: "converge", name: existing.Name, cause: err}
 		}
 	}
 	return nil
 }
+
+// workloadWriteError is a revision Deployment's create or update that failed.
+// It marks the WRITE apart from the read before it, so Reconcile can report a
+// write the API server refused without calling a failed read a rejected render.
+type workloadWriteError struct {
+	verb, name string
+	cause      error
+}
+
+func (e *workloadWriteError) Error() string {
+	return fmt.Sprintf("%s workload %s: %v", e.verb, e.name, e.cause)
+}
+
+func (e *workloadWriteError) Unwrap() error { return e.cause }
 
 // templateEquivalent reports whether a workload already matches what this
 // revision and its current policy fields ask for.
