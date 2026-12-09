@@ -50,3 +50,57 @@ func TestNothingIsInjectedWithoutAProducer(t *testing.T) {
 			"tier look like an outage", got)
 	}
 }
+
+// Design 30: ASSAYD_TOOL_HOST is injected only when the gateway URL is set
+// and the tool binding is complete.
+func TestToolHostRequiresBothGatewayURLAndToolHost(t *testing.T) {
+	tests := []struct {
+		name      string
+		cfg       InjectedEnvConfig
+		wantCount int
+		wantTool  string
+	}{
+		{
+			name:      "both gateway and tool host set",
+			cfg:       InjectedEnvConfig{GatewayURL: "http://gw", ToolHost: "agent.ns.tools.example.com"},
+			wantCount: 2,
+			wantTool:  "agent.ns.tools.example.com",
+		},
+		{
+			name:      "only gateway set, no tool host",
+			cfg:       InjectedEnvConfig{GatewayURL: "http://gw"},
+			wantCount: 1,
+			wantTool:  "",
+		},
+		{
+			name:      "only tool host set, no gateway",
+			cfg:       InjectedEnvConfig{ToolHost: "agent.ns.tools.example.com"},
+			wantCount: 0,
+			wantTool:  "",
+		},
+		{
+			name:      "neither set",
+			cfg:       InjectedEnvConfig{},
+			wantCount: 0,
+			wantTool:  "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := withInjectedEnv(nil, tc.cfg)
+			if len(got) != tc.wantCount {
+				t.Errorf("got %d env vars, want %d: %v", len(got), tc.wantCount, got)
+			}
+			var toolHost string
+			for _, e := range got {
+				if e.Name == EnvToolHost {
+					toolHost = e.Value
+				}
+			}
+			if toolHost != tc.wantTool {
+				t.Errorf("got tool host %q, want %q", toolHost, tc.wantTool)
+			}
+		})
+	}
+}

@@ -271,10 +271,13 @@ func TestTheGatewayLabelReadIsOneGatewayInItsNamespace(t *testing.T) {
 	if got := toStr(dig(r, "metadata")["namespace"]); got != "gw-elsewhere" {
 		t.Errorf("the Role is in %q, want the Gateway's namespace", got)
 	}
+	// Design 30 adds a watch on the Gateway for tool policy (labels and listeners
+	// change → requeue Agents with tool bindings). The Role now grants get, list,
+	// watch on the one Gateway by name.
 	want := []any{map[string]any{"apiGroups": []any{"gateway.networking.k8s.io"}, "resources": []any{"gateways"},
-		"resourceNames": []any{"edge"}, "verbs": []any{"get"}}}
+		"resourceNames": []any{"edge"}, "verbs": []any{"get", "list", "watch"}}}
 	if !reflect.DeepEqual(r["rules"], want) {
-		t.Errorf("the Role grants %v, want exactly get on the one Gateway the operator is told of", r["rules"])
+		t.Errorf("the Role grants %v, want get, list, watch on the one Gateway the operator is told of", r["rules"])
 	}
 	b := byName(docs, "RoleBinding")[role]
 	if b == nil || toStr(dig(b, "roleRef")["name"]) != role || toStr(dig(b, "metadata")["namespace"]) != "gw-elsewhere" {

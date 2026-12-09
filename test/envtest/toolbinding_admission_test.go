@@ -12,22 +12,19 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// Design 30 PR2: spec.tools validation. The fields are accepted at the CRD
-// layer but refused by XValidation until the route and policy compiler ships.
+// Design 30 PR5: spec.tools validation. The fields are admitted at the CRD layer;
+// bounds and patterns are still validated.
 
 // LITERAL messages — not shared constants, so a rewording is a test failure.
 const (
-	toolPolicyRefusedMessage = "native tool policy is not enforced yet (#79): backendRef, " +
-		"allowedTools and rateLimitPerMinute are refused until the route and policy compiler ships. " +
-		"Use a name-only binding."
 	tooManyBindingsMessage = "spec.tools holds at most one binding in this release (design 30): " +
 		"native tool policy compiles one binding. Remove the extra bindings."
 )
 
-// TestToolPolicyFieldsRefusedUntilEnforced verifies that backendRef, allowedTools
-// and rateLimitPerMinute are refused at admission with the expected message.
-// Each is a no-op silent field until the route and policy compiler ships.
-func TestToolPolicyFieldsRefusedUntilEnforced(t *testing.T) {
+// TestToolPolicyFieldsAdmitted verifies that backendRef, allowedTools
+// and rateLimitPerMinute are admitted at admission. The route and policy
+// compiler now ships with PR5 (#79).
+func TestToolPolicyFieldsAdmitted(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		tools string
@@ -49,15 +46,10 @@ func TestToolPolicyFieldsRefusedUntilEnforced(t *testing.T) {
 			tools: `[{name: payments, backendRef: {name: payments-mcp}, allowedTools: ["get_balance"], rateLimitPerMinute: 100}]`,
 		},
 	} {
-		t.Run("refused/"+tc.name, func(t *testing.T) {
-			_, err := applyYAML(t, newNamespace(t), admissionAgent("tools-refused", "tools", tc.tools))
-			if err == nil {
-				t.Fatalf("tool policy fields were admitted. Nothing enforces them until the " +
-					"route and policy compiler ships (#79).")
-			}
-			if !strings.Contains(err.Error(), toolPolicyRefusedMessage) {
-				t.Errorf("refused, but not with the message that names the fix.\n got: %v\nwant substring: %q",
-					err, toolPolicyRefusedMessage)
+		t.Run("admitted/"+tc.name, func(t *testing.T) {
+			ns := newNamespace(t)
+			if _, err := applyYAML(t, ns, admissionAgent("tools-admitted", "tools", tc.tools)); err != nil {
+				t.Fatalf("tool policy fields must be admitted now that PR5 ships: %v", err)
 			}
 		})
 	}
@@ -238,7 +230,7 @@ func TestToolBindingFieldBounds(t *testing.T) {
 		}
 	})
 
-	// Valid bounds
+	// Valid bounds - now admitted (PR5 ships)
 	t.Run("rateLimitPerMinute at min (1)", func(t *testing.T) {
 		ns := newNamespace(t)
 		agent := &unstructured.Unstructured{Object: map[string]any{
@@ -251,12 +243,9 @@ func TestToolBindingFieldBounds(t *testing.T) {
 			},
 		}}
 		err := k8s.Create(context.Background(), agent)
-		// Will fail due to XValidation refusing tool policy fields, not bounds
-		if err == nil {
-			t.Fatal("expected XValidation refusal for tool policy fields")
-		}
-		if !strings.Contains(err.Error(), toolPolicyRefusedMessage) {
-			t.Errorf("expected tool policy refusal, got: %v", err)
+		// Now admitted because PR5 ships
+		if err != nil {
+			t.Fatalf("rateLimitPerMinute=1 must be admitted (PR5 ships): %v", err)
 		}
 	})
 
@@ -272,11 +261,9 @@ func TestToolBindingFieldBounds(t *testing.T) {
 			},
 		}}
 		err := k8s.Create(context.Background(), agent)
-		// Will fail due to XValidation refusing tool policy fields, not bounds
-		if err == nil {
-			t.Fatal("expected XValidation refusal for tool policy fields")
-		}
-		if !strings.Contains(err.Error(), toolPolicyRefusedMessage) {
+		// Now admitted because PR5 ships
+		if err != nil {
+			t.Fatalf("rateLimitPerMinute=10000 must be admitted (PR5 ships): %v", err)
 			t.Errorf("expected tool policy refusal, got: %v", err)
 		}
 	})

@@ -20,6 +20,47 @@ import (
 // Design 30: tool backend verification tests.
 // Each test covers a row from the test matrix in docs/research/30-tool-policy-evidence-2026-12.md.
 
+func TestApprovedToolBackendIdentityFollowsUIDAndSpec(t *testing.T) {
+	ctx := context.Background()
+	gw := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	const token = "12345678-1234-1234-1234-123456789012-abcdefghijklmnopqrstuvwxyz"
+	b := validBackendForTest("backend-publication-identity", gw.Namespace, token)
+	if err := k8s.Create(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), b) })
+	check := func() controller.ToolBackendResult {
+		t.Helper()
+		got := controller.VerifyToolBackend(ctx, k8s, gw, b.GetName(), token)
+		if !got.Approved || got.UID != b.GetUID() || len(got.SpecChecksum) != 64 {
+			t.Fatalf("verification did not return the approved Backend identity: %+v", got)
+		}
+		return got
+	}
+	before := check()
+	b.SetAnnotations(map[string]string{"test.assayd.dev/note": "metadata-only update"})
+	if err := k8s.Update(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got != before {
+		t.Fatalf("metadata-only edit changed Backend identity: before=%+v after=%+v", before, got)
+	}
+	targets, _, err := unstructured.NestedSlice(b.Object, "spec", "mcp", "targets")
+	if err != nil || len(targets) != 1 {
+		t.Fatalf("setup has no static target: %v", err)
+	}
+	targets[0].(map[string]any)["static"].(map[string]any)["port"] = int64(8081)
+	if err := unstructured.SetNestedSlice(b.Object, targets, "spec", "mcp", "targets"); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Update(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got.SpecChecksum == before.SpecChecksum {
+		t.Fatal("changing the Backend port did not change the verified identity")
+	}
+}
+
 // TestBackendMissingRefused verifies that a missing Backend is refused.
 // MUTATION: remove existence check → this FAILS
 func TestBackendMissingRefused(t *testing.T) {

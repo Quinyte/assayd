@@ -187,6 +187,41 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | Allowlist via operator's route | e2e | Rendered expression (product code) |
 | Rate-limit boundary (G4 shape) | e2e | Limiter config (product code) |
 
+### PR5 lifecycle evidence
+
+These envtest rows passed without mutations. Each listed mutation compiled and
+made the named assertion fail; the test does not exercise real proxy state.
+
+| Envtest | Mutation | Failure |
+|---|---|---|
+| `TestToolNamespaceMigrationPreservesCoordinatesUntilCleanup` | Ignore the old-namespace record at staging | Old coordinates were overwritten with the new namespace |
+| `TestToolPolicyWithdrawsForApprovedBackendChanges` | Ignore the Backend spec fingerprint; ignore the Backend UID in a separate run | The tool route still forwards after the approved Backend identity changed (spec edit and replacement respectively) |
+| `TestToolPolicyWaitsForWithdrawalBeforeRepairingDrift` | Ignore policy spec drift when checking a previous publication | The policy was repaired before a current Gateway report confirmed withdrawal |
+| `TestToolPolicyWithdrawsWhenNewServingRevisionHasUnapprovedBackend` | Skip withdrawal when the newly serving Backend is not approved | The old tool route still forwards after the new committed Backend failed verification |
+| `TestToolPolicyWithdrawsWhenForeignLimiterMatchesPublishedRoute` | Report the limiter conflict but do not withdraw | The tool route still forwards beside a conflicting foreign limiter |
+| `TestToolForwardingWriteUsesAttestationFence` | Bypass the final authority check | The tool route started forwarding despite the final authority fence refusing the write |
+| `TestToolForwardingWriteRechecksRouteGeneration` | Skip the route status check at the final write | The route started forwarding after its checked generation changed |
+| `TestToolForwardingWriteRequiresRecordedPolicyUID` | Ignore the policy UID at the final write | Route started forwarding with a policy UID other than the one recorded |
+| `TestToolTeardownDoesNotMistakeAMissedOrForbiddenReadForAbsence` | Read the teardown route through the cache; treat Forbidden as NotFound in a separate run | A stale cache miss prevented route deletion; a forbidden route read did not retry |
+| `TestManagedToolAttestationWaitsForEveryRecordedRoute` | Accept the old per-Agent acknowledgement | Token recovered while another route still forwarded |
+| `TestDurableToolLossSurvivesAuthorityReadFailure` | Hide the durable loss behind the current authority read error | The authority read failure hid the durable pending withdrawal |
+| `TestToolPublicationRechecksAuthorityAndEpoch` | Accept a publish attempt carrying the previous epoch | Recovery authorized a write from the old epoch |
+| `TestToolPolicyWithdrawsDriftWithUnresolvedCandidateMaterial` | Ignore a missing policy, changed policy spec, replaced Backend UID, drifted live route spec, or foreign limiter, each in a separate run | Unresolved candidate material left the changed publication forwarding |
+| `TestToolApprovalTransitionWithdrawsAndDeletesOldObjects` | Ignore a newly unsupported approval requirement during revocation | An unsupported tool approval requirement left the old route forwarding |
+| `TestToolWithdrawalUsesLiveAbsenceWhenOldGatewayCannotReport` | Wait for a report even when the parent Gateway or its `tools` listener is removed, each in a separate run | Withdrawal did not start route deletion when the retired Gateway could no longer report |
+| `TestToolStagingNeverUpdatesAReplacementOfTheCheckedObject` | Re-fetch by name after the ownership check, on the route and policy in separate runs | Staging updated an object other than the live object it originally checked |
+| `TestToolPolicyReadFailureDoesNotPreventA2APromotion` | Return the tool-only read failure before A2A rollout | The tool-only read failure aborted A2A promotion |
+| `TestToolWithdrawalSurvivesTransitionToExternalAgent` | Skip revocation when the managed runtime is removed | Switching to external registration left the old managed route forwarding |
+| `TestForeignLimiterEventsWithdrawAndRestoreToolRoute` | Do not enqueue on an administrator policy change | Foreign limiter creation did not cause withdrawal before the periodic recheck |
+| `TestThePolicyWatchIsRegisteredOnTheFilteredGatewayCache` | Remove the namespace restriction or add a field selector to the unfiltered tool policy watch, in separate runs | A collection read did not match either expected watch scope |
+
+A fresh targeted k3d run (`1796823167-38142`) on agentgateway 1.8.1 built the
+operator with the withdrawal fixes and passed `TestOperatorEmittedToolPolicyWithSpecTools`,
+`TestMCPToolRouteWritersPositiveControl`, and `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`
+(57.044 s for the test package). The limiter case used one source and one
+managed route. This run did not exercise the new withdrawal regressions, the
+full G4 matrix, or acknowledgement from multiple proxies.
+
 ## Work estimate
 
 - **Size:** M (narrowed to one Backend shape)

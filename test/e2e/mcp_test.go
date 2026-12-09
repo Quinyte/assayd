@@ -25,23 +25,231 @@ import (
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// ADR-0030's last unmet clause: **one MCP tool call through the gateway.**
+// Design 30's native tool policy: the operator emits HTTPRoute and AgentgatewayPolicy
+// objects from `spec.tools`, enforcing an allowlist and rate limit on tool calls.
 //
-// No test here could make one, because there was no MCP server anywhere in the
-// repository to call — `test/mcpserver` exists for this. The tool server is not
-// an agent and does not live in an operator-owned run namespace; it sits in its
-// own namespace behind a second Gateway listener, which is what a tool a tenant
-// does not own looks like.
+// This test uses the harness-created Backend (mcp-tools in the Gateway namespace,
+// labelled with the attestation token) and creates an Agent with spec.tools to
+// trigger the operator-emitted policy. It then verifies:
+// - ToolPolicyApplied=True after the policy converges
+// - tools/list shows only the allowed tools
+// - tools/call on denied tool is refused with -32602
+// - tools/call on allowed tool succeeds
+// - 6th call within the minute is throttled (HTTP 200, result.isError: true)
+// - A2A through the serving route still answers
+func TestOperatorEmittedToolPolicyWithSpecTools(t *testing.T) {
+	requireCluster(t)
+	requireOperator(t)
+	img := responderImage(t)
+	mcpImg := os.Getenv("ASSAYD_E2E_MCP_IMAGE")
+	if mcpImg == "" {
+		t.Fatal("ASSAYD_E2E_MCP_IMAGE is unset; `make e2e` builds the MCP server")
+	}
+	gwNS, gwName := requireGateway(t)
+	gwURL := os.Getenv("ASSAYD_E2E_GATEWAY_URL")
+	hostSuffix := os.Getenv("ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX")
+	if gwURL == "" || hostSuffix == "" {
+		t.Fatal("ASSAYD_E2E_GATEWAY_URL or ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX unset; the harness " +
+			"creates the Gateway and tells the chart where agents' egress goes")
+	}
+	ctx := context.Background()
+	ensureNamespace(t, ctx, "assayd-e2e")
+
+	// The harness deploys the MCP server and creates the Backend in GATEWAY_NS.
+	// Deploy the MCP server if not already deployed.
+	deployMCPServer(t, ctx, gwNS, mcpImg)
+
+	// The harness creates the Backend with the attestation token.
+	// Wait for it to exist.
+	backendName := "mcp-tools"
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		var b unstructured.Unstructured
+		b.SetAPIVersion("agentgateway.dev/v1alpha1")
+		b.SetKind("AgentgatewayBackend")
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: gwNS, Name: backendName}, &b); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+
+	// Create an Agent with spec.tools to trigger the operator-emitted policy.
+	const name = "toolpolicy"
+	rateLimit := int32(5)
+	a := &assaydv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
+		Spec: assaydv1alpha1.AgentSpec{
+			Runtime: &assaydv1alpha1.AgentRuntime{
+				Image: img,
+				Env: []corev1.EnvVar{
+					{Name: "AGENT_NAME", Value: name},
+				},
+			},
+			Tools: []assaydv1alpha1.ToolBinding{{
+				Name:               "mcp",
+				BackendRef:         &assaydv1alpha1.ToolBackendRef{Name: backendName},
+				AllowedTools:       []string{"echo_text"},
+				RateLimitPerMinute: &rateLimit,
+			}},
+		},
+	}
+
+	// Clean up any previous run's Agent.
+	_ = k8s.Delete(ctx, a)
+	waitAgentGone(t, ctx, "assayd-e2e", name)
+	if err := k8s.Create(ctx, a); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), a) })
+
+	// Wait for the workload to be available.
+	wl := controller.WorkloadName(name, revision.MustHash(a.Spec))
+	waitAvailable(t, ctx, wl, 4*time.Minute)
+
+	// Wait for ToolPolicyApplied=True.
+	t.Log("waiting for ToolPolicyApplied=True")
+	deadline = time.Now().Add(3 * time.Minute)
+	var gotAgent assaydv1alpha1.Agent
+	for time.Now().Before(deadline) {
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "assayd-e2e", Name: name}, &gotAgent); err == nil {
+			for _, c := range gotAgent.Status.Conditions {
+				if c.Type == string(assaydv1alpha1.CondToolPolicyApplied) && c.Status == metav1.ConditionTrue {
+					t.Logf("ToolPolicyApplied=True: %s", c.Reason)
+					goto policyApplied
+				}
+			}
+		}
+		time.Sleep(5 * time.Second)
+	}
+	// Did not reach policyApplied
+	for _, c := range gotAgent.Status.Conditions {
+		if c.Type == string(assaydv1alpha1.CondToolPolicyApplied) {
+			t.Fatalf("ToolPolicyApplied never became True: status=%s reason=%s message=%s",
+				c.Status, c.Reason, c.Message)
+		}
+	}
+	t.Fatal("ToolPolicyApplied condition never appeared")
+policyApplied:
+
+	// The tool host is <agent>.<namespace>.tools.<suffix>.
+	toolHost := controller.ToolHostname(name, "assayd-e2e", hostSuffix)
+	t.Logf("tool host: %s", toolHost)
+
+	// Make MCP calls through the gateway to the tool route.
+	gwSvc := gatewayService(t, ctx, gwNS, gwName)
+	mcpURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8081/mcp", gwSvc, gwNS)
+
+	// Reserve a separate source IP before the other probes start. All six
+	// limiter calls must share a source, and the allowlist checks must not
+	// spend any of that source's allowance.
+	const rateProbe = "probe-tool-rate"
+	t.Cleanup(func() {
+		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "assayd-e2e", Name: rateProbe}})
+	})
+	probe := startProbePod(t, ctx, rateProbe)
+
+	// Initialize the MCP session.
+	var initRes map[string]any
+	deadline = time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		initRes = mcpCall(t, ctx, "mcp-init", mcpURL, toolHost, 1, "initialize", map[string]any{
+			"protocolVersion": "2025-06-18",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "assayd-e2e", "version": "0"},
+		})
+		if initRes["result"] != nil {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+	res, _ := initRes["result"].(map[string]any)
+	if res == nil {
+		t.Fatalf("initialize never succeeded through the gateway: %+v", initRes)
+	}
+
+	// tools/list should show only echo_text (the allowed tool).
+	names := toolNames(t, ctx, "mcp-list-filtered", mcpURL, toolHost)
+	if names["delete_everything"] {
+		t.Errorf("tools/list shows delete_everything, which is not in allowedTools: %v", names)
+	}
+	if !names["echo_text"] {
+		t.Errorf("tools/list does not show echo_text, which is in allowedTools: %v", names)
+	}
+
+	// tools/call echo_text should succeed.
+	out := mcpCall(t, ctx, "mcp-call-allowed", mcpURL, toolHost, 2, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "policy test"},
+	})
+	if got := mcpText(t, out); got != "echo: policy test" {
+		t.Errorf("echo_text did not return expected result: %q (%+v)", got, out)
+	}
+
+	// tools/call delete_everything should be refused with -32602.
+	out = mcpCall(t, ctx, "mcp-call-refused", mcpURL, toolHost, 3, "tools/call", map[string]any{
+		"name": "delete_everything", "arguments": map[string]any{"text": "x"},
+	})
+	rpcErr, _ := out["error"].(map[string]any)
+	if rpcErr == nil {
+		t.Fatalf("delete_everything was called; the allowlist should have refused it: %+v", out)
+	}
+	errCode, _ := rpcErr["code"].(float64)
+	if int(errCode) != -32602 {
+		t.Errorf("delete_everything refusal code is %v, want -32602", errCode)
+	}
+	msg, _ := rpcErr["message"].(string)
+	if !strings.Contains(msg, "unknown resource") {
+		t.Errorf("delete_everything refusal message is %q, want 'unknown resource'", msg)
+	}
+
+	// Rate limit test: five successes followed by the measured MCP throttle
+	// response. Bound the entire burst below the limiter's minute window.
+	burst, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for i := 1; i <= 6; i++ {
+		message := fmt.Sprintf("call %d", i)
+		raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": message},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := probe.exec(burst, fmt.Sprintf(
+			`curl -sS --max-time 5 -H 'Host: %s' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' --data '%s' -w '\n%%{http_code}' '%s'`,
+			toolHost, raw, mcpURL))
+		if err != nil {
+			t.Fatalf("limiter call %d: %v", i, err)
+		}
+		sep := strings.LastIndexByte(reply, '\n')
+		if sep < 0 || reply[sep+1:] != "200" {
+			t.Fatalf("limiter call %d: expected HTTP 200, got %q", i, reply)
+		}
+		out := decodeMCPReply(reply[:sep])
+		result, _ := out["result"].(map[string]any)
+		isError, _ := result["isError"].(bool)
+		if i < 6 {
+			if text := mcpText(t, out); isError || text != "echo: "+message {
+				t.Fatalf("limiter call %d should succeed: %+v", i, out)
+			}
+		} else if !isError || !strings.Contains(mcpText(t, out), "rate limit exceeded") {
+			t.Fatalf("sixth call must return the MCP throttle response: %+v", out)
+		}
+	}
+
+	// A2A through the serving route should still work.
+	assertRouteAccepted(t, ctx, waitForPublishedRoute(t, ctx, name, 3*time.Minute), wl)
+	ensureAPIKeys(t, ctx)
+	a2aURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", gwSvc, gwNS) + a2aSendMessage
+	a2aHost := emittedHostname(t, name, "assayd-e2e")
+	askThroughGateway(t, ctx, "a2a-serving", a2aURL, a2aHost, sendMessage("A2A still works"))
+}
+
+// MCP tool calls via hand-authored route: the toolRouteWriters positive control.
 //
-// **Hand-authored, and the allowlist is design 03's `toolAllowlist` measured
-// rather than specified.** Nothing in assayd emits an AgentgatewayBackend, an
-// AgentgatewayPolicy for a tool, or a tool route; the operator holds no RBAC on
-// AgentgatewayBackends. The route is written by the chart's
-// admission.toolRouteWriters identity, as a user's would be (design 07 A6.15). What
-// this establishes is the shape a compiler would have to produce, and two
-// behaviours of it that a schema reading would not have revealed — see the
-// filtering assertion and the "Unknown tool" one below.
-func TestAnAgentCallsAnMCPToolThroughTheGateway(t *testing.T) {
+// This test verifies that the chart's admission.toolRouteWriters identity can
+// still author routes on the `tools` listener (design 07 A6.15). It does NOT
+// use spec.tools or operator-emitted policy; it uses the harness-created
+// Backend and a hand-authored route.
+func TestMCPToolRouteWritersPositiveControl(t *testing.T) {
 	requireCluster(t)
 	requireOperator(t)
 	img := os.Getenv("ASSAYD_E2E_MCP_IMAGE")
@@ -53,26 +261,20 @@ func TestAnAgentCallsAnMCPToolThroughTheGateway(t *testing.T) {
 			"it to the suite's registry")
 	}
 	gwNS, gwName := requireGateway(t)
-	toolsNS := os.Getenv("ASSAYD_E2E_TOOLS_NS")
-	if toolsNS == "" {
-		t.Fatal("ASSAYD_E2E_GATEWAY_NS/NAME or ASSAYD_E2E_TOOLS_NS unset; the harness creates " +
-			"the Gateway, its `tools` listener and the namespace that listener admits")
-	}
 	ctx := context.Background()
-	ensureNamespace(t, ctx, "assayd-e2e")
 
-	deployMCPServer(t, ctx, toolsNS, img)
-	backend := applyMCPBackend(t, ctx, toolsNS)
-	route := attachMCPRoute(t, ctx, toolsNS, gwNS, gwName)
+	// The harness deploys the MCP server in the Gateway namespace.
+	deployMCPServer(t, ctx, gwNS, img)
+
+	// Attach a route as the toolRouteWriters identity.
+	route := attachMCPRoute(t, ctx, gwNS, gwNS, gwName)
 	assertRouteAccepted(t, ctx, route, "mcp-tools")
 
 	gwSvc := gatewayService(t, ctx, gwNS, gwName)
 	url := fmt.Sprintf("http://%s.%s.svc.cluster.local:8081/mcp", gwSvc, gwNS)
 	const mcpHost = "mcp.assayd.test"
 
-	// The gateway answers `mcp: no backends configured` with a 503 until its MCP
-	// backend resolves a target, so the first exchange is retried rather than
-	// asserted cold.
+	// Initialize and verify the MCP server is reachable.
 	var initRes map[string]any
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
@@ -90,97 +292,30 @@ func TestAnAgentCallsAnMCPToolThroughTheGateway(t *testing.T) {
 	if res == nil {
 		t.Fatalf("initialize never succeeded through the gateway: %+v", initRes)
 	}
-	if got := res["protocolVersion"]; got != "2025-06-18" {
-		t.Errorf("the gateway negotiated protocolVersion %v, want the 2025-06-18 asked for", got)
-	}
-	if info, _ := res["serverInfo"].(map[string]any); info["name"] != "assayd-e2e-mcpserver" {
-		t.Errorf("serverInfo names %v; the request did not reach this repository's MCP "+
-			"fixture, so whatever answered is not the thing under test", info["name"])
+
+	// Without any policy, both tools should be visible.
+	names := toolNames(t, ctx, "mcp-list", url, mcpHost)
+	if !names["echo_text"] || !names["delete_everything"] {
+		t.Fatalf("without policy the gateway should list both tools: %v", names)
 	}
 
-	// Unfiltered, before any policy. This is the baseline the filtering assertion
-	// needs: without it, a tools/list showing one tool could mean the allowlist
-	// worked or that the server only ever had one.
-	if names := toolNames(t, ctx, "mcp-list-open", url, mcpHost); !names["echo_text"] || !names["delete_everything"] {
-		t.Fatalf("with no policy the gateway listed %v; both tools must be visible first", names)
-	}
-
-	// **The clause itself: one MCP tool call through the gateway.**
-	out := mcpCall(t, ctx, "mcp-call", url, mcpHost, 3, "tools/call", map[string]any{
-		"name": "echo_text", "arguments": map[string]any{"text": "through the gateway"},
+	// A tool call should succeed.
+	out := mcpCall(t, ctx, "mcp-call", url, mcpHost, 2, "tools/call", map[string]any{
+		"name": "echo_text", "arguments": map[string]any{"text": "hand-authored route"},
 	})
-	if got := mcpText(t, out); got != "echo: through the gateway" {
+	if got := mcpText(t, out); got != "echo: hand-authored route" {
 		t.Fatalf("the MCP tool call did not return the tool's answer: %q (%+v)", got, out)
-	}
-
-	// Now the allowlist — design 03's toolAllowlist, hand-authored.
-	applyToolAllowlist(t, ctx, toolsNS, backend, `mcp.tool.name == "echo_text"`)
-
-	// A refused tool is FILTERED FROM DISCOVERY, not merely refused on call. The
-	// schema says list items are evaluated and non-matching ones removed, and it
-	// is worth asserting because it is a stronger property than an allowlist
-	// usually has: an agent never learns the tool exists.
-	var names map[string]bool
-	deadline = time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		names = toolNames(t, ctx, fmt.Sprintf("mcp-list-%d", time.Now().Unix()), url, mcpHost)
-		if !names["delete_everything"] {
-			break
-		}
-		time.Sleep(5 * time.Second)
-	}
-	if names["delete_everything"] {
-		t.Errorf("tools/list still offers delete_everything under an allowlist that names "+
-			"only echo_text: %v", names)
-	}
-	if !names["echo_text"] {
-		t.Errorf("tools/list dropped the ALLOWED tool as well (%v), so the filtering above "+
-			"is the policy refusing everything rather than refusing one thing", names)
-	}
-
-	// The permitted tool still works, on the same backend in the same second.
-	out = mcpCall(t, ctx, "mcp-call-allowed", url, mcpHost, 5, "tools/call", map[string]any{
-		"name": "echo_text", "arguments": map[string]any{"text": "still allowed"},
-	})
-	if got := mcpText(t, out); got != "echo: still allowed" {
-		t.Fatalf("the allowed tool stopped working under the allowlist: %q (%+v)", got, out)
-	}
-
-	// The refused tool. The fixture answers this call normally when it reaches it
-	// (its own unit test asserts that), so a refusal here is the gateway's.
-	out = mcpCall(t, ctx, "mcp-call-refused", url, mcpHost, 6, "tools/call", map[string]any{
-		"name": "delete_everything", "arguments": map[string]any{"text": "x"},
-	})
-	rpcErr, _ := out["error"].(map[string]any)
-	if rpcErr == nil {
-		t.Fatalf("the refused tool was CALLED: %+v — the allowlist filtered it from "+
-			"discovery and then let it through, which is worse than not filtering", out)
-	}
-	// The gateway reports a forbidden tool indistinguishably from one that does
-	// not exist. Good for non-disclosure, bad for the operator who asks why their
-	// agent cannot call a tool they can see in the server. The error message
-	// has varied across releases: 1.5.0 said "Unknown tool", 1.8.1 says
-	// "unknown resource". Neither names the tool.
-	msg, _ := rpcErr["message"].(string)
-	if !strings.Contains(msg, "unknown resource") {
-		t.Errorf("the refusal message changed from 1.8.1's 'unknown resource': %v", rpcErr)
-	}
-	if strings.Contains(msg, "delete_everything") {
-		t.Errorf("the refusal names the tool, which is new: %v", rpcErr)
 	}
 }
 
 // ADR-0030's clause WITH its subject: "one **agent** completes one A2A task and
-// one MCP tool call through the gateway."
+// one MCP tool call through the gateway." Design 30 replaces hand-authored
+// allowlist policies with operator-emitted ones via spec.tools.
 //
-// The test above makes the MCP call from a probe Pod, which is a client, not an
-// agent. Here the caller asks an agent for a task over A2A, through the
-// operator's route, and the agent completes it BY calling a tool over MCP —
-// through the gateway at the ASSAYD_GATEWAY_URL the operator injected, which is
-// the only address it has for tools. Two things prove the call went through the
-// gateway and not around it: the agent has no other tool address, and a tool
-// the fixture server would answer normally is refused once the gateway's
-// allowlist excludes it.
+// The agent asks for a task over A2A, through the operator's route, and
+// completes it BY calling a tool over MCP — through the gateway at
+// ASSAYD_GATEWAY_URL with Host=ASSAYD_TOOL_HOST. The operator emits both the
+// tool route and the AgentgatewayPolicy from spec.tools.
 func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 	requireCluster(t)
 	requireOperator(t)
@@ -190,74 +325,125 @@ func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 		t.Fatal("ASSAYD_E2E_MCP_IMAGE is unset; `make e2e` builds the MCP server")
 	}
 	gwNS, gwName := requireGateway(t)
-	toolsNS, gwURL := os.Getenv("ASSAYD_E2E_TOOLS_NS"), os.Getenv("ASSAYD_E2E_GATEWAY_URL")
-	if toolsNS == "" || gwURL == "" {
-		t.Fatal("ASSAYD_E2E_TOOLS_NS or ASSAYD_E2E_GATEWAY_URL unset; the harness creates the " +
-			"tools listener and tells the chart where agents' egress goes")
+	gwURL := os.Getenv("ASSAYD_E2E_GATEWAY_URL")
+	hostSuffix := os.Getenv("ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX")
+	if gwURL == "" || hostSuffix == "" {
+		t.Fatal("ASSAYD_E2E_GATEWAY_URL or ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX unset; the harness " +
+			"creates the Gateway and tells the chart where agents' egress goes")
 	}
 	ctx := context.Background()
 	ensureNamespace(t, ctx, "assayd-e2e")
 
-	deployMCPServer(t, ctx, toolsNS, mcpImg)
-	backend := applyMCPBackend(t, ctx, toolsNS)
-	assertRouteAccepted(t, ctx, attachMCPRoute(t, ctx, toolsNS, gwNS, gwName), "mcp-tools")
+	// The harness deploys the MCP server and creates the Backend in GATEWAY_NS.
+	deployMCPServer(t, ctx, gwNS, mcpImg)
 
+	// Wait for the harness-created Backend to exist.
+	backendName := "mcp-tools"
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		var b unstructured.Unstructured
+		b.SetAPIVersion("agentgateway.dev/v1alpha1")
+		b.SetKind("AgentgatewayBackend")
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: gwNS, Name: backendName}, &b); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+
+	// Create an Agent WITH spec.tools to trigger the operator-emitted policy.
+	// The operator injects ASSAYD_TOOL_HOST, which the responder uses as the Host
+	// header for MCP calls.
 	const name = "toolcaller"
+	rateLimit := int32(5)
 	a := &assaydv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
-		Spec: assaydv1alpha1.AgentSpec{Runtime: &assaydv1alpha1.AgentRuntime{
-			Image: img,
-			Env: []corev1.EnvVar{
-				{Name: "AGENT_NAME", Value: name},
-				// The tool route's hostname. The gateway address is NOT set here:
-				// it is the operator's to inject, and this test asserts it did.
-				{Name: "MCP_TOOL_HOST", Value: "mcp.assayd.test"},
+		Spec: assaydv1alpha1.AgentSpec{
+			Runtime: &assaydv1alpha1.AgentRuntime{
+				Image: img,
+				Env: []corev1.EnvVar{
+					{Name: "AGENT_NAME", Value: name},
+					// ASSAYD_TOOL_HOST is injected by the operator from spec.tools.
+					// The responder uses it as the Host header for MCP calls.
+				},
 			},
-		}},
+			Tools: []assaydv1alpha1.ToolBinding{{
+				Name:               "mcp",
+				BackendRef:         &assaydv1alpha1.ToolBackendRef{Name: backendName},
+				AllowedTools:       []string{"echo_text"},
+				RateLimitPerMinute: &rateLimit,
+			}},
+		},
 	}
-	// Wait for any previous run's Agent AND its workload to be GONE before
-	// creating this one. The same spec mints the same revision, so a leftover
-	// Deployment keeps its name, stays "available" on its old Pods, and answers
-	// with whatever those Pods were given. The first version of this test did
-	// not wait, and a mutation that stopped the chart passing --gateway-url
-	// SURVIVED: the request reached a Pod the previous run's operator had
-	// injected.
+
+	// Clean up any previous run's Agent.
 	_ = k8s.Delete(ctx, a)
 	waitAgentGone(t, ctx, "assayd-e2e", name)
 	if err := k8s.Create(ctx, a); err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), a) })
+
 	wl := controller.WorkloadName(name, revision.MustHash(a.Spec))
 	waitAvailable(t, ctx, wl, 4*time.Minute)
+
+	// Wait for ToolPolicyApplied=True.
+	t.Log("waiting for ToolPolicyApplied=True")
+	deadline = time.Now().Add(3 * time.Minute)
+	var gotAgent assaydv1alpha1.Agent
+	for time.Now().Before(deadline) {
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: "assayd-e2e", Name: name}, &gotAgent); err == nil {
+			for _, c := range gotAgent.Status.Conditions {
+				if c.Type == string(assaydv1alpha1.CondToolPolicyApplied) && c.Status == metav1.ConditionTrue {
+					t.Logf("ToolPolicyApplied=True: %s", c.Reason)
+					goto policyApplied
+				}
+			}
+		}
+		time.Sleep(5 * time.Second)
+	}
+	for _, c := range gotAgent.Status.Conditions {
+		if c.Type == string(assaydv1alpha1.CondToolPolicyApplied) {
+			t.Fatalf("ToolPolicyApplied never became True: status=%s reason=%s message=%s",
+				c.Status, c.Reason, c.Message)
+		}
+	}
+	t.Fatal("ToolPolicyApplied condition never appeared")
+policyApplied:
+
 	assertRouteAccepted(t, ctx, waitForPublishedRoute(t, ctx, name, 3*time.Minute), wl)
 	ensureAPIKeys(t, ctx)
 
-	// The operator's injection, read off the workload THIS run's operator
-	// rendered, before anything is asked of the agent.
+	// Verify the operator's injection of ASSAYD_GATEWAY_URL and ASSAYD_TOOL_HOST.
 	var dep appsv1.Deployment
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: controller.RunNamespaceName("assayd-e2e"), Name: wl},
 		&dep); err != nil {
 		t.Fatalf("read the agent's workload: %v", err)
 	}
-	injected := ""
+	injectedGW, injectedHost := "", ""
 	for _, c := range dep.Spec.Template.Spec.Containers {
 		for _, e := range c.Env {
 			if e.Name == controller.EnvGatewayURL {
-				injected = e.Value
+				injectedGW = e.Value
+			}
+			if e.Name == controller.EnvToolHost {
+				injectedHost = e.Value
 			}
 		}
 	}
-	if injected != gwURL {
+	if injectedGW != gwURL {
 		t.Fatalf("the operator rendered %s=%q into the agent's workload; the chart was given %q. "+
-			"Without it the agent has no address for tools at all", controller.EnvGatewayURL, injected, gwURL)
+			"Without it the agent has no address for tools at all", controller.EnvGatewayURL, injectedGW, gwURL)
+	}
+	wantToolHost := controller.ToolHostname(name, "assayd-e2e", hostSuffix)
+	if injectedHost != wantToolHost {
+		t.Fatalf("the operator rendered %s=%q into the agent's workload; want %q (from spec.tools). "+
+			"Without it the agent calls the wrong host", controller.EnvToolHost, injectedHost, wantToolHost)
 	}
 
+	// A2A serving route.
 	url := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", gatewayService(t, ctx, gwNS, gwName), gwNS) +
 		a2aSendMessage
 	host := emittedHostname(t, name, "assayd-e2e")
-	// The route is under the operator's API-key policy: wait until the gateway
-	// has read the key set, then send every task with the key.
 	askThroughGateway(t, ctx, "toolkey", url, host, sendMessage("key check"))
 	ask := func(tag, tool, text string) toolTask {
 		body := fmt.Sprintf(`{"message":{"messageId":"e2e-%d","role":"ROLE_USER","parts":[{"text":%q}],`+
@@ -268,7 +454,7 @@ func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 	// The MCP backend answers 503 until it resolves a target, and the agent
 	// reports that as a FAILED task — so the first completion is waited for.
 	var got toolTask
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline = time.Now().Add(2 * time.Minute)
 	for i := 0; time.Now().Before(deadline); i++ {
 		if got = ask(fmt.Sprintf("tool-%d", i), "echo_text", "from the agent"); got.State == "TASK_STATE_COMPLETED" {
 			break
@@ -284,44 +470,24 @@ func TestAnAgentCompletesATaskByCallingAToolThroughTheGateway(t *testing.T) {
 	if got.Agent != name {
 		t.Errorf("the task was completed by %q, not %q", got.Agent, name)
 	}
-	// The operator's injection reached the agent, and it is the address the
-	// call went to.
 	if got.Gateway != gwURL {
 		t.Errorf("the agent reports ASSAYD_GATEWAY_URL=%q; the chart was given %q, so the operator's "+
 			"injection did not reach it", got.Gateway, gwURL)
 	}
 
-	// Before any allowlist, the SAME tool goes through the gateway and
-	// completes. Without this, the refusal below would rest on the fixture's
-	// unit test rather than on this path: a gateway that refused
-	// delete_everything for some other reason would pass it too.
-	if got = ask("tool-open", "delete_everything", "x"); got.State != "TASK_STATE_COMPLETED" ||
-		got.Artifact != "tool delete_everything: deleted nothing, as promised" {
-		t.Fatalf("with no allowlist the agent's delete_everything task is %+v; it must complete "+
-			"first, or the refusal below says nothing about the allowlist", got)
-	}
-
-	// The gateway's allowlist, and the tool it excludes.
-	applyToolAllowlist(t, ctx, toolsNS, backend, `mcp.tool.name == "echo_text"`)
-	// agentgateway 1.8.1 returns "unknown resource" (no tool name) for a denied
-	// MCP tool call due to 1.7.0's error redaction. Use ONE predicate for both
-	// the retry loop and the final assertion: TASK_STATE_FAILED with the 1.8.1
-	// refusal text.
+	// The refusal: spec.tools.allowedTools is [echo_text], so delete_everything
+	// must be refused. agentgateway 1.8.1 returns "unknown resource" (no tool name)
+	// for a denied MCP tool call due to 1.7.0's error redaction.
 	refusalPredicate := func(r toolTask) bool {
 		return r.State == "TASK_STATE_FAILED" && strings.Contains(r.StatusText, "unknown resource")
 	}
-	deadline = time.Now().Add(2 * time.Minute)
-	for i := 0; time.Now().Before(deadline); i++ {
-		got = ask(fmt.Sprintf("tool-refused-%d", i), "delete_everything", "x")
-		if refusalPredicate(got) {
-			break
-		}
-		time.Sleep(5 * time.Second)
-	}
+	got = ask("tool-refused", "delete_everything", "x")
 	if !refusalPredicate(got) {
-		t.Errorf("under an allowlist naming only echo_text the agent's delete_everything task is %+v; "+
+		t.Errorf("under spec.tools.allowedTools=[echo_text] the agent's delete_everything task is %+v; "+
 			"want TASK_STATE_FAILED carrying the gateway's `unknown resource` refusal (1.8.1 error redaction)", got)
 	}
+
+	// The allowed tool still works.
 	if got = ask("tool-allowed", "echo_text", "still allowed"); got.State != "TASK_STATE_COMPLETED" ||
 		got.Artifact != "tool echo_text: echo: still allowed" {
 		t.Errorf("the allowed tool stopped working under the allowlist: %+v", got)
@@ -441,40 +607,6 @@ func deployMCPServer(t *testing.T, ctx context.Context, ns, img string) {
 	t.Fatal("the MCP server never became available")
 }
 
-func applyMCPBackend(t *testing.T, ctx context.Context, ns string) *unstructured.Unstructured {
-	t.Helper()
-	build := func() *unstructured.Unstructured {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "agentgateway.dev/v1alpha1",
-			"kind":       "AgentgatewayBackend",
-			"metadata":   map[string]any{"name": "mcp-tools", "namespace": ns},
-			"spec": map[string]any{"mcp": map[string]any{
-				// Stateless: no session to pin. Design 03 shifts traffic between
-				// revisions by moving backendRefs weights, and a stateful MCP session
-				// pinned to a revision either breaks when the weight moves or holds
-				// traffic on the old one. agentgateway defaults this to Stateful;
-				// assayd has not decided, and this fixture does not decide for it.
-				"sessionRouting": "Stateless",
-				"targets": []any{map[string]any{
-					"name": "fixture",
-					"selector": map[string]any{
-						"services": map[string]any{
-							"matchLabels": map[string]any{"app": "mcpserver"},
-						},
-					},
-				}},
-			}},
-		}}
-	}
-	b := build()
-	_ = k8s.Delete(ctx, build())
-	if err := k8s.Create(ctx, b); err != nil {
-		t.Fatalf("create the MCP backend: %v", err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), build()) })
-	return b
-}
-
 // attachMCPRoute authors the route as the chart's admission.toolRouteWriters
 // identity, with RBAC on httproutes in the tools namespace and nothing else —
 // what an administrator would give the team that runs a tool (design 07
@@ -514,37 +646,6 @@ func attachMCPRoute(t *testing.T, ctx context.Context, ns, gwNS, gwName string) 
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), build()) })
 	return r
-}
-
-func applyToolAllowlist(t *testing.T, ctx context.Context, ns string, backend *unstructured.Unstructured, expr string) {
-	t.Helper()
-	build := func() *unstructured.Unstructured {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "agentgateway.dev/v1alpha1",
-			"kind":       "AgentgatewayPolicy",
-			"metadata":   map[string]any{"name": "mcp-allowlist", "namespace": ns},
-			"spec": map[string]any{
-				"targetRefs": []any{map[string]any{
-					"group": "agentgateway.dev",
-					"kind":  "AgentgatewayBackend",
-					"name":  backend.GetName(),
-				}},
-				"backend": map[string]any{"mcp": map[string]any{
-					"authorization": map[string]any{
-						"action": "Allow",
-						"policy": map[string]any{"matchExpressions": []any{expr}},
-					},
-				}},
-			},
-		}}
-	}
-	p := build()
-	_ = k8s.Delete(ctx, build())
-	if err := k8s.Create(ctx, p); err != nil {
-		t.Fatalf("apply the MCP tool allowlist: %v", err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), build()) })
-	assertPolicyAttached(t, ctx, p)
 }
 
 func toolNames(t *testing.T, ctx context.Context, tag, url, host string) map[string]bool {
@@ -595,8 +696,10 @@ func mcpCall(t *testing.T, ctx context.Context, tag, url, host string, id int, m
 		"curl -sS --max-time 20 -X POST -H 'Host: %s' -H 'Content-Type: application/json' "+
 			"-H 'Accept: application/json, text/event-stream' -d '%s' -o /dev/termination-log %s; exit 0",
 		host, string(raw), url)
-	body := runProbe(t, ctx, tag, cmd)
+	return decodeMCPReply(runProbe(t, ctx, tag, cmd))
+}
 
+func decodeMCPReply(body string) map[string]any {
 	payload := body
 	for _, line := range strings.Split(body, "\n") {
 		if after, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {

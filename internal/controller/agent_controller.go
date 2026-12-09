@@ -176,6 +176,11 @@ type AgentReconciler struct {
 	// AuthProbe sends `Create`'s anonymous probe (design 03 §3.3.3). Nil means
 	// the HTTP probe to Gateway.ServingURL; envtest injects §8.1's oracle.
 	AuthProbe AuthProber
+	// ToolAttestation is the tool attestation interface (design 30). It verifies
+	// the admission authority and provides the attestation token. Production wires
+	// the ToolAttestationRunnable; tests inject a fake with controllable state.
+	// Nil means tool attestation is disabled (no token check, Backend labels not verified).
+	ToolAttestation ToolAttester
 	// AuthDeadline is the `-auth` transaction's deadline. Zero means
 	// AuthTransactionDeadline, the design's constant; only tests set it.
 	AuthDeadline time.Duration
@@ -372,8 +377,16 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // to confirm it keeps status.eval's record (design 16 §1.1 step 11).
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 
-func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
 	logger := log.FromContext(ctx)
+	var toolRetry bool
+	defer func() {
+		// Bound a tool-only retry without replacing a shorter A2A requeue or
+		// interfering with controller-runtime's normal A2A error backoff.
+		if toolRetry && reconcileErr == nil {
+			result.RequeueAfter = earliest(result.RequeueAfter, 5*time.Second)
+		}
+	}()
 
 	var agent assaydv1alpha1.Agent
 	if err := r.Get(ctx, req.NamespacedName, &agent); err != nil {
@@ -412,18 +425,33 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{Requeue: true}, nil
 	}
 
+	status := agent.Status.DeepCopy()
+	conds := newConditionSet(agent.Generation)
+
+	// Withdraw using the recorded publication before trying to resolve the
+	// next revision's material. That revision may never become materializable.
+	if err := r.revokeTools(ctx, &agent, status, conds); err != nil {
+		logger.Error(err, "cannot check or withdraw recorded tool publication")
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
+			"cannot check or withdraw the recorded tool publication; see operator logs")
+		toolRetry = true
+	} else if status.ToolPolicy != nil && (!r.Gateway.Enabled || agent.Spec.Runtime == nil) {
+		// No enabled tool watch is required to finish an old publication.
+		toolRetry = true
+	}
+
 	// An external agent runs elsewhere: there is no workload to materialize. The
 	// rest of its lifecycle (OAuth client, card fetch, gateway route) belongs to
 	// components that do not exist yet, so it is held rather than pretended Ready.
 	if agent.Spec.External != nil {
-		return r.reconcileExternal(ctx, &agent)
+		return r.reconcileExternal(ctx, &agent, status, conds)
 	}
 
 	if agent.Spec.Runtime == nil {
 		// Admission requires exactly one of runtime/external, and spec is now
 		// required — but an operator must not panic on an object it was handed,
 		// whatever admission did or did not run when it was created.
-		return ctrl.Result{}, r.reportUnreconcilable(ctx, &agent)
+		return ctrl.Result{}, r.reportUnreconcilable(ctx, &agent, status, conds)
 	}
 
 	// A20: resolve every referenced env source BEFORE computing an identity. The
@@ -453,7 +481,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if len(unresolved) > 0 {
 			res = ctrl.Result{RequeueAfter: CardDriftInterval}
 		}
-		return res, r.reportUnresolvedSources(ctx, &agent, unresolved, err)
+		return res, r.reportUnresolvedSources(ctx, &agent, status, conds, unresolved, err)
 	}
 	desired := desiredDigest[:revision.HashLength]
 	// The digest the current spec mints, kept after a pin puts the pinned
@@ -461,9 +489,6 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// pinned-rollback hold against it (design 16 A26.3).
 	specDigest := desiredDigest
 	logger = logger.WithValues("revision", desired)
-
-	status := agent.Status.DeepCopy()
-	conds := newConditionSet(agent.Generation)
 
 	// The assessors run BEFORE anything can return early. A pass that exits
 	// without them merges a condition set that never saw them, and because owned
@@ -512,6 +537,20 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// Terminating clears by itself; nothing watches the binding record, so
 		// poll rather than wait for an event that never comes.
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+
+	// Design 30 Hook B: reconcile tool routes after ensureRunNamespace succeeds.
+	// It stages the route PREPARED, writes the policy, and adds backendRefs when
+	// status tuples pass, attestation is effective, the Backend verifies, and no
+	// conflict blocks it.
+	if r.Gateway.Enabled && !toolRetry {
+		toolRetry, err = r.reconcileTools(ctx, &agent, runNS, status, conds)
+		if err != nil {
+			logger.Error(err, "cannot reconcile tool publication")
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
+				"cannot reconcile the tool publication; see operator logs")
+			toolRetry = true
+		}
 	}
 
 	owned, err := r.ownedWorkloads(ctx, &agent, runNS)
@@ -732,6 +771,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			}
 			return ctrl.Result{}, err
 		}
+		r.snapshotToolIntent(ctx, &agent, runNS, desired, desiredDigest, status, conds)
 	}
 
 	// The Service is part of materializing a revision, not a later step: a Pod
@@ -1330,10 +1370,8 @@ func withholdReady(status *assaydv1alpha1.AgentStatus, conds *conditionSet, gw g
 
 // reportUnreconcilable records why an Agent cannot be acted on, rather than
 // error-looping with an empty status that says nothing.
-func (r *AgentReconciler) reportUnreconcilable(ctx context.Context, agent *assaydv1alpha1.Agent) error {
-	status := agent.Status.DeepCopy()
+func (r *AgentReconciler) reportUnreconcilable(ctx context.Context, agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentStatus, conds *conditionSet) error {
 	status.Phase = assaydv1alpha1.PhaseDegraded
-	conds := newConditionSet(agent.Generation)
 	// Design 03 §3.1 puts the tier condition on EVERY Agent, and an Agent that
 	// cannot be reconciled is still one. Owned and asserted nowhere else on this
 	// path, it would otherwise be CLEARED here — so an Agent that went degraded
@@ -1351,10 +1389,8 @@ func (r *AgentReconciler) reportUnreconcilable(ctx context.Context, agent *assay
 }
 
 // reconcileExternal handles an agent that runs outside this cluster.
-func (r *AgentReconciler) reconcileExternal(ctx context.Context, agent *assaydv1alpha1.Agent) (ctrl.Result, error) {
-	status := agent.Status.DeepCopy()
+func (r *AgentReconciler) reconcileExternal(ctx context.Context, agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (ctrl.Result, error) {
 	status.Phase = assaydv1alpha1.PhasePending
-	conds := newConditionSet(agent.Generation)
 	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "ExternalRegistrationUnimplemented",
 		"external agents need OAuth client provisioning (design 06) and card fetch (§3.4), "+
 			"neither of which is implemented; the agent is held rather than reported ready")
@@ -1809,9 +1845,7 @@ func resolveEnvSourcesFrom(ctx context.Context, reader client.Reader, agent *ass
 // reportUnresolvedSources is the A20 failure path: no revision, no workload, and
 // a condition naming what could not be read.
 func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *assaydv1alpha1.Agent,
-	unresolved []revision.SourceRef, cause error) error {
-	status := agent.Status.DeepCopy()
-	conds := newConditionSet(agent.Generation)
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, unresolved []revision.SourceRef, cause error) error {
 	r.assessGates(agent, r.gateModeOf(agent), conds, "", "")
 	r.assessSandbox(agent, conds)
 	r.assessTaskState(agent, status, conds)
@@ -2070,7 +2104,7 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 						Name:      "agent",
 						Image:     rt.Image,
 						Resources: rt.Resources,
-						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.InjectedEnv),
+						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.injectedEnvFor(agent)),
 						EnvFrom:   rewriteEnvFrom(rt.EnvFrom, material),
 						Ports: []corev1.ContainerPort{{
 							Name:          "a2a",
@@ -2101,6 +2135,21 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			},
 		},
 	}
+}
+
+// injectedEnvFor returns the per-Agent InjectedEnvConfig, with ToolHost set
+// when the gateway is enabled and the tool binding is complete (design 30).
+func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEnvConfig {
+	cfg := r.InjectedEnv
+	// Design 30: ASSAYD_TOOL_HOST is injected only when the gateway URL is set
+	// and the tool binding is complete (backendRef and allowedTools present).
+	if r.Gateway.Enabled && cfg.GatewayURL != "" && len(agent.Spec.Tools) > 0 {
+		binding := &agent.Spec.Tools[0]
+		if binding.BackendRef != nil && len(binding.AllowedTools) > 0 && !binding.RequiresApproval {
+			cfg.ToolHost = ToolHostname(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix)
+		}
+	}
+	return cfg
 }
 
 // workloadAvailable reports whether a revision has at least one available
@@ -2368,6 +2417,19 @@ func (r *AgentReconciler) collectGarbage(
 	if err := r.collectRevisionMaterial(ctx, agent, runNS, keep); err != nil {
 		return err
 	}
+	// Design 30: tool material ConfigMaps are collected separately, with the same
+	// retention logic. Keep the serving digest from status.ToolPolicy until withdrawal.
+	toolKeep := make(map[string]bool)
+	for k := range keep {
+		toolKeep[k] = true
+	}
+	if status.ToolPolicy != nil && len(status.ToolPolicy.ServingDigest) == 64 {
+		// The recorded tool publication can outlive the A2A active revision.
+		toolKeep[status.ToolPolicy.ServingDigest[:revision.HashLength]] = true
+	}
+	if err := r.collectToolMaterial(ctx, agent, runNS, toolKeep); err != nil {
+		return err
+	}
 	// The Service goes with its revision for the same reason: no ownerReference,
 	// so nothing else will collect it.
 	if err := r.collectRevisionServices(ctx, agent, runNS, keep); err != nil {
@@ -2386,9 +2448,10 @@ func (r *AgentReconciler) collectGarbage(
 	// per revision this Agent ever had.
 	prunedCards := pruneCards(status, keep)
 	prunedRecords := pruneServiceRecords(status, keep)
-	if prunedCards || prunedRecords {
+	prunedIntents := pruneToolIntentChecksums(status, owned, toolKeep)
+	if prunedCards || prunedRecords || prunedIntents {
 		if err := r.writeStatus(ctx, agent, status); err != nil {
-			return fmt.Errorf("persist pruned cards and service records: %w", err)
+			return fmt.Errorf("persist pruned revision records: %w", err)
 		}
 	}
 	return r.collectPreA42Leftovers(ctx, agent)
@@ -2473,6 +2536,22 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 	if !containsString(agent.Finalizers, Finalizer) {
 		return ctrl.Result{}, nil
 	}
+
+	// Design 30: tool route teardown runs FIRST, BEFORE the run-namespace switch
+	// and outside the gateway.enabled guard, using status.toolPolicy coordinates.
+	// Route first; verify live absence before deleting the policy. An absent CRD
+	// is skipped; a failed read is retried.
+	if agent.Status.ToolPolicy != nil && agent.Status.ToolPolicy.RouteName != "" {
+		waiting, err := r.revokeToolRoute(ctx, agent)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if waiting != "" {
+			return ctrl.Result{RequeueAfter: teardownPendingRequeue},
+				r.reportTeardownWaiting(ctx, agent, waiting)
+		}
+	}
+
 	// Nothing here goes with an ownerReference: workloads and material live in
 	// the run namespace (A42) and a cross-namespace owner is treated as absent
 	// (A44/A60), so this step is the only thing that collects them. A copy left
@@ -2663,6 +2742,10 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := IndexAgentRunNamespace(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return fmt.Errorf("index Agents by run namespace: %w", err)
 	}
+	// Design 30: tool Backend watch maps through this index (backendToAgents).
+	if err := IndexAgentToolBackend(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return fmt.Errorf("index Agents by tool backend: %w", err)
+	}
 	// A ResourceQuota or LimitRange change in a source namespace must reach its
 	// run namespace (A60): every Agent in that namespace is enqueued, and the
 	// first to reconcile mirrors it.
@@ -2727,6 +2810,16 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		agents = agents.Watches(&gatewayv1.HTTPRoute{}, byAgentLabels)
 		for _, src := range sources {
+			agents = agents.WatchesRawSource(src)
+		}
+		// Design 30: tool policy watches — Backends, the attestation ConfigMap,
+		// and the Gateway. Each requeues Agents whose tool policy may need to
+		// change when the watched object changes.
+		toolSources, err := r.toolSources(mgr)
+		if err != nil {
+			return err
+		}
+		for _, src := range toolSources {
 			agents = agents.WatchesRawSource(src)
 		}
 	}

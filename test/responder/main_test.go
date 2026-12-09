@@ -541,6 +541,77 @@ func TestWithNoGatewayTheToolCallFailsRatherThanGoingElsewhere(t *testing.T) {
 	}
 }
 
+// Design 30: ASSAYD_TOOL_HOST (operator-injected) is used as the Host header.
+// MCP_TOOL_HOST is the fallback for backward compatibility in tests.
+func TestToolHostHeaderPriority(t *testing.T) {
+	// Case 1: ASSAYD_TOOL_HOST is used when set (operator-injected)
+	t.Run("ASSAYD_TOOL_HOST is used when set", func(t *testing.T) {
+		mcp, seen := fakeMCP(t, fakeOpts{})
+		defer mcp.Close()
+		t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+		t.Setenv("ASSAYD_TOOL_HOST", "agent.demo.tools.assayd.internal")
+		t.Setenv("MCP_TOOL_HOST", "legacy.assayd.test")
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+
+		out := sendTool(t, srv.URL, "echo_text", "test")
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" {
+			t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+		}
+		// The MCP exchange should use ASSAYD_TOOL_HOST, not MCP_TOOL_HOST
+		want := "/mcp agent.demo.tools.assayd.internal initialize"
+		if len(*seen) == 0 || (*seen)[0] != want {
+			t.Errorf("the first MCP call was %v, want %v", *seen, want)
+		}
+	})
+
+	// Case 2: Falls back to MCP_TOOL_HOST when ASSAYD_TOOL_HOST is not set
+	t.Run("falls back to MCP_TOOL_HOST when ASSAYD_TOOL_HOST is unset", func(t *testing.T) {
+		mcp, seen := fakeMCP(t, fakeOpts{})
+		defer mcp.Close()
+		t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+		t.Setenv("ASSAYD_TOOL_HOST", "") // explicitly unset
+		t.Setenv("MCP_TOOL_HOST", "mcp.assayd.test")
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+
+		out := sendTool(t, srv.URL, "echo_text", "test")
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" {
+			t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+		}
+		want := "/mcp mcp.assayd.test initialize"
+		if len(*seen) == 0 || (*seen)[0] != want {
+			t.Errorf("the first MCP call was %v, want %v (should fall back to MCP_TOOL_HOST)", *seen, want)
+		}
+	})
+
+	// Case 3: Neither set means no Host header override
+	t.Run("no Host header when neither is set", func(t *testing.T) {
+		mcp, seen := fakeMCP(t, fakeOpts{})
+		defer mcp.Close()
+		t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+		t.Setenv("ASSAYD_TOOL_HOST", "")
+		t.Setenv("MCP_TOOL_HOST", "")
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+
+		out := sendTool(t, srv.URL, "echo_text", "test")
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" {
+			t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+		}
+		// With no host override, the Host header will be the server's address.
+		// The first element should NOT contain a custom host.
+		if len(*seen) == 0 {
+			t.Fatal("no MCP calls were made")
+		}
+		// The host in the log will be the httptest server's address (127.0.0.1:...)
+		// Just verify the call was made with no custom host.
+		if strings.Contains((*seen)[0], "tools.assayd") {
+			t.Errorf("expected no custom Host header, got %v", *seen)
+		}
+	})
+}
+
 // Each way the tool call can go wrong fails the TASK, with a message naming
 // what went wrong — never a COMPLETED task with an empty or wrong artifact.
 func TestEveryMCPFailureFailsTheTaskAndSaysWhy(t *testing.T) {

@@ -14,13 +14,164 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
 )
 
 // Design 30: tool destination authority and re-attestation tests.
 // Each test covers a row from the test matrix in docs/research/30-tool-policy-evidence-2026-12.md.
+
+// Each test isolates the Agent inventory; tests share the same API server.
+type toolInventoryReader struct {
+	client.Reader
+	ns string
+}
+
+func (r toolInventoryReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*assaydv1alpha1.AgentList); ok {
+		opts = append(opts, client.InNamespace(r.ns))
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func managedAttestation(t *testing.T, ns string) *controller.ToolAttestationRunnable {
+	t.Helper()
+	return controller.NewManagedToolAttestationRunnable(k8s, toolInventoryReader{Reader: k8s, ns: ns}, ns,
+		controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName},
+		&effectiveVerifier{uid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
+}
+
+func TestManagedToolAttestationBootstrapsWithoutAgents(t *testing.T) {
+	ns := newNamespace(t)
+	r := managedAttestation(t, ns)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- r.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("attestation runnable: %v", err)
+		}
+	})
+	key := client.ObjectKey{Namespace: ns, Name: controller.ToolAttestationConfigMap}
+	if err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 6*time.Second, true, func(ctx context.Context) (bool, error) {
+		var cm corev1.ConfigMap
+		if err := k8s.Get(ctx, key, &cm); client.IgnoreNotFound(err) != nil {
+			return false, err
+		}
+		return len(cm.Data[controller.ToolAttestationKeyToken]) == 63 && cm.Data[controller.ToolAttestationKeyLossPending] != "true", nil
+	}); err != nil {
+		t.Fatalf("a fresh install without Agents never got a token: %v", err)
+	}
+}
+
+func TestManagedToolAttestationWaitsForEveryRecordedRoute(t *testing.T) {
+	ns := newNamespace(t)
+	ctx := context.Background()
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName, HostnameSuffix: controller.DefaultGatewayHostnameSuffix}
+	for _, name := range []string{"loss-first", "loss-second"} {
+		a := mustCreateAgent(t, ns, name, nil)
+		route := controller.RenderToolRoute(name, ns, string(a.UID), gw, controller.ToolRoutePublished, "test-backend")
+		if err := k8s.Create(ctx, route); err != nil {
+			t.Fatalf("create tool route: %v", err)
+		}
+		a.Status.ToolPolicy = &assaydv1alpha1.ToolPolicyStatus{RouteNamespace: route.Namespace, RouteName: route.Name, RouteUID: route.UID}
+		if err := k8s.Status().Update(ctx, a); err != nil {
+			t.Fatalf("record tool route coordinates: %v", err)
+		}
+		acceptToolRoute(t, ns, name)
+	}
+	strip := func(name string) {
+		route := toolRouteExists(t, ns, name)
+		route.Spec.Rules[0].BackendRefs = nil
+		if err := k8s.Update(ctx, route); err != nil {
+			t.Fatalf("strip tool route: %v", err)
+		}
+	}
+	r := managedAttestation(t, ns)
+	if outcome := r.CheckAuthority(ctx); outcome != controller.OutcomeLossPending {
+		t.Fatalf("first pass did not record loss pending: %v", outcome)
+	}
+	strip("loss-first")
+	acceptToolRoute(t, ns, "loss-first")
+	// The old per-Agent acknowledgement must not authorize recovery of the
+	// shared token while another Agent still has a route.
+	r.SetWithdrawalVerified(r.LossID())
+	if outcome := r.CheckAuthority(ctx); outcome != controller.OutcomeLossPending || r.Token() != "" {
+		t.Fatalf("token recovered while another route still forwarded: %v", outcome)
+	}
+	strip("loss-second")
+	if outcome := r.CheckAuthority(ctx); outcome != controller.OutcomeLossPending || r.Token() != "" {
+		t.Fatalf("token recovered before the second route's current report: %v", outcome)
+	}
+	acceptToolRoute(t, ns, "loss-second")
+	if outcome := r.CheckAuthority(ctx); outcome != controller.OutcomeEffective || len(r.Token()) != 63 {
+		t.Fatalf("token did not recover after both routes withdrew: %v", outcome)
+	}
+}
+
+func TestDurableToolLossSurvivesAuthorityReadFailure(t *testing.T) {
+	ns := newNamespace(t)
+	ctx := context.Background()
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	r := controller.NewManagedToolAttestationRunnable(k8s, k8s, ns, gw, &effectiveVerifier{uid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"})
+	if got := r.CheckAuthority(ctx); got != controller.OutcomeLossPending {
+		t.Fatalf("setup did not record a pending loss: %v", got)
+	}
+	for _, tc := range []struct {
+		name     string
+		verifier controller.ToolAuthorityVerifier
+	}{
+		{"unreadable", unreadableVerifier{}},
+		{"unconfigured", unconfiguredVerifier{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restarted := controller.NewManagedToolAttestationRunnable(k8s, k8s, ns, gw, tc.verifier)
+			if got := restarted.CheckAuthority(ctx); got != controller.OutcomeLossPending {
+				t.Fatalf("authority read failure hid the durable pending withdrawal: %v", got)
+			}
+		})
+	}
+}
+
+func TestToolPublicationRechecksAuthorityAndEpoch(t *testing.T) {
+	ns := newNamespace(t)
+	ctx := context.Background()
+	gw := controller.GatewayConfig{Enabled: true, Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
+	reader := toolInventoryReader{Reader: k8s, ns: ns}
+	verifier := &toggleableVerifier{uid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", effective: true}
+	r := controller.NewManagedToolAttestationRunnable(k8s, reader, ns, gw, verifier)
+	if got := r.CheckAuthority(ctx); got != controller.OutcomeLossPending {
+		t.Fatalf("initial attestation: %v", got)
+	}
+	if got := r.CheckAuthority(ctx); got != controller.OutcomeEffective {
+		t.Fatalf("could not establish a token: %v", got)
+	}
+	token := r.Token()
+	writes := 0
+	publish := func() error { writes++; return nil }
+	if ok, err := r.PublishIfCurrent(ctx, token, publish); !ok || err != nil || writes != 1 {
+		t.Fatalf("effective current epoch did not publish: ok=%t, writes=%d, err=%v", ok, writes, err)
+	}
+	unconfigured := controller.NewManagedToolAttestationRunnable(k8s, reader, ns, gw, unconfiguredVerifier{})
+	if ok, err := unconfigured.PublishIfCurrent(ctx, token, publish); ok || err != nil || writes != 1 {
+		t.Fatalf("unconfigured authority published using an old token: ok=%t, writes=%d, err=%v", ok, writes, err)
+	}
+	verifier.effective = false
+	if ok, err := r.PublishIfCurrent(ctx, token, publish); ok || err != nil || writes != 1 {
+		t.Fatalf("lost authority published using an old token: ok=%t, writes=%d, err=%v", ok, writes, err)
+	}
+	verifier.effective = true
+	if ok, err := r.PublishIfCurrent(ctx, token, publish); ok || err != nil || writes != 1 || r.Token() == token {
+		t.Fatalf("recovery authorized a write from the old epoch: ok=%t, writes=%d, err=%v", ok, writes, err)
+	}
+	if ok, err := r.PublishIfCurrent(ctx, r.Token(), publish); !ok || err != nil || writes != 2 {
+		t.Fatalf("recovered epoch did not publish: ok=%t, writes=%d, err=%v", ok, writes, err)
+	}
+}
 
 // TestTokenFormat verifies the token is <binding UID>-<epoch>.
 // MUTATION: change format → this FAILS

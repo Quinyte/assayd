@@ -21,6 +21,10 @@ const InjectedEnvPrefix = "ASSAYD_"
 // EnvGatewayURL is the base URL of the agentgateway an agent's egress traverses.
 const EnvGatewayURL = "ASSAYD_GATEWAY_URL"
 
+// EnvToolHost is the Host header to use with ASSAYD_GATEWAY_URL for MCP tool calls
+// (design 30). It is the managed hostname <agent>.<namespace>.tools.<suffix>.
+const EnvToolHost = "ASSAYD_TOOL_HOST"
+
 // injectedEnv returns the operator-owned variables for one workload.
 //
 // **Only what has a producer is injected.** Design 02 §11 names three variables
@@ -56,6 +60,11 @@ func injectedEnv(cfg InjectedEnvConfig) []corev1.EnvVar {
 	if cfg.GatewayURL != "" {
 		out = append(out, corev1.EnvVar{Name: EnvGatewayURL, Value: cfg.GatewayURL})
 	}
+	// Design 30: ASSAYD_TOOL_HOST is injected only when the gateway URL is set
+	// and the tool binding is complete. It is rendered from revision intent.
+	if cfg.GatewayURL != "" && cfg.ToolHost != "" {
+		out = append(out, corev1.EnvVar{Name: EnvToolHost, Value: cfg.ToolHost})
+	}
 	return out
 }
 
@@ -67,6 +76,11 @@ type InjectedEnvConfig struct {
 	// gateway.enabled to false and ships no agentgateway subchart (design 07
 	// §3). Empty means the variable is not set at all.
 	GatewayURL string
+	// ToolHost is the Host header for MCP tool calls (design 30). It is set
+	// per-Agent from the tool binding: <agent>.<namespace>.tools.<suffix>.
+	// Empty when the binding is incomplete or no gateway is installed.
+	// Mints with the revision because it is rendered from revision intent.
+	ToolHost string
 }
 
 // withInjectedEnv appends the operator's variables after the user's. Order is

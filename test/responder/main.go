@@ -331,9 +331,15 @@ func handler() http.Handler {
 		// and one MCP tool call through the gateway" — where before the MCP call
 		// came from a test Pod and no agent made one.
 		if tool, _ := m.Metadata["tool"].(string); tool != "" {
+			// Design 30: use ASSAYD_TOOL_HOST (operator-injected) as the Host header.
+			// Fall back to MCP_TOOL_HOST for backward compatibility in tests.
+			toolHost := os.Getenv("ASSAYD_TOOL_HOST")
+			if toolHost == "" {
+				toolHost = os.Getenv("MCP_TOOL_HOST")
+			}
 			t := &task{ID: newID("task"), ContextID: contextID,
 				Metadata: map[string]string{"agent": name, "gateway": gateway, "tool": tool}}
-			result, err := callTool(r.Context(), gateway, env("MCP_TOOL_HOST", ""), tool,
+			result, err := callTool(r.Context(), gateway, toolHost, tool,
 				strings.Join(texts, " "))
 			if err != nil {
 				// FAILED, not a 400: the request was a valid SendMessageRequest and
