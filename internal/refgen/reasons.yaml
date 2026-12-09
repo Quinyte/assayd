@@ -1696,11 +1696,19 @@ reasons:
 
   - reason: WorkloadRejected
     state: >-
-      The API server refused the Deployment the operator rendered for a revision,
-      with an Invalid error.
+      The API server answered this operator's create or update of the Deployment
+      it rendered for a revision with a status error that is not on the
+      transient list `ServiceRejected` names. That is an Invalid render, a
+      Forbidden from an admission policy or webhook over `deployments`, and
+      equally an RBAC Forbidden or an Unauthorized on the write. A refused READ
+      of the Deployment is not this reason: its error is returned and no status
+      is written for it.
     operator: >-
-      Sets `Ready=False`, `Degraded=True` and phase `Degraded`, writes status and
-      returns with no error, so there is no backoff retry.
+      Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design
+      03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, and writes status.
+      An Invalid refusal returns with no error and no requeue, so there is no
+      backoff retry; any other refusal re-checks after `RefusedServiceRecheck`
+      (one minute).
     traffic: not-withdrawn
 
   - reason: WorkloadUnavailable
