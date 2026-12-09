@@ -216,6 +216,13 @@ func (in *AgentStatus) DeepCopyInto(out *AgentStatus) {
 		*out = new(ToolPolicyStatus)
 		**out = **in
 	}
+	if in.ToolIntentChecksums != nil {
+		in, out := &in.ToolIntentChecksums, &out.ToolIntentChecksums
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.Eval != nil {
 		in, out := &in.Eval, &out.Eval
 		*out = new(EvalStatus)

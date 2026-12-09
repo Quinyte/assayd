@@ -98,7 +98,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 - **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
 - **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly. The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
-- **Policy takes effect after publication converges:** a candidate's evals cannot exercise the tool policy it will inherit. Tool policy takes effect AFTER the route and policy converge at the gateway (reported as `ToolPolicyApplied=True`).
+- **Publication is verified at the control plane:** a candidate's evals cannot exercise the tool policy it will inherit. `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
 
 ## Sources
 

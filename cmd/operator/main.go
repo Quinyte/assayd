@@ -209,10 +209,13 @@ func run() error {
 	}
 
 	// Design 30: tool attestation runnable (only when gateway is enabled).
+	// Wire the same instance to the agent reconciler, so they share attestation state.
 	if gateway.Enabled {
-		if err := registerToolAttestationRunnable(mgr, operatorNamespace, gateway); err != nil {
+		attest, err := registerToolAttestationRunnable(mgr, operatorNamespace, gateway)
+		if err != nil {
 			return err
 		}
+		agents.ToolAttestation = attest
 	}
 
 	// Liveness is "the process is alive"; readiness must mean "this process is
@@ -323,14 +326,15 @@ func utilruntimeMust(err error) {
 
 // registerToolAttestationRunnable builds and registers the tool attestation
 // runnable on the manager (design 30). The runnable verifies the tool admission
-// policies and manages the attestation token.
+// policies and manages the attestation token. Returns the runnable so the caller
+// can wire it to the AgentReconciler.
 func registerToolAttestationRunnable(mgr ctrl.Manager, operatorNamespace string,
-	gateway controller.GatewayConfig) error {
+	gateway controller.GatewayConfig) (*controller.ToolAttestationRunnable, error) {
 	verifier := controller.NewToolAuthorityVerifier(mgr.GetAPIReader(), gateway, operatorNamespace)
-	attest := controller.NewToolAttestationRunnable(
+	attest := controller.NewManagedToolAttestationRunnable(
 		mgr.GetClient(), mgr.GetAPIReader(), operatorNamespace, gateway, verifier)
 	if err := mgr.Add(attest); err != nil {
-		return fmt.Errorf("register tool attestation runnable: %w", err)
+		return nil, fmt.Errorf("register tool attestation runnable: %w", err)
 	}
-	return nil
+	return attest, nil
 }

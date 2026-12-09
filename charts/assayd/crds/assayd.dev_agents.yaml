@@ -1753,6 +1753,14 @@ spec:
                   type: string
                 maxItems: 10
                 type: array
+              toolIntentChecksums:
+                additionalProperties:
+                  type: string
+                description: |-
+                  ToolIntentChecksums records the checksum of the immutable tool intent
+                  of each retained revision, keyed by its full SHA-256 revision digest.
+                  The published revision's checksum is retained until withdrawal.
+                type: object
               toolPolicy:
                 description: |-
                   ToolPolicy is the publication coordinates for the tool policy (design 30).
@@ -1763,6 +1771,10 @@ spec:
                     description: BackendName is the AgentgatewayBackend's name the
                       route's backendRef names.
                     type: string
+                  backendSpecChecksum:
+                    description: BackendSpecChecksum is the SHA-256 of the approved
+                      Backend spec.
+                    type: string
                   backendUID:
                     description: BackendUID is the AgentgatewayBackend's UID when
                       the route was published.
@@ -1771,6 +1783,10 @@ spec:
                     description: IntentChecksum is the SHA-256 of the tool intent
                       ConfigMap's content.
                     type: string
+                  intentFormat:
+                    description: IntentFormat identifies the encoding used for the
+                      published tool intent.
+                    type: string
                   materialName:
                     description: MaterialName is the tool intent ConfigMap's name
                       in the run namespace.
@@ -1778,6 +1794,10 @@ spec:
                   policyName:
                     description: PolicyName is the managed AgentgatewayPolicy's name
                       in RouteNamespace.
+                    type: string
+                  policySpecChecksum:
+                    description: PolicySpecChecksum is the SHA-256 of the intended
+                      tool policy spec.
                     type: string
                   policyUID:
                     description: PolicyUID is the managed AgentgatewayPolicy's UID.

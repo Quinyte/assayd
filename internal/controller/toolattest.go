@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,6 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 )
 
 // Design 30: tool destination authority and re-attestation.
@@ -32,6 +36,17 @@ import (
 // - Observed not effective (absent, narrowed, wrong expression): in ONE write set
 //   lossPending: "true" and remove data.token; block publication until withdrawal verified
 //   and authority is effective; then write fresh epoch and token and clear lossPending.
+
+// ToolAttester is the interface the AgentReconciler uses to check tool attestation
+// and authority. The production implementation is ToolAttestationRunnable; tests
+// inject a fake with controllable state.
+type ToolAttester interface {
+	// CheckAuthority verifies the admission authority and returns the outcome.
+	CheckAuthority(ctx context.Context) ToolAttestationOutcome
+	PublishIfCurrent(ctx context.Context, token string, publish func() error) (bool, error)
+	// Token returns the current attestation token, or empty if lossPending or unconfigured.
+	Token() string
+}
 
 const (
 	// ToolAttestationConfigMap is the name of the ConfigMap the operator uses to
@@ -139,10 +154,19 @@ type ToolAttestationRunnable struct {
 
 	// authorityVerifier verifies the admission authority (VAPs and bindings).
 	authorityVerifier ToolAuthorityVerifier
+	managedWithdrawal bool
+
+	// authorityMu serializes local authority/loss transitions with the final
+	// route publication write. The attestation ConfigMap's resource version
+	// still fences updates against other processes.
+	authorityMu sync.Mutex
 
 	// state is the in-memory attestation state.
 	state ToolAttestationState
 }
+
+// Compile-time check that ToolAttestationRunnable implements ToolAttester.
+var _ ToolAttester = (*ToolAttestationRunnable)(nil)
 
 // ToolAuthorityVerifier is the interface for verifying tool admission authority.
 // Implemented by toolauthority.go.
@@ -164,6 +188,16 @@ func NewToolAttestationRunnable(c client.Client, uncached client.Reader,
 	}
 }
 
+// NewManagedToolAttestationRunnable verifies withdrawal across the live Agent
+// inventory. The operator uses this constructor; isolated authority tests
+// can supply loss-specific acknowledgements through the lower-level one.
+func NewManagedToolAttestationRunnable(c client.Client, uncached client.Reader,
+	operatorNamespace string, gateway GatewayConfig, verifier ToolAuthorityVerifier) *ToolAttestationRunnable {
+	r := NewToolAttestationRunnable(c, uncached, operatorNamespace, gateway, verifier)
+	r.managedWithdrawal = true
+	return r
+}
+
 // NeedLeaderElection implements manager.LeaderElectionRunnable.
 // The attestation runnable must run only on the leader.
 func (r *ToolAttestationRunnable) NeedLeaderElection() bool {
@@ -176,15 +210,34 @@ func (r *ToolAttestationRunnable) Start(ctx context.Context) error {
 	log := log.FromContext(ctx).WithName("tool-attestation")
 	log.Info("tool attestation runnable starting", "operatorNamespace", r.operatorNamespace)
 
-	// Initialize: read or create the ConfigMap.
-	if err := r.initialize(ctx); err != nil {
+	// Initialize under the same lock as checks: the Agent controller can
+	// begin reconciling while this runnable starts.
+	r.authorityMu.Lock()
+	err := r.initialize(ctx)
+	r.authorityMu.Unlock()
+	if err != nil {
 		log.Error(err, "failed to initialize tool attestation")
 		// Don't return the error; the runnable should keep trying.
 	}
 
-	// Block until context is cancelled; the reconcile loop drives passes.
-	<-ctx.Done()
-	return nil
+	if !r.managedWithdrawal {
+		<-ctx.Done()
+		return nil
+	}
+	// A fresh install can have no Agents to drive a reconcile, and an empty
+	// inventory is a valid withdrawal result. The leader must progress on
+	// its own, including when the last Agent has just been deleted.
+	r.CheckAuthority(ctx)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			r.CheckAuthority(ctx)
+		}
+	}
 }
 
 // initialize reads or creates the attestation ConfigMap and sets initial state.
@@ -295,6 +348,25 @@ var ErrNotFound = errors.New("not found: recreate pending")
 // CheckAuthority verifies the admission authority and updates state accordingly.
 // Called by the reconcile loop on each pass that involves tools.
 func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttestationOutcome {
+	r.authorityMu.Lock()
+	defer r.authorityMu.Unlock()
+	return r.checkAuthority(ctx)
+}
+
+// PublishIfCurrent rechecks admission immediately before a forwarding write
+// and does not allow a concurrent local check to record or recover a loss
+// before that write finishes. publish must not re-enter the attester.
+func (r *ToolAttestationRunnable) PublishIfCurrent(ctx context.Context, token string, publish func() error) (bool, error) {
+	r.authorityMu.Lock()
+	defer r.authorityMu.Unlock()
+	if token == "" || r.checkAuthority(ctx) != OutcomeEffective || r.Token() != token {
+		return false, nil
+	}
+	return true, publish()
+}
+
+// checkAuthority requires authorityMu to be held.
+func (r *ToolAttestationRunnable) checkAuthority(ctx context.Context) ToolAttestationOutcome {
 	log := log.FromContext(ctx).WithName("tool-attestation")
 
 	// LIVE-read the ConfigMap every pass (design 30). The in-memory state may
@@ -344,6 +416,14 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 
 	// First, verify the authority.
 	result := r.authorityVerifier.VerifyAuthority(ctx)
+	if lossPending && (result.Outcome == ToolAuthorityUnreadable || result.Outcome == ToolAuthorityUnconfigured) {
+		// We already know that withdrawal is required. A read failure must
+		// not stop that work, nor can it authorize a new epoch.
+		r.state.mu.Lock()
+		r.state.lastOutcome = OutcomeLossPending
+		r.state.mu.Unlock()
+		return OutcomeLossPending
+	}
 
 	switch result.Outcome {
 	case ToolAuthorityUnreadable:
@@ -396,8 +476,16 @@ func (r *ToolAttestationRunnable) CheckAuthority(ctx context.Context) ToolAttest
 	if lossPending {
 		// P0-3: Recovery requires verifiedLossID to match the live lossID.
 		// A stale flag from an earlier loss cannot authorize recovery.
-		if verifiedLossID == "" || verifiedLossID != lossID {
-			// Still waiting for PR5's withdrawal verification for THIS loss.
+		verified := verifiedLossID != "" && verifiedLossID == lossID
+		if r.managedWithdrawal && lossID != "" {
+			var err error
+			verified, err = r.allToolRoutesWithdrawn(ctx)
+			if err != nil {
+				log.Error(err, "cannot verify tool route withdrawal")
+			}
+		}
+		if !verified {
+			// A missing or stale report holds recovery for this loss.
 			r.state.mu.Lock()
 			r.state.lastOutcome = OutcomeLossPending
 			r.state.mu.Unlock()
@@ -591,7 +679,39 @@ func (r *ToolAttestationRunnable) publishToken(ctx context.Context, cm *corev1.C
 	return nil
 }
 
-// SetWithdrawalVerified is the hook PR5 implements to signal that withdrawal
+// allToolRoutesWithdrawn checks live publication coordinates across Agents,
+// including coordinates in namespaces left over from a Gateway migration.
+// A status tuple can confirm the stripped generation but cannot prove proxy
+// acknowledgement. A missing report or any read failure blocks recovery.
+func (r *ToolAttestationRunnable) allToolRoutesWithdrawn(ctx context.Context) (bool, error) {
+	var agents assaydv1alpha1.AgentList
+	if err := r.uncached.List(ctx, &agents); err != nil {
+		return false, fmt.Errorf("list Agents for tool withdrawal: %w", err)
+	}
+	for i := range agents.Items {
+		tp := agents.Items[i].Status.ToolPolicy
+		if tp == nil {
+			continue
+		}
+		if tp.RouteNamespace == "" || tp.RouteName == "" || tp.RouteUID == "" {
+			return false, fmt.Errorf("cannot verify incomplete tool publication coordinates on Agent %s/%s", agents.Items[i].Namespace, agents.Items[i].Name)
+		}
+		key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
+		var route gatewayv1.HTTPRoute
+		if err := r.uncached.Get(ctx, key, &route); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return false, fmt.Errorf("read published tool route %s: %w", key, err)
+		}
+		if route.UID != tp.RouteUID || routePublished(&route) || !toolWithdrawalConfirmed(&route) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// SetWithdrawalVerified is the hook used by isolated authority tests to signal that withdrawal
 // for a specific loss has been verified.
 // Design 30: "expose the state and a hook or interface for 'withdrawal verified'
 // that PR5 implements".

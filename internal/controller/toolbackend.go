@@ -5,6 +5,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,6 +42,11 @@ const (
 type ToolBackendResult struct {
 	// Approved is true if the Backend is approved and correctly attested.
 	Approved bool
+
+	// UID and SpecChecksum identify the exact approved Backend, independent
+	// of metadata that does not change its destination or behavior.
+	UID          types.UID
+	SpecChecksum string
 
 	// Reason is the reason for refusal if not approved.
 	Reason string
@@ -116,7 +123,14 @@ func VerifyToolBackend(ctx context.Context, reader client.Reader, gateway Gatewa
 		}
 	}
 
-	return ToolBackendResult{Approved: true}
+	spec, err := json.Marshal(backend.Object["spec"])
+	if err != nil {
+		return ToolBackendResult{
+			Reason:  ReasonToolBackendUnreadable,
+			Message: fmt.Sprintf("cannot encode Backend %s spec: %v", name, err),
+		}
+	}
+	return ToolBackendResult{Approved: true, UID: backend.GetUID(), SpecChecksum: fmt.Sprintf("%x", sha256.Sum256(spec))}
 }
 
 // verifyBackendShape checks the Backend spec matches the v0.6 approved shape.

@@ -121,7 +121,9 @@ func TestEveryConditionSetBuilderAssessesTheImageSignature(t *testing.T) {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	var builders int
+	// Early-exit paths share Reconcile's condition set to retain the tool
+	// withdrawal result. Their announcement is verified in envtest.
+	wantBuilders := map[string]bool{"Reconcile": true}
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -151,7 +153,7 @@ func TestEveryConditionSetBuilderAssessesTheImageSignature(t *testing.T) {
 			if !calls["newConditionSet"] {
 				continue
 			}
-			builders++
+			delete(wantBuilders, fn.Name.Name)
 			if !calls["assessImageSignature"] {
 				t.Errorf("%s: %s builds a condition set and does not call assessImageSignature, so "+
 					"ImageSignatureUnverified is cleared on every pass that leaves through it",
@@ -159,9 +161,7 @@ func TestEveryConditionSetBuilderAssessesTheImageSignature(t *testing.T) {
 			}
 		}
 	}
-	// A scan that finds nothing proves nothing: four builders exist today.
-	if builders < 4 {
-		t.Errorf("found %d functions that build a condition set; want at least 4. The scan no "+
-			"longer sees the code it guards", builders)
+	for builder := range wantBuilders {
+		t.Errorf("scan no longer sees the condition builder %s", builder)
 	}
 }

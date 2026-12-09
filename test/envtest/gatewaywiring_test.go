@@ -572,9 +572,10 @@ type policyCollectionReads struct {
 }
 
 type policyCollectionRead struct {
-	watch    bool
-	selector string
-	url      string
+	watch         bool
+	labelSelector string
+	fieldSelector string
+	url           string
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -587,7 +588,7 @@ func (p *policyCollectionReads) wrap(rt http.RoundTripper) http.RoundTripper {
 			q := req.URL.Query()
 			p.mu.Lock()
 			p.seen = append(p.seen, policyCollectionRead{watch: q.Get("watch") == "true",
-				selector: q.Get("labelSelector"), url: req.URL.String()})
+				labelSelector: q.Get("labelSelector"), fieldSelector: q.Get("fieldSelector"), url: req.URL.String()})
 			p.mu.Unlock()
 		}
 		return rt.RoundTrip(req)
@@ -627,12 +628,9 @@ func selectsAgentLabelled(selector string) bool {
 // that observes the watch would still pass, because the policies they plant
 // carry the label.
 //
-// So this measures the wire: every LIST and WATCH of the kind that the
-// manager's HTTP client makes must select assayd.dev/agent. The reconciler's
-// live reads go through a client of their own, outside the recording, because
-// §3.2's foreign-policy detection lists a run namespace's policies live and
-// unfiltered on purpose (authforeign.go): a foreign policy is exactly one the
-// filtered cache may not hold.
+// Measure both controller sources on the wire: the auth watch selects
+// assayd.dev/agent; the tool conflict watch is unfiltered but restricted to
+// the single configured Gateway namespace. Live checks use a separate client.
 func TestThePolicyWatchIsRegisteredOnTheFilteredGatewayCache(t *testing.T) {
 	rec := &policyCollectionReads{}
 	recorded := rest.CopyConfig(cfg)
@@ -651,23 +649,24 @@ func TestThePolicyWatchIsRegisteredOnTheFilteredGatewayCache(t *testing.T) {
 	eventually(t, "the Agent to be reconciled", func() bool { return reads.count(key) > 0 })
 
 	seen := rec.all()
-	watches := 0
+	authWatches, toolWatches := 0, 0
 	for _, r := range seen {
-		if r.watch {
-			watches++
-		}
-		if !selectsAgentLabelled(r.selector) {
-			t.Errorf("a %s of agentgatewaypolicies selects %q, not assayd.dev/agent: %s\n"+
-				"Some informer on the kind is not the gateway watch cache, so it holds every "+
-				"AgentgatewayPolicy it can see, cluster-wide in a real install.",
-				map[bool]string{true: "WATCH", false: "LIST"}[r.watch], r.selector, r.url)
+		switch {
+		case selectsAgentLabelled(r.labelSelector):
+			if r.watch {
+				authWatches++
+			}
+		case r.labelSelector == "" && r.fieldSelector == "" && strings.Contains(r.url, "/namespaces/"+ns+"/agentgatewaypolicies?"):
+			if r.watch {
+				toolWatches++
+			}
+		default:
+			t.Errorf("an AgentgatewayPolicy collection read is neither Agent-label filtered nor scoped to the tool Gateway namespace: %s", r.url)
 		}
 	}
-	if watches == 0 {
-		t.Fatalf("no WATCH of agentgatewaypolicies passed through the manager's client (%d LISTs), "+
-			"so nothing here measured the watch", len(seen))
+	if authWatches == 0 || toolWatches == 0 {
+		t.Fatalf("expected both policy watch scopes: got %d Agent-label watches and %d Gateway-namespace watches", authWatches, toolWatches)
 	}
-	t.Logf("measured %d collection reads of agentgatewaypolicies, %d of them WATCHes", len(seen), watches)
 }
 
 // --- the watches -----------------------------------------------------------

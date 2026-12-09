@@ -806,6 +806,11 @@ type AgentStatus struct {
 	// publication when the read-back lacks coordinates.
 	// +optional
 	ToolPolicy *ToolPolicyStatus `json:"toolPolicy,omitempty"`
+	// ToolIntentChecksums records the checksum of the immutable tool intent
+	// of each retained revision, keyed by its full SHA-256 revision digest.
+	// The published revision's checksum is retained until withdrawal.
+	// +optional
+	ToolIntentChecksums map[string]string `json:"toolIntentChecksums,omitempty"`
 	// Eval carries the last gate result. It is a printer column because it answers
 	// "why is this Held?", which a developer would otherwise reconstruct by
 	// reading conditions.
@@ -1232,12 +1237,21 @@ type ToolPolicyStatus struct {
 	// PolicyUID is the managed AgentgatewayPolicy's UID.
 	// +optional
 	PolicyUID types.UID `json:"policyUID,omitempty"`
+	// PolicySpecChecksum is the SHA-256 of the intended tool policy spec.
+	// +optional
+	PolicySpecChecksum string `json:"policySpecChecksum,omitempty"`
 	// BackendName is the AgentgatewayBackend's name the route's backendRef names.
 	// +optional
 	BackendName string `json:"backendName,omitempty"`
 	// BackendUID is the AgentgatewayBackend's UID when the route was published.
 	// +optional
 	BackendUID types.UID `json:"backendUID,omitempty"`
+	// BackendSpecChecksum is the SHA-256 of the approved Backend spec.
+	// +optional
+	BackendSpecChecksum string `json:"backendSpecChecksum,omitempty"`
+	// IntentFormat identifies the encoding used for the published tool intent.
+	// +optional
+	IntentFormat string `json:"intentFormat,omitempty"`
 	// ServingDigest is the full revision digest whose tool intent is published.
 	// +optional
 	ServingDigest string `json:"servingDigest,omitempty"`

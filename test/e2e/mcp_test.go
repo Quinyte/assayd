@@ -139,6 +139,15 @@ policyApplied:
 	gwSvc := gatewayService(t, ctx, gwNS, gwName)
 	mcpURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8081/mcp", gwSvc, gwNS)
 
+	// Reserve a separate source IP before the other probes start. All six
+	// limiter calls must share a source, and the allowlist checks must not
+	// spend any of that source's allowance.
+	const rateProbe = "probe-tool-rate"
+	t.Cleanup(func() {
+		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "assayd-e2e", Name: rateProbe}})
+	})
+	probe := startProbePod(t, ctx, rateProbe)
+
 	// Initialize the MCP session.
 	var initRes map[string]any
 	deadline = time.Now().Add(2 * time.Minute)
@@ -192,45 +201,37 @@ policyApplied:
 		t.Errorf("delete_everything refusal message is %q, want 'unknown resource'", msg)
 	}
 
-	// Rate limit test: 5 calls within the minute, 6th should be throttled.
-	// Make 4 more calls (we already made 1 call to echo_text above).
-	for i := 4; i <= 5; i++ {
-		out = mcpCall(t, ctx, fmt.Sprintf("mcp-call-%d", i), mcpURL, toolHost, i, "tools/call", map[string]any{
-			"name": "echo_text", "arguments": map[string]any{"text": fmt.Sprintf("call %d", i)},
-		})
-		if mcpText(t, out) == "" && out["error"] != nil {
-			t.Errorf("call %d failed unexpectedly: %+v", i, out)
+	// Rate limit test: five successes followed by the measured MCP throttle
+	// response. Bound the entire burst below the limiter's minute window.
+	burst, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for i := 1; i <= 6; i++ {
+		message := fmt.Sprintf("call %d", i)
+		raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": map[string]any{
+			"name": "echo_text", "arguments": map[string]any{"text": message},
+		}})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	// 6th call should be throttled (HTTP 200, result.isError: true, rate-limit text).
-	out = mcpCall(t, ctx, "mcp-call-throttled", mcpURL, toolHost, 6, "tools/call", map[string]any{
-		"name": "echo_text", "arguments": map[string]any{"text": "throttled"},
-	})
-	result, _ := out["result"].(map[string]any)
-	if result == nil {
-		// If we got an error, it might be a different kind of error.
-		if out["error"] != nil {
-			t.Logf("6th call got error (may be valid): %+v", out)
-		} else {
-			t.Errorf("6th call did not return a result or error: %+v", out)
+		reply, err := probe.exec(burst, fmt.Sprintf(
+			`curl -sS --max-time 5 -H 'Host: %s' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' --data '%s' -w '\n%%{http_code}' '%s'`,
+			toolHost, raw, mcpURL))
+		if err != nil {
+			t.Fatalf("limiter call %d: %v", i, err)
 		}
-	} else {
+		sep := strings.LastIndexByte(reply, '\n')
+		if sep < 0 || reply[sep+1:] != "200" {
+			t.Fatalf("limiter call %d: expected HTTP 200, got %q", i, reply)
+		}
+		out := decodeMCPReply(reply[:sep])
+		result, _ := out["result"].(map[string]any)
 		isError, _ := result["isError"].(bool)
-		if !isError {
-			t.Errorf("6th call should be throttled with isError=true: %+v", result)
-		} else {
-			// Check for rate limit text.
-			content, _ := result["content"].([]any)
-			if len(content) > 0 {
-				first, _ := content[0].(map[string]any)
-				text, _ := first["text"].(string)
-				if !strings.Contains(text, "rate limit") {
-					t.Errorf("throttled response text is %q, want 'rate limit'", text)
-				} else {
-					t.Logf("6th call throttled as expected: %s", text)
-				}
+		if i < 6 {
+			if text := mcpText(t, out); isError || text != "echo: "+message {
+				t.Fatalf("limiter call %d should succeed: %+v", i, out)
 			}
+		} else if !isError || !strings.Contains(mcpText(t, out), "rate limit exceeded") {
+			t.Fatalf("sixth call must return the MCP throttle response: %+v", out)
 		}
 	}
 
@@ -695,8 +696,10 @@ func mcpCall(t *testing.T, ctx context.Context, tag, url, host string, id int, m
 		"curl -sS --max-time 20 -X POST -H 'Host: %s' -H 'Content-Type: application/json' "+
 			"-H 'Accept: application/json, text/event-stream' -d '%s' -o /dev/termination-log %s; exit 0",
 		host, string(raw), url)
-	body := runProbe(t, ctx, tag, cmd)
+	return decodeMCPReply(runProbe(t, ctx, tag, cmd))
+}
 
+func decodeMCPReply(body string) map[string]any {
 	payload := body
 	for _, line := range strings.Split(body, "\n") {
 		if after, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {

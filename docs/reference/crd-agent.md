@@ -2583,6 +2583,15 @@ from the one that superseded it.<br/>
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b>toolIntentChecksums</b></td>
+        <td>map[string]string</td>
+        <td>
+          ToolIntentChecksums records the checksum of the immutable tool intent
+of each retained revision, keyed by its full SHA-256 revision digest.
+The published revision's checksum is retained until withdrawal.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b><a href="#agentstatustoolpolicy">toolPolicy</a></b></td>
         <td>object</td>
         <td>
@@ -3601,6 +3610,13 @@ publication when the read-back lacks coordinates.
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b>backendSpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          BackendSpecChecksum is the SHA-256 of the approved Backend spec.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b>backendUID</b></td>
         <td>string</td>
         <td>
@@ -3615,6 +3631,13 @@ publication when the read-back lacks coordinates.
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b>intentFormat</b></td>
+        <td>string</td>
+        <td>
+          IntentFormat identifies the encoding used for the published tool intent.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b>materialName</b></td>
         <td>string</td>
         <td>
@@ -3626,6 +3649,13 @@ publication when the read-back lacks coordinates.
         <td>string</td>
         <td>
           PolicyName is the managed AgentgatewayPolicy's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policySpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          PolicySpecChecksum is the SHA-256 of the intended tool policy spec.<br/>
         </td>
         <td>false</td>
       </tr><tr>

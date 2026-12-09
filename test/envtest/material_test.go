@@ -1138,18 +1138,27 @@ func TestToolMaterialGCKeepsRetainedRevision(t *testing.T) {
 	ns := newNamespace(t)
 	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"P": "v0"})
 
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+
+	// Create an approved Backend.
+	const backendName = "toolgc-backend"
+	mustCreateApprovedBackendIn(t, r.Gateway.Namespace, backendName, "mcp.example.com", 8080)
+
 	// Create an Agent with a tool binding.
 	a := mustCreateAgent(t, ns, "toolgc", func(a *assaydv1alpha1.Agent) {
 		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
 		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
 			Name:         "gc-test-binding",
-			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "nonexistent-backend"},
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: backendName},
 			AllowedTools: []string{"echo"},
 		}}
 	})
-	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
-	settle(t, r, a)
+	first := settle(t, r, a)
+	firstDigest := first.Status.CandidateRevisionDigest
+	if firstDigest == "" || first.Status.ToolIntentChecksums[firstDigest] == "" {
+		t.Fatal("setup: the initial candidate must have a recorded tool intent checksum")
+	}
 
 	// Record the initial revision's tool material name.
 	rev0 := revisionOf(t, ns, a.Spec)
@@ -1211,10 +1220,16 @@ func TestToolMaterialGCKeepsRetainedRevision(t *testing.T) {
 		t.Errorf("%d tool material objects survive; want ≤4: %v", len(cms.Items), got)
 	}
 
-	// If no tool material exists, attestation likely blocked all publication.
-	// This is expected when no Backend is approved.
+	// With an approved Backend, we should have tool material.
 	if len(cms.Items) == 0 {
-		t.Skip("no tool material ConfigMaps created (attestation blocked); GC behavior not testable")
+		t.Fatal("no tool material ConfigMaps created; expected some with an approved Backend")
+	}
+	status := liveAgent(t, a).Status
+	if _, kept := status.ToolIntentChecksums[firstDigest]; kept {
+		t.Errorf("retired revision %s still has a tool intent checksum", firstDigest)
+	}
+	if status.ToolIntentChecksums[status.ActiveRevisionDigest] == "" {
+		t.Fatal("serving revision lost its tool intent checksum")
 	}
 }
 

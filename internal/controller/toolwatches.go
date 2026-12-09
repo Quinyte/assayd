@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,12 +23,21 @@ import (
 
 // Design 30 §Watches: tool policy watches.
 //
-// Three watches enqueue Agents whose tool policy may need to change:
+// Four watches enqueue Agents whose tool policy may need to change:
 // (a) AgentgatewayBackends in the Gateway namespace → Agents whose active binding
 //     names the Backend, or whose status.toolPolicy.backendName names it.
 // (b) ConfigMap/<operator-ns>/assayd-tool-attestation → every Agent with a tool
 //     binding or a non-empty status.toolPolicy.
 // (c) the assayd Gateway (labels and listeners) → every Agent with a tool binding.
+// (d) AgentgatewayPolicies in the Gateway namespace → Agents with published tool
+//     routes or active tool bindings, so that foreign limiter policies trigger
+//     live conflict detection (design 30's "Limiter override detection").
+//
+// Watch (d) is DISTINCT from gatewaywiring.go's policy watch, which filters to
+// Agent-labelled policies and maps by those labels. A foreign limiter policy —
+// one that could override the managed rate limit — does not carry the Agent
+// label, so it cannot trigger the gatewaywiring watch. This watch sees ALL
+// policies in the Gateway namespace and maps them to relevant Agents.
 
 // AgentToolBackendIndex indexes Agents by the Backend name they reference.
 // An Agent appears in this index if:
@@ -78,8 +88,8 @@ func NewAgentgatewayBackend() *unstructured.Unstructured {
 }
 
 // toolSources builds the tool policy watches: Backends, the attestation
-// ConfigMap, and the Gateway. All read through a cache scoped to objects they
-// can map.
+// ConfigMap, the Gateway, and foreign policies. All read through caches scoped
+// to the objects they can map.
 func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error) {
 	// Build a cache scoped to the Gateway namespace for Backends.
 	backendOpts := cache.Options{
@@ -119,7 +129,8 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		return nil, err
 	}
 
-	// Build a cache scoped to the Gateway namespace for the Gateway itself.
+	// The chart grants list/watch only for the named Gateway, so the
+	// informer requests must also select metadata.name at the API server.
 	gwOpts := cache.Options{
 		HTTPClient: mgr.GetHTTPClient(),
 		Scheme:     mgr.GetScheme(),
@@ -127,6 +138,7 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		ByObject: map[client.Object]cache.ByObject{
 			&gatewayv1.Gateway{}: {
 				Namespaces: map[string]cache.Config{r.Gateway.Namespace: {}},
+				Field:      fields.OneTermEqualSelector("metadata.name", r.Gateway.Name),
 			},
 		},
 	}
@@ -135,6 +147,29 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		return nil, err
 	}
 	if err := mgr.Add(gwCache); err != nil {
+		return nil, err
+	}
+
+	// (d) Build a cache scoped to the Gateway namespace for ALL policies.
+	// Design 30 "Limiter override detection": its scope is the Gateway
+	// namespace, listed live and unfiltered, so foreign policies that could
+	// override the managed rate limit trigger conflict detection. This is
+	// DISTINCT from gatewaywiring.go's Agent-labelled policy watch.
+	policyOpts := cache.Options{
+		HTTPClient: mgr.GetHTTPClient(),
+		Scheme:     mgr.GetScheme(),
+		Mapper:     mgr.GetRESTMapper(),
+		ByObject: map[client.Object]cache.ByObject{
+			NewAgentgatewayPolicy(): {
+				Namespaces: map[string]cache.Config{r.Gateway.Namespace: {}},
+			},
+		},
+	}
+	policyCache, err := cache.New(mgr.GetConfig(), policyOpts)
+	if err != nil {
+		return nil, err
+	}
+	if err := mgr.Add(policyCache); err != nil {
 		return nil, err
 	}
 
@@ -148,6 +183,9 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		// (c) Gateway changes → all Agents with tool bindings
 		source.Kind(gwCache, &gatewayv1.Gateway{},
 			handler.TypedEnqueueRequestsFromMapFunc(r.gatewayToToolAgents)),
+		// (d) Policy changes → Agents with published tool routes or active bindings
+		source.Kind[client.Object](policyCache, NewAgentgatewayPolicy(),
+			handler.EnqueueRequestsFromMapFunc(r.foreignPolicyToAgents)),
 	}, nil
 }
 
@@ -217,6 +255,50 @@ func (r *AgentReconciler) gatewayToToolAgents(ctx context.Context, gw *gatewayv1
 	for i := range agents.Items {
 		a := &agents.Items[i]
 		if len(a.Spec.Tools) > 0 {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+		}
+	}
+	return out
+}
+
+// foreignPolicyToAgents maps a policy change in the Gateway namespace to Agents
+// with published tool routes or active tool bindings. It enqueues for ANY
+// policy change, not just Agent-labelled ones, because a foreign limiter policy
+// (one without the Agent label) could override the managed tool rate limit.
+//
+// Design 30 "Limiter override detection": "Its scope is the Gateway namespace,
+// listed live and unfiltered." The list is live at reconcile time, but without
+// this watch, Agents would not be re-enqueued when such policies are created,
+// updated, or deleted.
+//
+// The existing gatewaywiring.go policy watch filters to Agent-labelled policies
+// and maps by those labels. A foreign limiter — one authored by an administrator
+// to restrict traffic to the Gateway or its listeners — carries no Agent label,
+// so it cannot trigger that watch. This handler fills that gap.
+func (r *AgentReconciler) foreignPolicyToAgents(ctx context.Context, o client.Object) []reconcile.Request {
+	// Labels do not prove a policy is managed. Filter by the features the
+	// tool conflict check actually reads, including foreign labelled objects.
+	policy, ok := o.(*unstructured.Unstructured)
+	if !ok || (!hasLocalRateLimit(policy) && !hasMCPAuthorization(policy)) {
+		return nil
+	}
+
+	// List Agents with published tool routes or active tool bindings.
+	// Published tool routes: conflict detection matters because traffic flows.
+	// Active bindings without publication: they will reconcile and check conflicts.
+	var agents assaydv1alpha1.AgentList
+	if err := r.List(ctx, &agents); err != nil {
+		log.FromContext(ctx).Error(err, "list Agents for foreign policy change",
+			"policy", o.GetNamespace()+"/"+o.GetName())
+		return nil
+	}
+
+	out := make([]reconcile.Request, 0)
+	for i := range agents.Items {
+		a := &agents.Items[i]
+		hasPublishedToolRoute := a.Status.ToolPolicy != nil && a.Status.ToolPolicy.RouteName != ""
+		hasActiveToolBinding := len(a.Spec.Tools) > 0 && a.Spec.Tools[0].BackendRef != nil
+		if hasPublishedToolRoute || hasActiveToolBinding {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 		}
 	}
