@@ -74,11 +74,13 @@ reasons:
       re-create the object, because it converges only the desired revision. A
       missing Service, or one it cannot read, raises nothing. A non-transient
       error from the gateway step later in the same pass replaces this reason
-      on `Ready`, and on `Degraded` for a served Agent. The message's remedy is
-      to revert the spec edit or to wait for the new revision to promote; it
-      never says to delete the Service, which leaves the route naming nothing.
+      on `Ready`, and on `Degraded` for a served Agent. Restore the inputs that
+      produced the active revision so the operator can repair its recorded
+      Service, or resolve the candidate's blockers so it can promote.
     traffic: not-withdrawn
-    note: The route keeps naming the active revision; the report is that its ClusterIP is gone.
+    note: >-
+      The report does not verify a Gateway route or endpoint reachability.
+      If a route still names the Service, leave it in place.
     disagreement: >-
       Design 03 A81 describes `Ready` and `Degraded` reading
       `ServingRouteNotAccepted` on a pass where the Gateway refuses a served
@@ -340,14 +342,13 @@ reasons:
 
   - reason: Available
     state: >-
-      A revision is serving. Four distinct passes reach this reason: a rollout in
-      flight, a promotion held because the `-auth` input does not compile, a
-      promotion held for gates with an earlier revision active, and a completed
-      promotion.
+      An active revision is selected. This reason is used during rollout, after
+      promotion, and when a candidate is held for auth, gates, or unavailable
+      revision material. It is a controller report, not a traffic probe.
     operator: >-
-      Sets `Ready=True` and the phase — `Ready` for the rollout and the completed
-      promotion, `Held` for the two holds — then goes on to converge the serving
-      route on `status.activeRevision`.
+      Sets `Ready=True`, phase `Ready` for rollout or completed promotion and
+      `Held` for a hold. Subsequent active-Service and Gateway checks can withhold
+      Ready; Gateway convergence uses `status.activeRevision`.
     traffic: not-withdrawn
 
   - reason: AwaitingGates
@@ -387,6 +388,44 @@ reasons:
       The pass returns before the gateway step, so a route already published
       stays published even though the namespace record it depends on cannot be
       read.
+
+  - reason: CandidateMaterialHoldNotReasserted
+    state: >-
+      A prior pass set `Progressing=True/CandidateMaterialUnavailable` for a
+      candidate whose material could not be copied, and this pass did not
+      reassert that hold. The spec may have reverted, the material may have
+      recovered, or a different exit may have returned first. This reason
+      does not imply no other rollout is in progress.
+    operator: >-
+      Sets `Progressing=False` with this reason. Status derivation seeds a
+      stored `Progressing=True/CandidateMaterialUnavailable` as
+      `False/CandidateMaterialHoldNotReasserted` at the start, so a fresh
+      report from an ordinary rollout or a newly derived hold overrides it.
+    traffic: not-withdrawn
+    note: >-
+      A status-writing pass that never reaches the rollout switch can publish
+      this default without changing the diagnosis or retry of its own exit.
+
+  - reason: CandidateMaterialUnavailable
+    state: >-
+      A candidate revision's material (the immutable copies of referenced
+      ConfigMaps and Secrets) could not be created: a typed mismatch with an
+      existing object, an object in terminating state, or a transient error.
+      The active Deployment was verified available; this reason alone does
+      not establish reachability through the active Service or Gateway.
+    operator: >-
+      Sets `RevisionMaterialUnavailable=True` with the actual `MaterialInvalid`
+      or `MaterialUnavailable` cause, sets `Progressing=True` with this reason
+      naming the candidate. Sets phase `Held` and `Ready=True/Available`
+      naming the active, subject to the active-Service and Gateway checks.
+      Does not newly record or render the candidate or run the revision
+      garbage sweep. Retries a mismatch at `CardDriftInterval` or an earlier
+      Gateway retry; a transient error uses queue backoff.
+    traffic: not-withdrawn
+    note: >-
+      The hold is taken only when the active Deployment is verified available.
+      An unavailable active, a pinned revision, or the first revision takes the
+      existing early exit instead.
 
   - reason: CandidateNotAvailable
     state: >-
@@ -1080,17 +1119,14 @@ reasons:
       the user to remove; the operator will not delete it. (Matching content
       with wrong provenance is restamped, not refused.)
     operator: >-
-      Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`,
-      phase `Degraded`, and returns with no error — terminal until a human acts.
-      A candidate-only failure — material for a new revision unavailable while
-      an earlier revision is healthy — also degrades the Agent; a hold that keeps
-      `Ready=True` is tracked in #245.
+      Sets `RevisionMaterialUnavailable=True` with this reason. An eligible
+      candidate is held under `CandidateMaterialUnavailable` and retried at
+      `CardDriftInterval` or an earlier Gateway retry. Other revisions take
+      the early exit with `Ready=False`, phase `Degraded`, and no retry from
+      the material failure itself.
     traffic: not-withdrawn
-    disagreement: >-
-      Design 02 (§ on revision material, and amendments A41 and A72) specifies
-      that a revision whose material cannot be vouched for goes to WEIGHT 0. The
-      code sets the conditions and the phase and returns before the gateway step,
-      so no weight is changed and no route is stripped. Reported, not settled.
+    note: >-
+      The material failure does not change traffic weight or withdraw a route.
 
   - reason: MaterialUnavailable
     state: >-
@@ -1098,15 +1134,12 @@ reasons:
       is not a typed material error — an RBAC refusal, an unavailable API server,
       cache lag, or a terminating copy blocking recreation.
     operator: >-
-      Sets `RevisionMaterialUnavailable=True` with this reason and `Ready=False`,
-      phase `Degraded`, and RETURNS THE ERROR so the queue retries with backoff.
-      A candidate-only failure — material for a new revision unavailable while
-      an earlier revision is healthy — also degrades the Agent; a hold that keeps
-      `Ready=True` is tracked in #245.
+      Sets `RevisionMaterialUnavailable=True` with this reason. An eligible
+      candidate is held under `CandidateMaterialUnavailable`; other revisions
+      take the early exit with `Ready=False`, phase `Degraded`. The transient
+      error is returned for queue backoff unless a Gateway or status-write
+      error takes precedence on the hold path.
     traffic: not-withdrawn
-    disagreement: >-
-      The same design-versus-code conflict as `MaterialInvalid`: design 02 says
-      weight 0; the code changes no weight.
 
   - reason: NameCollision
     state: >-
@@ -1406,10 +1439,10 @@ reasons:
       condition carries `MaterialUnavailable` or `MaterialInvalid` on the same
       pass. Phase `Degraded`.
     traffic: not-withdrawn
-    disagreement: >-
-      Design 02 §3 and amendments A41 and A72 say the revision's route goes to
-      weight 0 here. The code returns before the gateway step and changes no
-      weight. Reported, not settled.
+    note: >-
+      This Ready reason is from the early exit, not the candidate hold in
+      design 02 A86. The early exit runs before Gateway convergence and
+      neither changes traffic weight nor withdraws a route.
 
   - reason: RevisionServiceNotRecorded
     state: >-
