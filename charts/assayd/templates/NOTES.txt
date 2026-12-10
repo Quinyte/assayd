@@ -51,6 +51,13 @@ Install guide:
 https://github.com/Quinyte/assayd/blob/main/docs/install.md#path-a-published-chart-050-bring-your-own-gateway
 {{- end }}
 
+{{ if ((.Values.gateway | default dict).ingressPolicy | default dict).enabled -}}
+Ingress NetworkPolicy is enabled. The operator allows the configured Gateway
+and operator Pods in managed run namespaces; enforcement depends on your CNI.
+Turning this option off does not remove policies already written. See:
+https://github.com/Quinyte/assayd/blob/main/docs/install.md#optional-ingress-networkpolicy
+
+{{ end -}}
 Check agent status:
 
   kubectl get agent <name> -o jsonpath='{.status.auth}{"\n"}{.status.conditions}'

@@ -1014,6 +1014,35 @@ reasons:
       It also SWEEPS nothing. Teardown on disable is not implemented, so a route
       left behind by a previously-enabled install goes on serving.
 
+  - reason: IngressPolicyCollision
+    state: >-
+      A NetworkPolicy named `assayd-ingress` exists in the run namespace that
+      this operator did not create: the OwnerReference to the namespace is
+      absent or names a different namespace UID. Design 07 A10.
+    operator: >-
+      Sets `RunNamespaceUnavailable=True` with this reason, `Ready=False` and
+      `Degraded=True`, phase `Degraded`, and returns before workload or route
+      convergence. The pass requeues at `CardDriftInterval`; a human must
+      delete the foreign policy.
+    traffic: not-withdrawn
+    note: >-
+      The operator does not delete the foreign policy or withdraw existing
+      traffic. Workload and route convergence pause until the collision clears.
+
+  - reason: IngressPolicyUnverifiable
+    state: >-
+      The ingress NetworkPolicy (design 07 A10) cannot be read, created, or
+      updated. The API server refused the request, possibly due to RBAC,
+      admission, or a race.
+    operator: >-
+      Sets `RunNamespaceUnavailable=True` with this reason, `Ready=False`,
+      phase `Pending`, and returns before workload or route convergence.
+      The pass requeues at 5 s.
+    traffic: not-withdrawn
+    note: >-
+      Existing traffic is not withdrawn. Workload and route convergence pause;
+      recovery is automatic when the API error clears.
+
   - reason: Governed
     state: >-
       Either exactly one gateway replica is declared and at least one was probed,

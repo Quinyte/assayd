@@ -61,6 +61,8 @@ The file opens by saying:
 | [`gateway.servingUrl`](#gatewayservingurl) | `""` |
 | [`gateway.namespace`](#gatewaynamespace) | `""` |
 | [`gateway.hostnameSuffix`](#gatewayhostnamesuffix) | `assayd.internal` |
+| [`gateway.ingressPolicy.enabled`](#gatewayingresspolicyenabled) | `false` |
+| [`gateway.ingressPolicy.gatewayPodLabels`](#gatewayingresspolicygatewaypodlabels) | `{}` |
 | [`admission.extraOperators`](#admissionextraoperators) | `[]` |
 | [`admission.apiKeyWriters.users`](#admissionapikeywritersusers) | `[]` |
 | [`admission.apiKeyWriters.groups`](#admissionapikeywritersgroups) | `[system:masters]` |
@@ -211,7 +213,7 @@ Whether the chart creates the operator's namespace (and so a Gateway namespace t
 
 ## `gateway`
 
-A group of 7 key(s).
+A group of 8 key(s).
 
 ### `gateway.enabled`
 
@@ -254,6 +256,24 @@ Gateway namespace. With managed=false, empty falls back to .Values.namespace. It
 **Default:** `assayd.internal`
 
 Hostname suffix for serving routes: <agent>.<ns>.<suffix>. No DNS is created.
+
+### `gateway.ingressPolicy`
+
+A group of 2 key(s).
+
+Design 07 A10: opt-in ingress-only NetworkPolicy for run namespaces. When enabled, each run namespace gets an assayd-ingress policy allowing ingress only from the Gateway dataplane pods and the operator pods.
+
+#### `gateway.ingressPolicy.enabled`
+
+**Default:** `false`
+
+Enable ingress policy. Requires gateway.enabled=true and explicit gatewayPodLabels. Default false (no NetworkPolicy created).
+
+#### `gateway.ingressPolicy.gatewayPodLabels`
+
+**Default:** `{}`
+
+Pod labels selecting the Gateway's serving dataplane pods. Must be explicitly non-empty when ingressPolicy.enabled=true. These labels must match the pods of the agentgateway proxy deployment. Example: {"app": "agentgateway", "gateway.networking.k8s.io/gateway-name": "assayd"}
 
 ## `admission`
 

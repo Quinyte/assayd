@@ -489,6 +489,11 @@ func (r *AgentReconciler) ensureRunNamespace(ctx context.Context, agent *assaydv
 		if err := r.swapBinding(ctx, b, bindingBound); err != nil {
 			return "", err
 		}
+		// Design 07 A10: ensure the ingress policy BEFORE returning, while
+		// the lock is held and before any workload is created.
+		if err := r.ensureIngressPolicy(ctx, desired); err != nil {
+			return "", err
+		}
 		return runName, nil
 
 	case b.state == bindingCreating:
@@ -549,7 +554,11 @@ func (r *AgentReconciler) ensureRunNamespace(ctx context.Context, agent *assaydv
 			"cluster rights, whatever its labels say", ns.UID, b.runNamespaceUID))
 
 	case b.state == bindingBound:
-		// Check 14.
+		// Check 14. Converge ingress before unrelated label or mirror
+		// writes: an existing workload keeps serving if those writes fail.
+		if err := r.ensureIngressPolicy(ctx, &ns); err != nil {
+			return "", err
+		}
 		installUID, err := r.installIdentity(ctx)
 		if err != nil {
 			return "", err
@@ -559,6 +568,11 @@ func (r *AgentReconciler) ensureRunNamespace(ctx context.Context, agent *assaydv
 		}
 		if err := r.mirrorInto(ctx, &source, runName); err != nil {
 			return "", err
+		}
+		if r.IngressPolicy.Enabled {
+			if err := r.verifyIngressNamespace(ctx, &ns); err != nil {
+				return "", err
+			}
 		}
 		return runName, nil
 	}
