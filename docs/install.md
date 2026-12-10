@@ -1,6 +1,6 @@
 # Installing assayd
 
-This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway.
+This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
 **What you get:** authentication and the eval gate. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
 
