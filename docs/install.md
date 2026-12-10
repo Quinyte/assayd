@@ -8,7 +8,7 @@ This guide takes a fresh cluster to a working assayd install with the gateway en
 - **EvalSuite CRD absent**: `GatesSkipped=True/EvalSuiteCRDAbsent`.
 - **Admitted rollback pin**: `GatesBypassed=True/PinnedRollback` — unless the eval record already says Passed for that revision, in which case the pin serves without a bypass message.
 
-Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). No budget, rate limit or operator-compiled tool filter is enforced (a hand-authored allowlist is); no NetworkPolicy is created. See [Not shipped today](#9-not-shipped-today).
+Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). No budget, rate limit or operator-compiled tool filter is enforced (a hand-authored allowlist is). Ingress NetworkPolicy is [opt-in](#optional-ingress-networkpolicy). See [Not shipped today](#9-not-shipped-today).
 
 ## Prerequisites
 
@@ -180,6 +180,40 @@ kubectl -n "${OPERATOR_NS:?}" wait pod \
 kubectl -n assayd-gateway get gateway assayd
 kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
+
+### Optional ingress NetworkPolicy
+
+On a CNI that enforces Kubernetes NetworkPolicy, set these chart values on a
+gateway-enabled install:
+
+```yaml
+gateway:
+  enabled: true
+  ingressPolicy:
+    enabled: true
+    gatewayPodLabels:
+      gateway.networking.k8s.io/gateway-name: assayd  # Example only; verify on your dataplane Pods.
+```
+
+Use stable labels that identify only the **serving Gateway proxy Pods** in
+`gateway.namespace`. Check the serving Service's selector and its Pods; don't
+select the Gateway controller or use the Gateway object's own labels. A wrong
+selector can block traffic even while Kubernetes accepts the policy. The chart
+derives the operator Pod selector from its Deployment for direct Agent Card
+reads and candidate evals. Restrict who can create Pods or change Pod labels
+in both source namespaces: these selectors match labels, not ServiceAccounts.
+
+The operator writes `NetworkPolicy/assayd-ingress` in each managed run
+namespace. It restricts **ingress** only and does not replace authentication.
+Kubernetes combines allow rules from all policies selecting a Pod; audit other
+policies and verify permitted Gateway traffic and blocked direct traffic on
+your CNI. The default kind CNI does not enforce this policy.
+
+Disabling the flag or rolling back the chart does **not** remove policies
+already written. To intentionally restore direct access after disabling, have
+a cluster administrator verify and delete `assayd-ingress` by name in each
+intended run namespace. Do not delete other policies. Uninstalling while
+retaining run namespaces also retains their ingress policies.
 
 ## 4. API keys
 
@@ -644,7 +678,7 @@ cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
 - Budget, rate limiting and tool allowlisting at the gateway (operator-compiled; manual publication works today—see [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually-path-a-only))
-- NetworkPolicy (WS-2c, in v0.6 scope)
+- Egress NetworkPolicy (the [opt-in policy](#optional-ingress-networkpolicy) restricts ingress only)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions
 - SPIRE integration

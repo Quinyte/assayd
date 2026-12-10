@@ -12,6 +12,28 @@ metadata:
 # forever while reporting Ready. TestChartRBACMatchesGeneratedRules keeps the
 # copy honest.
 {{ .Files.Get "files/operator-rules.yaml" }}
+{{- /* Design 07 A10: conditional NetworkPolicy RBAC when ingress policy is enabled */ -}}
+{{- $ingressEnabled := ((.Values.gateway | default dict).ingressPolicy | default dict).enabled | default false -}}
+{{- if $ingressEnabled }}
+# Design 07 A10: NetworkPolicy RBAC for ingress policy.
+# create: unrestricted (the policy is created by name in each run namespace).
+# get, update: restricted to the fixed name assayd-ingress.
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  resourceNames:
+  - assayd-ingress
+  verbs:
+  - get
+  - update
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

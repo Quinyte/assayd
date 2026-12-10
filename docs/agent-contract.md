@@ -61,7 +61,7 @@ The responder implements one method of A2A 1.0's HTTP+JSON binding, `SendMessage
 
 The e2e sends requests with `Content-Type: application/json`, and the responder does not check the request's media type. It implements no other method: no `GetTask`, no streaming, no push notifications.
 
-Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. The agent can still receive an unauthenticated request directly: no NetworkPolicy is created, so anything that can reach the agent's Service bypasses the gateway. `docs/install.md` walks through the auth smoke test.
+Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. By default the agent can still receive an unauthenticated request directly: anything that can reach its revision Service bypasses the gateway. The [opt-in ingress NetworkPolicy](install.md#optional-ingress-networkpolicy) limits that path to configured Gateway and operator Pods on an enforcing CNI. It is not authentication and does not restrict egress. `docs/install.md` walks through the auth smoke test.
 
 ## What the operator injects
 

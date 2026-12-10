@@ -113,6 +113,13 @@ spec:
             # startup.
             - --gateway-serving-url={{ . }}
             {{- end }}
+            {{- /* Design 07 A10: ingress policy flags */ -}}
+            {{- $ingressEnabled := ((.Values.gateway | default dict).ingressPolicy | default dict).enabled | default false -}}
+            {{- if $ingressEnabled }}
+            - --ingress-policy-enabled=true
+            - {{ printf "--gateway-pod-labels=%s" (.Values.gateway.ingressPolicy.gatewayPodLabels | toJson) | quote }}
+            - {{ printf "--operator-pod-labels=%s" (include "assayd.operator.selectorLabels" . | fromYaml | toJson) | quote }}
+            {{- end }}
             - --health-probe-bind-address=:8081
             {{- if .Values.operator.metrics.enabled }}
             - --metrics-bind-address=:{{ .Values.operator.metrics.port }}

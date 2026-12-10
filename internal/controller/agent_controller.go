@@ -173,6 +173,10 @@ type AgentReconciler struct {
 	// what P1 ships, and NewAgentReconciler refuses an enabled one that names no
 	// Gateway.
 	Gateway GatewayConfig
+	// IngressPolicy is the design 07 A10 opt-in ingress-only NetworkPolicy
+	// configuration. Zero value — disabled — is the default, and enabling
+	// requires gateway.enabled=true and explicit non-empty GatewayPodLabels.
+	IngressPolicy IngressPolicyConfig
 	// AuthProbe sends `Create`'s anonymous probe (design 03 §3.3.3). Nil means
 	// the HTTP probe to Gateway.ServingURL; envtest injects §8.1's oracle.
 	AuthProbe AuthProber
@@ -460,7 +464,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// candidate, not serve new behaviour under the old revision's gate result.
 	resolved, buffers, unresolved, err := r.resolveEnvSources(ctx, &agent)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(err, r.convergeIngressPolicyOnly(ctx, &agent))
 	}
 
 	// `desired` NAMES the revision; `desiredDigest` IDENTIFIES it. Every equality
@@ -477,11 +481,12 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 		// readable is found within it with no Agent event (design 02 A80). A
 		// hash or digest error with every source resolved keeps no requeue,
 		// since only a spec write ends it.
-		res := ctrl.Result{}
+		after := time.Duration(0)
 		if len(unresolved) > 0 {
-			res = ctrl.Result{RequeueAfter: CardDriftInterval}
+			after = CardDriftInterval
 		}
-		return res, r.reportUnresolvedSources(ctx, &agent, status, conds, unresolved, err)
+		ingressRetry, writeErr := r.reportUnresolvedSources(ctx, &agent, status, conds, unresolved, err)
+		return ctrl.Result{RequeueAfter: earliest(after, ingressRetry)}, writeErr
 	}
 	desired := desiredDigest[:revision.HashLength]
 	// The digest the current spec mints, kept after a pin puts the pinned
@@ -1842,10 +1847,10 @@ func resolveEnvSourcesFrom(ctx context.Context, reader client.Reader, agent *ass
 	return out, buffers, unresolved, nil
 }
 
-// reportUnresolvedSources is the A20 failure path: no revision, no workload, and
-// a condition naming what could not be read.
+// reportUnresolvedSources is the A20 failure path: no new revision or workload,
+// and a condition naming what could not be read.
 func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *assaydv1alpha1.Agent,
-	status *assaydv1alpha1.AgentStatus, conds *conditionSet, unresolved []revision.SourceRef, cause error) error {
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, unresolved []revision.SourceRef, cause error) (time.Duration, error) {
 	r.assessGates(agent, r.gateModeOf(agent), conds, "", "")
 	r.assessSandbox(agent, conds)
 	r.assessTaskState(agent, status, conds)
@@ -1864,9 +1869,28 @@ func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *as
 	conds.set(assaydv1alpha1.CondEnvSourceUnresolved, metav1.ConditionTrue, "Unresolved", msg)
 	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "EnvSourceUnresolved", msg)
 	status.Phase = assaydv1alpha1.PhasePending
+
+	// Existing workloads still need ingress convergence (Design 07 A10).
+	// Keep the material diagnosis; report and retry ingress independently.
+	var retryAfter time.Duration
+	if err := r.convergeIngressPolicyOnly(ctx, agent); err != nil {
+		rerr := (*runNamespaceError)(nil)
+		if errors.As(err, &rerr) {
+			conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, rerr.reason, rerr.message)
+			retryAfter = 5 * time.Second
+			if rerr.terminal {
+				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "RunNamespaceUnavailable", rerr.message)
+				status.Phase = assaydv1alpha1.PhaseDegraded
+				retryAfter = CardDriftInterval
+			}
+		} else {
+			return 0, err
+		}
+	}
+
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
-	return r.writeStatus(ctx, agent, status)
+	return retryAfter, r.writeStatus(ctx, agent, status)
 }
 
 func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string,

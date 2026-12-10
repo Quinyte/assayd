@@ -94,6 +94,19 @@ gateway:
   # Hostname suffix for serving routes: <agent>.<ns>.<suffix>. No DNS is created.
   hostnameSuffix: assayd.internal
 
+  # Design 07 A10: opt-in ingress-only NetworkPolicy for run namespaces.
+  # When enabled, each run namespace gets an assayd-ingress policy allowing
+  # ingress only from the Gateway dataplane pods and the operator pods.
+  ingressPolicy:
+    # Enable ingress policy. Requires gateway.enabled=true and explicit
+    # gatewayPodLabels. Default false (no NetworkPolicy created).
+    enabled: false
+    # Pod labels selecting the Gateway's serving dataplane pods. Must be
+    # explicitly non-empty when ingressPolicy.enabled=true. These labels
+    # must match the pods of the agentgateway proxy deployment.
+    # Example: {"app": "agentgateway", "gateway.networking.k8s.io/gateway-name": "assayd"}
+    gatewayPodLabels: {}
+
 admission:
   # Additional identities permitted to write assayd.dev namespace labels AND that
   # get all other operator admission privileges (key-set writes, policy writes).

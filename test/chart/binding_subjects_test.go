@@ -134,6 +134,10 @@ func bindingProfiles() []bindingProfile {
 				"--set", "operator.image.tag=0.0.0-moved", "--set", "operator.image.repository=my.registry/assayd-operator"),
 			namespace: "assayd-elsewhere", gatewayNamespace: "agentgateway-system", gateway: true,
 		},
+		// Design 07 A10: ingress policy RBAC
+		defaultBindingProfile("ingress policy enabled", append(append([]string{}, gatewayOn...),
+			"--set", "gateway.ingressPolicy.enabled=true",
+			"--set", "gateway.ingressPolicy.gatewayPodLabels.app=agentgateway")),
 	)
 	return ps
 }
@@ -309,6 +313,9 @@ var rbacTemplateValues = map[string]bool{
 	"admission.backendWriters":        true,
 	"admission.backendWriters.users":  true,
 	"admission.backendWriters.groups": true,
+	// Design 07 A10: ingress policy RBAC. Off by default, enabled by the
+	// "ingress policy enabled" profile.
+	"gateway.ingressPolicy": true,
 }
 
 // rbacKind matches any mention of a role or binding kind: Role, ClusterRole,

@@ -351,6 +351,7 @@ jobs:
         env:
           DISTRO: ${{ matrix.distro }}
           CLUSTER: ${{ matrix.cluster }}
+          ASSAYD_E2E_DISPOSABLE_CLUSTER: '1' # The named k3d cluster belongs to this ephemeral runner.
 
       - name: operator logs on failure
         if: failure() && needs.changes.outputs.code != 'false'

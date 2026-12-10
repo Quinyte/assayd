@@ -68,7 +68,7 @@ cleanup() {
     echo "==> KEEP=1: kubeconfig ${KUBECONFIG} kept${OWNED_CLUSTER:+, cluster ${OWNED_CLUSTER} left up}"
     return
   fi
-  rm -f "${KUBECONFIG}"
+  rm -f "${KUBECONFIG}" "${KUBECONFIG}.ingress-baseline"
   if [ -n "${OWNED_CLUSTER}" ]; then
     echo "==> deleting ${OWNED_CLUSTER}, the cluster this run created"
     k3d cluster delete "${OWNED_CLUSTER}" >/dev/null 2>&1 || true
@@ -594,4 +594,38 @@ EOF
 fi
 
 echo "==> running e2e suite"
-ASSAYD_E2E=1 go test ./test/e2e/... -count=1 -timeout 20m -v ${E2E_RUN:+-run "${E2E_RUN}"}
+ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 20m -v ${E2E_RUN:+-run "${E2E_RUN}"}
+
+# The direct-Service tests require the ordinary opt-out tier. Test ingress
+# afterwards, on a disposable cluster: the policy is retained when disabled.
+if [ "${DISTRO}" = "k3d" ] && [ "${ASSAYD_E2E_GATEWAY:-1}" = "1" ] &&
+   { [ -z "${E2E_RUN:-}" ] || [[ TestTheGatewayIsTheOnlyWayIn =~ ${E2E_RUN} ]]; }; then
+  if [ "${CLUSTER_IS_OURS}" != "1" ] && [ "${ASSAYD_E2E_DISPOSABLE_CLUSTER:-0}" != "1" ]; then
+    echo "==> NetworkPolicy enforcement UNVERIFIED: unset CLUSTER to run the opt-in phase on a disposable k3d cluster"
+  else
+    export ASSAYD_E2E_OPERATOR_NS="${OPERATOR_NS}"
+    export ASSAYD_E2E_INGRESS_BASELINE="${KUBECONFIG}.ingress-baseline"
+    echo "==> measuring direct reachability before enabling ingress policy"
+    ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE=baseline \
+      go test ./test/e2e/... -count=1 -timeout 10m -v -run '^TestTheGatewayIsTheOnlyWayIn$'
+    # Use the labels the dataplane Service really selects, not the Gateway's
+    # control-plane labels. A missing selector is a setup failure, not a skip.
+    if ! command -v jq >/dev/null; then
+      echo "jq is required to read the Gateway Service's Pod selector for the ingress phase" >&2
+      exit 1
+    fi
+    if ! GW_POD_LABELS=$(kubectl -n "${GATEWAY_NS}" get service "${GW_SVC}" -o json |
+      jq -ce '.spec.selector | select(type == "object" and length > 0)'); then
+      echo "no usable Pod selector on Service ${GATEWAY_NS}/${GW_SVC}" >&2
+      exit 1
+    fi
+    echo "==> enabling operator-managed ingress policy on the disposable cluster"
+    helm upgrade assayd charts/assayd --reuse-values \
+      --set gateway.ingressPolicy.enabled=true \
+      --set-json "gateway.ingressPolicy.gatewayPodLabels=${GW_POD_LABELS}" \
+      --wait --timeout 5m
+    kubectl -n "${OPERATOR_NS}" rollout status deployment/assayd-agent-operator --timeout=5m
+    ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE=enforced \
+      go test ./test/e2e/... -count=1 -timeout 10m -v -run '^TestTheGatewayIsTheOnlyWayIn$'
+  fi
+fi

@@ -92,6 +92,38 @@ The managed path uses stricter letter-first rules to avoid YAML coercion.
 {{- fail (printf "gateway.name %q is not a valid DNS-1123 subdomain (lowercase alphanumeric, hyphens and dots, 1-253 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
 {{- end -}}
 {{- end -}}
+{{- /* Design 07 A10: validate ingress policy configuration */ -}}
+{{- $ingress := (.Values.gateway | default dict).ingressPolicy | default dict -}}
+{{- if not (kindIs "map" $ingress) -}}
+{{- fail "gateway.ingressPolicy must be a map" -}}
+{{- end -}}
+{{- if and (hasKey $ingress "enabled") (not (kindIs "bool" $ingress.enabled)) -}}
+{{- fail "gateway.ingressPolicy.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $ingress.enabled -}}
+{{- if not .Values.gateway.enabled -}}
+{{- fail "gateway.ingressPolicy.enabled=true requires gateway.enabled=true" -}}
+{{- end -}}
+{{- if or (not (kindIs "map" $ingress.gatewayPodLabels)) (not $ingress.gatewayPodLabels) -}}
+{{- fail "gateway.ingressPolicy.enabled=true requires a non-empty map in gateway.ingressPolicy.gatewayPodLabels" -}}
+{{- end -}}
+{{- $label := `^[A-Za-z0-9]([-_.A-Za-z0-9]*[A-Za-z0-9])?$` -}}
+{{- $dnsSubdomain := `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` -}}
+{{- range $key, $value := $ingress.gatewayPodLabels -}}
+{{- $parts := splitList "/" $key -}}
+{{- $name := last $parts -}}
+{{- $prefix := first $parts -}}
+{{- if or (gt (len $parts) 2) (gt (len $name) 63) (not (regexMatch $label $name)) (and (eq (len $parts) 2) (or (gt (len $prefix) 253) (not (regexMatch $dnsSubdomain $prefix)))) -}}
+{{- fail (printf "invalid Kubernetes label key %q in gateway.ingressPolicy.gatewayPodLabels" $key) -}}
+{{- end -}}
+{{- if not (kindIs "string" $value) -}}
+{{- fail (printf "gateway.ingressPolicy.gatewayPodLabels[%q] must be a string" $key) -}}
+{{- end -}}
+{{- if and (ne $value "") (or (gt (len $value) 63) (not (regexMatch $label $value))) -}}
+{{- fail (printf "invalid Kubernetes label value for gateway.ingressPolicy.gatewayPodLabels[%q]" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "assayd.name" -}}assayd{{- end -}}

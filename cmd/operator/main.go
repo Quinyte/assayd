@@ -12,20 +12,22 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
-	corev1 "k8s.io/api/core/v1"
 	"net/http"
 	"os"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"strings"
 	"time"
 
-	"context"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -78,6 +80,9 @@ func run() error {
 		gateCheckTTL      time.Duration
 		operatorNamespace string
 		gateway           controller.GatewayConfig
+		ingressPolicy     controller.IngressPolicyConfig
+		gatewayPodLabels  string
+		operatorPodLabels string
 	)
 	// The namespace the operator runs in: where the run-namespace binding
 	// records live (design 02 A60). Defaults to the ServiceAccount namespace
@@ -122,6 +127,15 @@ func run() error {
 			"could be published (auth:none Agents need no probe). When set it must be an absolute "+
 			"http(s) URL naming a host (with an optional port) and nothing else, or the operator "+
 			"refuses to start")
+	// Design 07 A10: opt-in ingress-only NetworkPolicy.
+	flag.BoolVar(&ingressPolicy.Enabled, "ingress-policy-enabled", false,
+		"create an ingress-only NetworkPolicy in each run namespace (design 07 A10). Requires "+
+			"--gateway-enabled=true and explicit --gateway-pod-labels. When enabled, the policy "+
+			"allows ingress only from the Gateway dataplane pods and the operator pods")
+	flag.StringVar(&gatewayPodLabels, "gateway-pod-labels", "",
+		`non-empty JSON string map of labels selecting the Gateway's serving dataplane Pods (required with --ingress-policy-enabled)`)
+	flag.StringVar(&operatorPodLabels, "operator-pod-labels", "",
+		`non-empty JSON string map of labels selecting the operator Pods (required with --ingress-policy-enabled)`)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "address the metric endpoint binds to")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "address the probe endpoint binds to")
 	flag.BoolVar(&leaderElect, "leader-elect", true,
@@ -139,6 +153,22 @@ func run() error {
 	if operatorNamespace == "" {
 		return fmt.Errorf("--operator-namespace is unset and no ServiceAccount namespace file is mounted; " +
 			"the run-namespace binding records (design 02 A60) need a home and there is no safe default")
+	}
+
+	// Design 07 A10: validate and parse ingress policy configuration.
+	if ingressPolicy.Enabled {
+		if !gateway.Enabled {
+			return fmt.Errorf("--ingress-policy-enabled=true requires --gateway-enabled=true")
+		}
+		var err error
+		ingressPolicy.GatewayPodLabels, err = parseLabels(gatewayPodLabels)
+		if err != nil {
+			return fmt.Errorf("--gateway-pod-labels: %w", err)
+		}
+		ingressPolicy.OperatorPodLabels, err = parseLabels(operatorPodLabels)
+		if err != nil {
+			return fmt.Errorf("--operator-pod-labels: %w", err)
+		}
 	}
 
 	cfg, err := ctrl.GetConfig()
@@ -178,6 +208,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("build agent reconciler: %w", err)
 	}
+	// Design 07 A10: wire ingress policy configuration.
+	agents.IngressPolicy = ingressPolicy
 	// The startup half of "at startup and before every run-namespace creation"
 	// (design 07 A5.9). Not fatal: the policies can arrive after the operator,
 	// and every reconcile re-checks; but a fleet that cannot place a single
@@ -337,4 +369,27 @@ func registerToolAttestationRunnable(mgr ctrl.Manager, operatorNamespace string,
 		return nil, fmt.Errorf("register tool attestation runnable: %w", err)
 	}
 	return attest, nil
+}
+
+// parseLabels validates a non-empty JSON label map without interpreting label
+// keys or values as selector syntax. An empty selector would allow every Pod.
+func parseLabels(s string) (map[string]string, error) {
+	var raw map[string]*string
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return nil, fmt.Errorf("expected a non-empty JSON string map: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("expected a non-empty JSON string map")
+	}
+	result := make(map[string]string, len(raw))
+	for key, value := range raw {
+		if value == nil {
+			return nil, fmt.Errorf("label %q has a null value; expected a string", key)
+		}
+		result[key] = *value
+	}
+	if _, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchLabels: result}); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
