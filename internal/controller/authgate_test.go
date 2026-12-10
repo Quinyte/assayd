@@ -125,18 +125,17 @@ func TestTheMissingPolicyLockMessageNamesTheRouteAndItsExits(t *testing.T) {
 				"Neither exit is needed here"},
 		},
 		{
-			// The precondition is in the name because it is now in the CODE:
-			// the arm is gated on there being no candidate, since a card is
-			// fetched from a ready DESIRED revision alone (A60). A78's first
-			// version named the retry in the message and checked nothing.
+			// No recorded candidate does not prove the active is desired:
+			// design 02 A86 can hold a new revision before recording it.
 			name:   "the route names the active revision, with no candidate pending",
 			status: status(), rt: routeNaming(agent.Name, "r2"),
 			want: []string{"names revision r2", "TERMINAL", "which is also status.activeRevision",
 				"ends without an administrator when status.activeRevision's own card records",
 				"only while that revision has a replica available",
-				"Neither exit is needed here"},
+				"Neither exit is needed here if the active revision is already desired",
+				"reverting to the active revision's inputs lets its card fetch resume"},
 			refused: []string{"or for status.activeRevision", "Either exit applies",
-				"only the first applies", "is the desired revision now"},
+				"only the first applies", "is the desired revision now", "it already has"},
 		},
 		{
 			// The candidate case, twice corrected. A78's first code said
