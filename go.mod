@@ -2,7 +2,7 @@ module github.com/Quinyte/assayd
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	cel.dev/cel-go v0.33.4
@@ -10,7 +10,7 @@ require (
 	github.com/yuin/goldmark v1.8.7
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/tools v0.53.0
 	k8s.io/api v0.37.3
 	k8s.io/apiextensions-apiserver v0.37.3

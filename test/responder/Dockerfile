@@ -11,7 +11,7 @@
 # real agent image must be: the chart's admission rejects a tagged image, so a
 # fixture built any other way could not be deployed by the thing it tests.
 # golang:1.27 — pinned by digest; Dependabot bumps via .github/dependabot.yml.
-FROM --platform=$BUILDPLATFORM golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
 # Respect go.mod's toolchain directive; a cached image with GOTOOLCHAIN=local
 # would ignore the directive and build with the base image's Go version.
 ENV GOTOOLCHAIN=auto
