@@ -7,28 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- Nothing yet. -->
+
+## [0.6.0]
+
+The first usable release: quickstart, native tool policy, opt-in ingress isolation, and the contributor surface. See [docs/release-notes/v0.6.0.md](docs/release-notes/v0.6.0.md) for the full notes.
+
 ### Added
 
-- **Tool destination authority and re-attestation** (design 30, #79 PR3). The operator verifies the admission policies that reserve Backend writes (`assayd-gateway-backends`, `assayd-tool-objects`) and manages an attestation token in `ConfigMap/assayd-tool-attestation`. An `AgentgatewayBackend` must carry the label `assayd.dev/tool-backend: <token>` to be approved; the token is `<binding UID>-<epoch>` where the epoch is refreshed after any observed authority loss. Three outcomes: effective (publish), unreadable (hold, leave epoch unchanged, report `ToolAdmissionUnverifiable`), or observed loss (set `lossPending`, remove token, report `ToolAdmissionNotEffective`, block until withdrawal verified). Backend refusals: missing, wrong namespace, non-MCP, selector, backendRef, >1 target, Stateful routing → `ToolBackendNotApproved`; wrong token → `ToolBackendNotReattested`; read error → `ToolBackendUnreadable`. **Install note:** only `admission.backendWriters` identities may write Backends in the Gateway namespace; assayd does not verify this RBAC. See [docs/install.md § Approving a tool Backend](docs/install.md#approving-a-tool-backend). ([#79](https://github.com/Quinyte/assayd/issues/79))
-- **Native tool policy (design 30, #79 PR5).** An Agent with `spec.tools[].backendRef`, `allowedTools` and `rateLimitPerMinute` triggers the operator to emit an HTTPRoute and AgentgatewayPolicy in the Gateway namespace, enforcing a tool allowlist and rate limit on MCP calls. The operator injects `ASSAYD_TOOL_HOST` (the tool route's hostname) alongside `ASSAYD_GATEWAY_URL`. The agent sends tool calls to `<ASSAYD_GATEWAY_URL>/mcp` with `Host: <ASSAYD_TOOL_HOST>`. A denied tool is hidden from `tools/list` and refused on `tools/call` with `-32602 unknown resource`. Throttled calls return HTTP 200 with MCP `result.isError: true` and rate-limit text. `ToolPolicyApplied=True` indicates the policy has converged. **Limits:** per-Agent policy, not caller isolation; rate limit counts per downstream IP, per proxy; policy takes effect after publication converges; direct egress bypasses the gateway. See [docs/agent-contract.md § Calling an MCP tool](docs/agent-contract.md#calling-an-mcp-tool) and [docs/install.md § Approving a tool Backend](docs/install.md#approving-a-tool-backend). ([#79](https://github.com/Quinyte/assayd/issues/79))
-- **`assayd-tool-objects` reserves managed tool routes and policies** in the Gateway namespace to operators. Covers:
-  - hostnames ending in `.tools.<suffix>` (HTTPRoute and GRPCRoute);
-  - managed name shapes `<prefix>-<hash>-tools` and the `assayd.dev/agent-uid` label (HTTPRoute and AgentgatewayPolicy);
-  - policy `targetRefs` and `targetSelectors` aimed at managed HTTPRoutes, checking both old and new objects so retargeting away is refused.
-  DELETE remains RBAC's; recreation comes with #79 PR5's reconciler (no timing guarantee). **Upgrade note:** existing objects are not re-validated until their next update. ([#79](https://github.com/Quinyte/assayd/issues/79))
-- **`admission.backendWriters` reserves AgentgatewayBackend writes**, closing the gap where an `AgentgatewayBackend`'s static host could name an Agent's revision Service. Routes in run namespaces are now refused to non-operators. **Upgrade note:** existing Backends and routes are not re-validated until their next update. ([#176](https://github.com/Quinyte/assayd/issues/176))
+- **Quickstart.** `make quickstart` brings up a kind cluster with Gateway API, agentgateway, and the chart, deploys an echo agent, and shows the eval gate holding a bad revision. The quickstart CI lane checks both outcomes. ([#193](https://github.com/Quinyte/assayd/issues/193), [#196](https://github.com/Quinyte/assayd/issues/196))
+- **Native tool policy** (design 30). An Agent with a complete `spec.tools` binding triggers the operator to emit HTTPRoute and AgentgatewayPolicy in the Gateway namespace. `rateLimitPerMinute` is optional. A denied tool is hidden from `tools/list` and refused on `tools/call`; calls beyond the rate limit return an error. Limits: per-Agent policy, not caller isolation; direct egress bypasses the gateway. ([#79](https://github.com/Quinyte/assayd/issues/79))
+- **Tool destination authority and re-attestation.** The operator verifies admission policies that reserve Backend writes and manages an attestation token. See [docs/install.md § Approving a tool Backend](docs/install.md#approving-a-tool-backend). ([#79](https://github.com/Quinyte/assayd/issues/79))
+- **Admission reserves Backend and route writes.** `admission.backendWriters` controls `AgentgatewayBackend` creates and protected updates in every namespace. A separate reservation restricts routes in managed run namespaces to the operator. Managed tool routes and their policies are reserved in the Gateway namespace; deletions remain governed by RBAC. ([#176](https://github.com/Quinyte/assayd/issues/176), [#79](https://github.com/Quinyte/assayd/issues/79))
+- **Opt-in ingress NetworkPolicy** (`gateway.ingressPolicy.enabled`). Requires an enforcing CNI. The policy does not restrict egress. ([#78](https://github.com/Quinyte/assayd/issues/78))
+- **Chart-managed Gateway** (`gateway.managed: true`) in the checkout chart. The published 0.5.0 chart does not support this. ([#80](https://github.com/Quinyte/assayd/issues/80))
+- **agentgateway 1.8.1 and Gateway API v1.6.0**, pinned in `hack/lib.sh`. ([#197](https://github.com/Quinyte/assayd/issues/197))
+- **kagent governance guide** ([docs/guides/kagent.md](docs/guides/kagent.md)): API-key auth and group authz on one kagent route via administrator-authored HTTPRoute; no revision gating. ([#84](https://github.com/Quinyte/assayd/issues/84))
+- **agentgateway diagnostics guide** ([docs/guides/agentgateway.md](docs/guides/agentgateway.md)).
+- **golangci-lint, govulncheck, dependabot** in CI. ([#188](https://github.com/Quinyte/assayd/issues/188))
+- **Chart upgrade test** covering the CRD-not-updated defect. ([#114](https://github.com/Quinyte/assayd/issues/114))
+- **Contributor surface:** `CONTRIBUTING.md` with a "first PR in 30 minutes" path, `CHANGELOG.md` back-filled to v0.1.0, issue templates, ten `good first issue` candidates. ([#198](https://github.com/Quinyte/assayd/issues/198), [#199](https://github.com/Quinyte/assayd/issues/199), [#200](https://github.com/Quinyte/assayd/issues/200))
+- **Shorter condition and CRD validation messages** with links to reference documentation (design 28). ([#202](https://github.com/Quinyte/assayd/issues/202))
+- **docs/compatibility.md** documenting API versioning, deprecation policy, and the compatibility matrix.
 
 ### Changed
 
-- **Agent names must now be DNS-1035 labels** (lowercase, starts with letter, ends alphanumeric) in addition to the 52-character length cap. A dotted name like `example.agent` would make the derived Service name invalid. The rule is a transition rule (`optionalOldSelf=true`): an Agent stored before the rule can still be finalized and deleted, since `metadata.name` is immutable and only creates are checked. **Requires CRDValidationRatcheting on Kubernetes 1.30–1.32** (default on; GA from 1.33). ([#237](https://github.com/Quinyte/assayd/issues/237))
-- **`spec.knowledge`, `spec.llm` and `spec.loop` are now refused at admission.** Nothing enforces these fields — design 01's KnowledgeGraph binding, design 20's model routing, design 03's egress policy, and design 22's re-entry guard do not exist — so an admitted value is a declaration the developer believes in and nothing applies. `spec.runtime.sandbox` keeps its announced downgrade (`SandboxDowngraded`). **Upgrade note:** the rules take effect when the CRD is applied (`kubectl apply -f config/crd/` or manually applying the chart's `crds/` directory); `helm upgrade` does not update `crds/`. The rules are transition rules (`optionalOldSelf=true`): an existing Agent stored with these fields before the CRD update can still receive status writes, spec edits (including to the refused fields themselves), and finalization; adding a refused field to an existing Agent that never had it is refused. **Requires CRDValidationRatcheting:** this feature gate must be enabled on Kubernetes 1.30–1.32 (default on; GA from 1.33). With the gate disabled, the API server rejects the CRD itself. ([#201](https://github.com/Quinyte/assayd/issues/201))
+- **`spec.knowledge`, `spec.llm` and `spec.loop` are now refused at admission.** Nothing enforces these fields. The rules are transition rules (`optionalOldSelf=true`): existing Agents can still be edited. **Upgrade note:** rules take effect when the CRD is applied; `helm upgrade` does not update CRDs. Requires CRDValidationRatcheting on Kubernetes 1.30–1.32. ([#201](https://github.com/Quinyte/assayd/issues/201))
+- **New Agents can declare at most one `spec.tools` binding.** A legacy name-only binding is still accepted but does not publish native tool policy. ([#79](https://github.com/Quinyte/assayd/issues/79))
+- **Agent names must now be DNS-1035 labels** (lowercase, starts with letter, ends alphanumeric). Existing Agents are exempt under CRD validation ratcheting. ([#237](https://github.com/Quinyte/assayd/issues/237))
+- **Prod-profile operator rollouts avoid the old leader-readiness deadlock.** `maxSurge: 0` and `maxUnavailable: 100%` let old pods exit at the cost of a brief reconciliation pause. Check readiness explicitly after upgrading. ([#229](https://github.com/Quinyte/assayd/issues/229))
+- **Reconcile split into phase functions** (`internal/controller/agent_controller.go`), no behaviour change. ([#203](https://github.com/Quinyte/assayd/issues/203))
+- **AGENTS.md and CLAUDE.md restructured** into short sections; status narrative moved to docs/status.md. ([#204](https://github.com/Quinyte/assayd/issues/204))
 
 ### Fixed
 
-- **Prod-profile operator upgrades no longer stall.** The operator Deployment under the `prod` profile (2 replicas) now uses `RollingUpdate` with `maxUnavailable: 100%`. Kubernetes may scale every old pod down without waiting for a replacement, so the old leader can leave and a new pod can take the lease once it is released or expires; a replacement can start while an old pod is still terminating. Cost: a short reconciliation pause during upgrades; agents keep serving. Note: `helm --wait` does not prove the operator is ready under the prod profile (its Ready threshold for the Deployment, `replicas − maxUnavailable`, is zero, and other resources can still make it time out); use the wait snippet in install.md. ([#229](https://github.com/Quinyte/assayd/issues/229))
-- **Mutable revision material is made immutable in place, not deleted and recreated.** Kubernetes allows setting `immutable: true` on update; only the reverse is forbidden. The old code deleted the object and returned an error so the next pass would recreate it, opening a window in which a replacement Pod could not read the copy. ([#237](https://github.com/Quinyte/assayd/issues/237))
-
-<!-- WS-6 owns the v0.6.0 entry. -->
+- **Go 1.27.5 and `golang.org/x/net` v0.64.0** address advisories reported by the vulnerability gate. ([#285](https://github.com/Quinyte/assayd/pull/285))
+- **Unavailable candidate material can hold promotion without stopping serving convergence.** This applies to a new unpinned candidate when the operator verifies an available active revision; it is not a guarantee of traffic reachability. ([#282](https://github.com/Quinyte/assayd/pull/282))
+- **Mutable revision material is made immutable in place**, not deleted and recreated. ([#237](https://github.com/Quinyte/assayd/issues/237))
 
 ## [0.5.0] - 2026-11-05
 
@@ -173,7 +188,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Quinyte/assayd/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Quinyte/assayd/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/Quinyte/assayd/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Quinyte/assayd/compare/v0.3.0...v0.4.0
