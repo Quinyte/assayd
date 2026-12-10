@@ -26,7 +26,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
 
 # gcr.io/distroless/static-debian12:nonroot — pinned by digest for the reason
 # ADR-0019 gives: a tag is not content.
-FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian12@sha256:d75cdd72874d4790092fcb1b058493ecf6bb5bf2b2b897045b00ff01d91843f2
 WORKDIR /
 COPY --from=build /out/responder /responder
 # The chart asserts runAsNonRoot and the operator renders a read-only root
