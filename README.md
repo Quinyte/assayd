@@ -1,6 +1,6 @@
 # assayd
 
-**assayd is a Kubernetes-native gate and policy layer for A2A agents.** For each new candidate revision of an Agent under an enforced gate, it runs the revision's EvalSuite and promotes only on a passing verdict — see [docs/status.md](docs/status.md) for the exceptions. When the gateway is enabled, it compiles the Agent's declared intent — today, API-key authentication and group authorization — into gateway policy; it reads Accepted/Attached status from the gateway, and separately, an attributable anonymous 401 shows only that unauthenticated access was refused by the replica that answered.
+**assayd is a Kubernetes-native gate and policy layer for A2A agents.** For each new candidate revision of an Agent under an enforced gate, it runs the revision's EvalSuite and promotes only on a passing verdict — see [docs/status.md](docs/status.md) for the exceptions. When the gateway is enabled, it compiles the Agent's declared intent into gateway policy. Today that intent is API-key authentication and group authorization, plus an MCP tool allowlist and an optional per-minute rate limit. The tool policy applies to the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, and only against an approved Backend. The operator reads Accepted/Attached status from the gateway. Separately, an attributable anonymous 401 shows only that the replica that answered refused unauthenticated access. `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy, and tool policy covers only calls sent through the gateway.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
@@ -28,7 +28,14 @@ For production installs, see [docs/install.md](docs/install.md).
 
 An agent framework or LLM runtime, a sandbox, an identity system, or an agent registry. Good open-source projects exist for each (kagent, Agent Sandbox, SPIFFE/SPIRE, agent registries), and assayd will integrate with them rather than rebuilding them.
 
-**What v0.6 defers:** canary rollouts, LLM-based judges, dataset-based evaluation, budget enforcement (`spec.budget` is refused at admission). Additional exclusions in [docs/roadmap/v0.6.md §5](docs/roadmap/v0.6.md#5-out-of-scope-for-v06).
+**What v0.6 defers:**
+- canary rollouts;
+- LLM-based judges;
+- dataset-based evaluation;
+- budget enforcement (`spec.budget` is refused at admission);
+- restricting an agent's direct egress, so a tool call that bypasses the gateway is not governed.
+
+More exclusions are in [docs/roadmap/v0.6.md §5](docs/roadmap/v0.6.md#5-out-of-scope-for-v06). The next release is planned in [docs/roadmap/v0.7.md](docs/roadmap/v0.7.md).
 
 ## Links
 
@@ -39,7 +46,7 @@ An agent framework or LLM runtime, a sandbox, an identity system, or an agent re
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes; publishing an MCP tool behind the gateway |
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
-| [docs/roadmap/v0.6.md](docs/roadmap/v0.6.md) | The active roadmap |
+| [docs/roadmap/v0.7.md](docs/roadmap/v0.7.md) | The active roadmap (v0.7.0, hardening) |
 | [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |
 | [SECURITY.md](SECURITY.md) | Security policy and what is NOT yet enforced |
 

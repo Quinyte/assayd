@@ -1,8 +1,8 @@
 # CLAUDE.md — assayd
 
-assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.6.md`](docs/roadmap/v0.6.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
+assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.7.md`](docs/roadmap/v0.7.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
 
-**Phase: implementing P1, under the scope reset of ADR-0030.** The active plan is `docs/roadmap/v0.6.md`, v0.6.0, the first usable release, adopted by the owner on 2026-12-05; its tasks are the issues in milestone `v0.6.0`. See `docs/status.md` for the detailed status narrative.
+**Phase: implementing P1, under the scope reset of ADR-0030.** v0.6.0, the first usable release, was published and verified on 2026-12-11 (`docs/roadmap/v0.6.md`). The active plan is `docs/roadmap/v0.7.md`, v0.7.0, a hardening release, adopted by the owner on 2026-12-11; its tasks are the issues in milestone `v0.7.0`. See `docs/status.md` for the detailed status narrative.
 
 ## Skills — use them, do not paraphrase them
 
