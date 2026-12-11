@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 // ADR-0037: the chart's Kubernetes floor is 1.33, and CI's floor lanes run at
@@ -54,5 +56,69 @@ func TestTheDeclaredKubernetesFloorIsTheOneCIMeasures(t *testing.T) {
 	}
 	if _, err := helmTemplate(t, "--kube-version", "1.33.0"); err != nil {
 		t.Errorf("helm template on Kubernetes 1.33.0, the floor, was refused: %v", err)
+	}
+}
+
+// The floor jobs must hand the floor to what they run: the e2e job passes
+// FLOOR_K3S_IMAGE as K3S_IMAGE and FLOOR_K8S_MINOR as EXPECT_SERVER_MINOR to
+// hack/e2e.sh, and the envtest job resolves its assets from FLOOR_K8S_MINOR.
+// Without the handoff, the jobs would run k3d's or setup-envtest's defaults
+// under a name that says 1.33.
+func TestTheFloorJobsRunAtTheFloor(t *testing.T) {
+	raw, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `json:"name"`
+				Run  string            `json:"run"`
+				Env  map[string]string `json:"env"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+
+	e2e, ok := wf.Jobs["e2e-floor"]
+	if !ok {
+		t.Fatal("ci.yml has no e2e-floor job")
+	}
+	want := map[string]string{
+		"DISTRO":              "k3d",
+		"K3S_IMAGE":           "${{ env.FLOOR_K3S_IMAGE }}",
+		"EXPECT_SERVER_MINOR": "${{ env.FLOOR_K8S_MINOR }}",
+	}
+	found := false
+	for _, st := range e2e.Steps {
+		if !regexp.MustCompile(`(?m)^\s*make e2e\b`).MatchString(st.Run) {
+			continue
+		}
+		found = true
+		for k, v := range want {
+			if st.Env[k] != v {
+				t.Errorf("e2e-floor's `make e2e` step sets %s=%q, want %q", k, st.Env[k], v)
+			}
+		}
+	}
+	if !found {
+		t.Error("e2e-floor has no step that runs `make e2e`")
+	}
+
+	env, ok := wf.Jobs["envtest-floor"]
+	if !ok {
+		t.Fatal("ci.yml has no envtest-floor job")
+	}
+	resolves := false
+	for _, st := range env.Steps {
+		if strings.Contains(st.Run, `use "${FLOOR_K8S_MINOR}.x" -p path`) &&
+			strings.Contains(st.Run, `KUBEBUILDER_ASSETS="${assets}" go test ./test/envtest/...`) {
+			resolves = true
+		}
+	}
+	if !resolves {
+		t.Error("envtest-floor does not run ./test/envtest/... on assets resolved from FLOOR_K8S_MINOR")
 	}
 }

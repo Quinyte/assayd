@@ -141,8 +141,16 @@ k3d_load_operator() {
 # lane (ADR-0037) cannot report a pass measured on another version.
 assert_server_minor() {
   local want="$1"
-  local got
-  got="$(kubectl get --raw /version | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p')"
+  local raw got
+  if ! raw="$(kubectl get --raw /version 2>&1)"; then
+    if [ -z "${want}" ]; then
+      echo "WARNING: could not read the server version (${raw}); continuing, since no minor is required" >&2
+      return 0
+    fi
+    echo "ERROR: could not read the server version to check it is ${want}.x: ${raw}" >&2
+    return 1
+  fi
+  got="$(printf '%s\n' "${raw}" | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p')"
   echo "==> the cluster runs Kubernetes ${got:-<unknown>}"
   [ -z "${want}" ] && return 0
   case "${got}" in

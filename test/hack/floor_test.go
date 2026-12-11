@@ -27,6 +27,9 @@ func TestAssertServerMinorRefusesAnotherMinor(t *testing.T) {
 		dir := t.TempDir()
 		stub := "#!/bin/sh\nprintf '{\\n  \"major\": \"1\",\\n  \"gitVersion\": \"" + gitVersion +
 			"\",\\n  \"platform\": \"linux/amd64\"\\n}\\n'\n"
+		if gitVersion == "" {
+			stub = "#!/bin/sh\necho 'the server is unreachable' >&2\nexit 1\n"
+		}
 		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -45,11 +48,20 @@ func TestAssertServerMinorRefusesAnotherMinor(t *testing.T) {
 		{"another minor", "v1.35.5+k3s1", "1.33", false},
 		{"a minor that shares the prefix", "v1.330.0", "1.33", false},
 		{"no minor named", "v1.35.5+k3s1", "", true},
+		{"an unreadable version with a minor named", "", "1.33", false},
+		{"an unreadable version with no minor named", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := run(t, tc.server, tc.want)
 			if (err == nil) != tc.ok {
 				t.Fatalf("server %s, want %q: err=%v, want success=%v\n%s", tc.server, tc.want, err, tc.ok, out)
+			}
+			if tc.server == "" {
+				if !strings.Contains(out, "could not read the server version") ||
+					!strings.Contains(out, "the server is unreachable") {
+					t.Errorf("the guard did not name the failed version read and its cause:\n%s", out)
+				}
+				return
 			}
 			if !strings.Contains(out, "runs Kubernetes "+tc.server) {
 				t.Errorf("the guard did not print the server version %s:\n%s", tc.server, out)
