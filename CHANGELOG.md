@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The release workflow verifies its own artifacts against the exact tag identity**: `…/release.yml@refs/tags/v<version>`, the identity consumers are told to verify, instead of a regexp that matched any ref. ([#184](https://github.com/Quinyte/assayd/issues/184))
 - **Breaking: the chart's Kubernetes floor is now 1.33** (`kubeVersion: ">=1.33.0-0"`), up from 1.30. Helm refuses to install or upgrade on 1.30–1.32. On 1.30 the Gateway API v1.6.0 CRDs the tested stack uses do not install. From 1.33, validation ratcheting, which the Agent CRD's transition rules rely on, is GA. CI now runs envtest and the full k3d e2e on Kubernetes 1.33. See [ADR-0037](docs/decisions/0037-kubernetes-floor-1-33.md). ([#134](https://github.com/Quinyte/assayd/issues/134))
 
 ## [0.6.0]

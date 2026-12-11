@@ -58,8 +58,10 @@ jobs:
       # the ref the run was started from — while the version string comes from
       # the `tag` input. Dispatching `tag: v0.4.1` from main therefore built
       # main and published it as 0.4.1, signed and attested, and the
-      # start-anchored identity regexp in the verify steps below matches any
-      # ref, so every check passed. This step refuses that run before anything
+      # start-anchored identity regexp the verify steps then used matched any
+      # ref, so every check passed. The verify steps now require the exact tag
+      # identity (#184), which is a second line of defence: it runs after the
+      # push, so it fails a wrong-ref run half-published, not before. This step refuses that run before anything
       # is pushed, signed or attested: every step after it has no `if:`, or an
       # `if:` with no status function (so GitHub applies success()), or
       # requires steps.push.outcome == 'success'; and the chart job `needs:`
@@ -87,6 +89,20 @@ jobs:
             echo "::error::refusing to publish '${shown}' from ${REF}: a dispatch builds the ref it was started from, so it must be started from refs/tags/${shown} (choose the tag, not a branch, in 'Use workflow from'), and the tag input must be the tag's exact name"
             exit 1
           fi
+          # A release-tag naming rule (#184): v followed by a digit. It is not
+          # full version validation (v1bogus passes). It refuses a tag such as
+          # 0.7.0, which could never match the verify steps' identity
+          # …/release.yml@refs/tags/v<version> and would fail half-published,
+          # and one such as vnext, which is not a release, before anything is
+          # published.
+          case "${TAG}" in
+            v[0-9]*) ;;
+            *)
+              shown="$(printf '%s' "${TAG}" | tr '\r\n' '  ')"
+              echo "::error::refusing to publish '${shown}': a release tag must be v followed by the version, such as v0.7.0 or v0.7.0-rc.1"
+              exit 1
+              ;;
+          esac
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -176,16 +192,23 @@ jobs:
       # is real — gating it behind an optional step meant the first release
       # pushed a signed image and never checked it, which is how an unverified
       # artifact ships while the log looks reassuring.
+      #
+      # The identity is exact: this workflow, at the tag of the version being
+      # published (#184). A consumer verifies with the same string
+      # (docs/supply-chain.md). It arrives through env because the version is
+      # the tag's name.
       - name: verify the published image
         if: always() && steps.push.outcome == 'success'
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           cosign verify \
-            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
           cosign verify-attestation --type spdxjson \
-            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${REGISTRY}/${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
 
@@ -263,9 +286,11 @@ jobs:
             "${REGISTRY}/${CHART_NAME}@$(cat /tmp/chart.digest)"
 
       - name: verify the published chart
+        env:
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v${{ needs.image.outputs.version }}
         run: |
           set -euo pipefail
           cosign verify \
-            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${REGISTRY}/${CHART_NAME}@$(cat /tmp/chart.digest)"
