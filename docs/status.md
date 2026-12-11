@@ -50,7 +50,6 @@ The disclosed security gaps of v0.6.0 are listed with their issues in the [relea
 - **Refused pin freezes serving revision's convergence** — route, `-auth`, drift stop converging while pin stands
 - **Chart RBAC is pinned by render, not on a cluster** — aggregation depends on cluster contents
 - **Designs 02 and 07 lag the code** — rollout steps 3–5 and A5.4 premise owed (#99, #100)
-- **1.30 CI leg owed** — chart floor is 1.30; CI runs 1.35.5 and 1.35.0 (#134)
 
 ## Planned next
 

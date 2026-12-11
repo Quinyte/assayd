@@ -14,12 +14,12 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.30.0` | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0` (checkout chart; published charts up to 0.6.0 declare `>=1.30.0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.6.0`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's transition rules (`optionalOldSelf=true`) require CRDValidationRatcheting, which is on by default and GA from 1.33.
+The checkout chart requires Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the Gateway API v1.6.0 CRDs this guide installs do not install on 1.30: measured, the API server refuses `TLSRoute`'s `isIP()` validation rule. Use 1.33 or later.
 
 **CI lanes** (skipped on docs-only PRs):
 
@@ -27,8 +27,9 @@ The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's tra
 - `e2e (kind)` — no gateway, skips gateway-dependent tests (and the NetworkPolicy check; kind's default CNI does not enforce it)
 - `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`
 - `upgrade (kind)` — tests CRD upgrades from prior releases
+- `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` — the envtest and e2e suites, gateway included, at the chart's floor
 
-For the full matrix, see [status history § Build state](research/status-history-2026-12.md#build-state).
+For the current jobs, see [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). [Status history § Build state](research/status-history-2026-12.md#build-state) is a dated snapshot that predates the floor lanes.
 
 ## 1. Install Gateway API CRDs
 
@@ -136,7 +137,7 @@ kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent
 
 The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image and pushing it to a registry your cluster can pull from.
 
-**CRDValidationRatcheting prerequisite:** the Agent CRD's transition rules (`optionalOldSelf=true`) require the `CRDValidationRatcheting` feature gate, which is on by default and GA from 1.33. On Kubernetes 1.30–1.32, verify it is enabled; without it, the API server rejects the CRD itself.
+**CRDValidationRatcheting:** the Agent CRD's transition rules (`optionalOldSelf=true`) rely on validation ratcheting, which is GA from Kubernetes 1.33, the chart's floor.
 
 **On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
 

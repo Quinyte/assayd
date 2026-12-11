@@ -28,7 +28,8 @@ import (
 // v1.33.6, which is what k3d v5.8.3 defaults to and where this was first
 // measured, by `make e2e` on a workstation. CI's k3d lane pins no k3s image,
 // and its k3d v5.9.0 ran k3s v1.35.5-k3s1; its kind lane ran v1.35.0. The
-// chart's floor, 1.30, is measured nowhere.
+// chart's floor is 1.33 (ADR-0037), and CI's `e2e (k3d, Kubernetes 1.33)` job
+// runs this row on k3s v1.33.
 
 const suitesNS = "assayd-e2e-suites"
 
