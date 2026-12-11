@@ -181,11 +181,13 @@ func TestAVaryingGatewayReadFailureWritesAServedAgentsStatusOnNoPass(t *testing.
 // measured as a rate. The Agent is served by hand, then handed to a reconciler
 // built as the binary builds it, on the manager's client and an uncached
 // reader whose Gateway get fails. Status writes the API server accepted are
-// counted from the first message that names the failure, over a fixed 5 s
-// window, and both halves require none.
+// counted after the first write whose stored message names the failure, and
+// both halves require none. The 5 s wait, and the Gateway-read count, start
+// when the test sees that write, so a read by the pass that write brings can
+// fall before the read count starts (#253).
 //
-// Under A90 the pass that names the failure writes nothing, so nothing
-// starts another and the window sees one Gateway read in either half: the
+// Under A90 the pass that write brings writes nothing, so nothing starts
+// another and the window sees at most one Gateway read in either half: the
 // varying half never meets a second text, and passing code cannot tell the
 // halves apart. What the row catches is the loop coming back, as putting
 // `%v` back in the message does, which brings a write and with it the next
@@ -201,7 +203,10 @@ func TestAVaryingGatewayReadFailureDoesNotLoopThroughTheManager(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			a, setup, stub := servedAPIKeyAgent(t, "varygwmgr"+c.suffix)
 			mgr := newTestManager(t)
-			writes := &agentStatusWrites{Client: mgr.GetClient()}
+			writes := &agentStatusWrites{Client: mgr.GetClient(), from: func(live *assaydv1alpha1.Agent) bool {
+				g := condition(live, assaydv1alpha1.CondGovernanceSkipped)
+				return g != nil && strings.Contains(g.Message, "could not be read")
+			}}
 			reads := &gatewayResets{Reader: mgr.GetAPIReader(), vary: c.vary}
 			r, err := controller.NewAgentReconciler(writes, reads, mgr.GetScheme(), operatorNamespace,
 				func() bool { return false }, labelAuthorityPresent, controller.InjectedEnvConfig{}, setup.Gateway)
@@ -214,18 +219,16 @@ func TestAVaryingGatewayReadFailureDoesNotLoopThroughTheManager(t *testing.T) {
 				t.Fatal(err)
 			}
 			stop := startStoppable(t, mgr)
-			eventually(t, "GovernanceSkipped naming the Gateway read's failure", func() bool {
-				g := condition(liveAgent(t, a), assaydv1alpha1.CondGovernanceSkipped)
-				return g != nil && strings.Contains(g.Message, "could not be read")
-			})
-			w0, r0 := writes.n.Load(), reads.calls.Load()
+			w0 := writes.baseline(t, "GovernanceSkipped naming the Gateway read's failure")
+			r0 := reads.calls.Load()
 			time.Sleep(5 * time.Second)
 			w, n := writes.n.Load()-w0, reads.calls.Load()-r0
 			stop()
-			t.Logf("served API-key Agent through the manager, %s: %d Agent status writes and %d Gateway "+
-				"reads in 5 s", c.name, w, n)
+			t.Logf("served API-key Agent through the manager, %s: %d Agent status writes since the first "+
+				"write naming the failure, %d Gateway reads in the 5 s wait", c.name, w, n)
 			if w != 0 {
-				t.Errorf("%d status writes in 5 s with a %s; a failure that persists writes on none "+
+				t.Errorf("%d status writes since the first write naming the failure, with a %s; a failure "+
+					"that persists writes on none "+
 					"(design 03 A90, #155)", w, c.name)
 			}
 			namesTheClass(t, condition(liveAgent(t, a), assaydv1alpha1.CondGovernanceSkipped),

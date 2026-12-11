@@ -340,9 +340,15 @@ func (v *varyingSuiteReads) Get(ctx context.Context, key client.ObjectKey, obj c
 }
 
 // agentStatusWrites counts the Agent status updates the API server accepted.
+// It also records the count at the first accepted update whose stored Agent,
+// as the server returned it, satisfies from. A window measured from that
+// count starts at the write that made the state true, not at whenever a
+// reader noticed it (#253).
 type agentStatusWrites struct {
 	client.Client
-	n atomic.Int64
+	from  func(*assaydv1alpha1.Agent) bool
+	n     atomic.Int64
+	first atomic.Int64
 }
 
 type agentStatusWriter struct {
@@ -356,10 +362,67 @@ func (c *agentStatusWrites) Status() client.SubResourceWriter {
 
 func (w *agentStatusWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 	err := w.SubResourceWriter.Update(ctx, obj, opts...)
-	if _, ok := obj.(*assaydv1alpha1.Agent); ok && err == nil {
-		w.c.n.Add(1)
+	if a, ok := obj.(*assaydv1alpha1.Agent); ok && err == nil {
+		n := w.c.n.Add(1)
+		if w.c.from(a) {
+			w.c.first.CompareAndSwap(0, n)
+		}
 	}
 	return err
+}
+
+// baseline waits for the first status update that satisfied from and returns
+// the count that includes it. Reading the count when the state first shows up
+// on the API server races the write: the server serves it before the call
+// that made it returns, so the write can be counted inside the window that
+// follows and read as a loop. Widening that gap with a delay reproduces
+// #253's failure, one write and one read.
+func (c *agentStatusWrites) baseline(t *testing.T, what string) int64 {
+	t.Helper()
+	eventually(t, what, func() bool { return c.first.Load() != 0 })
+	return c.first.Load()
+}
+
+// #253: the window opens at the first write that made the state true. A later
+// write that also satisfies it stays inside the window, even when it lands
+// before the waiter wakes, and a write before the state does not move the
+// baseline.
+func TestAWriteBaselineOpensAtTheFirstWriteThatMadeTheStateTrue(t *testing.T) {
+	a := mustCreateAgent(t, newNamespace(t), "baseline", nil)
+	// sent is the resourceVersion each write submits. from requires a newer
+	// one, so it holds only on the server's response, not on the request.
+	var sent string
+	writes := &agentStatusWrites{Client: k8s, from: func(a *assaydv1alpha1.Agent) bool {
+		return condition(a, assaydv1alpha1.CondGovernanceSkipped) != nil && a.ResourceVersion != sent
+	}}
+	write := func(set func(*assaydv1alpha1.AgentStatus)) {
+		t.Helper()
+		live := liveAgent(t, a)
+		set(&live.Status)
+		sent = live.ResourceVersion
+		if err := writes.Status().Update(context.Background(), live); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A refused write counts nothing: this one submits a stale resourceVersion.
+	stale := liveAgent(t, a)
+	stale.ResourceVersion = "1"
+	if err := writes.Status().Update(context.Background(), stale); !apierrors.IsConflict(err) {
+		t.Fatalf("a stale status update returned %v, want a Conflict", err)
+	}
+	write(func(st *assaydv1alpha1.AgentStatus) { st.ObservedGeneration = 1 })
+	for _, msg := range []string{"first", "second"} {
+		write(func(st *assaydv1alpha1.AgentStatus) {
+			st.Conditions = []metav1.Condition{{Type: string(assaydv1alpha1.CondGovernanceSkipped),
+				Status: metav1.ConditionTrue, Reason: "Test", Message: msg, LastTransitionTime: metav1.Now()}}
+		})
+	}
+	if got := writes.baseline(t, "the first write with GovernanceSkipped"); got != 2 {
+		t.Errorf("baseline = %d, want 2: the second of three writes is the first that set the condition", got)
+	}
+	if got := writes.n.Load(); got != 3 {
+		t.Errorf("counted %d status writes, want 3", got)
+	}
 }
 
 // #155, design 16 A27.8: a suite read that fails on every pass, through the
@@ -375,7 +438,10 @@ func TestAVaryingSuiteReadFailureWritesStatusOnce(t *testing.T) {
 	gatedCandidate(t, setup, a, imageB, "smoke")
 
 	mgr := newTestManager(t)
-	writes := &agentStatusWrites{Client: mgr.GetClient()}
+	writes := &agentStatusWrites{Client: mgr.GetClient(), from: func(live *assaydv1alpha1.Agent) bool {
+		c := condition(live, assaydv1alpha1.CondGatesPassed)
+		return c != nil && c.Reason == controller.ReasonEvalSuiteUnreadable
+	}}
 	reads := &varyingSuiteReads{Reader: mgr.GetAPIReader()}
 	r, err := controller.NewAgentReconciler(writes, reads, mgr.GetScheme(), operatorNamespace,
 		func() bool { return true }, labelAuthorityPresent, controller.InjectedEnvConfig{}, controller.GatewayConfig{})
@@ -387,18 +453,18 @@ func TestAVaryingSuiteReadFailureWritesStatusOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	startStoppable(t, mgr)
-	eventually(t, "GatesPassed=False/EvalSuiteUnreadable", func() bool {
-		c := condition(liveAgent(t, a), assaydv1alpha1.CondGatesPassed)
-		return c != nil && c.Reason == controller.ReasonEvalSuiteUnreadable
-	})
-	// The fixed interval, counted from the first EvalSuiteUnreadable write.
-	w0, r0 := writes.n.Load(), reads.calls.Load()
+	// Writes count after the first EvalSuiteUnreadable write; the 5 s wait and
+	// the suite-read count start when the test sees it.
+	w0 := writes.baseline(t, "GatesPassed=False/EvalSuiteUnreadable")
+	r0 := reads.calls.Load()
 	time.Sleep(5 * time.Second)
 	w, n := writes.n.Load()-w0, reads.calls.Load()-r0
-	t.Logf("in 5 s after EvalSuiteUnreadable was written: %d Agent status writes, %d suite reads", w, n)
+	t.Logf("%d Agent status writes since the first EvalSuiteUnreadable write, %d suite reads in the 5 s wait",
+		w, n)
 	if w > 0 {
-		t.Errorf("the Agent reconciler wrote status %d times in 5 s while the suite read failed with "+
-			"one class and changing text (%d reads); the message must not change while the class "+
+		t.Errorf("the Agent reconciler wrote status %d times since the first EvalSuiteUnreadable write "+
+			"while the suite read failed with one class and changing text (%d reads); the message "+
+			"must not change while the class "+
 			"stands, or each write brings another pass (#155)", w, n)
 	}
 	if c := gatesPassed(t, a); !strings.Contains(c.Message, "could not be read (an error of another class)") ||
