@@ -2,13 +2,13 @@
 
 This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
-**What you get:** authentication and the eval gate. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
+**What you get:** authentication, the eval gate and, optionally, native tool policy. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
 
 - **No gate declared** (or the gate removed): `GatesSkipped=True/NoGatesDeclared`.
 - **EvalSuite CRD absent**: `GatesSkipped=True/EvalSuiteCRDAbsent`.
 - **Admitted rollback pin**: `GatesBypassed=True/PinnedRollback` — unless the eval record already says Passed for that revision, in which case the pin serves without a bypass message.
 
-Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). No budget, rate limit or operator-compiled tool filter is enforced (a hand-authored allowlist is). Ingress NetworkPolicy is [opt-in](#optional-ingress-networkpolicy). See [Not shipped today](#9-not-shipped-today).
+Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). From v0.6.0, with the gateway enabled, the operator also publishes a tool allowlist and an optional per-minute rate limit. It does so for the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, against an [approved Backend](#approving-a-tool-backend). `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy. The operator attaches the tool route to the Gateway's `tools` listener from the Gateway namespace. On a bring-your-own Gateway, that listener must exist and admit routes from the Gateway namespace; the managed Gateway's `tools` listener does. The policy covers only calls an agent sends through the gateway, to the base URL in `gateway.url` with the tool host the [Agent contract](agent-contract.md#calling-an-mcp-tool) names, because agent egress is not restricted. No budget is enforced. Ingress NetworkPolicy is [opt-in](#optional-ingress-networkpolicy). See [Not shipped today](#9-not-shipped-today).
 
 ## Prerequisites
 
@@ -379,7 +379,7 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/a
 
 ### Path B: Upgrading from a checkout
 
-If you installed via Path B (from a checkout with `gateway.managed: true`), **do NOT switch to the published chart**—it does not render the managed Gateway, so the upgrade would remove it. Upgrade with your existing chart directory and values:
+If you installed via Path B (from a checkout with `gateway.managed: true`), **do NOT switch to a published chart older than 0.6.0, or to any chart or values that stop rendering the managed Gateway**. Either would remove the Gateway. Upgrade with your existing chart directory and values:
 
 ```bash
 : "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f charts/assayd/crds/
@@ -677,7 +677,8 @@ cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
 
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
-- Budget, rate limiting and tool allowlisting at the gateway (operator-compiled; manual publication works today—see [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually-path-a-only))
+- Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled for one `spec.tools` binding; see [Approving a tool Backend](#approving-a-tool-backend). The manual walkthrough in the [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually-path-a-only) is for chart 0.5.0 only
+- More than one tool binding or target per Agent, and per-caller tool isolation
 - Egress NetworkPolicy (the [opt-in policy](#optional-ingress-networkpolicy) restricts ingress only)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions

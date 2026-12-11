@@ -2,9 +2,9 @@
 
 **This file is the model-neutral source of truth for how to work on assayd.** Codex, Cursor, Copilot, Gemini and anything else that reads `AGENTS.md` starts here. `CLAUDE.md` carries the Claude-specific skill mechanics and defers to this file for everything else — so a rule lives in exactly one place and no model gets a different version of it.
 
-assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.6.md`](docs/roadmap/v0.6.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
+assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.7.md`](docs/roadmap/v0.7.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
 
-**Phase: implementing P1, under the scope reset of ADR-0030.** The active plan is `docs/roadmap/v0.6.md`, v0.6.0, the first usable release, adopted by the owner on 2026-12-05; its tasks are the issues in milestone `v0.6.0`. See `docs/status.md` for the detailed status narrative.
+**Phase: implementing P1, under the scope reset of ADR-0030.** v0.6.0, the first usable release, was published and verified on 2026-12-11 (`docs/roadmap/v0.6.md`). The active plan is `docs/roadmap/v0.7.md`, v0.7.0, a hardening release, adopted by the owner on 2026-12-11; its tasks are the issues in milestone `v0.7.0`. See `docs/status.md` for the detailed status narrative.
 
 ## Rules this project learned the hard way
 
@@ -28,7 +28,7 @@ These are not style preferences. Each one is here because it was violated and so
 
 ## Work ledger
 
-**Open work is tracked as GitHub issues in this repo, on the org Project "assayd delivery" (`Quinyte` project 3).** These rules are kept by convention: no check enforces them. A new session, of any model, starts with `docs/roadmap/v0.6.md` and milestone `v0.6.0`, then the ledger itself: `gh project item-list 3 --owner Quinyte` and `gh issue list --label needs-human-decision`.
+**Open work is tracked as GitHub issues in this repo, on the org Project "assayd delivery" (`Quinyte` project 3).** These rules are kept by convention: no check enforces them. A new session, of any model, starts with `docs/roadmap/v0.7.md` and milestone `v0.7.0`, then the ledger itself: `gh project item-list 3 --owner Quinyte` and `gh issue list --label needs-human-decision`.
 
 - **Every PR names its issue** (`Closes #N`, or `Refs #N` when it does not finish it). Work with no issue gets one before it starts; a typo fix may say `No issue` instead.
 - **An issue points at the document that owns the item** — a design section, an ADR, a review record — and does not restate it. Where the two disagree, the document wins and the issue is the one to fix.

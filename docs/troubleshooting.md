@@ -7,7 +7,7 @@ This page covers common issues when installing and operating assayd. For install
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Operator exits at start, last log names a kind | Gateway API or agentgateway CRDs missing | Install the CRDs (install.md §1–2) |
-| `helm install` fails naming the Gateway's namespace | Namespace does not exist | Create the namespace, or use `gateway.managed: true` (checkout only) |
+| `helm install` fails naming the Gateway's namespace | Namespace does not exist | Create the namespace, or use the [managed-Gateway values](install.md#path-b-from-a-checkout-managed-gateway) (`gateway.enabled` and `gateway.managed`, charts from 0.6.0) |
 | Chart refuses to render: `gateway.servingUrl is empty` | Missing required value | Set `gateway.servingUrl` |
 | Anonymous requests get `404` | Listener not named `http`, or selector wrong | Fix the listener name and `allowedRoutes` selector |
 | `PolicyApplyIncomplete/AuthEnforcementUnverified` | `gateway.servingUrl` reaches no listener | Set the correct URL; check the Gateway's status directly |
@@ -191,7 +191,7 @@ For a bring-your-own Gateway, these requirements are fixed by the operator:
 4. **`spec.allowedListeners`:** must be absent or `from: None`
 5. **PodSecurity:** the Gateway namespace needs `baseline`, not `restricted` (agentgateway sets no `seccompProfile`)
 
-The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a Gateway meeting all these requirements.
+The chart's `gateway.managed: true`, together with `gateway.enabled: true` and the other [managed-Gateway values](install.md#path-b-from-a-checkout-managed-gateway), creates a Gateway that meets all these requirements. It is supported from chart 0.6.0 and is off by default.
 
 ## Appendix: Condition reasons
 
@@ -220,7 +220,7 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 
 **Prerequisite:** a working bring-your-own Gateway from Path A. This appendix follows the Path A install: the managed Gateway's `tools` listener admits only its own namespace, so the `demo-tools` namespace and the `tool-publisher` upgrade below work only on a bring-your-own Gateway.
 
-The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlists. WS-2b adds native tool allowlist and rate-limit objects emitted from `spec.tools` (see [roadmap/v0.6.md](roadmap/v0.6.md)); today you publish them manually.
+Since v0.6.0, for an Agent with a complete `spec.tools` binding (with `requiresApproval` unset or false), with the gateway enabled, the operator emits a tool route and a native policy for the serving revision. The policy holds the tool allowlist and, if one is declared, a rate limit, against an approved Backend; see [Approving a tool Backend](install.md#approving-a-tool-backend). The operator never emits `AgentgatewayBackend`s. **This appendix is the chart 0.5.0 walkthrough, from before native tool policy.** Do not apply its Gateway manifest to a v0.6.0 Gateway that serves native tool routes. That manifest admits only `demo-tools` on the `tools` listener, which detaches the routes the operator attaches there from the Gateway namespace. Updating this walkthrough for 0.6.0 is tracked with [#290](https://github.com/Quinyte/assayd/issues/290).
 
 **What the gateway does here is route and filter, not authenticate:**
 - The tool call is unauthenticated. No identity is attached to an agent's outbound traffic.
