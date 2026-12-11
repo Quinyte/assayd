@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Changed
+
+- **Breaking: the chart's Kubernetes floor is now 1.33** (`kubeVersion: ">=1.33.0-0"`), up from 1.30. Helm refuses to install or upgrade on 1.30–1.32. On 1.30 the Gateway API v1.6.0 CRDs the tested stack uses do not install. From 1.33, validation ratcheting, which the Agent CRD's transition rules rely on, is GA. CI now runs envtest and the full k3d e2e on Kubernetes 1.33. See [ADR-0037](docs/decisions/0037-kubernetes-floor-1-33.md). ([#134](https://github.com/Quinyte/assayd/issues/134))
 
 ## [0.6.0]
 

@@ -134,3 +134,20 @@ k3d_load_operator() {
   echo "==> loading ${image} into k3d cluster ${cluster}"
   k3d image import "${image}" -c "${cluster}"
 }
+
+# assert_server_minor prints the current context's Kubernetes version and, when
+# its argument (a minor such as 1.33) is non-empty, fails unless the server
+# runs that minor. hack/e2e.sh calls it with EXPECT_SERVER_MINOR, so the floor
+# lane (ADR-0037) cannot report a pass measured on another version.
+assert_server_minor() {
+  local want="$1"
+  local got
+  got="$(kubectl get --raw /version | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p')"
+  echo "==> the cluster runs Kubernetes ${got:-<unknown>}"
+  [ -z "${want}" ] && return 0
+  case "${got}" in
+  "v${want}".*) return 0 ;;
+  esac
+  echo "ERROR: expected Kubernetes ${want}.x, but the cluster runs ${got:-<unknown>}." >&2
+  return 1
+}

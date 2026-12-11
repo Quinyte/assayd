@@ -10,7 +10,7 @@ Deprecations and breaking changes are announced in the [changelog](../CHANGELOG.
 
 | Surface | v0.6.0 scope |
 |---|---|
-| Kubernetes | The chart declares **1.30.0** as its floor. CI exercises **1.35.x** on k3d and kind; the 1.30 floor does not have a CI lane ([#134](https://github.com/Quinyte/assayd/issues/134)). `CRDValidationRatcheting` must be enabled on 1.30–1.32 for the Agent CRD's transition rules; it is on by default and GA from 1.33. |
+| Kubernetes | The v0.6.0 chart declares **1.30.0** as its floor. `CRDValidationRatcheting` must be enabled on 1.30–1.32 for the Agent CRD's transition rules; it is on by default and GA from 1.33. The tested Gateway API v1.6.0 CRDs do not install on 1.30, as measured on 2026-12-11. From the next release the floor is **1.33.0** ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI runs envtest and the full k3d e2e at 1.33, and the k3d and kind lanes at **1.35.x**. |
 | Gateway | Optional and off by default. The tested stack is standard Gateway API **v1.6.0** and agentgateway **1.8.1**. These are test pins, not a guarantee about other combinations. Install the gateway controller and its CRDs separately. See [install prerequisites](install.md#prerequisites). |
 | Ingress NetworkPolicy | Opt-in. Enforcement depends on the CNI; k3d verifies it and kind's default CNI leaves it unverified. Policies are additive, and assayd's policy does not restrict egress. See [optional ingress NetworkPolicy](install.md#optional-ingress-networkpolicy). |
 | Operator artifact | The release workflow builds Linux amd64 and arm64 and pins the published chart to the image digest. Verify the published artifacts with the [supply-chain procedure](supply-chain.md#verify-a-release). |

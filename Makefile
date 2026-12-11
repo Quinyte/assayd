@@ -170,7 +170,7 @@ chart-conform: ## validate rendered manifests against the k8s schemas we support
 		echo "    $$n objects"; \
 		gw=$$(grep -c '^kind: Gateway' "$$tmpfile" || true); \
 		if [ "$$gw" -gt 0 ]; then echo "    $$gw Gateway(s)"; fi; \
-		for v in 1.34.0 1.35.0 1.36.0; do \
+		for v in 1.33.0 1.34.0 1.35.0 1.36.0; do \
 			echo "    kubeconform k8s=$$v"; \
 			kubeconform -strict -summary -kubernetes-version $$v \
 				-schema-location default \
