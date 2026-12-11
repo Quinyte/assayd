@@ -6,8 +6,6 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,7 +15,8 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
-	"sigs.k8s.io/yaml"
+
+	"github.com/Quinyte/assayd/internal/testkit"
 )
 
 // These tests evaluate the GENERATED EvalSuite CRD's CEL rules in process, with
@@ -26,25 +25,11 @@ import (
 // and refuses through a real API server; these prove the rules' logic at the
 // unit layer, which is where design 16 §1.1 owes the echo refusal.
 
-// generatedCRD reads a CRD controller-gen wrote under config/crd.
-func generatedCRD(t *testing.T, file string) *apiextensionsv1.CustomResourceDefinition {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", file))
-	if err != nil {
-		t.Fatalf("read generated CRD %s (run `make manifests`): %v", file, err)
-	}
-	var crd apiextensionsv1.CustomResourceDefinition
-	if err := yaml.Unmarshal(b, &crd); err != nil {
-		t.Fatalf("parse generated CRD %s: %v", file, err)
-	}
-	return &crd
-}
-
 // celRefusals validates obj against the generated CRD's v1alpha1 schema with
 // the API server's CEL validator, and returns each refusal's message.
 func celRefusals(t *testing.T, file string, obj map[string]any) []string {
 	t.Helper()
-	crd := generatedCRD(t, file)
+	crd := testkit.GeneratedCRD(t, file)
 	var internal apiextensions.JSONSchemaProps
 	if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(
 		crd.Spec.Versions[0].Schema.OpenAPIV3Schema, &internal, nil); err != nil {

@@ -9,7 +9,7 @@ Thank you for considering it. This document is short on ceremony and specific ab
 | Tool | Version | Check |
 |------|---------|-------|
 | Git | any recent | `git --version` |
-| Go | 1.26.0+ (`go.mod`) | `go version` |
+| Go | 1.27.0+ (`go.mod`) | `go version` |
 | GNU make and Bash | any recent | `make --version`, `bash --version` |
 | A GitHub account | | |
 

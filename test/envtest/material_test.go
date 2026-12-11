@@ -5,6 +5,8 @@ package envtest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
@@ -569,6 +572,10 @@ func TestTerminatingMaterialIsNotAccepted(t *testing.T) {
 
 // The material error exit must call carryGatewayReport before merging conditions,
 // or a standing PolicyCompileFailed is silently retracted. This pins the fix.
+//
+// Design 02 A86 narrows this to cases INELIGIBLE for the candidate material hold:
+// the hold path runs the gateway step and does not carry. This test makes the
+// active revision UNAVAILABLE so the degrade path is taken instead.
 func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
 	ns := newNamespace(t)
 	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
@@ -628,6 +635,19 @@ func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
 		t.Fatalf("delete material: %v", err)
 	}
 
+	// Make the active revision UNAVAILABLE so the candidate material hold is
+	// ineligible and the degrade path is taken instead (design 02 A86).
+	var dep appsv1.Deployment
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: dep1Name}, &dep); err != nil {
+		t.Fatalf("get deployment: %v", err)
+	}
+	dep.Status.AvailableReplicas = 0
+	dep.Status.ReadyReplicas = 0
+	if err := k8s.Status().Update(context.Background(), &dep); err != nil {
+		t.Fatalf("make unavailable: %v", err)
+	}
+
 	// NOW seed a standing PolicyCompileFailed in status. This simulates a
 	// condition from an earlier pass that the material error exit must carry.
 	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
@@ -642,7 +662,7 @@ func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
 		t.Fatalf("seed PolicyCompileFailed: %v", err)
 	}
 
-	// Reconcile. This triggers the material error exit.
+	// Reconcile. This triggers the material error exit (degrade path, not hold).
 	_, _ = r.Reconcile(context.Background(),
 		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 
@@ -656,7 +676,7 @@ func TestMaterialErrorExitPreservesPolicyCompileFailed(t *testing.T) {
 	}
 
 	// Also verify RevisionMaterialUnavailable is set, and that the exit degrades
-	// the Agent: a candidate-only hold that keeps Ready is #245, not this.
+	// the Agent: the hold is ineligible so the degrade path runs.
 	mc := condition(&live, assaydv1alpha1.CondRevisionMaterialUnavailable)
 	if mc == nil || mc.Status != metav1.ConditionTrue {
 		t.Fatal("RevisionMaterialUnavailable must be True")
@@ -1122,5 +1142,1782 @@ func TestEveryConditionTheOperatorSetsCanAlsoClear(t *testing.T) {
 	}
 	if cond := condition(&got, assaydv1alpha1.CondReady); cond == nil || cond.Status != metav1.ConditionTrue {
 		t.Fatalf("setup: the agent is not Ready, so this proves nothing about clearing: %+v", got.Status.Conditions)
+	}
+}
+
+// --- Tool material GC tests (design 30) ---
+
+// TestToolMaterialGCKeepsRetainedRevision verifies that the `-tools-0` ConfigMap
+// of retained revisions is kept by both GC sweeps, and retired revisions'
+// tool material is deleted.
+//
+// Killing mutation: GC treats tool material the same as env material (using
+// -env-N pattern), which would miss tool material entirely.
+func TestToolMaterialGCKeepsRetainedRevision(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"P": "v0"})
+
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+
+	// Create an approved Backend.
+	const backendName = "toolgc-backend"
+	mustCreateApprovedBackendIn(t, r.Gateway.Namespace, backendName, "mcp.example.com", 8080)
+
+	// Create an Agent with a tool binding.
+	a := mustCreateAgent(t, ns, "toolgc", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "gc-test-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: backendName},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	first := settle(t, r, a)
+	firstDigest := first.Status.CandidateRevisionDigest
+	if firstDigest == "" || first.Status.ToolIntentChecksums[firstDigest] == "" {
+		t.Fatal("setup: the initial candidate must have a recorded tool intent checksum")
+	}
+
+	// Record the initial revision's tool material name.
+	rev0 := revisionOf(t, ns, a.Spec)
+	toolMat0 := controller.ToolMaterialName("toolgc", ns, rev0)
+
+	// Walk the agent through several revisions.
+	for i := 0; i < 5; i++ {
+		var cm corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: ns, Name: "prompt"}, &cm); err != nil {
+			t.Fatalf("get source: %v", err)
+		}
+		cm.Data["P"] = fmt.Sprintf("v%d", i+1)
+		if err := k8s.Update(context.Background(), &cm); err != nil {
+			t.Fatalf("edit source: %v", err)
+		}
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		settle(t, r, &live)
+		rev := revisionOf(t, ns, live.Spec)
+		markAvailable(t, ns, controller.WorkloadName("toolgc", rev), 1)
+		settle(t, r, &live)
+	}
+
+	// The first revision's tool material should be GC'd (not in retained set).
+	var toolCM corev1.ConfigMap
+	err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: runNS(ns), Name: toolMat0}, &toolCM)
+	if err == nil {
+		// If it still exists, check it was actually supposed to be retained.
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		// Check if rev0 is active or candidate (the only retained ones visible in status).
+		if rev0 != live.Status.ActiveRevision && rev0 != live.Status.CandidateRevision {
+			t.Errorf("tool material %s for retired revision %s was not GC'd", toolMat0, rev0)
+		}
+	}
+
+	// List tool material ConfigMaps for the agent.
+	var cms corev1.ConfigMapList
+	if err := k8s.List(context.Background(), &cms, client.InNamespace(runNS(ns)),
+		client.MatchingLabels{
+			controller.MaterialAgentUIDLabel: string(a.UID),
+			controller.ToolMaterialLabel:     "true",
+		}); err != nil {
+		t.Fatalf("list tool material: %v", err)
+	}
+
+	// Should have at most 4 (active + candidate + revisionHistoryLimit).
+	if len(cms.Items) > 4 {
+		var got []string
+		for _, c := range cms.Items {
+			got = append(got, c.Name)
+		}
+		t.Errorf("%d tool material objects survive; want ≤4: %v", len(cms.Items), got)
+	}
+
+	// With an approved Backend, we should have tool material.
+	if len(cms.Items) == 0 {
+		t.Fatal("no tool material ConfigMaps created; expected some with an approved Backend")
+	}
+	status := liveAgent(t, a).Status
+	if _, kept := status.ToolIntentChecksums[firstDigest]; kept {
+		t.Errorf("retired revision %s still has a tool intent checksum", firstDigest)
+	}
+	if status.ToolIntentChecksums[status.ActiveRevisionDigest] == "" {
+		t.Fatal("serving revision lost its tool intent checksum")
+	}
+}
+
+// TestSecretMatchingToolMaterialNameIsNotTreated verifies that a Secret with a
+// name matching the tool material pattern is NOT treated as tool material and
+// is not GC'd or collected.
+//
+// Killing mutation: GC treats Secrets with tool material naming as tool material.
+func TestSecretMatchingToolMaterialNameIsNotTreated(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"P": "v0"})
+
+	a := mustCreateAgent(t, ns, "toolsecret", func(a *assaydv1alpha1.Agent) {
+		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "prompt"}}}}
+		a.Spec.Tools = []assaydv1alpha1.ToolBinding{{
+			Name:         "secret-test-binding",
+			BackendRef:   &assaydv1alpha1.ToolBackendRef{Name: "nonexistent-backend"},
+			AllowedTools: []string{"echo"},
+		}}
+	})
+	r := newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName)
+	settle(t, r, a)
+
+	rev := revisionOf(t, ns, a.Spec)
+	// Create a Secret that LOOKS like tool material but isn't.
+	rns := provisionRunNamespace(t, ns)
+	toolMaterialName := controller.ToolMaterialName("toolsecret", ns, rev)
+	fakeToolSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      toolMaterialName, // Same name as tool ConfigMap would have
+			Namespace: rns,
+			Labels: map[string]string{
+				controller.MaterialAgentUIDLabel: string(a.UID),
+				controller.MaterialRevisionLabel: rev,
+				// Note: does NOT have ToolMaterialLabel
+			},
+		},
+		Data: map[string][]byte{"secret": []byte("data")},
+	}
+	if err := k8s.Create(context.Background(), fakeToolSecret); err != nil {
+		t.Fatalf("create fake tool secret: %v", err)
+	}
+
+	// Reconcile multiple times and walk through revisions.
+	for i := 0; i < 5; i++ {
+		var cm corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: ns, Name: "prompt"}, &cm); err != nil {
+			t.Fatalf("get source: %v", err)
+		}
+		cm.Data["P"] = fmt.Sprintf("secret-v%d", i+1)
+		if err := k8s.Update(context.Background(), &cm); err != nil {
+			t.Fatalf("edit source: %v", err)
+		}
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		settle(t, r, &live)
+		newRev := revisionOf(t, ns, live.Spec)
+		markAvailable(t, ns, controller.WorkloadName("toolsecret", newRev), 1)
+		settle(t, r, &live)
+	}
+
+	// The fake Secret should still exist - it should NOT be treated as tool material.
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: rns, Name: toolMaterialName}
+	if err := k8s.Get(context.Background(), key, &secret); err != nil {
+		if apierrors.IsNotFound(err) {
+			t.Errorf("Secret %s was deleted; Secrets should NOT be treated as tool material even if "+
+				"they match the tool material naming pattern", toolMaterialName)
+		} else {
+			t.Fatalf("get fake tool secret: %v", err)
+		}
+	}
+}
+
+// --- Candidate material hold tests (design 02 A86, #245) ---
+//
+// A candidate whose material copy fails is held, keeping the active revision
+// serving, without degrading the whole Agent. These tests pin the new path's
+// behaviour: PhaseHeld, Progressing=True/CandidateMaterialUnavailable, and
+// Ready=True/Available naming the active revision.
+
+// TestCandidateMaterialHoldOnTypedMismatch: healthy active + typed mismatch.
+// The candidate material fails with MaterialInvalid; the active revision keeps
+// serving; phase is Held; Progressing names the candidate; Ready names the
+// active; no candidate Deployment/Service is created; the partial copy is
+// retained; and recovery happens on a later reconcile without an Agent edit.
+//
+// This test uses TWO sources in sorted order. The operator creates the first
+// copy properly (index 0, owned, immutable). The mismatch is planted at index 1
+// WITH ownership labels, so GC would delete it if called. The assertion that
+// "the partial copy was deleted" validates that GC is NOT called on the hold
+// path (the mutation test adds a GC call and expects this to fail).
+func TestCandidateMaterialHoldOnTypedMismatch(t *testing.T) {
+	ns := newNamespace(t)
+	// Create TWO sources. Names are chosen so they appear in sorted order.
+	// EnvSources returns them in spec order, so the EnvFrom list order is what
+	// determines the index.
+	mustCreateSource(t, ns, "ConfigMap", "aaa-first", map[string]string{"A": "v1"})
+	mustCreateSource(t, ns, "ConfigMap", "bbb-second", map[string]string{"B": "v1"})
+	a := mustCreateAgent(t, ns, "holdmismatch", func(a *assaydv1alpha1.Agent) {
+		// Reference both sources in EnvFrom, in this order: aaa-first (index 0), bbb-second (index 1)
+		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{
+			{ConfigMapRef: &corev1.ConfigMapEnvSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "aaa-first"}}},
+			{ConfigMapRef: &corev1.ConfigMapEnvSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "bbb-second"}}},
+		}
+	})
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdmismatch", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady || serving.Status.ActiveRevision != rev1 {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s active=%s",
+			serving.Status.Phase, serving.Status.ActiveRevision)
+	}
+
+	// Edit the SECOND source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "bbb-second"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["B"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	// Get the new revision.
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	if rev2 == rev1 {
+		t.Fatal("source edit did not create a new revision")
+	}
+	rns := runNS(ns)
+
+	// Provision the run namespace so we can plant objects.
+	provisionRunNamespace(t, ns)
+
+	// Let the operator create the FIRST copy (index 0) properly. We do one
+	// reconcile pass which will create the first material copy, then fail on
+	// the second (which we'll plant with wrong content).
+	// First, plant the SECOND copy (index 1) with WRONG content and OWNERSHIP
+	// labels, so GC WOULD delete it if called.
+	mat2Index1Name := controller.MaterialName("holdmismatch", rev2, 1)
+	plantedBad := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      mat2Index1Name,
+			Namespace: rns,
+			Labels: map[string]string{
+				controller.MaterialAgentUIDLabel: string(live.UID),
+				controller.MaterialRevisionLabel: rev2,
+			},
+			Annotations: map[string]string{
+				controller.MaterialDigestAnnotation: digestOf(t, ns, live.Spec),
+				controller.MaterialSourceAnnotation: "ConfigMap.bbb-second",
+			},
+		},
+		Data: map[string]string{"B": "wrong-content"},
+	}
+	if err := k8s.Create(context.Background(), plantedBad); err != nil {
+		t.Fatalf("plant bad material at index 1: %v", err)
+	}
+
+	// Reconcile. This should:
+	// 1. Create the first copy (index 0) properly
+	// 2. Find the second copy (index 1) with wrong content -> typed mismatch
+	// 3. Enter the hold path
+	result, err := r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	if err != nil {
+		t.Fatalf("reconcile error: %v", err)
+	}
+
+	// Assert the hold state.
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Phase must be Held, not Degraded.
+	if after.Status.Phase != assaydv1alpha1.PhaseHeld {
+		t.Errorf("phase is %q, want Held: a typed material mismatch with a healthy active should "+
+			"hold, not degrade", after.Status.Phase)
+	}
+
+	// Ready must be True naming the active revision.
+	rc := condition(&after, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionTrue || rc.Reason != "Available" {
+		t.Errorf("Ready must be True/Available: got %+v", rc)
+	}
+	if rc != nil && !strings.Contains(rc.Message, rev1) {
+		t.Errorf("Ready message must name the active revision %s: got %q", rev1, rc.Message)
+	}
+
+	// Progressing must be True with CandidateMaterialUnavailable.
+	pc := condition(&after, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionTrue || pc.Reason != "CandidateMaterialUnavailable" {
+		t.Errorf("Progressing must be True/CandidateMaterialUnavailable: got %+v", pc)
+	}
+	if pc != nil && !strings.Contains(pc.Message, rev2) {
+		t.Errorf("Progressing message must name the candidate revision %s: got %q", rev2, pc.Message)
+	}
+
+	// RevisionMaterialUnavailable must be True with MaterialInvalid.
+	mc := condition(&after, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc == nil || mc.Status != metav1.ConditionTrue || mc.Reason != "MaterialInvalid" {
+		t.Errorf("RevisionMaterialUnavailable must be True/MaterialInvalid: got %+v", mc)
+	}
+
+	// Active revision must still be the first one.
+	if after.Status.ActiveRevision != rev1 {
+		t.Errorf("activeRevision changed from %s to %s: the hold should not promote", rev1, after.Status.ActiveRevision)
+	}
+
+	// CandidateRevision should NOT be recorded (no candidate progression).
+	if after.Status.CandidateRevision != "" {
+		t.Errorf("candidateRevision is %q: a material hold should not record the candidate",
+			after.Status.CandidateRevision)
+	}
+
+	// No candidate Deployment should exist.
+	var dep2 appsv1.Deployment
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: controller.WorkloadName("holdmismatch", rev2)}, &dep2); err == nil {
+		t.Errorf("candidate Deployment %s exists: a material hold should not create candidate resources",
+			dep2.Name)
+	} else if !apierrors.IsNotFound(err) {
+		t.Fatalf("get candidate deployment: %v", err)
+	}
+
+	// No candidate Service should exist either.
+	var svc2 corev1.Service
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: controller.WorkloadName("holdmismatch", rev2)}, &svc2); err == nil {
+		t.Errorf("candidate Service %s exists: a material hold should not create candidate resources",
+			svc2.Name)
+	} else if !apierrors.IsNotFound(err) {
+		t.Fatalf("get candidate service: %v", err)
+	}
+
+	// The partial (bad) copy at index 1 should be retained, not deleted.
+	// This is the key assertion: GC would delete this owned copy if called.
+	// Check this FIRST because the mutation test expects this assertion to
+	// catch the GC-deletes-partial-copies scenario.
+	var badCopy corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Index1Name}, &badCopy); err != nil {
+		t.Errorf("the partial copy was deleted: material holds should retain partial copies: %v", err)
+	}
+
+	// The FIRST copy (index 0) must exist and be properly owned/immutable.
+	mat2Index0Name := controller.MaterialName("holdmismatch", rev2, 0)
+	var firstCopy corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Index0Name}, &firstCopy); err != nil {
+		t.Errorf("the first copy (index 0) must exist: %v", err)
+	} else {
+		if firstCopy.Immutable == nil || !*firstCopy.Immutable {
+			t.Error("the first copy must be immutable")
+		}
+		if firstCopy.Labels[controller.MaterialAgentUIDLabel] != string(live.UID) {
+			t.Error("the first copy must have the correct agent UID label")
+		}
+	}
+
+	// A typed mismatch should requeue at CardDriftInterval.
+	if result.RequeueAfter != controller.CardDriftInterval {
+		t.Errorf("RequeueAfter is %v, want %v (CardDriftInterval): typed mismatch on the hold path",
+			result.RequeueAfter, controller.CardDriftInterval)
+	}
+
+	// Recovery: delete the bad copy and let the operator recreate it.
+	if err := k8s.Delete(context.Background(), &badCopy); err != nil {
+		t.Fatalf("delete bad copy: %v", err)
+	}
+
+	// Reconcile to let the operator create correct material.
+	for i := 0; i < 3; i++ {
+		_, _ = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+
+	// Now the candidate should proceed - mark it available.
+	markAvailable(t, ns, controller.WorkloadName("holdmismatch", rev2), 1)
+	recovered := settle(t, r, a)
+
+	// Should now be Ready with the new active revision.
+	if recovered.Status.ActiveRevision != rev2 {
+		t.Errorf("activeRevision is %s after recovery, want %s", recovered.Status.ActiveRevision, rev2)
+	}
+	if recovered.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Errorf("phase is %q after recovery, want Ready", recovered.Status.Phase)
+	}
+
+	// RevisionMaterialUnavailable should clear.
+	mc = condition(&recovered, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc != nil && mc.Status == metav1.ConditionTrue {
+		t.Error("RevisionMaterialUnavailable did not clear after recovery")
+	}
+}
+
+// TestCandidateMaterialHoldWithUnavailableActive: if the active Deployment is
+// unavailable, the hold path should NOT be taken - Ready must be False.
+func TestCandidateMaterialHoldWithUnavailableActive(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdnoactive", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdnoactive", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Make the active Deployment unavailable.
+	var dep appsv1.Deployment
+	key := types.NamespacedName{Namespace: rns, Name: controller.WorkloadName("holdnoactive", rev1)}
+	if err := k8s.Get(context.Background(), key, &dep); err != nil {
+		t.Fatalf("get deployment: %v", err)
+	}
+	dep.Status.AvailableReplicas = 0
+	dep.Status.ReadyReplicas = 0
+	if err := k8s.Status().Update(context.Background(), &dep); err != nil {
+		t.Fatalf("make unavailable: %v", err)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdnoactive", rev2, 0)
+
+	// Plant a material copy with wrong content.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Reconcile.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// With an unavailable active, the hold path should NOT be taken.
+	// Phase should be Degraded, Ready should be False.
+	if after.Status.Phase == assaydv1alpha1.PhaseHeld {
+		t.Errorf("phase is Held with an unavailable active: the hold path requires a healthy active")
+	}
+	rc := condition(&after, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse {
+		t.Errorf("Ready should be False with an unavailable active: got %+v", rc)
+	}
+}
+
+// TestCandidateMaterialHoldProgressingClearOnRevert: a healthy revert clears
+// the stale Progressing=True/CandidateMaterialUnavailable.
+func TestCandidateMaterialHoldProgressingClearOnRevert(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdrevert", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdrevert", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdrevert", rev2, 0)
+
+	// Plant a material copy with wrong content to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Reconcile to enter the hold state.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var held assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &held); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Confirm we're in the hold state.
+	pc := condition(&held, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionTrue || pc.Reason != "CandidateMaterialUnavailable" {
+		t.Fatalf("setup: not in hold state: Progressing=%+v, phase=%s", pc, held.Status.Phase)
+	}
+
+	// Revert: change the source back to v1.
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v1"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("revert source: %v", err)
+	}
+
+	// Reconcile after the revert.
+	reverted := settle(t, r, a)
+
+	// The revert should clear the hold-specific Progressing.
+	// Since we're back to rev1 which is already active, we should be Ready
+	// with Progressing=False/RolloutComplete.
+	pc = condition(&reverted, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionFalse {
+		t.Errorf("Progressing should be False after revert to the active revision: got %+v", pc)
+	}
+	if pc != nil && pc.Reason == "CandidateMaterialUnavailable" {
+		t.Errorf("Progressing reason is still CandidateMaterialUnavailable after revert: stale condition")
+	}
+	if reverted.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Errorf("phase is %q after revert, want Ready", reverted.Status.Phase)
+	}
+}
+
+// TestCandidateMaterialHoldSupersededCandidate: when a recorded candidate
+// matches the failing desired, preserve it; when it differs, supersede it.
+func TestCandidateMaterialHoldSupersededCandidate(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdsupersede", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdsupersede", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready")
+	}
+
+	// Edit to create revision 2 and let it become the recorded candidate.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+
+	// Let rev2 become a normal candidate (material succeeds).
+	settle(t, r, a)
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if live.Status.CandidateRevision != rev2 {
+		t.Fatalf("setup: rev2 did not become candidate: got %q", live.Status.CandidateRevision)
+	}
+	recordedCandidate := live.Status.CandidateRevision
+	recordedCandidateDigest := live.Status.CandidateRevisionDigest
+
+	// Now edit to create revision 3.
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v3"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev3 := revisionOf(t, ns, live.Spec)
+	mat3Name := controller.MaterialName("holdsupersede", rev3, 0)
+
+	// Plant a material copy with wrong content for rev3 to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat3Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Reconcile to enter the hold state with rev3 failing.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// The recorded candidate (rev2) should be superseded since desired (rev3) differs.
+	// Check supersededCandidates.
+	supersededEntry := recordedCandidate + "@" + recordedCandidateDigest
+	found := false
+	for _, s := range after.Status.SupersededCandidates {
+		if s == supersededEntry {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("the recorded candidate %s@%s should be superseded when a different revision's "+
+			"material fails: supersededCandidates=%v", recordedCandidate, recordedCandidateDigest,
+			after.Status.SupersededCandidates)
+	}
+
+	// Both candidate fields must be cleared when superseded.
+	if after.Status.CandidateRevision != "" {
+		t.Errorf("candidateRevision is %q, want empty: superseded candidate should clear the field",
+			after.Status.CandidateRevision)
+	}
+	if after.Status.CandidateRevisionDigest != "" {
+		t.Errorf("candidateRevisionDigest is %q, want empty: superseded candidate should clear the field",
+			after.Status.CandidateRevisionDigest)
+	}
+}
+
+// TestCandidateMaterialHoldMatchingRecordedCandidate: when the recorded candidate
+// MATCHES the failing desired digest, it is preserved (not superseded). The test
+// puts an existing owned copy in terminating state with a held finalizer, then
+// asserts the record is unchanged, there's no promotion, and no eval edits.
+// This complements TestCandidateMaterialHoldSupersededCandidate which covers only
+// the DIFFERENT digest case. Design 02 A86.
+func TestCandidateMaterialHoldMatchingRecordedCandidate(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdmatch", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdmatch", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to create revision 2.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+
+	// Let rev2 become a normal candidate (material succeeds).
+	settle(t, r, a)
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	if live.Status.CandidateRevision != rev2 {
+		t.Fatalf("setup: rev2 did not become candidate: got %q", live.Status.CandidateRevision)
+	}
+
+	// Seed a nonempty valid EvalStatus to verify the hold does not edit it.
+	// This uses a pattern from existing eval tests (e.g., agent_dx_test.go).
+	live.Status.Eval = &assaydv1alpha1.EvalStatus{
+		Score:    "0.95",
+		Suite:    "hold-test",
+		Revision: rev2,
+		Verdict:  assaydv1alpha1.EvalVerdictRunning,
+	}
+	if err := k8s.Status().Update(context.Background(), &live); err != nil {
+		t.Fatalf("seed eval status: %v", err)
+	}
+
+	// Re-read to get the seeded state.
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Record the candidate state before the hold.
+	recordedCandidate := live.Status.CandidateRevision
+	recordedCandidateDigest := live.Status.CandidateRevisionDigest
+	recordedEval := live.Status.Eval
+
+	// Now put the existing owned copy in TERMINATING state with a held finalizer.
+	// This triggers a material error with the SAME digest (matching recorded candidate).
+	mat2Name := controller.MaterialName("holdmatch", rev2, 0)
+	var existingCopy corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Name}, &existingCopy); err != nil {
+		t.Fatalf("get existing material copy: %v", err)
+	}
+	// Add a finalizer to prevent deletion from completing.
+	existingCopy.Finalizers = append(existingCopy.Finalizers, "test.assayd.dev/hold")
+	if err := k8s.Update(context.Background(), &existingCopy); err != nil {
+		t.Fatalf("add finalizer to copy: %v", err)
+	}
+	// Delete to put it in terminating state.
+	if err := k8s.Delete(context.Background(), &existingCopy); err != nil {
+		t.Fatalf("delete to put in terminating: %v", err)
+	}
+
+	// Verify it's terminating.
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Name}, &existingCopy); err != nil {
+		t.Fatalf("get terminating copy: %v", err)
+	}
+	if existingCopy.DeletionTimestamp.IsZero() {
+		t.Fatal("copy should be terminating but has no deletionTimestamp")
+	}
+
+	// Reconcile. The terminating copy triggers a material error on the SAME
+	// digest as the recorded candidate. The hold path should preserve the record.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Verify the hold was actually reached.
+	if after.Status.Phase != assaydv1alpha1.PhaseHeld {
+		t.Errorf("phase is %q, want Held: the hold path should be taken", after.Status.Phase)
+	}
+
+	// The recorded candidate should be PRESERVED (not superseded) since the
+	// failing desired has the SAME digest.
+	if after.Status.CandidateRevision != recordedCandidate {
+		t.Errorf("candidateRevision changed from %q to %q: a matching recorded candidate should be preserved",
+			recordedCandidate, after.Status.CandidateRevision)
+	}
+	if after.Status.CandidateRevisionDigest != recordedCandidateDigest {
+		t.Errorf("candidateRevisionDigest changed: a matching recorded candidate should be preserved")
+	}
+
+	// Active revision should NOT change (no promotion).
+	if after.Status.ActiveRevision != rev1 {
+		t.Errorf("activeRevision changed from %s to %s: the hold should not promote", rev1, after.Status.ActiveRevision)
+	}
+
+	// Eval should NOT be edited.
+	if !reflect.DeepEqual(after.Status.Eval, recordedEval) {
+		t.Errorf("eval was edited during the hold: got %+v, want unchanged %+v", after.Status.Eval, recordedEval)
+	}
+
+	// Should NOT be in supersededCandidates.
+	supersededEntry := recordedCandidate + "@" + recordedCandidateDigest
+	for _, s := range after.Status.SupersededCandidates {
+		if s == supersededEntry {
+			t.Errorf("the matching recorded candidate %s was superseded but should be preserved", supersededEntry)
+			break
+		}
+	}
+
+	// Clean up: remove the finalizer.
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat2Name}, &existingCopy); err == nil {
+		existingCopy.Finalizers = nil
+		_ = k8s.Update(context.Background(), &existingCopy)
+	}
+}
+
+// TestCandidateMaterialHoldOAuthNoRoute: an oauth Agent (which doesn't compile
+// without oauthClientRef) in the hold state has BOTH MaterialInvalid AND
+// Ready=False/AuthInputAbsent AND PolicyCompileFailed on the same pass.
+// No route is created because the -auth doesn't compile. Design 02 A86, A77.
+//
+// This test uses createReconciler() for a gateway-enabled reconciler, promotes
+// the first revision with gateway-off settle, then switches to the gateway
+// reconciler for the hold pass.
+func TestCandidateMaterialHoldOAuthNoRoute(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	// Create an agent with oauth (no oauthClientRef, so it doesn't compile).
+	a := mustCreateAgent(t, ns, "holdoauth", func(a *assaydv1alpha1.Agent) {
+		withPromptRef(a)
+		a.Spec.Expose = &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Auth: "oauth"}}
+	})
+	rGatewayOff := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Use gateway-off reconciler to reach active state (no route checks).
+	settle(t, rGatewayOff, a)
+	markAvailable(t, ns, controller.WorkloadName("holdoauth", rev1), 1)
+	serving := settle(t, rGatewayOff, a)
+	if serving.Status.ActiveRevision == "" {
+		t.Fatalf("setup: first revision did not promote: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	if rev2 == rev1 {
+		t.Fatal("source edit did not mint a new revision")
+	}
+	mat2Name := controller.MaterialName("holdoauth", rev2, 0)
+
+	// Plant a material copy with wrong content to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Now use a gateway-enabled reconciler for ONE pass.
+	rGateway, _ := createReconciler()
+	_, _ = rGateway.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// RevisionMaterialUnavailable must be True (the material mismatch).
+	mc := condition(&after, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc == nil || mc.Status != metav1.ConditionTrue {
+		t.Errorf("RevisionMaterialUnavailable should be True: got %+v", mc)
+	}
+	if mc != nil && mc.Reason != "MaterialInvalid" {
+		t.Errorf("RevisionMaterialUnavailable reason should be MaterialInvalid: got %s", mc.Reason)
+	}
+
+	// PolicyCompileFailed must be True/AuthInputAbsent (oauth with no clientRef).
+	pc := condition(&after, assaydv1alpha1.CondPolicyCompileFailed)
+	if pc == nil || pc.Status != metav1.ConditionTrue {
+		t.Errorf("PolicyCompileFailed should be True: got %+v", pc)
+	}
+	if pc != nil && pc.Reason != "AuthInputAbsent" {
+		t.Errorf("PolicyCompileFailed reason should be AuthInputAbsent: got %s", pc.Reason)
+	}
+
+	// Ready must be False/AuthInputAbsent (the -auth doesn't compile, that wins).
+	rc := condition(&after, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse {
+		t.Errorf("Ready should be False: got %+v", rc)
+	}
+	if rc != nil && rc.Reason != "AuthInputAbsent" {
+		t.Errorf("Ready reason should be AuthInputAbsent: got %s", rc.Reason)
+	}
+
+	// No route should exist (oauth doesn't compile, design 03 §3.3.1).
+	if rt := servingRoute(t, ns, "holdoauth"); rt != nil {
+		t.Errorf("a route was created for an Agent whose -auth does not compile: %+v", rt.Spec)
+	}
+
+	// Active revision should NOT change.
+	if after.Status.ActiveRevision != rev1 {
+		t.Errorf("active revision changed from %s to %s", rev1, after.Status.ActiveRevision)
+	}
+}
+
+// TestCandidateMaterialHoldServiceRefusalClearsProgressing: when the hold path
+// is active and then a Service refusal happens (from a real admission policy),
+// the stale Progressing=True/CandidateMaterialUnavailable clears via the seed,
+// and the Service refusal's diagnosis is preserved. Design 02 A86.
+//
+// Uses refuseServicesByPolicy from service_reads_test.go to install a REAL
+// ValidatingAdmissionPolicy that refuses Service writes.
+func TestCandidateMaterialHoldServiceRefusalClearsProgressing(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdsvcrefuse", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdsvcrefuse", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdsvcrefuse", rev2, 0)
+
+	// Plant a material copy with wrong content to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Reconcile to enter the hold state.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var held assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &held); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Confirm we're in the hold state.
+	pc := condition(&held, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionTrue || pc.Reason != "CandidateMaterialUnavailable" {
+		t.Fatalf("setup: not in hold state: Progressing=%+v, phase=%s", pc, held.Status.Phase)
+	}
+
+	// Drift the active Service's port to force a repair write.
+	svcKey := types.NamespacedName{Namespace: rns, Name: controller.WorkloadName("holdsvcrefuse", rev1)}
+	var svc corev1.Service
+	if err := k8s.Get(context.Background(), svcKey, &svc); err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	svc.Spec.Ports[0].Port = 9999
+	if err := k8s.Update(context.Background(), &svc); err != nil {
+		t.Fatalf("drift service: %v", err)
+	}
+
+	// Install an admission policy that refuses Service writes.
+	refuseServicesByPolicy(t, "refuse-svc-hold", rns)
+
+	// Revert the source to v1 (matches active), so the new pass does not
+	// re-enter the hold but instead tries to converge the Service.
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v1"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("revert source: %v", err)
+	}
+
+	// ONE pass. The Service repair is refused by the admission policy.
+	res, err := r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Ready should be False with ServiceRejected.
+	rc := condition(&after, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse || rc.Reason != "ServiceRejected" {
+		t.Errorf("Ready should be False/ServiceRejected: got %+v", rc)
+	}
+	if rc != nil && !strings.Contains(rc.Message, "every Service must carry a cost-centre label") {
+		t.Errorf("Ready message should carry the policy's words: got %s", rc.Message)
+	}
+
+	// Progressing should be False/CandidateMaterialHoldNotReasserted (the seed).
+	pc = condition(&after, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionFalse {
+		t.Errorf("Progressing should be False after the Service refusal: got %+v", pc)
+	}
+	if pc != nil && pc.Reason != "CandidateMaterialHoldNotReasserted" {
+		t.Errorf("Progressing reason should be CandidateMaterialHoldNotReasserted: got %s", pc.Reason)
+	}
+
+	// Requeue should be RefusedServiceRecheck.
+	if res.RequeueAfter != controller.RefusedServiceRecheck {
+		t.Errorf("requeue %v, want %v", res.RequeueAfter, controller.RefusedServiceRecheck)
+	}
+}
+
+// TestCandidateMaterialHoldActiveMaterialFailureClearsProgressing: when the
+// ACTIVE revision's material fails (typed mismatch on the active's own copy),
+// the existing early exit should clear the stale Progressing hold, report
+// MaterialInvalid, and NOT use the typed retry interval. Design 02 A86.
+func TestCandidateMaterialHoldActiveMaterialFailureClearsProgressing(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdactivemat", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdactivemat", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdactivemat", rev2, 0)
+
+	// Plant a material copy with wrong content for rev2 to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Reconcile to enter the hold state.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var held assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &held); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Confirm we're in the hold state.
+	pc := condition(&held, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionTrue || pc.Reason != "CandidateMaterialUnavailable" {
+		t.Fatalf("setup: not in hold state: Progressing=%+v, phase=%s", pc, held.Status.Phase)
+	}
+
+	// Genuinely REVERT the source to the active's digest (v1).
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v1"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("revert source: %v", err)
+	}
+
+	// Keep active Deployment available.
+	markAvailable(t, ns, controller.WorkloadName("holdactivemat", rev1), 1)
+
+	// Make the ACTIVE's own immutable copy fail with typed mismatch:
+	// delete the correct copy and recreate with wrong content.
+	mat1Name := controller.MaterialName("holdactivemat", rev1, 0)
+	var activeCopy corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: rns, Name: mat1Name}, &activeCopy); err != nil {
+		t.Fatalf("get active copy: %v", err)
+	}
+	if err := k8s.Delete(context.Background(), &activeCopy); err != nil {
+		t.Fatalf("delete active copy: %v", err)
+	}
+	// Wait for deletion to complete.
+	for i := 0; i < 10; i++ {
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: rns, Name: mat1Name}, &activeCopy); apierrors.IsNotFound(err) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Recreate with wrong content to cause typed mismatch.
+	badActive := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat1Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "corrupted-active"},
+	}
+	if err := k8s.Create(context.Background(), badActive); err != nil {
+		t.Fatalf("create bad active copy: %v", err)
+	}
+
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	if err != nil || result != (ctrl.Result{}) {
+		t.Errorf("typed failure of the active revision must keep the old no-retry exit: got %+v, %v", result, err)
+	}
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Ready should be False with RevisionMaterialUnavailable.
+	rc := condition(&after, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse || rc.Reason != "RevisionMaterialUnavailable" {
+		t.Errorf("Ready should be False/RevisionMaterialUnavailable when active material fails: got %+v", rc)
+	}
+
+	// RevisionMaterialUnavailable should be True with MaterialInvalid.
+	mc := condition(&after, assaydv1alpha1.CondRevisionMaterialUnavailable)
+	if mc == nil || mc.Status != metav1.ConditionTrue || mc.Reason != "MaterialInvalid" {
+		t.Errorf("RevisionMaterialUnavailable should be True/MaterialInvalid: got %+v", mc)
+	}
+
+	// Progressing should be False with the seed reason (CandidateMaterialHoldNotReasserted).
+	pc = condition(&after, assaydv1alpha1.CondProgressing)
+	if pc == nil || pc.Status != metav1.ConditionFalse {
+		t.Errorf("Progressing should be False: got %+v", pc)
+	}
+	if pc != nil && pc.Reason != "CandidateMaterialHoldNotReasserted" {
+		t.Errorf("Progressing reason should be seed (CandidateMaterialHoldNotReasserted): got %s", pc.Reason)
+	}
+
+}
+
+// TestCandidateMaterialHoldTerminatingCopyVsNamespace: a terminating copy
+// triggers the hold path, while namespace termination keeps Pending/retry.
+// Design 02 A86.
+func TestCandidateMaterialHoldTerminatingCopyVsNamespace(t *testing.T) {
+	t.Run("terminating copy triggers hold", func(t *testing.T) {
+		ns := newNamespace(t)
+		mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+		a := mustCreateAgent(t, ns, "holdtermcopy", withPromptRef)
+		r := newReconciler(false)
+		rev1 := revisionOf(t, ns, a.Spec)
+
+		// Get the first revision to Ready.
+		settle(t, r, a)
+		markAvailable(t, ns, controller.WorkloadName("holdtermcopy", rev1), 1)
+		serving := settle(t, r, a)
+		if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+			t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+		}
+
+		// Edit the source to trigger a new revision.
+		var src corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+			t.Fatalf("get source: %v", err)
+		}
+		src.Data["SYSTEM_PROMPT"] = "v2"
+		if err := k8s.Update(context.Background(), &src); err != nil {
+			t.Fatalf("edit source: %v", err)
+		}
+
+		// Get the new revision.
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		rev2 := revisionOf(t, ns, live.Spec)
+		rns := runNS(ns)
+		mat2Name := controller.MaterialName("holdtermcopy", rev2, 0)
+
+		// Create a material copy that is terminating (has deletionTimestamp).
+		terminatingCopy := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       mat2Name,
+				Namespace:  rns,
+				Finalizers: []string{"test.example.com/block-deletion"},
+			},
+			Data: map[string]string{"SYSTEM_PROMPT": "v2"},
+		}
+		if err := k8s.Create(context.Background(), terminatingCopy); err != nil {
+			t.Fatalf("create copy with finalizer: %v", err)
+		}
+		if err := k8s.Delete(context.Background(), terminatingCopy); err != nil {
+			t.Fatalf("delete to put in terminating: %v", err)
+		}
+
+		// Verify it's terminating.
+		var termCopy corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: rns, Name: mat2Name}, &termCopy); err != nil {
+			t.Fatalf("get terminating copy: %v", err)
+		}
+		if termCopy.DeletionTimestamp.IsZero() {
+			t.Fatalf("copy should be terminating but has no deletionTimestamp")
+		}
+
+		// Reconcile. A terminating copy triggers the hold path.
+		result, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+		if err == nil || !strings.Contains(err.Error(), "is terminating") || result != (ctrl.Result{}) {
+			t.Errorf("terminating copy must return an error for backoff: got %+v, %v", result, err)
+		}
+
+		var after assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+
+		// Phase must be Held (not Pending, which is namespace termination).
+		if after.Status.Phase != assaydv1alpha1.PhaseHeld {
+			t.Errorf("phase is %q, want Held: terminating COPY should trigger hold", after.Status.Phase)
+		}
+
+		// Ready must be True (the active is healthy).
+		rc := condition(&after, assaydv1alpha1.CondReady)
+		if rc == nil || rc.Status != metav1.ConditionTrue {
+			t.Errorf("Ready must be True when active is healthy: got %+v", rc)
+		}
+
+		condIs(t, a, assaydv1alpha1.CondRevisionMaterialUnavailable, metav1.ConditionTrue, "MaterialUnavailable")
+
+		// Clean up: remove the finalizer.
+		termCopy.Finalizers = nil
+		_ = k8s.Update(context.Background(), &termCopy)
+	})
+
+	t.Run("namespace terminating keeps Pending", func(t *testing.T) {
+		ns := newNamespace(t)
+		mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+		a := mustCreateAgent(t, ns, "holdnsterminating", withPromptRef)
+		rev1 := revisionOf(t, ns, a.Spec)
+		rns := runNS(ns)
+
+		// Provision the run namespace so it exists and is proven.
+		provisionRunNamespace(t, ns)
+
+		// Get the first revision to Ready using a normal reconciler.
+		rNormal := newReconciler(false)
+		settle(t, rNormal, a)
+		markAvailable(t, ns, controller.WorkloadName("holdnsterminating", rev1), 1)
+		serving := settle(t, rNormal, a)
+		if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+			t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+		}
+
+		// Edit the source to trigger a new revision.
+		var src corev1.ConfigMap
+		if err := k8s.Get(context.Background(),
+			types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+			t.Fatalf("get source: %v", err)
+		}
+		src.Data["SYSTEM_PROMPT"] = "v2"
+		if err := k8s.Update(context.Background(), &src); err != nil {
+			t.Fatalf("edit source: %v", err)
+		}
+
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+		rev2 := revisionOf(t, ns, live.Spec)
+
+		// Use a client wrapper that injects NamespaceTerminating on ConfigMap Create
+		// in the run namespace for the candidate material.
+		mat2Name := controller.MaterialName("holdnsterminating", rev2, 0)
+		nsTermClient := &namespaceTerminatingOnCreate{
+			Client:    k8s,
+			targetNS:  rns,
+			targetObj: mat2Name,
+		}
+		rTerm := newReconciler(false)
+		rTerm.Client = nsTermClient
+
+		// Reconcile. The namespace-terminating error should NOT trigger hold.
+		result, err := rTerm.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+		// Error should be nil (the reconciler handles namespace termination).
+		if err != nil {
+			t.Errorf("reconcile returned error: %v; namespace termination should be handled", err)
+		}
+
+		// Requeue should be 5 seconds.
+		if result.RequeueAfter != 5*time.Second {
+			t.Errorf("RequeueAfter is %v, want 5s: namespace termination retry", result.RequeueAfter)
+		}
+
+		var after assaydv1alpha1.Agent
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+			t.Fatalf("get agent: %v", err)
+		}
+
+		// Phase must be Pending (NOT Held).
+		if after.Status.Phase != assaydv1alpha1.PhasePending {
+			t.Errorf("phase is %q, want Pending: namespace termination should NOT trigger hold",
+				after.Status.Phase)
+		}
+
+		// RunNamespaceUnavailable should be True with Terminating reason.
+		nc := condition(&after, assaydv1alpha1.CondRunNamespaceUnavailable)
+		if nc == nil || nc.Status != metav1.ConditionTrue || nc.Reason != "Terminating" {
+			t.Errorf("RunNamespaceUnavailable should be True/Terminating: got %+v", nc)
+		}
+	})
+}
+
+// namespaceTerminatingOnCreate injects a NamespaceTerminating StatusError on Create
+// for a specific object in a specific namespace.
+type namespaceTerminatingOnCreate struct {
+	client.Client
+	targetNS  string
+	targetObj string
+}
+
+func (c *namespaceTerminatingOnCreate) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if obj.GetNamespace() == c.targetNS && obj.GetName() == c.targetObj {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return &apierrors.StatusError{
+				ErrStatus: metav1.Status{
+					Status:  metav1.StatusFailure,
+					Code:    403,
+					Reason:  metav1.StatusReasonForbidden,
+					Message: "namespace is terminating",
+					Details: &metav1.StatusDetails{
+						Causes: []metav1.StatusCause{{
+							Type:    corev1.NamespaceTerminatingCause,
+							Message: "namespace is terminating",
+						}},
+					},
+				},
+			}
+		}
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// TestCandidateMaterialHoldHeadlessActiveService: a headless active Service
+// (clusterIP: None) withholds Ready even when the hold path would otherwise
+// report Ready=True. Tests `foldActiveServiceUnavailable`. Design 02 A77, A86.
+func TestCandidateMaterialHoldHeadlessActiveService(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdheadless", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdheadless", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdheadless", rev2, 0)
+
+	// Plant a material copy with wrong content to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Now make the active Service headless.
+	var svc corev1.Service
+	svcKey := types.NamespacedName{Namespace: rns, Name: controller.WorkloadName("holdheadless", rev1)}
+	if err := k8s.Get(context.Background(), svcKey, &svc); err != nil {
+		t.Fatalf("get service: %v", err)
+	}
+	// Delete and recreate as headless (clusterIP is immutable).
+	if err := k8s.Delete(context.Background(), &svc); err != nil {
+		t.Fatalf("delete service: %v", err)
+	}
+	headless := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      svc.Name,
+			Namespace: svc.Namespace,
+			Labels:    svc.Labels,
+		},
+		Spec: corev1.ServiceSpec{
+			Selector:  svc.Spec.Selector,
+			Ports:     svc.Spec.Ports,
+			ClusterIP: corev1.ClusterIPNone,
+		},
+	}
+	if err := k8s.Create(context.Background(), headless); err != nil {
+		t.Fatalf("create headless service: %v", err)
+	}
+
+	// Reconcile to enter the hold state with a headless active Service.
+	_, _ = r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	var after assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &after); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+
+	// Ready must be False due to the headless active Service, not True.
+	rc := condition(&after, assaydv1alpha1.CondReady)
+	if rc == nil || rc.Status != metav1.ConditionFalse {
+		t.Errorf("Ready must be False when the active Service is headless: got %+v", rc)
+	}
+	if rc != nil && rc.Reason != controller.CondReasonActiveServiceUnaddressable {
+		t.Errorf("Ready reason must be %s, got %s",
+			controller.CondReasonActiveServiceUnaddressable, rc.Reason)
+	}
+
+	// Phase must be Degraded, not Held.
+	if after.Status.Phase != assaydv1alpha1.PhaseDegraded {
+		t.Errorf("phase is %q with a headless active Service, want Degraded", after.Status.Phase)
+	}
+
+	// Degraded condition must be set.
+	dc := condition(&after, assaydv1alpha1.CondDegraded)
+	if dc == nil || dc.Status != metav1.ConditionTrue {
+		t.Errorf("Degraded must be True when the active Service is headless: got %+v", dc)
+	}
+}
+
+// TestCandidateMaterialHoldRetryIntervalOnCreateInFlight: when Create is in-flight
+// (default API key auth via createReconciler) while desired candidate copy has a
+// typed mismatch, the pass should return a bounded requeue via
+// earliest(CardDriftInterval, gw.requeue). This tests that the hold path
+// correctly passes through gateway's requeue and does not return an error.
+// Design 02 A86.
+//
+// The test uses createReconciler() for a gateway-enabled reconciler with default
+// API key auth, promotes the first revision with gateway-off settle, then switches
+// to the gateway reconciler for the hold pass.
+func TestCandidateMaterialHoldRetryIntervalOnCreateInFlight(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	// Create an agent with API key auth (the default when expose.a2a.auth is not set
+	// but gateway is enabled). The gateway reconciler infers apiKey when expose is
+	// nil and gateway is on.
+	a := mustCreateAgent(t, ns, "holdcreate", withPromptRef)
+	rGatewayOff := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Use gateway-off reconciler to reach active state.
+	settle(t, rGatewayOff, a)
+	markAvailable(t, ns, controller.WorkloadName("holdcreate", rev1), 1)
+	serving := settle(t, rGatewayOff, a)
+	if serving.Status.ActiveRevision == "" {
+		t.Fatalf("setup: first revision did not promote: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	if rev2 == rev1 {
+		t.Fatal("source edit did not mint a new revision")
+	}
+	mat2Name := controller.MaterialName("holdcreate", rev2, 0)
+
+	// Plant a material copy with wrong content to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Now use a gateway-enabled reconciler for ONE pass. This reconciler has
+	// default API key auth enabled, so Create is "in flight" (auth not yet
+	// converged since no policy/route exists).
+	rGateway, _ := createReconciler()
+	rGateway.AuthDeadline = time.Minute
+	result, err := rGateway.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	// The hold path should NOT return an error; the material error is handled
+	// by entering the hold state, not by propagating an error.
+	if err != nil {
+		t.Errorf("reconcile returned an error: %v; the hold path should not error", err)
+	}
+
+	condIs(t, a, assaydv1alpha1.CondRevisionMaterialUnavailable, metav1.ConditionTrue, "MaterialInvalid")
+	if tx := txOf(t, a); tx == nil || tx.Kind != "Create" {
+		t.Fatalf("want an in-flight Create alongside the material diagnosis, got %+v", tx)
+	}
+	// Create requeues at its deadline in this state. Allow for the API's
+	// second precision and elapsed work; a five-minute material poll is not
+	// an acceptable substitute for the one-minute Gateway retry.
+	if result.RequeueAfter < 50*time.Second || result.RequeueAfter > 62*time.Second {
+		t.Errorf("RequeueAfter is %v, want shorter Gateway retry near one minute", result.RequeueAfter)
+	}
+}
+
+// TestCandidateMaterialHoldCompetingErrors: when both candidate copy Create fails
+// (transient error) AND HTTPRoute Create fails (gateway error), the returned error
+// is gateway's, final status succeeds, and both diagnoses are persisted.
+// Design 02 A86.
+func TestCandidateMaterialHoldCompetingErrors(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	// Create an agent with 'none' auth so it creates a route.
+	a := mustCreateAgent(t, ns, "holdcompete", func(a *assaydv1alpha1.Agent) {
+		withPromptRef(a)
+		a.Spec.Expose = &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Auth: "none"}}
+	})
+	rGatewayOff := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Use gateway-off reconciler to reach active state.
+	settle(t, rGatewayOff, a)
+	markAvailable(t, ns, controller.WorkloadName("holdcompete", rev1), 1)
+	serving := settle(t, rGatewayOff, a)
+	if serving.Status.ActiveRevision == "" {
+		t.Fatalf("setup: first revision did not promote: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdcompete", rev2, 0)
+
+	// Use a client that fails ConfigMap Create with a transient error (plain error)
+	// and HTTPRoute Create with a distinct route-write error (sentinel).
+	competeClient := &competingErrorsClient{
+		Client:        k8s,
+		targetNS:      rns,
+		materialName:  mat2Name,
+		materialError: errors.New("transient material create error"),
+		routeError:    errors.New("gateway route-write sentinel"),
+	}
+	rGateway, _ := createReconciler()
+	rGateway.Client = competeClient
+
+	result, err := rGateway.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	if !errors.Is(err, competeClient.routeError) || result != (ctrl.Result{}) {
+		t.Errorf("returned error should be gateway's route error without explicit requeue: got %+v, %v", result, err)
+	}
+	condIs(t, a, assaydv1alpha1.CondRevisionMaterialUnavailable, metav1.ConditionTrue, "MaterialUnavailable")
+	condIs(t, a, assaydv1alpha1.CondPolicyApplyIncomplete, metav1.ConditionTrue, "RouteApplyFailed")
+	condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "RouteApplyFailed")
+}
+
+// competingErrorsClient fails specific creates with distinct errors.
+type competingErrorsClient struct {
+	client.Client
+	targetNS      string
+	materialName  string
+	materialError error
+	routeError    error
+}
+
+func (c *competingErrorsClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if obj.GetNamespace() == c.targetNS && obj.GetName() == c.materialName {
+		if _, ok := obj.(*corev1.ConfigMap); ok {
+			return c.materialError
+		}
+	}
+	if _, ok := obj.(*gatewayv1.HTTPRoute); ok {
+		return c.routeError
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// statusWriteErrorClient returns an error on the first Agent status write.
+type statusWriteErrorClient struct {
+	client.Client
+	errored bool
+}
+
+func (c *statusWriteErrorClient) Status() client.SubResourceWriter {
+	return &statusWriteErrorWriter{SubResourceWriter: c.Client.Status(), c: c}
+}
+
+type statusWriteErrorWriter struct {
+	client.SubResourceWriter
+	c *statusWriteErrorClient
+}
+
+func (w *statusWriteErrorWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	if _, ok := obj.(*assaydv1alpha1.Agent); ok && !w.c.errored {
+		w.c.errored = true
+		return fmt.Errorf("injected status write error")
+	}
+	return w.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+// TestCandidateMaterialHoldStatusWriteErrorPrecedence: a status-write error
+// takes precedence over a material error — the pass returns the status error,
+// not a requeue. This confirms the error handling order: gateway/status errors
+// win over material retry. Design 02 A86.
+func TestCandidateMaterialHoldStatusWriteErrorPrecedence(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSource(t, ns, "ConfigMap", "prompt", map[string]string{"SYSTEM_PROMPT": "v1"})
+	a := mustCreateAgent(t, ns, "holdstatuserr", withPromptRef)
+	r := newReconciler(false)
+	rev1 := revisionOf(t, ns, a.Spec)
+	rns := runNS(ns)
+
+	// Get the first revision to Ready.
+	settle(t, r, a)
+	markAvailable(t, ns, controller.WorkloadName("holdstatuserr", rev1), 1)
+	serving := settle(t, r, a)
+	if serving.Status.Phase != assaydv1alpha1.PhaseReady {
+		t.Fatalf("setup: first revision did not reach Ready: phase=%s", serving.Status.Phase)
+	}
+
+	// Edit the source to trigger a new revision.
+	var src corev1.ConfigMap
+	if err := k8s.Get(context.Background(),
+		types.NamespacedName{Namespace: ns, Name: "prompt"}, &src); err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	src.Data["SYSTEM_PROMPT"] = "v2"
+	if err := k8s.Update(context.Background(), &src); err != nil {
+		t.Fatalf("edit source: %v", err)
+	}
+
+	var live assaydv1alpha1.Agent
+	if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), &live); err != nil {
+		t.Fatalf("get agent: %v", err)
+	}
+	rev2 := revisionOf(t, ns, live.Spec)
+	mat2Name := controller.MaterialName("holdstatuserr", rev2, 0)
+
+	// Plant a material copy with wrong content to trigger the hold.
+	planted := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: mat2Name, Namespace: rns},
+		Data:       map[string]string{"SYSTEM_PROMPT": "wrong"},
+	}
+	if err := k8s.Create(context.Background(), planted); err != nil {
+		t.Fatalf("plant bad material: %v", err)
+	}
+
+	// Use a client that errors on the first Agent status write.
+	errClient := &statusWriteErrorClient{Client: k8s}
+	errReconciler := newReconciler(false)
+	errReconciler.Client = errClient
+
+	// Reconcile. The hold path should try to write status, fail, and return
+	// the status error rather than the material-driven requeue.
+	result, err := errReconciler.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+
+	// The error must be returned (status write error takes precedence).
+	if err == nil {
+		t.Fatal("reconcile should return an error when status write fails")
+	}
+	if !strings.Contains(err.Error(), "status write error") {
+		t.Errorf("error should be the status write error, got: %v", err)
+	}
+
+	// No RequeueAfter should be set when an error is returned.
+	if result.RequeueAfter != 0 {
+		t.Errorf("RequeueAfter is %v, want 0: no retry on returned error", result.RequeueAfter)
 	}
 }

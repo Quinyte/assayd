@@ -72,7 +72,6 @@ func (e *materialError) Error() string {
 // over safe content and the copy is created from malicious content — faithfully
 // immutable and faithfully wrong.
 type sourceBuffer struct {
-	kind   string
 	data   map[string]string
 	binary map[string][]byte
 	digest string
@@ -373,6 +372,57 @@ func (r *AgentReconciler) collectRevisionMaterial(ctx context.Context, agent *as
 // to true, it cannot be changed back. So mutable material with matching content
 // is made immutable in place, without delete/recreate. This avoids a window in
 // which a replacement Pod cannot read the copy.
+// ToolMaterialLabel is a label that identifies tool intent ConfigMaps.
+const ToolMaterialLabel = "assayd.dev/tool-intent"
+
+// isToolMaterial reports whether a ConfigMap is a tool intent material.
+// Design 30: tool material uses -tools-0 suffix and ToolMaterialLabel.
+func isToolMaterial(agent *assaydv1alpha1.Agent, cm *corev1.ConfigMap) bool {
+	if cm.GetLabels()[MaterialAgentUIDLabel] != string(agent.UID) {
+		return false
+	}
+	if cm.GetLabels()[ToolMaterialLabel] != "true" {
+		return false
+	}
+	return true
+}
+
+// collectToolMaterial removes tool intent ConfigMaps for revisions that are no
+// longer retained or no longer serving. It is a separate GC path from
+// collectRevisionMaterial because tool material lives only as ConfigMaps and
+// uses a different naming convention (<agent>-<ns-hash>-<rev>-tools-0).
+//
+// Design 30: GC protects the status active and candidate revisions, and keeps
+// the verified serving digest until withdrawal.
+func (r *AgentReconciler) collectToolMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
+	runNS string, keep map[string]bool) error {
+	var cms corev1.ConfigMapList
+	sel := client.MatchingLabels{
+		MaterialAgentUIDLabel: string(agent.UID),
+		ToolMaterialLabel:     "true",
+	}
+	if err := r.List(ctx, &cms, client.InNamespace(runNS), sel); err != nil {
+		return fmt.Errorf("list tool material: %w", err)
+	}
+	for i := range cms.Items {
+		cm := &cms.Items[i]
+		if !isToolMaterial(agent, cm) {
+			log.FromContext(ctx).Info("refusing to collect an object that is not this agent's "+
+				"tool material", "object", cm.Name)
+			continue
+		}
+		// Keep if the revision is in the retained set.
+		rev := cm.GetLabels()[MaterialRevisionLabel]
+		if keep[rev] {
+			continue
+		}
+		if err := r.Delete(ctx, cm); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("gc tool material %s: %w", cm.Name, err)
+		}
+	}
+	return nil
+}
+
 func (r *AgentReconciler) repairMetadata(ctx context.Context, obj client.Object,
 	labels, annotations map[string]string, name string) error {
 	l, a, needs := obj.GetLabels(), obj.GetAnnotations(), false

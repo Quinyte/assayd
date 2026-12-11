@@ -7,7 +7,8 @@
 #
 # Same shape and same reasons as test/responder/Dockerfile — read that one for
 # the rationale behind --platform, CGO_ENABLED=0 and the digest-pinned base.
-FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+# golang:1.27 — pinned by digest; Dependabot bumps via .github/dependabot.yml.
+FROM --platform=$BUILDPLATFORM golang:1.27@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
 # Respect go.mod's toolchain directive; a cached image with GOTOOLCHAIN=local
 # would ignore the directive and build with the base image's Go version.
 ENV GOTOOLCHAIN=auto

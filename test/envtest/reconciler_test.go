@@ -71,6 +71,23 @@ func newReconciler(gatesInstalled bool) *controller.AgentReconciler {
 	return newReconcilerWithEnv(gatesInstalled, controller.InjectedEnvConfig{})
 }
 
+const testToolAttestationToken = "00000000-0000-0000-0000-000000000000-abcdefghijklmnopqrstuvwxyz"
+
+// effectiveToolAttester isolates tool policy tests from the attestation
+// state machine, which has its own envtest coverage.
+type effectiveToolAttester struct{}
+
+func (effectiveToolAttester) CheckAuthority(context.Context) controller.ToolAttestationOutcome {
+	return controller.OutcomeEffective
+}
+func (effectiveToolAttester) Token() string { return testToolAttestationToken }
+func (effectiveToolAttester) PublishIfCurrent(_ context.Context, token string, publish func() error) (bool, error) {
+	if token != testToolAttestationToken {
+		return false, nil
+	}
+	return true, publish()
+}
+
 // newGatewayReconciler is one told the gateway is declared ON — the row design
 // 03 §3.1 calls "normal". Everything else is newReconciler's.
 func newGatewayReconciler(gwNS, gwName string) *controller.AgentReconciler {
@@ -80,6 +97,7 @@ func newGatewayReconciler(gwNS, gwName string) *controller.AgentReconciler {
 		HostnameSuffix: controller.DefaultGatewayHostnameSuffix,
 		ServingURL:     testServingURL,
 	}
+	r.ToolAttestation = effectiveToolAttester{}
 	return r
 }
 

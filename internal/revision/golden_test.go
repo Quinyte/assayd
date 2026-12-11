@@ -56,7 +56,13 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 		Card: assaydv1alpha1.CardSpec{Path: "/.well-known/agent-card.json"},
 		Knowledge: []assaydv1alpha1.KnowledgeBinding{{Name: "payer-policies", Version: "v12",
 			Scope: &assaydv1alpha1.KGScope{EntityTypes: []string{"Procedure", "Policy"}}}},
-		Tools: []assaydv1alpha1.ToolBinding{{Name: "claims-system", RequiresApproval: true}},
+		Tools: []assaydv1alpha1.ToolBinding{{
+			Name:               "claims-system",
+			BackendRef:         &assaydv1alpha1.ToolBackendRef{Name: "payments-mcp"},
+			AllowedTools:       []string{"get_balance", "transfer"},
+			RateLimitPerMinute: &hops, // reusing hops as int32
+			RequiresApproval:   true,
+		}},
 		// One entry per ARM, for the same reason the Env list carries one per union
 		// arm: the arms are mutually exclusive within an entry, so a fixture with
 		// two entries silently leaves four arms' instance leaves unpinned.
@@ -114,6 +120,14 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // edit: either revert the change, or ship a migration that carries existing
 // revisions forward. Updating the constant to make the test pass is how a
 // cluster-wide rollout storm gets released.
+// COMPATIBLE EXTENSION (2026-12-07, design 30 PR2 #79). Three fields with
+// omitempty entered the projection: tools[].backendRef.name,
+// tools[].allowedTools and tools[].rateLimitPerMinute. The golden constant
+// moved from bc8838ba7b to c15ebdece2 ONLY because the fixture now sets those
+// fields; clearing them restores bc8838ba7b. Existing Agents with name-only
+// bindings (the only admitted shape until PR5) hash identically before and
+// after this change, so this is NOT a migration — no existing revision re-hashes.
+//
 // MIGRATION 4 (2026-08-31, design 02 A20 implemented) — the projection now
 // carries a digest of the RESOLVED CONTENT of every referenced env source, so
 // every revision hash moves again. This is the migration that closes the live
@@ -138,14 +152,14 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // them as the same thing is how a genuine encoding change gets waved through as
 // "just the fixture".
 //
-// MIGRATION 3 (2026-09-05, ADR-0031). Two fields entered the projection:
-// runtime.port and the whole loop block. Both had been classified policy
-// surface, and both decide behaviour a gate evaluated — an image may serve the
-// evaluated A2A implementation on one port and a different handler on another,
-// and design 22 compiles allowReentry/maxVisits into the in-proxy CEL that
-// admits or denies each request by its lineage. Editing either in place
-// published capability the revision was never evaluated with. Free for the same
-// reason as the migrations below: P1 is unshipped, so the affected set is empty.
+// ADR-0031 (2026-09-05). Two fields entered the projection: runtime.port and
+// the whole loop block. Both had been classified policy surface, and both
+// decide behaviour a gate evaluated — an image may serve the evaluated A2A
+// implementation on one port and a different handler on another, and design 22
+// compiles allowReentry/maxVisits into the in-proxy CEL that admits or denies
+// each request by its lineage. Editing either in place published capability the
+// revision was never evaluated with. Free for the same reason as the migrations
+// below: P1 is unshipped, so the affected set is empty.
 //
 // MIGRATION 2 (2026-08-31, design 02 A37). The constant moved again because
 // the projection changed three ways, each closing a reproduced bypass:
@@ -166,7 +180,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // migration costs nothing today. Taken after the first install it would need a
 // carry-forward that maps old hashes to new ones. Design 02 §3.3 records the
 // same thing so an implementer does not rediscover it from this file.
-const goldenDigest = "bc8838ba7b"
+const goldenDigest = "c15ebdece2"
 
 // goldenExternalDigest pins the external-agent shape, under the same rule.
 const goldenExternalDigest = "d998beaf43"

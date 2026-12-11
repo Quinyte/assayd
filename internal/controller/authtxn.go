@@ -2220,9 +2220,9 @@ func missingPolicyRouteNote(agent *assaydv1alpha1.Agent, status *assaydv1alpha1.
 			"named revision to revert to, and this route does not name one."
 	case backend == WorkloadName(agent.Name, status.ActiveRevision) && !candidate:
 		why = "No card digest is recorded for that revision, which is also status.activeRevision"
-		admits = ends + " Neither exit is needed here: reverting the spec would revert to the spec " +
-			"it already has, and deleting the route would cost an outage it does not need, since " +
-			"that card is what it is waiting on."
+		admits = ends + " Neither exit is needed here if the active revision is already desired: " +
+			"wait for its card instead of deleting the route. If the spec now desires a different " +
+			"revision, reverting to the active revision's inputs lets its card fetch resume."
 	case backend == WorkloadName(agent.Name, status.ActiveRevision):
 		why = "No card digest is recorded for that revision, which is also status.activeRevision"
 		admits = ends + only + " The exit that works then is the second: the route already serves " +

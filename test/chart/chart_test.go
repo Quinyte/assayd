@@ -1704,3 +1704,77 @@ func TestEveryRenderedDocumentHasAnAPIVersion(t *testing.T) {
 		}
 	}
 }
+
+// The operator's Deployment strategy differs by profile. With two replicas under
+// the prod profile, a RollingUpdate with maxUnavailable=1 can remove the standby
+// first; the new pod cannot become ready while the old leader holds the lease,
+// and the upgrade stalls. maxUnavailable=100% lets Kubernetes scale down all old
+// replicas without waiting for a replacement to be Ready, so the old leader can
+// leave and a new Pod can take the lease, and Helm's --wait does not wait for
+// operator Pods (its Ready threshold is zero). (#229, design 07 A7)
+//
+// Local profile keeps RollingUpdate with maxSurge=0, maxUnavailable=1: with one
+// replica, removing that replica is the whole rollout, so it cannot stall.
+func TestOperatorDeploymentStrategyPerProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		args           []string
+		wantType       string
+		wantMaxSurge   int64 // always integer 0 (YAML parses to int64)
+		wantMaxUnavail any   // prod: string "100%"; local: int64 1
+	}{
+		// Prod: RollingUpdate with maxSurge 0 (int64), maxUnavailable "100%" (string).
+		// Mutation: maxUnavailable 1 -> FAIL (the #229 stall); Recreate -> FAIL (Helm --wait);
+		// quoting local "1" -> FAIL (type mismatch).
+		{"prod", nil, "RollingUpdate", 0, "100%"},
+		{"prod explicit", []string{"--set", "profile=prod"}, "RollingUpdate", 0, "100%"},
+		// Local: RollingUpdate with maxSurge 0 (int64), maxUnavailable 1 (int64).
+		{"local", []string{"-f", filepath.Join(chartPath, "values-local.yaml")}, "RollingUpdate", 0, int64(1)},
+		{"local explicit", []string{"--set", "profile=local"}, "RollingUpdate", 0, int64(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs := render(t, tc.args...)
+			deploys := kindsOf(docs, "Deployment")
+			if len(deploys) != 1 {
+				t.Fatalf("want 1 Deployment, got %d", len(deploys))
+			}
+			spec := dig(deploys[0], "spec")
+			strat := dig(spec, "strategy")
+			if strat == nil {
+				t.Fatal("Deployment has no strategy")
+			}
+			gotType := toStr(strat["type"])
+			if gotType != tc.wantType {
+				t.Errorf("strategy.type = %q, want %q", gotType, tc.wantType)
+			}
+			rolling := dig(strat, "rollingUpdate")
+			if rolling == nil {
+				t.Fatalf("%s profile must have rollingUpdate block", tc.name)
+			}
+			// Assert actual types: maxSurge is always int64; maxUnavailable is string
+			// for prod ("100%") and int64 for local (1). A type mismatch is a failure.
+			gotSurge, surgeOK := rolling["maxSurge"].(int64)
+			if !surgeOK {
+				t.Errorf("maxSurge type = %T, want int64", rolling["maxSurge"])
+			} else if gotSurge != tc.wantMaxSurge {
+				t.Errorf("maxSurge = %d, want %d", gotSurge, tc.wantMaxSurge)
+			}
+			switch want := tc.wantMaxUnavail.(type) {
+			case string:
+				got, ok := rolling["maxUnavailable"].(string)
+				if !ok {
+					t.Errorf("maxUnavailable type = %T, want string", rolling["maxUnavailable"])
+				} else if got != want {
+					t.Errorf("maxUnavailable = %q, want %q", got, want)
+				}
+			case int64:
+				got, ok := rolling["maxUnavailable"].(int64)
+				if !ok {
+					t.Errorf("maxUnavailable type = %T, want int64", rolling["maxUnavailable"])
+				} else if got != want {
+					t.Errorf("maxUnavailable = %d, want %d", got, want)
+				}
+			}
+		})
+	}
+}

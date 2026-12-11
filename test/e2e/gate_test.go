@@ -4,22 +4,28 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
+	"github.com/Quinyte/assayd/internal/evalsuite"
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
@@ -40,6 +46,91 @@ import (
 var gateSuiteCase = assaydv1alpha1.EvalCase{ID: "hello", Message: "hello",
 	Expect: assaydv1alpha1.EvalExpect{Contains: "echo: hello"}}
 
+// probePod is a long-lived pod used to exec curl commands into, avoiding the
+// per-request pod creation overhead that dominated the hold-release latency.
+type probePod struct {
+	name string
+	ns   string
+}
+
+// startProbePod creates a long-lived curl pod that runs `sleep 3600` and waits
+// for it to be Running. Register cleanup BEFORE calling this.
+func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
+	t.Helper()
+	p := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:    "curl",
+				Image:   "curlimages/curl:8.11.1",
+				Command: []string{"sleep", "3600"},
+			}},
+		},
+	}
+	// Delete any stale pod from previous runs
+	_ = k8s.Delete(ctx, p)
+	gone := time.Now().Add(time.Minute)
+	for time.Now().Before(gone) {
+		var scratch corev1.Pod
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &scratch); apierrors.IsNotFound(err) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if err := k8s.Create(ctx, p); err != nil {
+		t.Fatalf("create probe pod %q: %v", name, err)
+	}
+	// Wait for Running
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		var got corev1.Pod
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &got); err == nil {
+			if got.Status.Phase == corev1.PodRunning {
+				return &probePod{name: p.Name, ns: p.Namespace}
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("probe pod %q never reached Running", name)
+	return nil
+}
+
+// exec runs a command in the probe pod and returns stdout. Latency is one
+// SPDY round-trip plus command execution; bound it with the context deadline.
+func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
+	clientset, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return "", fmt.Errorf("create clientset: %w", err)
+	}
+	req := clientset.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Name(p.name).
+		Namespace(p.ns).
+		SubResource("exec").
+		Param("container", "curl").
+		Param("command", "sh").
+		Param("command", "-c").
+		Param("command", cmd).
+		Param("stdout", "true").
+		Param("stderr", "true")
+
+	exec, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
+	if err != nil {
+		return "", fmt.Errorf("create executor: %w", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		// On cancellation the executor can return before its stream copiers
+		// finish, so the buffers are not read here.
+		return "", fmt.Errorf("exec: %w", err)
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
 // T68. A gated API-key Agent's first revision is evaluated and passes before
 // it is published; a revision whose answer prefix fails the suite holds with
 // EvalFailed while the first one keeps answering every request through the
@@ -56,13 +147,82 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	ensureAPIKeys(t, ctx)
 
 	const name = "gated"
+
+	// PRESTART the probe pod BEFORE the Agent is created. This pod runs
+	// `sleep 3600` and we exec curl into it, avoiding pod creation latency
+	// on the hold-release path.
+	probeName := "probe-" + name
+	t.Cleanup(func() {
+		// Best-effort cleanup: delete probe pod and release hold if still held.
+		// Registered BEFORE anything that could fail, so it always runs.
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: probeName, Namespace: "assayd-e2e"}}
+		_ = k8s.Delete(context.Background(), pod)
+	})
+	probe := startProbePod(t, ctx, probeName)
+
+	// Resolve the HTTPRoute mapping now, before the eval can start, so the
+	// read under the hold does not pay cold API discovery. NotFound is expected.
+	if _, err := getEmittedRoute(ctx, t, name); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("warm the HTTPRoute mapping: %v", err)
+	}
+
 	applyGateSuite(t, ctx, name+"-suite")
-	a := gatedAgent(name, img, name+"-suite", corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"})
+	// Start with a passing answer and RESPONDER_HOLD=true: the responder
+	// will block at the first SendMessage until we POST /release, or until its
+	// own 5s hold limit, which leaves headroom inside the operator's 10s case timeout. This holds
+	// the eval case in flight so we can prove the route is not published yet.
+	a := gatedAgent(name, img, name+"-suite",
+		corev1.EnvVar{Name: "ANSWER_MARKER", Value: "first"},
+		corev1.EnvVar{Name: "RESPONDER_HOLD", Value: "true"})
 	createAgent(t, ctx, a)
 
-	// The first revision: evaluated, passed, promoted, and only then published.
 	r1 := a.Spec
-	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r1)), 4*time.Minute)
+	wl := controller.WorkloadName(name, revision.MustHash(r1))
+	waitAvailable(t, ctx, wl, 4*time.Minute)
+
+	// Wait for the responder's /held to return 200, proving the eval case has
+	// reached the responder and is blocked. The case timeout is 10s (default),
+	// so we must release within that window.
+	revisionSvcURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", wl, runNS)
+
+	// Best-effort cleanup: release the hold if the test fails before the main
+	// release. Uses its own deadline since t.Context() is cancelled by then.
+	// Registered BEFORE waitHeld so a fatal in waitHeld or the route assertion
+	// still attempts release. Idempotent: runs at most once via sync.OnceFunc.
+	var released bool
+	releaseOnce := sync.OnceFunc(func() {
+		if !released {
+			releaseHeldBestEffort(probe, revisionSvcURL)
+		}
+	})
+	t.Cleanup(releaseOnce)
+
+	waitHeldViaExec(t, ctx, probe, revisionSvcURL, 30*time.Second)
+
+	// The route read and the release share one deadline, well inside the
+	// eval case's 10s timeout that started before the hold was observed.
+	heldCtx, heldCancel := context.WithTimeout(ctx, 6*time.Second)
+	defer heldCancel()
+
+	// While the case is held, the route must not be published: either NotFound
+	// (operator creates no route until the first promotion) or no backendRefs.
+	assertRouteNotPublishedOrMissing(t, heldCtx, name)
+
+	// Release the held request so the eval can complete. Main path: check
+	// exec success AND HTTP 200. Set released only on success so the cleanup
+	// retry still runs if this fails.
+	// /release answers 200 only if it ended a hold whose deadline had not
+	// passed; with the matching Passed verdict checked below (a cancelled or
+	// timed-out case cannot produce one), that proves the route read above
+	// happened while the case was in flight. A 409 means the hold expired
+	// first, so that proof is missing.
+	if !releaseHeldChecked(heldCtx, probe, revisionSvcURL) {
+		t.Fatalf("release did not end an active hold (exec error, or the hold expired before the " +
+			"route read finished), so the route was not proven unpublished while the case was in flight")
+	}
+	released = true
+
+	// Wait for the verdict to pass.
 	waitForVerdict(t, ctx, name, r1, assaydv1alpha1.EvalVerdictPassed, 4*time.Minute)
 	waitForAgent(t, ctx, name, 3*time.Minute, "the first revision promoted with EvalPassed", func(a *assaydv1alpha1.Agent) bool {
 		return a.Status.ActiveRevision == revision.MustHash(r1) && gatesPassed(a, metav1.ConditionTrue, "EvalPassed")
@@ -77,9 +237,18 @@ func TestARevisionIsEvaluatedBeforeItTakesTraffic(t *testing.T) {
 	waitForMarker(t, ctx, "gated-first", url, host, "first")
 
 	// The second revision changes only the prefix, so its answer to the case
-	// is `held: hello` and the suite fails it.
+	// is `held: hello` and the suite fails it. R2 must NOT have HOLD=true,
+	// because each container starts fresh: R2 would block its eval case
+	// indefinitely since we already released R1 and no one will release R2.
 	r2 := editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
-		s.Runtime.Env = append(s.Runtime.Env, corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
+		// Keep only AGENT_NAME, ANSWER_MARKER; add ANSWER_PREFIX; drop HOLD.
+		var kept []corev1.EnvVar
+		for _, e := range s.Runtime.Env {
+			if e.Name != "RESPONDER_HOLD" {
+				kept = append(kept, e)
+			}
+		}
+		s.Runtime.Env = append(kept, corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
 	})
 	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r2)), 4*time.Minute)
 	held := waitForVerdict(t, ctx, name, r2, assaydv1alpha1.EvalVerdictFailed, 4*time.Minute)
@@ -286,19 +455,29 @@ func waitForAgent(t *testing.T, ctx context.Context, name string, d time.Duratio
 	return nil
 }
 
+// gateSuiteSpec is the spec of the suite both rows gate on, used to compute
+// the expected digest.
+var gateSuiteSpec = assaydv1alpha1.EvalSuiteSpec{Dataset: assaydv1alpha1.EvalDataset{
+	Cases: []assaydv1alpha1.EvalCase{gateSuiteCase}}}
+
 // waitForVerdict waits until status.eval records verdict for the revision
-// spec mints, by its full digest and against the suite in force, with every
+// spec mints, by its full digest and against the suite in force (with the
+// exact suite digest, computed the same way the operator does), with every
 // case of the suite recorded. A verdict is the eval controller's alone, so this
 // is where a run that sent no case shows.
 func waitForVerdict(t *testing.T, ctx context.Context, name string, spec assaydv1alpha1.AgentSpec,
 	verdict assaydv1alpha1.EvalVerdict, d time.Duration) *assaydv1alpha1.Agent {
 	t.Helper()
-	digest := revision.MustDigest(spec)
-	return waitForAgent(t, ctx, name, d, fmt.Sprintf("status.eval records %s for revision %s",
-		verdict, revision.MustHash(spec)), func(a *assaydv1alpha1.Agent) bool {
+	revDigest := revision.MustDigest(spec)
+	expectedSuiteDigest, err := evalsuite.Digest(gateSuiteSpec)
+	if err != nil {
+		t.Fatalf("compute expected suite digest: %v", err)
+	}
+	return waitForAgent(t, ctx, name, d, fmt.Sprintf("status.eval records %s for revision %s against suite digest %s",
+		verdict, revision.MustHash(spec), expectedSuiteDigest[:12]), func(a *assaydv1alpha1.Agent) bool {
 		e := a.Status.Eval
-		return e != nil && e.RevisionDigest == digest && e.Verdict == verdict && e.SuiteDigest != "" &&
-			caseOutcome(e, gateSuiteCase.ID) != ""
+		return e != nil && e.RevisionDigest == revDigest && e.Verdict == verdict &&
+			e.SuiteDigest == expectedSuiteDigest && caseOutcome(e, gateSuiteCase.ID) != ""
 	})
 }
 
@@ -375,6 +554,86 @@ func assertRouteUnpublished(t *testing.T, ctx context.Context, name string) {
 	}
 }
 
+// assertRouteNotPublishedOrMissing accepts NotFound (no route created yet) OR
+// a route with no backendRefs (route exists but unpublished). This is weaker
+// than assertRouteUnpublished and is used while the first eval is pending,
+// before the first promotion - the operator deliberately creates no route
+// until then (internal/controller/authtxn.go).
+func assertRouteNotPublishedOrMissing(t *testing.T, ctx context.Context, name string) {
+	t.Helper()
+	rt, err := getEmittedRoute(ctx, t, name)
+	if apierrors.IsNotFound(err) {
+		// No route yet - this is acceptable while eval is pending
+		return
+	}
+	if err != nil {
+		t.Fatalf("read %s's route: %v", name, err)
+	}
+	// Route exists; it must have no backends
+	var names []string
+	rules, _, _ := unstructured.NestedSlice(rt.Object, "spec", "rules")
+	for _, rule := range rules {
+		refs, _, _ := unstructured.NestedSlice(rule.(map[string]any), "backendRefs")
+		for _, ref := range refs {
+			n, _, _ := unstructured.NestedString(ref.(map[string]any), "name")
+			names = append(names, n)
+		}
+	}
+	if len(names) > 0 {
+		t.Fatalf("%s's route has backends before the first verdict: %v", name, names)
+	}
+}
+
+// waitHeldViaExec polls the responder's /held endpoint via exec into a
+// pre-started probe pod until it returns 200. This proves the eval case has
+// reached the responder and is held in flight.
+//
+// Latency is bounded by: one exec round-trip per poll (5s deadline), 200ms
+// poll interval, and the overall deadline d. The route read and release exec
+// are separate steps outside this function.
+func waitHeldViaExec(t *testing.T, ctx context.Context, probe *probePod, revisionSvcURL string, d time.Duration) {
+	t.Helper()
+	overallDeadline := time.Now().Add(d)
+	var lastResult string
+	for time.Now().Before(overallDeadline) {
+		// Each exec is bounded by 5s and by the overall deadline; curl itself
+		// has a 2s max-time.
+		execCtx, cancel := context.WithDeadline(ctx, earliest(time.Now().Add(5*time.Second), overallDeadline))
+		cmd := fmt.Sprintf("curl -sS --max-time 2 -o /dev/null -w '%%{http_code}' %s/held", revisionSvcURL)
+		result, err := probe.exec(execCtx, cmd)
+		cancel()
+		if err == nil && strings.TrimSpace(result) == "200" {
+			return
+		}
+		if err != nil {
+			lastResult = fmt.Sprintf("exec error: %v", err)
+		} else {
+			lastResult = result
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("/held never returned 200 within %s (last: %q)", d, lastResult)
+}
+
+// releaseHeldChecked POSTs to the responder's /release endpoint via exec and
+// returns true only if exec succeeds AND HTTP status is 200. For the main path.
+func releaseHeldChecked(ctx context.Context, probe *probePod, revisionSvcURL string) bool {
+	execCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := fmt.Sprintf("curl -sS --max-time 3 -X POST -o /dev/null -w '%%{http_code}' %s/release", revisionSvcURL)
+	result, err := probe.exec(execCtx, cmd)
+	return err == nil && strings.TrimSpace(result) == "200"
+}
+
+// releaseHeldBestEffort is for t.Cleanup: uses its own deadline (t.Context is
+// cancelled by then) and ignores errors. Idempotent: calling after release is a no-op.
+func releaseHeldBestEffort(probe *probePod, revisionSvcURL string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := fmt.Sprintf("curl -sS --max-time 5 -X POST %s/release", revisionSvcURL)
+	_, _ = probe.exec(ctx, cmd)
+}
+
 // gatewayAnswer is one answer through the gateway, reduced to what tells
 // revisions apart.
 type gatewayAnswer struct{ code, state, text, marker string }
@@ -445,4 +704,12 @@ func waitForMarker(t *testing.T, ctx context.Context, tag, url, host, marker str
 		time.Sleep(5 * time.Second)
 	}
 	t.Fatalf("no answer through the gateway carried marker %q within three minutes; the last was %+v", marker, last)
+}
+
+// earliest returns the earlier of two times.
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

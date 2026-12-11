@@ -7,7 +7,7 @@ This page covers common issues when installing and operating assayd. For install
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Operator exits at start, last log names a kind | Gateway API or agentgateway CRDs missing | Install the CRDs (install.md §1–2) |
-| `helm install` fails naming the Gateway's namespace | Namespace does not exist | Create the namespace, or use `gateway.managed: true` (checkout only) |
+| `helm install` fails naming the Gateway's namespace | Namespace does not exist | Create the namespace, or use the [managed-Gateway values](install.md#path-b-from-a-checkout-managed-gateway) (`gateway.enabled` and `gateway.managed`, charts from 0.6.0) |
 | Chart refuses to render: `gateway.servingUrl is empty` | Missing required value | Set `gateway.servingUrl` |
 | Anonymous requests get `404` | Listener not named `http`, or selector wrong | Fix the listener name and `allowedRoutes` selector |
 | `PolicyApplyIncomplete/AuthEnforcementUnverified` | `gateway.servingUrl` reaches no listener | Set the correct URL; check the Gateway's status directly |
@@ -44,7 +44,7 @@ The listener's `allowedRoutes` must admit namespaces labelled `assayd.dev/run-na
 
 ### `gateway.servingUrl` reaches the wrong target
 
-The operator sends its anonymous `401` probe to `gateway.servingUrl` with the Agent's `Host` header. The probe cannot distinguish which component returned the `401`. A URL that reaches something that answers `401` on its own (a proxy, another auth policy, or the wrong Gateway) can be credited as if the Agent's policy answered (`authtxn.go` ~1359–1375).
+The operator sends its anonymous `401` probe to `gateway.servingUrl` with the Agent's `Host` header. The probe cannot distinguish which component returned the `401`. A URL that reaches something that answers `401` on its own (a proxy, another auth policy, or the wrong Gateway) can be credited as if the Agent's policy answered.
 
 A URL that reaches no listener leaves new Agents unpublished with `PolicyApplyIncomplete/AuthEnforcementUnverified` about four minutes after creation. If in doubt, check the operator logs and the Gateway's status directly.
 
@@ -127,7 +127,7 @@ Or restart the operator to refresh immediately.
 
 ### Path validation after upgrade
 
-`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused on re-apply. Existing Agents keep working (CRD validation ratcheting preserves stored values that no longer pass) until their spec is edited.
+`spec.card.path` gains validation: it must start with `/`, use only unreserved characters, sub-delimiters, `:` and `@`, and be at most 1024 characters. Paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
 
 ### Legacy CRD defaults and pruning
 
@@ -191,7 +191,7 @@ For a bring-your-own Gateway, these requirements are fixed by the operator:
 4. **`spec.allowedListeners`:** must be absent or `from: None`
 5. **PodSecurity:** the Gateway namespace needs `baseline`, not `restricted` (agentgateway sets no `seccompProfile`)
 
-The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a Gateway meeting all these requirements.
+The chart's `gateway.managed: true`, together with `gateway.enabled: true` and the other [managed-Gateway values](install.md#path-b-from-a-checkout-managed-gateway), creates a Gateway that meets all these requirements. It is supported from chart 0.6.0 and is off by default.
 
 ## Appendix: Condition reasons
 
@@ -205,7 +205,7 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 | `PolicyApplyIncomplete` | `GatewayAuthPolicy` | Gateway admits ListenerSets or has a Gateway-level policy (applies to API-key Agents during verification) |
 | `PolicyApplyIncomplete` | `AuthRecordNotKept` | The Agent CRD predates `status.auth` |
 | `PolicyApplyIncomplete` | `ServingRouteNotAccepted` | The Gateway reports `Accepted=False` or `ResolvedRefs=False` on the route at current generation |
-| `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid (`authserved.go` ~146–160) |
+| `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid |
 | `GovernanceSkipped` | `AuthVerifiedOnOneReplica` | One probe proves one gateway replica |
 | `GovernanceSkipped` | `AuthPolicyNotAttached` | Read the condition message for the specific cause |
 | `GatesSkipped` | `NoGatesDeclared` | The Agent has no `spec.gates` |
@@ -216,22 +216,22 @@ The chart's `gateway.managed: true` (checkout only, not chart 0.5.0) creates a G
 | `Registered=False` | `CardNameMismatch` | The card's `name` differs from the Agent's |
 | `Registered=False` | `CardUnreachable` | The card could not be fetched |
 
-## Appendix: Publishing MCP tools manually
+## Appendix: Publishing MCP tools manually (Path A only)
 
-The operator does not emit tool routes, `AgentgatewayBackend`s, or tool allowlists—that is WS-2b scope. You can publish them manually today.
+**Prerequisite:** a working bring-your-own Gateway from Path A. This appendix follows the Path A install: the managed Gateway's `tools` listener admits only its own namespace, so the `demo-tools` namespace and the `tool-publisher` upgrade below work only on a bring-your-own Gateway.
+
+Since v0.6.0, for an Agent with a complete `spec.tools` binding (with `requiresApproval` unset or false), with the gateway enabled, the operator emits a tool route and a native policy for the serving revision. The policy holds the tool allowlist and, if one is declared, a rate limit, against an approved Backend; see [Approving a tool Backend](install.md#approving-a-tool-backend). The operator never emits `AgentgatewayBackend`s. **This appendix is the chart 0.5.0 walkthrough, from before native tool policy.** Do not apply its Gateway manifest to a v0.6.0 Gateway that serves native tool routes. That manifest admits only `demo-tools` on the `tools` listener, which detaches the routes the operator attaches there from the Gateway namespace. Updating this walkthrough for 0.6.0 is tracked with [#290](https://github.com/Quinyte/assayd/issues/290).
 
 **What the gateway does here is route and filter, not authenticate:**
 - The tool call is unauthenticated. No identity is attached to an agent's outbound traffic.
 - Nothing makes the gateway the agent's only way out. `ASSAYD_GATEWAY_URL` is an address, not a restriction.
 - Nothing checks where a tool route sends traffic. An `AgentgatewayBackend` can name any address.
 
-This appendix follows `TestAnAgentCallsAnMCPToolThroughTheGateway` and `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` (`test/e2e/mcp_test.go`).
-
 ### Build the MCP server fixture
 
 Build and push `test/mcpserver`, the e2e's two-tool MCP server. It serves Streamable HTTP on port `8080` with two tools, `echo_text` and `delete_everything`.
 
-**On k3d, the host and the nodes know the registry by different names.** Push to one repository and reference the other (this matches install.md §3 Path B):
+**On k3d, the host and the nodes know the registry by different names.** Push to one repository and reference the other:
 
 ```bash
 # These must match the registry you created with k3d
@@ -354,47 +354,46 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
   --timeout 5m
 ```
 
-**Wait for the operator.** Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). Wait for a Ready pod from the NEW ReplicaSet:
+**Wait for the operator.** Under the `prod` profile:
+
+- **Chart versions after 0.5.0** (containing #229): the operator uses `RollingUpdate` with `maxUnavailable: 100%`. Kubernetes can scale down all old replicas without waiting for a replacement to be Ready; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path. **`helm --wait` can return with zero Ready operator Pods** (Helm waits for `replicas − maxUnavailable` Ready, which is zero; Helm v3.19 `ready.go` lines 290–307; `--atomic` does not roll back merely because no operator Pod became Ready); use the snippet below.
+- **Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
+
+Paste this AFTER `helm install` or `helm upgrade`:
 
 ```bash
-# The ReplicaSet for the Deployment's CURRENT template: wait until the
-# Deployment has observed the upgrade, then match its revision. (The newest
-# ReplicaSet by creation time is wrong when Kubernetes reuses an older one.)
+# Wait for the operator Deployment to have a Ready pod of the CURRENT template.
+# Works for first installs and upgrades. These four together prove readiness:
+#   observedGeneration == generation, updatedReplicas == replicas,
+#   replicas == spec.replicas (no ACTIVE old-RS pods; FilterActivePods excludes
+#   deletion-timestamped Pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-observed=""
-for _ in $(seq 1 30); do
-  gen=$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
-  obs=$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
-  if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then observed=1; break; fi
+ready=""; err="no read attempted"; errf=$(mktemp) && errok=1 || { errf=/dev/null; errok=""; }
+end=$((SECONDS + 180))  # starts no new read after 3 minutes
+while :; do
+  t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
+  if out=$(kubectl -n assayd-system get deploy "$DEPLOY" --request-timeout="${t}s" \
+      -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>"$errf"); then
+    err=""; IFS='|' read -r gen obs spec upd rep rdy <<<"$out"
+    if [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
+      echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
+    fi
+  else
+    if [ -n "$errok" ]; then err=$(cat "$errf"); [ -n "$err" ] || err="kubectl failed and printed no error"
+    else err="kubectl failed; its error was not captured because mktemp failed"; fi
+  fi
   sleep 2
 done
-REV=$(kubectl -n assayd-system get deploy "$DEPLOY" \
-  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
-NEW_HASH=$(kubectl -n assayd-system get rs -l app.kubernetes.io/component=agent-operator \
-  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
-
-ready=""
-if [ -z "$observed" ]; then
-  echo "The Deployment did not observe the upgrade within 60 seconds; not checking readiness."
-else
-for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n assayd-system get pods \
-      -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
-      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-      | grep -qx True; then ready=1; break; fi
-  sleep 2
-done
+[ -z "$errok" ] || rm -f "$errf"
 if [ -z "$ready" ]; then
-  echo "No new operator pod became Ready within 5 minutes. STOP here."
-else
-  echo "Operator ready"
-fi
+  if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
+  else echo "Operator not ready within 3 minutes. STOP here."; fi
 fi
 ```
 
 **STOP if the operator does not become ready.** Publishing a tool route before the operator is ready can leave it unprogrammed.
 
-**If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
+**If it stalls (chart 0.5.0 and earlier)**: the old leader keeps running, the new pods stay unready. Scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
 
 ```bash
 REPLICAS=$(kubectl -n assayd-system get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
@@ -402,8 +401,6 @@ kubectl -n assayd-system scale deploy assayd-agent-operator --replicas=0
 kubectl -n assayd-system scale deploy assayd-agent-operator --replicas="$REPLICAS"
 # Then re-run the wait loop above
 ```
-
-See #229 for details.
 
 `admission.toolRouteWriters` lifts the admission refusal; it grants no RBAC.
 

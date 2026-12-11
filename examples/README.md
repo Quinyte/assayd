@@ -80,7 +80,7 @@ Run the script with your context, namespace, and agent name:
 ./api-key.sh --context "$CONTEXT" --namespace "$NAMESPACE" --agent echo
 ```
 
-The script prints the key (save it!) and a ready curl command.
+The script prints the key (save it!) and a curl example. If the Agent is not yet Ready when the script runs, the hostname in that curl command may be a placeholder; step 5 reads the final hostname after the Agent is Ready.
 
 ### 4. Wait for Ready
 
@@ -100,13 +100,34 @@ kubectl --context "$CONTEXT" -n "$NAMESPACE" get agent echo \
 
 ### 5. Call the agent through the gateway
 
+Read the hostname from the HTTPRoute (now that the Agent is Ready):
+
+```bash
+RUN_NS=$(kubectl --context "$CONTEXT" get namespace \
+  -l "assayd.dev/agent-namespace=$NAMESPACE" -o jsonpath='{.items[0].metadata.name}')
+HOST=$(kubectl --context "$CONTEXT" -n "$RUN_NS" get httproute echo-serving \
+  -o jsonpath='{.spec.hostnames[0]}')
+echo "Host: $HOST"
+```
+
 Port-forward the gateway service (the quickstart Gateway is in `assayd-gateway` namespace):
 
 ```bash
 kubectl --context "$CONTEXT" -n assayd-gateway port-forward svc/assayd 8080:8080 &
 ```
 
-Then use the curl command the script printed. The response should be a completed task with `echo: hello` in the artifact.
+Call the agent with the key you saved and the hostname you just read:
+
+```bash
+curl -X POST 'http://localhost:8080/message:send' \
+  -H 'Content-Type: application/json' \
+  -H "Host: $HOST" \
+  -H 'A2A-Version: 1.0' \
+  -H "Authorization: Bearer <your-key>" \
+  -d '{"message":{"messageId":"1","role":"ROLE_USER","parts":[{"text":"hello"}]}}'
+```
+
+The response should be a completed task with `echo: hello` in the artifact.
 
 ### 6. Apply a bad revision
 

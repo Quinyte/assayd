@@ -35,8 +35,8 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 30 rules on 11 schema
-nodes the tables carry 8 nodes' worth. A field with no `Validations` row in a table is therefore
+never for an array item's schema, and never for the root — so of this CRD's 31 rules on 12 schema
+nodes the tables carry 9 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
 
@@ -183,8 +183,10 @@ blocks, so the operator writes its finalizer with a metadata patch.<br/>
         <td><b><a href="#agentspecexternal">external</a></b></td>
         <td>object</td>
         <td>
-          External registers an agent that runs outside this cluster. It receives no
-SVID; it authenticates to the gateway with OAuth client credentials.<br/>
+          External declares an agent that runs outside this cluster. External
+registration is not implemented: the reconciler reports Ready=False,
+reason ExternalRegistrationUnimplemented. The field exists so the CRD
+surface is complete; implementation is planned.<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -249,6 +251,8 @@ this spec computes to (ADR-0031 decision 2).<br/>
         <td>
           Tools grants MCP tool servers. This is the only agent-facing connector
 surface (ADR-0009).<br/>
+          <br/>
+            <i>Validations</i>:<ul><li>self.size() &lt;= 1: spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.</li></ul>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -514,8 +518,10 @@ chose it: removing a default migrates nothing.<br/>
 
 
 
-External registers an agent that runs outside this cluster. It receives no
-SVID; it authenticates to the gateway with OAuth client credentials.
+External declares an agent that runs outside this cluster. External
+registration is not implemented: the reconciler reports Ready=False,
+reason ExternalRegistrationUnimplemented. The field exists so the CRD
+surface is complete; implementation is planned.
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.external. Scroll or use the arrow keys to pan.">
 <table>
@@ -1781,7 +1787,8 @@ Selects a key of a ConfigMap.
         <td><b>key</b></td>
         <td>string</td>
         <td>
-          The key to select.<br/>
+          The key to select from the ConfigMap's Data field.
+Keys in the BinaryData field are not currently propagated to container env vars.<br/>
         </td>
         <td>true</td>
       </tr><tr>
@@ -2286,9 +2293,39 @@ ReferenceGrant shape) — a design change, not a field.
         <td><b>name</b></td>
         <td>string</td>
         <td>
-          <br/>
+          Name is a logical identifier for this binding, used in the revision digest.<br/>
         </td>
         <td>true</td>
+      </tr><tr>
+        <td><b>allowedTools</b></td>
+        <td>[]string</td>
+        <td>
+          AllowedTools is the allowlist of tool names this binding grants. Each
+entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
+whose name is not in this list (design 30).<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b><a href="#agentspectoolsindexbackendref">backendRef</a></b></td>
+        <td>object</td>
+        <td>
+          BackendRef names an AgentgatewayBackend in the Gateway namespace that
+carries the MCP server's address. The operator never writes a Backend;
+an administrator authors one per approved MCP server (design 30).<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>rateLimitPerMinute</b></td>
+        <td>integer</td>
+        <td>
+          RateLimitPerMinute caps how many tool calls this binding allows per
+minute, per downstream IP, per proxy replica. Unset means no limiter.<br/>
+          <br/>
+            <i>Format</i>: int32<br/>
+            <i>Minimum</i>: 1<br/>
+            <i>Maximum</i>: 10000<br/>
+        </td>
+        <td>false</td>
       </tr><tr>
         <td><b>requiresApproval</b></td>
         <td>boolean</td>
@@ -2298,6 +2335,37 @@ returns a retryable typed pending and issues a single-use voucher the
 gateway consumes (design 22).<br/>
         </td>
         <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
+
+#### Agent.spec.tools[index].backendRef
+<sup><sup>[↩ Parent](#agentspectoolsindex)</sup></sup>
+
+
+
+BackendRef names an AgentgatewayBackend in the Gateway namespace that
+carries the MCP server's address. The operator never writes a Backend;
+an administrator authors one per approved MCP server (design 30).
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.tools[index].backendRef. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>name</b></td>
+        <td>string</td>
+        <td>
+          Name is a DNS-1123 subdomain name of the AgentgatewayBackend.<br/>
+        </td>
+        <td>true</td>
       </tr></tbody>
 </table>
 </div>
@@ -2512,6 +2580,24 @@ Entries are `<name>@<digest>` (A50). A bare name is not an audit record of
 WHICH revision was abandoned — two colliding projections share the name,
 so the trail would be unable to distinguish the one that was superseded
 from the one that superseded it.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>toolIntentChecksums</b></td>
+        <td>map[string]string</td>
+        <td>
+          ToolIntentChecksums records the checksum of the immutable tool intent
+of each retained revision, keyed by its full SHA-256 revision digest.
+The published revision's checksum is retained until withdrawal.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b><a href="#agentstatustoolpolicy">toolPolicy</a></b></td>
+        <td>object</td>
+        <td>
+          ToolPolicy is the publication coordinates for the tool policy (design 30).
+It is used for cleanup after gateway.namespace changes and to refuse
+publication when the read-back lacks coordinates.<br/>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -3496,11 +3582,126 @@ this operator's create, or as read from the object when it was adopted.<br/>
 </table>
 </div>
 
+
+#### Agent.status.toolPolicy
+<sup><sup>[↩ Parent](#agentstatus)</sup></sup>
+
+
+
+ToolPolicy is the publication coordinates for the tool policy (design 30).
+It is used for cleanup after gateway.namespace changes and to refuse
+publication when the read-back lacks coordinates.
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.status.toolPolicy. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>backendName</b></td>
+        <td>string</td>
+        <td>
+          BackendName is the AgentgatewayBackend's name the route's backendRef names.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>backendSpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          BackendSpecChecksum is the SHA-256 of the approved Backend spec.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>backendUID</b></td>
+        <td>string</td>
+        <td>
+          BackendUID is the AgentgatewayBackend's UID when the route was published.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>intentChecksum</b></td>
+        <td>string</td>
+        <td>
+          IntentChecksum is the SHA-256 of the tool intent ConfigMap's content.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>intentFormat</b></td>
+        <td>string</td>
+        <td>
+          IntentFormat identifies the encoding used for the published tool intent.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>materialName</b></td>
+        <td>string</td>
+        <td>
+          MaterialName is the tool intent ConfigMap's name in the run namespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyName</b></td>
+        <td>string</td>
+        <td>
+          PolicyName is the managed AgentgatewayPolicy's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policySpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          PolicySpecChecksum is the SHA-256 of the intended tool policy spec.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyUID</b></td>
+        <td>string</td>
+        <td>
+          PolicyUID is the managed AgentgatewayPolicy's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeName</b></td>
+        <td>string</td>
+        <td>
+          RouteName is the managed HTTPRoute's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeNamespace</b></td>
+        <td>string</td>
+        <td>
+          RouteNamespace is the Gateway namespace where the route and policy live.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeUID</b></td>
+        <td>string</td>
+        <td>
+          RouteUID is the managed HTTPRoute's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>servingDigest</b></td>
+        <td>string</td>
+        <td>
+          ServingDigest is the full revision digest whose tool intent is published.<br/>
+        </td>
+        <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
 ---
 
 ## Every validation rule
 
-All 30 `x-kubernetes-validations` rules in the CRD, on all 11 schema nodes that carry any.
+All 31 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3600,6 +3801,16 @@ oldSelf.hasValue()
 ```
 
 > envFrom prefixes may not begin with ASSAYD_: that prefix is reserved for operator-injected variables.
+
+### Rules on `Agent.spec.tools`
+
+[Fields of `Agent.spec`](#agentspec)
+
+```cel
+self.size() <= 1
+```
+
+> spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.
 
 ### Rules on `Agent.spec.card.path`
 

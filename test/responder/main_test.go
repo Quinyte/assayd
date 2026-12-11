@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The card must satisfy what design 02 §3.4 validates, and the validation does
@@ -539,6 +541,77 @@ func TestWithNoGatewayTheToolCallFailsRatherThanGoingElsewhere(t *testing.T) {
 	}
 }
 
+// Design 30: ASSAYD_TOOL_HOST (operator-injected) is used as the Host header.
+// MCP_TOOL_HOST is the fallback for backward compatibility in tests.
+func TestToolHostHeaderPriority(t *testing.T) {
+	// Case 1: ASSAYD_TOOL_HOST is used when set (operator-injected)
+	t.Run("ASSAYD_TOOL_HOST is used when set", func(t *testing.T) {
+		mcp, seen := fakeMCP(t, fakeOpts{})
+		defer mcp.Close()
+		t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+		t.Setenv("ASSAYD_TOOL_HOST", "agent.demo.tools.assayd.internal")
+		t.Setenv("MCP_TOOL_HOST", "legacy.assayd.test")
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+
+		out := sendTool(t, srv.URL, "echo_text", "test")
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" {
+			t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+		}
+		// The MCP exchange should use ASSAYD_TOOL_HOST, not MCP_TOOL_HOST
+		want := "/mcp agent.demo.tools.assayd.internal initialize"
+		if len(*seen) == 0 || (*seen)[0] != want {
+			t.Errorf("the first MCP call was %v, want %v", *seen, want)
+		}
+	})
+
+	// Case 2: Falls back to MCP_TOOL_HOST when ASSAYD_TOOL_HOST is not set
+	t.Run("falls back to MCP_TOOL_HOST when ASSAYD_TOOL_HOST is unset", func(t *testing.T) {
+		mcp, seen := fakeMCP(t, fakeOpts{})
+		defer mcp.Close()
+		t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+		t.Setenv("ASSAYD_TOOL_HOST", "") // explicitly unset
+		t.Setenv("MCP_TOOL_HOST", "mcp.assayd.test")
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+
+		out := sendTool(t, srv.URL, "echo_text", "test")
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" {
+			t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+		}
+		want := "/mcp mcp.assayd.test initialize"
+		if len(*seen) == 0 || (*seen)[0] != want {
+			t.Errorf("the first MCP call was %v, want %v (should fall back to MCP_TOOL_HOST)", *seen, want)
+		}
+	})
+
+	// Case 3: Neither set means no Host header override
+	t.Run("no Host header when neither is set", func(t *testing.T) {
+		mcp, seen := fakeMCP(t, fakeOpts{})
+		defer mcp.Close()
+		t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+		t.Setenv("ASSAYD_TOOL_HOST", "")
+		t.Setenv("MCP_TOOL_HOST", "")
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+
+		out := sendTool(t, srv.URL, "echo_text", "test")
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" {
+			t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+		}
+		// With no host override, the Host header will be the server's address.
+		// The first element should NOT contain a custom host.
+		if len(*seen) == 0 {
+			t.Fatal("no MCP calls were made")
+		}
+		// The host in the log will be the httptest server's address (127.0.0.1:...)
+		// Just verify the call was made with no custom host.
+		if strings.Contains((*seen)[0], "tools.assayd") {
+			t.Errorf("expected no custom Host header, got %v", *seen)
+		}
+	})
+}
+
 // Each way the tool call can go wrong fails the TASK, with a message naming
 // what went wrong — never a COMPLETED task with an empty or wrong artifact.
 func TestEveryMCPFailureFailsTheTaskAndSaysWhy(t *testing.T) {
@@ -564,4 +637,444 @@ func TestEveryMCPFailureFailsTheTaskAndSaysWhy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The hold mechanism for e2e tests: when RESPONDER_HOLD=true, SendMessage
+// blocks until POST /release. GET /held returns 200 when blocked, 204 otherwise.
+func TestTheHoldMechanismBlocksUntilReleased(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// Initially not held
+	resp, err := http.Get(srv.URL + "/held")
+	if err != nil {
+		t.Fatalf("get /held: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("/held before any request: %d, want 204", resp.StatusCode)
+	}
+
+	// Start a SendMessage that will block
+	done := make(chan struct{})
+	var sendResp *http.Response
+	go func() {
+		defer close(done)
+		sendResp = sendV1(t, srv.URL,
+			`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`)
+	}()
+
+	// Wait for the request to be held
+	for i := 0; i < 50; i++ {
+		time.Sleep(10 * time.Millisecond)
+		resp, err = http.Get(srv.URL + "/held")
+		if err != nil {
+			t.Fatalf("get /held: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/held while request blocked: %d, want 200", resp.StatusCode)
+	}
+
+	// SendMessage should still be blocked
+	select {
+	case <-done:
+		t.Fatal("SendMessage returned before /release")
+	default:
+	}
+
+	// Release the held request
+	resp, err = http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("/release: %d, want 200", resp.StatusCode)
+	}
+
+	// SendMessage should complete
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SendMessage did not complete after /release")
+	}
+
+	if sendResp == nil {
+		t.Fatal("sendResp is nil")
+	}
+	defer sendResp.Body.Close()
+	if sendResp.StatusCode != http.StatusOK {
+		t.Errorf("SendMessage after release: %d, want 200", sendResp.StatusCode)
+	}
+}
+
+// The hold is ONE-SHOT: only the first SendMessage blocks. After release,
+// subsequent SendMessages proceed immediately without blocking.
+func TestHoldIsOneShot(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// First SendMessage blocks
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"first"}]}}`)
+		_ = resp.Body.Close()
+	}()
+
+	// Wait for it to be held
+	for i := 0; i < 50; i++ {
+		time.Sleep(10 * time.Millisecond)
+		resp, _ := http.Get(srv.URL + "/held")
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+
+	// Release
+	resp, err := http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	resp.Body.Close()
+
+	// Wait for first to complete
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first SendMessage did not complete after release")
+	}
+
+	// Second SendMessage should complete immediately (ONE-SHOT: no blocking)
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"second"}]}}`)
+		_ = resp.Body.Close()
+	}()
+
+	select {
+	case <-done2:
+		// Good: completed immediately
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("second SendMessage blocked after release; hold should be one-shot")
+	}
+
+	// /held should return 204 (no one waiting) because the second didn't block
+	resp, err = http.Get(srv.URL + "/held")
+	if err != nil {
+		t.Fatalf("get /held: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Errorf("/held after one-shot release: %d, want 204", resp.StatusCode)
+	}
+}
+
+// If the held request is cancelled, /held must stop returning 200.
+func TestCancellationClearsHeldState(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// Start a cancellable SendMessage
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		_, _ = http.DefaultClient.Do(req)
+	}()
+
+	// Wait for it to be held
+	for i := 0; i < 50; i++ {
+		time.Sleep(10 * time.Millisecond)
+		resp, _ := http.Get(srv.URL + "/held")
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			break
+		}
+	}
+
+	// Confirm it is held
+	resp, _ := http.Get(srv.URL + "/held")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("request not held: %d", resp.StatusCode)
+	}
+
+	// Cancel the request
+	cancel()
+
+	// Wait for the goroutine to exit
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SendMessage did not exit after cancel")
+	}
+
+	// Poll /held for 204 with a deadline; cancellation may take a moment to clear.
+	deadline := time.Now().Add(2 * time.Second)
+	var lastStatus int
+	cleared := false
+	for time.Now().Before(deadline) {
+		resp, _ := http.Get(srv.URL + "/held")
+		lastStatus = resp.StatusCode
+		resp.Body.Close()
+		if lastStatus == http.StatusNoContent {
+			cleared = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !cleared {
+		t.Fatalf("/held after cancellation: %d, want 204", lastStatus)
+	}
+
+	// Cancellation is terminal: a later SendMessage is not held again.
+	later := make(chan int, 1)
+	go func() {
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"hello"}]}}`)
+		resp.Body.Close()
+		later <- resp.StatusCode
+	}()
+	select {
+	case code := <-later:
+		if code != http.StatusOK {
+			t.Fatalf("SendMessage after a cancelled hold: %d, want 200", code)
+		}
+	case <-time.After(2 * time.Second):
+		_, _ = http.Post(srv.URL+"/release", "", nil) // unblock it before failing
+		t.Fatal("a SendMessage after a cancelled hold was held again; cancellation must be terminal")
+	}
+}
+
+// Exactly ONE request may own the hold. Two concurrent requests: only one
+// blocks, cancelling it clears held, and the other completes immediately.
+func TestOnlyOneRequestOwnsTheHold(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	// Cancel both requests on every exit path so srv.Close() doesn't wait.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+
+	// Start first SendMessage
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		req, _ := http.NewRequestWithContext(ctx1, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"first"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		_, _ = http.DefaultClient.Do(req)
+	}()
+
+	// Poll /held until 200 to confirm first request owns the hold.
+	heldDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(heldDeadline) {
+		resp, _ := http.Get(srv.URL + "/held")
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == http.StatusOK {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Confirm first is held before proceeding.
+	resp, _ := http.Get(srv.URL + "/held")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first request not held: %d", resp.StatusCode)
+	}
+
+	// Second concurrent request should NOT block (ownership already taken)
+	done2 := make(chan struct{})
+	status2 := 0
+	go func() {
+		defer close(done2)
+		req, _ := http.NewRequestWithContext(ctx2, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m2","role":"ROLE_USER","parts":[{"text":"second"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		resp, _ := http.DefaultClient.Do(req)
+		if resp != nil {
+			status2 = resp.StatusCode
+			_ = resp.Body.Close()
+		}
+	}()
+
+	// Second should complete immediately (not blocked)
+	select {
+	case <-done2:
+		// Good: second request was not held
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("concurrent request blocked; only one request should own the hold")
+	}
+	if status2 != http.StatusOK {
+		t.Fatalf("the non-owner's SendMessage returned %d, want 200", status2)
+	}
+	// The non-owner's completion must not have cleared the owner's hold.
+	if r, err := http.Get(srv.URL + "/held"); err != nil || r.StatusCode != http.StatusOK {
+		if r != nil {
+			r.Body.Close()
+		}
+		t.Fatal("/held stopped reporting the owner's hold after a non-owner request completed")
+	} else {
+		r.Body.Close()
+	}
+
+	// First should still be blocked
+	select {
+	case <-done1:
+		t.Fatal("first request completed without release")
+	default:
+	}
+
+	// Cancel the first (owner) request
+	cancel1()
+
+	// Wait for first to exit
+	select {
+	case <-done1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first SendMessage did not exit after cancel")
+	}
+
+	// Poll /held for 204 (ownership cleared)
+	clearedDeadline := time.Now().Add(2 * time.Second)
+	var lastStatus int
+	for time.Now().Before(clearedDeadline) {
+		resp, _ := http.Get(srv.URL + "/held")
+		lastStatus = resp.StatusCode
+		resp.Body.Close()
+		if lastStatus == http.StatusNoContent {
+			return // success
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("/held after owner cancelled: %d, want 204", lastStatus)
+}
+
+// /held and /release are registered only when RESPONDER_HOLD=true.
+// With HOLD off, they return 404, so CARD_PATH=/held does not conflict.
+func TestHoldEndpointsAbsentWhenDisabled(t *testing.T) {
+	// RESPONDER_HOLD is not set (or empty), so hold is disabled
+	t.Setenv("RESPONDER_HOLD", "")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/held")
+	if err != nil {
+		t.Fatalf("get /held: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/held with HOLD disabled: %d, want 404", resp.StatusCode)
+	}
+
+	resp, err = http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/release with HOLD disabled: %d, want 404", resp.StatusCode)
+	}
+}
+
+// The hold ends on its own after RESPONDER_HOLD_MAX, so a slow test cannot
+// make the operator's case time out; a /release after that answers 409, so
+// the test cannot claim it observed a hold that had already ended.
+func TestTheHoldExpiresAndALateReleaseIsRefused(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD_MAX", "300ms")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	start := time.Now()
+	resp := sendV1(t, srv.URL, `{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SendMessage after the hold expired: %d, want 200", resp.StatusCode)
+	}
+	if took := time.Since(start); took < 250*time.Millisecond || took > 3*time.Second {
+		t.Fatalf("the held SendMessage returned after %s; want about RESPONDER_HOLD_MAX (300ms)", took)
+	}
+	r, err := http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("/release after the hold expired: %d, want 409", r.StatusCode)
+	}
+}
+
+// A release after the hold's deadline is refused even when it arrives before
+// the owner has run its own cleanup: activity is judged by the deadline under
+// the mutex, not by flags the owner updates later.
+func TestAReleaseAfterTheDeadlineIsRefusedBeforeOwnerCleanup(t *testing.T) {
+	t.Setenv("RESPONDER_HOLD", "true")
+	t.Setenv("RESPONDER_HOLD_MAX", "200ms")
+	// Keep the owner's own timer from firing until well after the release,
+	// so the release lands after the deadline but before the owner's cleanup.
+	holdTimerSlack = 2 * time.Second
+	t.Cleanup(func() { holdTimerSlack = 0 })
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("A2A-Version", "1.0")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r, err := http.Get(srv.URL + "/held")
+		if err == nil {
+			r.Body.Close()
+			if r.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the request was never held")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Past the 200ms deadline; the owner's timer has not fired (slack).
+	time.Sleep(250 * time.Millisecond)
+	r, err := http.Post(srv.URL+"/release", "", nil)
+	if err != nil {
+		t.Fatalf("post /release: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("/release after the hold's deadline: %d, want 409", r.StatusCode)
+	}
+	cancel()
+	<-done
 }

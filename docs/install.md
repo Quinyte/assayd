@@ -1,8 +1,14 @@
 # Installing assayd
 
-This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md).
+This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
-**What you get:** authentication and the eval gate. The operator emits each Agent's route and, for API-key agents, an `AgentgatewayPolicy` that checks the caller's key and group. Revisions that declare an `EvalSuite` gate are held until they pass. No budget, rate limit or tool allowlist is enforced, and no NetworkPolicy is created. See [Not shipped today](#9-not-shipped-today).
+**What you get:** authentication, the eval gate and, optionally, native tool policy. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
+
+- **No gate declared** (or the gate removed): `GatesSkipped=True/NoGatesDeclared`.
+- **EvalSuite CRD absent**: `GatesSkipped=True/EvalSuiteCRDAbsent`.
+- **Admitted rollback pin**: `GatesBypassed=True/PinnedRollback` — unless the eval record already says Passed for that revision, in which case the pin serves without a bypass message.
+
+Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). From v0.6.0, with the gateway enabled, the operator also publishes a tool allowlist and an optional per-minute rate limit. It does so for the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, against an [approved Backend](#approving-a-tool-backend). `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy. The operator attaches the tool route to the Gateway's `tools` listener from the Gateway namespace. On a bring-your-own Gateway, that listener must exist and admit routes from the Gateway namespace; the managed Gateway's `tools` listener does. The policy covers only calls an agent sends through the gateway, to the base URL in `gateway.url` with the tool host the [Agent contract](agent-contract.md#calling-an-mcp-tool) names, because agent egress is not restricted. No budget is enforced. Ingress NetworkPolicy is [opt-in](#optional-ingress-networkpolicy). See [Not shipped today](#9-not-shipped-today).
 
 ## Prerequisites
 
@@ -13,7 +19,16 @@ This guide takes a fresh cluster to a working assayd install with the gateway en
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The gateway e2e tests run on k3d; on kind they skip because kind's default CNI does not enforce NetworkPolicy. The responder tests skip on kind for lack of a wired registry.
+The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's transition rules (`optionalOldSelf=true`) require CRDValidationRatcheting, which is on by default and GA from 1.33.
+
+**CI lanes** (skipped on docs-only PRs):
+
+- `e2e (k3d)` — installs Gateway API and agentgateway, runs the full gateway tests
+- `e2e (kind)` — no gateway, skips gateway-dependent tests (and the NetworkPolicy check; kind's default CNI does not enforce it)
+- `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`
+- `upgrade (kind)` — tests CRD upgrades from prior releases
+
+For the full matrix, see [status history § Build state](research/status-history-2026-12.md#build-state).
 
 ## 1. Install Gateway API CRDs
 
@@ -76,10 +91,14 @@ kubectl -n assayd-gateway wait --for=condition=Programmed gateway/assayd --timeo
 kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
 
-**Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`:
+**Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`. The chart renders the operator namespace (`assayd-system` by default), so no `--create-namespace` is needed; the `-n` flag sets where Helm stores the **release record**:
 
 ```bash
+RELEASE_NS=default        # where Helm stores the release record; must already exist
+OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
+
 helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
+  -n "${RELEASE_NS:?set RELEASE_NS}" \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
   --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
@@ -94,14 +113,14 @@ helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 ```bash
 ready=""
 for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n assayd-system get pods -l app.kubernetes.io/component=agent-operator \
+  if kubectl -n "${OPERATOR_NS:?}" get pods -l app.kubernetes.io/component=agent-operator \
       -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
       | grep -qx True; then ready=1; break; fi
   sleep 2
 done
 if [ -n "$ready" ]; then echo "Operator ready"; else
   echo "No operator pod became Ready within 5 minutes:"
-  kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator | tail -30
+  kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator | tail -30
 fi
 ```
 
@@ -110,12 +129,14 @@ fi
 If it hangs, check pod events:
 
 ```bash
-kubectl -n assayd-system describe pods -l app.kubernetes.io/component=agent-operator
+kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator
 ```
 
 ### Path B: From a checkout (managed Gateway)
 
 The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image and pushing it to a registry your cluster can pull from.
+
+**CRDValidationRatcheting prerequisite:** the Agent CRD's transition rules (`optionalOldSelf=true`) require the `CRDValidationRatcheting` feature gate, which is on by default and GA from 1.33. On Kubernetes 1.30–1.32, verify it is enabled; without it, the API server rejects the CRD itself.
 
 **On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
 
@@ -128,10 +149,14 @@ The chart in this repository adds `gateway.managed: true`, which renders the Gat
    docker push "your-registry/assayd-operator:${IMAGE_TAG}"
    ```
 
-2. Apply CRDs and install:
+2. Apply CRDs and install. The chart renders the operator namespace, so no `--create-namespace` is needed:
    ```bash
+   RELEASE_NS=default        # where Helm stores the release record; must already exist
+   OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
+
    kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
    helm install assayd charts/assayd \
+     -n "${RELEASE_NS:?set RELEASE_NS}" \
      -f charts/assayd/values-quickstart.yaml \
      --set operator.image.repository=your-registry/assayd-operator \
      --set "operator.image.tag=${IMAGE_TAG}" \
@@ -144,7 +169,7 @@ The chart in this repository adds `gateway.managed: true`, which renders the Gat
 **Wait for the operator** (profile local runs one replica):
 
 ```bash
-kubectl -n assayd-system wait pod \
+kubectl -n "${OPERATOR_NS:?}" wait pod \
   -l app.kubernetes.io/component=agent-operator \
   --for=condition=Ready --timeout=120s
 ```
@@ -156,6 +181,40 @@ kubectl -n assayd-gateway get gateway assayd
 kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
 
+### Optional ingress NetworkPolicy
+
+On a CNI that enforces Kubernetes NetworkPolicy, set these chart values on a
+gateway-enabled install:
+
+```yaml
+gateway:
+  enabled: true
+  ingressPolicy:
+    enabled: true
+    gatewayPodLabels:
+      gateway.networking.k8s.io/gateway-name: assayd  # Example only; verify on your dataplane Pods.
+```
+
+Use stable labels that identify only the **serving Gateway proxy Pods** in
+`gateway.namespace`. Check the serving Service's selector and its Pods; don't
+select the Gateway controller or use the Gateway object's own labels. A wrong
+selector can block traffic even while Kubernetes accepts the policy. The chart
+derives the operator Pod selector from its Deployment for direct Agent Card
+reads and candidate evals. Restrict who can create Pods or change Pod labels
+in both source namespaces: these selectors match labels, not ServiceAccounts.
+
+The operator writes `NetworkPolicy/assayd-ingress` in each managed run
+namespace. It restricts **ingress** only and does not replace authentication.
+Kubernetes combines allow rules from all policies selecting a Pod; audit other
+policies and verify permitted Gateway traffic and blocked direct traffic on
+your CNI. The default kind CNI does not enforce this policy.
+
+Disabling the flag or rolling back the chart does **not** remove policies
+already written. To intentionally restore direct access after disabling, have
+a cluster administrator verify and delete `assayd-ingress` by name in each
+intended run namespace. Do not delete other policies. Uninstalling while
+retaining run namespaces also retains their ingress policies.
+
 ## 4. API keys
 
 An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is served under API keys. Callers send `Authorization: Bearer <key>`. The operator writes the policy; you write the keys.
@@ -165,6 +224,10 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy, scoped to run namespaces only, guards `ConfigMap`s carrying the `assayd.dev/api-keys` label. It admits the assayd operator, any identity in `admission.extraOperators`, and any user or group in `admission.apiKeyWriters`. Everyone else is refused any CREATE of a labelled `ConfigMap`, and any UPDATE where the old or the new object carries the label (so removing the label is guarded too) and the write changes `data`, `binaryData`, `labels`, `immutable`, or adds a finalizer or ownerReference. Default: `apiKeyWriters.groups: ["system:masters"]`. On kind, the admin is in `kubeadm:cluster-admins`, not `system:masters`; list it with `--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'`. Check your identity with `kubectl auth whoami`.
 
 2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get.
+
+### Admission identities
+
+**Never list a broad group** (such as `system:authenticated` or `system:serviceaccounts`) in `admission.apiKeyWriters`, `admission.toolRouteWriters`, or `admission.backendWriters`. `system:serviceaccounts` covers all service accounts, not just the operator's. Identities matching these groups, given RBAC on the resource, pass the writer check in the admission policy. For tool routes, the policy's listener and hostname checks and the Gateway's `allowedRoutes` still apply (see [troubleshooting § route refused by admission](troubleshooting.md#route-refused-by-admission)), but for key sets and backends those are the only guardrails. Keep these lists to explicit administrators and automation identities.
 
 **Where to write them:** a `ConfigMap` in the run namespace (`assayd-run-<agent-namespace>`), labelled `assayd.dev/api-keys: "true"`. Each `data` entry is JSON:
 
@@ -263,7 +326,40 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 
 ## 6. Upgrading
 
-**`helm upgrade` never updates `crds/`.** Apply them before every upgrade.
+**`helm upgrade` never updates `crds/`.** Apply them before every upgrade, after confirming the release below.
+
+```bash
+CONTEXT=my-cluster   # your kube context
+helm list -A --kube-context "${CONTEXT:?}" | grep assayd
+CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
+```
+
+**Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Every command below that changes the cluster refuses to run while either is unset.
+
+```bash
+unset RELEASE_NS OPERATOR_NS
+if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
+  # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
+  if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
+      -o go-template='{{range .items}}{{if eq .kind "Deployment"}}{{printf "%q %q %q\n" .metadata.namespace (index .metadata.annotations "meta.helm.sh/release-name") (index .metadata.annotations "meta.helm.sh/release-namespace")}}{{end}}{{end}}'); then
+    # Every value is Go-quoted, so a newline, NUL or space inside one cannot
+    # pass for an exact match. A missing annotations map makes kubectl fail
+    # above; a missing key prints an empty value, which never matches.
+    owned=$(printf '%s\n' "$rows" | awk -v want="\"assayd\" \"$CANDIDATE_NS\"" \
+      'NF == 3 && ($2 " " $3) == want {gsub(/"/, "", $1); print $1}')
+    if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
+      RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
+      echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+    else
+      echo "expected exactly one operator Deployment owned by release assayd in ${CANDIDATE_NS}; got: '${rows}': stop" >&2
+    fi
+  else
+    echo "could not read the release's objects: stop" >&2
+  fi
+else
+  echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
+fi
+```
 
 ### Path A: Upgrading from the published chart
 
@@ -271,8 +367,9 @@ If you installed via Path A (published chart 0.5.0 with a bring-your-own Gateway
 
 ```bash
 helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 --untar --untardir assayd-chart
-kubectl apply --server-side --force-conflicts -f assayd-chart/assayd/crds/
-helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/
+helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
+  -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}" \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
   --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
@@ -282,11 +379,12 @@ helm upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
 
 ### Path B: Upgrading from a checkout
 
-If you installed via Path B (from a checkout with `gateway.managed: true`), **do NOT switch to the published chart**—it does not render the managed Gateway, so the upgrade would remove it. Upgrade with your existing chart directory and values:
+If you installed via Path B (from a checkout with `gateway.managed: true`), **do NOT switch to a published chart older than 0.6.0, or to any chart or values that stop rendering the managed Gateway**. Either would remove the Gateway. Upgrade with your existing chart directory and values:
 
 ```bash
-kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
-helm upgrade assayd charts/assayd \
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f charts/assayd/crds/
+helm --kube-context "${CONTEXT:?}" upgrade assayd charts/assayd \
+  -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}" \
   -f charts/assayd/values-quickstart.yaml \
   --set operator.image.repository=your-registry/assayd-operator \
   --set "operator.image.tag=${IMAGE_TAG}" \
@@ -302,118 +400,276 @@ On an upgrade, Helm deletes every object the previous release revision rendered 
 
 Before you set `createNamespace=false`, change `namespace` or `gateway.namespace`, or turn `gateway.managed` off on an existing release:
 
-1. Find the revision Helm compares against. `helm history assayd -n <release-namespace>` lists revisions; the upgrade baseline is the latest one whose status is `deployed`. If none is `deployed`, stop: the baseline is not clear, and this procedure does not cover it.
-2. List the Namespaces that revision rendered:
-   `helm get manifest assayd -n <release-namespace> --revision <N> | grep -A2 '^kind: Namespace'`.
-   A Namespace that is not listed is not at risk.
+1. Find the revision Helm compares against:
+   ```bash
+   helm --kube-context "${CONTEXT:?}" history assayd -n "${RELEASE_NS:?}"
+   ```
+   The upgrade baseline is the latest revision whose status is `deployed`. If none is `deployed`, stop: the baseline is not clear, and this procedure does not cover it.
+
+2. List the Namespaces that revision rendered (the manifest read must succeed):
+   ```bash
+   REV=1  # the deployed revision from step 1
+   if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}" --revision "${REV:?}"); then
+     echo "$manifest" | grep -A2 '^kind: Namespace'
+   else
+     echo "could not read the manifest: stop here" >&2
+   fi
+   ```
+   A Namespace that is not listed is not at risk. If the read failed, stop: an empty list is not proof that nothing is at risk.
+
 3. Mark every listed Namespace that your change stops rendering, directly on the cluster:
-   `kubectl annotate namespace <ns> helm.sh/resource-policy=keep --overwrite`.
+   ```bash
+   NS=assayd-system  # each namespace from step 2
+   : "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate namespace "${NS:?}" helm.sh/resource-policy=keep --overwrite
+   ```
    Helm checks the live object, so this is enough; no extra upgrade is needed. If you are unsure which Namespaces the change stops rendering, mark every listed one: `keep` only stops Helm deleting it.
-4. Check each one: `kubectl get namespace <ns> -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'` prints `keep`.
+
+4. Check each one:
+   ```bash
+   kubectl --context "${CONTEXT:?}" get namespace "${NS:?}" -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
+   # Expected: keep
+   ```
+
 5. Then upgrade with the change.
 
 A listed Namespace without a live `keep` is deleted, with everything in it, by the upgrade that stops rendering it.
 
 ### Wait for the operator
 
-Under the `prod` profile, the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck. Wait for a Ready pod from the NEW ReplicaSet:
+**Chart versions after 0.5.0** (containing #229): the operator Deployment uses `RollingUpdate` with `maxUnavailable: 100%` under the `prod` profile. Kubernetes can scale down all old replicas without waiting for a replacement to be Ready; a replacement can start while an old pod is terminating and takes the lease once it is released or expires. This causes a short reconciliation pause during the upgrade (typically seconds); agents keep serving because the operator is not on the data path.
+
+**`helm --wait` can return with zero Ready operator Pods.** Helm waits for `replicas − maxUnavailable` Ready (Helm v3.19 `ready.go` lines 290–307), which is zero. Helm still waits for the ReplicaSet and observed generations; other resources can still block `--wait`, and `--atomic` does not roll back merely because no operator Pod became Ready. Use the snippet below.
+
+**Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
+
+Paste this AFTER `helm install` or `helm upgrade`:
 
 ```bash
-# The ReplicaSet for the Deployment's CURRENT template: wait until the
-# Deployment has observed the upgrade, then match its revision. (The newest
-# ReplicaSet by creation time is wrong when Kubernetes reuses an older one.)
+# Wait for the operator Deployment to have a Ready pod of the CURRENT template.
+# Works for first installs and upgrades. These four together prove readiness:
+#   observedGeneration == generation, updatedReplicas == replicas,
+#   replicas == spec.replicas (no ACTIVE old-RS pods; FilterActivePods excludes
+#   deletion-timestamped Pods), readyReplicas >= 1.
 DEPLOY=assayd-agent-operator
-observed=""
-for _ in $(seq 1 30); do
-  gen=$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.metadata.generation}')
-  obs=$(kubectl -n assayd-system get deploy "$DEPLOY" -o jsonpath='{.status.observedGeneration}')
-  if [ -n "$gen" ] && [ "$gen" = "$obs" ]; then observed=1; break; fi
+ready=""; err="no read attempted"; errf=$(mktemp) && errok=1 || { errf=/dev/null; errok=""; }
+end=$((SECONDS + 180))  # starts no new read after 3 minutes
+while :; do
+  t=$(( end - SECONDS )); [ "$t" -le 0 ] && break; [ "$t" -gt 5 ] && t=5
+  if out=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy "$DEPLOY" --request-timeout="${t}s" \
+      -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.updatedReplicas}|{.status.replicas}|{.status.readyReplicas}' 2>"$errf"); then
+    err=""; IFS='|' read -r gen obs spec upd rep rdy <<<"$out"
+    if [ "$obs" = "$gen" ] && [ "${upd:-0}" = "$spec" ] && [ "${rep:-0}" = "$spec" ] && [ "${rdy:-0}" -ge 1 ]; then
+      echo "Operator ready (replicas=$spec, ready=$rdy)"; ready=1; break
+    fi
+  else
+    if [ -n "$errok" ]; then err=$(cat "$errf"); [ -n "$err" ] || err="kubectl failed and printed no error"
+    else err="kubectl failed; its error was not captured because mktemp failed"; fi
+  fi
   sleep 2
 done
-REV=$(kubectl -n assayd-system get deploy "$DEPLOY" \
-  -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
-NEW_HASH=$(kubectl -n assayd-system get rs -l app.kubernetes.io/component=agent-operator \
-  -o jsonpath="{range .items[?(@.metadata.annotations.deployment\.kubernetes\.io/revision==\"$REV\")]}{.metadata.labels.pod-template-hash}{end}")
-
-ready=""
-if [ -z "$observed" ]; then
-  echo "The Deployment did not observe the upgrade within 60 seconds; not checking readiness."
-else
-for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n assayd-system get pods \
-      -l app.kubernetes.io/component=agent-operator,pod-template-hash="$NEW_HASH" \
-      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-      | grep -qx True; then ready=1; break; fi
-  sleep 2
-done
-if [ -n "$ready" ]; then echo "Operator ready"; else
-  echo "No new operator pod became Ready within 5 minutes."
-fi
+[ -z "$errok" ] || rm -f "$errf"
+if [ -z "$ready" ]; then
+  if [ -n "$err" ]; then echo "Could not read the Deployment, so readiness is unknown: $err"
+  else echo "Operator not ready within 3 minutes."; fi
 fi
 ```
 
-**If it stalls** (the old leader keeps running, the new pods stay unready): scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
+**If it stalls (chart 0.5.0 and earlier)**: the old leader keeps running, the new pods stay unready. Scale the Deployment to 0 and back. This is a short reconcile pause; serving traffic is unaffected:
 
 ```bash
-REPLICAS=$(kubectl -n assayd-system get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
-kubectl -n assayd-system scale deploy assayd-agent-operator --replicas=0
-kubectl -n assayd-system scale deploy assayd-agent-operator --replicas="$REPLICAS"
+REPLICAS=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator -o jsonpath='{.spec.replicas}')
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas=0
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent-operator --replicas="$REPLICAS"
 # Then re-run the wait loop above
 ```
-
-See #229 for details.
 
 **If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 
 ```bash
-kubectl annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite
 ```
 
-**CRD validation after upgrade:** `spec.card.path` gains validation—paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused on re-apply. Existing Agents keep working (CRD validation ratcheting preserves stored values that no longer pass) until their spec is edited.
+**CRD validation after upgrade:** `spec.card.path` gains validation—paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
+
+**Admission policies after upgrade:** Two new policies close A6.15's remaining gaps:
+
+- `assayd-gateway-backends`: reserves `AgentgatewayBackend` creates and updates to operators and `admission.backendWriters` (default: `groups: ["system:masters"]`). Use `backendWriters` for identities that author Backends — a Backend's static host can name any in-cluster Service.
+- `assayd-run-namespace-routes`: reserves HTTPRoute and GRPCRoute in run namespaces to operators only. Routes in a run namespace can reach an Agent's revision Service with no `<agent>-auth`. Tool route authors (via `toolRouteWriters`) attach to the `tools` listener, not to run namespaces; adding them to `backendWriters` does not help here and grants unrelated Backend access.
+
+**Audit existing resources:** these policies do not re-validate existing Backends or routes until their next update, nor do they check whether existing destinations are safe. Before updating hand-authored Backends, ensure the authoring identity is in `backendWriters` or is an operator. Routes in run namespaces by non-operators must be migrated before updating.
+
+## Approving a tool Backend
+
+An `AgentgatewayBackend` names an MCP server destination. For the operator to route traffic to it, the Backend must be **approved**: labelled with the current attestation token.
+
+**v0.6 approved Backend shape (design 30):** exactly ONE `static` target with a literal `host` (the MCP server's cluster DNS name) and an explicit `port`. `sessionRouting: Stateless`. No `selector` targets, `backendRef` targets, multiple targets, or Stateful routing. Example:
+
+```yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: my-mcp-backend
+  namespace: assayd-gateway  # the gateway.namespace
+  labels:
+    assayd.dev/tool-backend: "<token>"  # from the approval procedure below
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+    - name: my-mcpserver
+      static:
+        host: mcpserver.my-namespace.svc.cluster.local
+        port: 8080
+```
+
+Backend shapes outside this approval set are refused with `ToolBackendNotApproved`.
+
+**Two RBAC fences, which assayd does not verify.** The approval scheme assumes both; configure them yourself, through install and through any repair:
+
+1. **Only reserved writers write Backends in the Gateway namespace.** Grant `create`, `update`, `patch` and `delete` on `agentgatewaybackends` there only to the identities in `admission.backendWriters` (and the operator). The admission policy `assayd-gateway-backends` refuses other identities' new writes, but it cannot take away an RBAC grant, and objects written before it existed are not re-checked.
+2. **Only the operator creates, mutates or deletes the attestation ConfigMaps.** Grant `create`, `update`, `patch` and `delete` on `ConfigMap/assayd-tool-attestation` in the operator namespace to the operator alone; the operator creates it on startup and recreates it after deletion. Grant `create`, `update`, `patch` and `delete` on `ConfigMap/assayd-tool-admission-expected` to the operator plus whoever runs Helm for this release (Helm creates it at install). Anyone who can edit the first can mint an approval; anyone who can edit the second can redefine what "effective" admission means.
+
+The chart also grants `get` on `assayd-tool-attestation` to the `backendWriters` users and groups, so they can read the token. That is a convenience for the procedure below, not a fence.
+
+**Procedure:**
+
+1. Read the current attestation token:
+   ```bash
+   OPERATOR_NS=assayd-system  # where the operator runs
+   TOKEN=$(kubectl -n "${OPERATOR_NS}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}')
+   echo "Token: $TOKEN"
+   ```
+   If the ConfigMap is missing or `lossPending` is set, the operator is recovering from an authority loss; wait for it to complete.
+
+2. Label the Backend with the token:
+   ```bash
+   GATEWAY_NS=assayd-gateway  # the gateway.namespace
+   BACKEND=my-mcp-backend     # your Backend name
+   kubectl -n "${GATEWAY_NS}" label agentgatewaybackend "${BACKEND}" assayd.dev/tool-backend="${TOKEN}" --overwrite
+   ```
+
+**Re-attestation:** if the admission binding is recreated (deleted and re-created), or if the operator observes its authority has lapsed, every existing approval is invalidated. Backends must be re-labelled with the new token. The operator reports `ToolBackendNotReattested` for Backends whose label does not match the current token.
 
 ## 7. Uninstalling
 
-**Delete Agents first** while the operator is running—it clears finalizers and collects cross-namespace workloads:
-
 ```bash
-kubectl delete agents --all-namespaces --all
-kubectl delete evalsuites --all-namespaces --all
+CONTEXT=my-cluster   # your kube context
+helm list -A --kube-context "${CONTEXT:?}" | grep assayd
+CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 ```
 
-**Before uninstalling, check which Namespaces will survive.** `helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm get manifest assayd -n <release-namespace>` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
+**Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Every command below that changes the cluster refuses to run while either is unset.
+
+```bash
+unset RELEASE_NS OPERATOR_NS
+if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
+  # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
+  if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
+      -o go-template='{{range .items}}{{if eq .kind "Deployment"}}{{printf "%q %q %q\n" .metadata.namespace (index .metadata.annotations "meta.helm.sh/release-name") (index .metadata.annotations "meta.helm.sh/release-namespace")}}{{end}}{{end}}'); then
+    # Every value is Go-quoted, so a newline, NUL or space inside one cannot
+    # pass for an exact match. A missing annotations map makes kubectl fail
+    # above; a missing key prints an empty value, which never matches.
+    owned=$(printf '%s\n' "$rows" | awk -v want="\"assayd\" \"$CANDIDATE_NS\"" \
+      'NF == 3 && ($2 " " $3) == want {gsub(/"/, "", $1); print $1}')
+    if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
+      RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
+      echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
+    else
+      echo "expected exactly one operator Deployment owned by release assayd in ${CANDIDATE_NS}; got: '${rows}': stop" >&2
+    fi
+  else
+    echo "could not read the release's objects: stop" >&2
+  fi
+else
+  echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
+fi
+```
+
+**Take a cluster-wide inventory first** (this command must succeed):
+
+```bash
+kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" get agents,evalsuites -A -o wide
+```
+
+If this command fails, stop: you do not have an inventory.
+
+If any Agent or EvalSuite you are **not** deleting still needs this operator, stop: its workloads will lose reconciliation, its finalizer will block the CRD purge, and leftover run namespaces will stay orphaned. Uninstall only after every resource you intend to remove is deleted **and gone** (no finalizers pending).
+
+**Choose exactly ONE option below.** After a scoped deletion, skip to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).
+
+### Option 1: Scoped deletion (specific namespaces, then skip to uninstall)
+
+Delete Agents and EvalSuites from chosen namespaces while the operator is running—it clears finalizers and collects cross-namespace workloads:
+
+```bash
+NS=demo  # namespace to delete from
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete agents -n "${NS:?set NS to namespace}" --all
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete evalsuites -n "${NS:?}" --all
+```
+
+Repeat for each namespace. Wait until gone:
+
+```bash
+kubectl --context "${CONTEXT:?}" get agents,evalsuites -n "${NS:?}" 2>&1 | grep -q 'No resources'
+```
+
+**After scoped deletion, skip Option 2 and proceed to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).**
+
+### Option 2: Whole-cluster deletion (all Agents and EvalSuites, then uninstall)
+
+**This deletes every Agent and EvalSuite in the cluster.** Run only if you intend to remove the operator entirely and have no other Agents to keep:
+
+```bash
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete agents --all-namespaces --all
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete evalsuites --all-namespaces --all
+```
+
+Wait until every resource is gone:
+
+```bash
+kubectl --context "${CONTEXT:?}" get agents,evalsuites -A
+# Expected: No resources found
+```
+
+### Before uninstalling, check which Namespaces will survive
+
+`helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}"` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
 
 Then uninstall:
 
 ```bash
-helm uninstall assayd -n <release-namespace>
+helm --kube-context "${CONTEXT:?}" uninstall assayd -n "${RELEASE_NS:?confirm the release first}"
 ```
 
-Use the same `-n <release-namespace>` as the manifest check. This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
+This removes the operator and admission policies, and every rendered Namespace not marked `keep`.
 
 To delete retained namespaces intentionally:
 
 ```bash
-kubectl delete namespace assayd-system   # operator namespace
-kubectl delete namespace assayd-gateway  # only if gateway.managed was true
+kubectl --context "${CONTEXT:?}" delete namespace "${OPERATOR_NS:?confirm the release first}"
+# only if gateway.managed was true; set GATEWAY_NS to gateway.namespace (default assayd-gateway)
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete namespace "${GATEWAY_NS:?set GATEWAY_NS to the retained Gateway namespace}"
 ```
 
 **`createNamespace=false`:** Skips rendering the operator Namespace. Use when the namespace already exists and was not created by this release. It does not adopt the namespace or affect the managed Gateway namespace. On an existing release, follow [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release) first.
 
-CRDs remain:
+### Whole-cluster CRD purge
+
+CRDs remain after `helm uninstall`. To remove them:
 
 ```bash
-kubectl delete crd agents.assayd.dev evalsuites.assayd.dev
+: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" delete crd agents.assayd.dev evalsuites.assayd.dev
 ```
 
-Deleting the CRDs deletes all stored Agents and EvalSuites. Run namespaces (`assayd-run-*`) remain and must be deleted manually.
+**This deletes all stored Agents and EvalSuites cluster-wide.** Leftover run namespaces (`assayd-run-*`) from incomplete deletions must be deleted manually; the operator normally deletes a run namespace when its last Agent is gone.
 
 ## 8. Verifying artifacts
 
-The published chart and operator image are signed. See [docs/supply-chain.md](supply-chain.md) for verification commands:
+The published chart and operator image are signed. See [docs/supply-chain.md](supply-chain.md) for the full verification recipe. For v0.5.0:
 
 ```bash
 cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
-  --certificate-identity-regexp '^https://github.com/Quinyte/assayd/' \
+  --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.5.0" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -421,8 +677,9 @@ cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
 
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
-- Budget, rate limiting and tool allowlisting at the gateway (operator-compiled; manual publication works today—see [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually))
-- NetworkPolicy (WS-2c, in v0.6 scope)
+- Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled for one `spec.tools` binding; see [Approving a tool Backend](#approving-a-tool-backend). The manual walkthrough in the [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually-path-a-only) is for chart 0.5.0 only
+- More than one tool binding or target per Agent, and per-caller tool isolation
+- Egress NetworkPolicy (the [opt-in policy](#optional-ingress-networkpolicy) restricts ingress only)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions
 - SPIRE integration

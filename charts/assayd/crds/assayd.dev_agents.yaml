@@ -223,8 +223,10 @@ spec:
                 type: object
               external:
                 description: |-
-                  External registers an agent that runs outside this cluster. It receives no
-                  SVID; it authenticates to the gateway with OAuth client credentials.
+                  External declares an agent that runs outside this cluster. External
+                  registration is not implemented: the reconciler reports Ready=False,
+                  reason ExternalRegistrationUnimplemented. The field exists so the CRD
+                  surface is complete; implementation is planned.
                 properties:
                   endpoint:
                     pattern: ^https://
@@ -723,7 +725,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -1054,9 +1058,45 @@ spec:
                     another. Cross-namespace tool use needs consent from the target namespace (the
                     ReferenceGrant shape) — a design change, not a field.
                   properties:
+                    allowedTools:
+                      description: |-
+                        AllowedTools is the allowlist of tool names this binding grants. Each
+                        entry matches ^[A-Za-z0-9_.-]{1,64}$. The gateway refuses any tool call
+                        whose name is not in this list (design 30).
+                      items:
+                        pattern: ^[A-Za-z0-9_.-]{1,64}$
+                        type: string
+                      maxItems: 64
+                      minItems: 1
+                      type: array
+                    backendRef:
+                      description: |-
+                        BackendRef names an AgentgatewayBackend in the Gateway namespace that
+                        carries the MCP server's address. The operator never writes a Backend;
+                        an administrator authors one per approved MCP server (design 30).
+                      properties:
+                        name:
+                          description: Name is a DNS-1123 subdomain name of the AgentgatewayBackend.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                      required:
+                      - name
+                      type: object
                     name:
+                      description: Name is a logical identifier for this binding,
+                        used in the revision digest.
                       minLength: 1
                       type: string
+                    rateLimitPerMinute:
+                      description: |-
+                        RateLimitPerMinute caps how many tool calls this binding allows per
+                        minute, per downstream IP, per proxy replica. Unset means no limiter.
+                      format: int32
+                      maximum: 10000
+                      minimum: 1
+                      type: integer
                     requiresApproval:
                       description: |-
                         RequiresApproval routes calls through the approval interceptor, which
@@ -1067,6 +1107,11 @@ spec:
                   - name
                   type: object
                 type: array
+                x-kubernetes-validations:
+                - message: 'spec.tools holds at most one binding in this release (design
+                    30): native tool policy compiles one binding. Remove the extra
+                    bindings.'
+                  rule: self.size() <= 1
             type: object
             x-kubernetes-validations:
             - message: set exactly one of spec.runtime (an agent this cluster runs)
@@ -1708,6 +1753,70 @@ spec:
                   type: string
                 maxItems: 10
                 type: array
+              toolIntentChecksums:
+                additionalProperties:
+                  type: string
+                description: |-
+                  ToolIntentChecksums records the checksum of the immutable tool intent
+                  of each retained revision, keyed by its full SHA-256 revision digest.
+                  The published revision's checksum is retained until withdrawal.
+                type: object
+              toolPolicy:
+                description: |-
+                  ToolPolicy is the publication coordinates for the tool policy (design 30).
+                  It is used for cleanup after gateway.namespace changes and to refuse
+                  publication when the read-back lacks coordinates.
+                properties:
+                  backendName:
+                    description: BackendName is the AgentgatewayBackend's name the
+                      route's backendRef names.
+                    type: string
+                  backendSpecChecksum:
+                    description: BackendSpecChecksum is the SHA-256 of the approved
+                      Backend spec.
+                    type: string
+                  backendUID:
+                    description: BackendUID is the AgentgatewayBackend's UID when
+                      the route was published.
+                    type: string
+                  intentChecksum:
+                    description: IntentChecksum is the SHA-256 of the tool intent
+                      ConfigMap's content.
+                    type: string
+                  intentFormat:
+                    description: IntentFormat identifies the encoding used for the
+                      published tool intent.
+                    type: string
+                  materialName:
+                    description: MaterialName is the tool intent ConfigMap's name
+                      in the run namespace.
+                    type: string
+                  policyName:
+                    description: PolicyName is the managed AgentgatewayPolicy's name
+                      in RouteNamespace.
+                    type: string
+                  policySpecChecksum:
+                    description: PolicySpecChecksum is the SHA-256 of the intended
+                      tool policy spec.
+                    type: string
+                  policyUID:
+                    description: PolicyUID is the managed AgentgatewayPolicy's UID.
+                    type: string
+                  routeName:
+                    description: RouteName is the managed HTTPRoute's name in RouteNamespace.
+                    type: string
+                  routeNamespace:
+                    description: RouteNamespace is the Gateway namespace where the
+                      route and policy live.
+                    type: string
+                  routeUID:
+                    description: RouteUID is the managed HTTPRoute's UID.
+                    type: string
+                  servingDigest:
+                    description: ServingDigest is the full revision digest whose tool
+                      intent is published.
+                    type: string
+                type: object
             type: object
         required:
         - spec

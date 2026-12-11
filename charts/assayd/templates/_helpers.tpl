@@ -92,6 +92,38 @@ The managed path uses stricter letter-first rules to avoid YAML coercion.
 {{- fail (printf "gateway.name %q is not a valid DNS-1123 subdomain (lowercase alphanumeric, hyphens and dots, 1-253 chars). A value with trailing whitespace or uppercase would render differently in the operator flag and RBAC than in the admission CEL." $gwName) -}}
 {{- end -}}
 {{- end -}}
+{{- /* Design 07 A10: validate ingress policy configuration */ -}}
+{{- $ingress := (.Values.gateway | default dict).ingressPolicy | default dict -}}
+{{- if not (kindIs "map" $ingress) -}}
+{{- fail "gateway.ingressPolicy must be a map" -}}
+{{- end -}}
+{{- if and (hasKey $ingress "enabled") (not (kindIs "bool" $ingress.enabled)) -}}
+{{- fail "gateway.ingressPolicy.enabled must be a boolean" -}}
+{{- end -}}
+{{- if $ingress.enabled -}}
+{{- if not .Values.gateway.enabled -}}
+{{- fail "gateway.ingressPolicy.enabled=true requires gateway.enabled=true" -}}
+{{- end -}}
+{{- if or (not (kindIs "map" $ingress.gatewayPodLabels)) (not $ingress.gatewayPodLabels) -}}
+{{- fail "gateway.ingressPolicy.enabled=true requires a non-empty map in gateway.ingressPolicy.gatewayPodLabels" -}}
+{{- end -}}
+{{- $label := `^[A-Za-z0-9]([-_.A-Za-z0-9]*[A-Za-z0-9])?$` -}}
+{{- $dnsSubdomain := `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` -}}
+{{- range $key, $value := $ingress.gatewayPodLabels -}}
+{{- $parts := splitList "/" $key -}}
+{{- $name := last $parts -}}
+{{- $prefix := first $parts -}}
+{{- if or (gt (len $parts) 2) (gt (len $name) 63) (not (regexMatch $label $name)) (and (eq (len $parts) 2) (or (gt (len $prefix) 253) (not (regexMatch $dnsSubdomain $prefix)))) -}}
+{{- fail (printf "invalid Kubernetes label key %q in gateway.ingressPolicy.gatewayPodLabels" $key) -}}
+{{- end -}}
+{{- if not (kindIs "string" $value) -}}
+{{- fail (printf "gateway.ingressPolicy.gatewayPodLabels[%q] must be a string" $key) -}}
+{{- end -}}
+{{- if and (ne $value "") (or (gt (len $value) 63) (not (regexMatch $label $value))) -}}
+{{- fail (printf "invalid Kubernetes label value for gateway.ingressPolicy.gatewayPodLabels[%q]" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "assayd.name" -}}assayd{{- end -}}
@@ -149,4 +181,146 @@ policies.
 */}}
 {{- define "assayd.gatewayNamespace" -}}
 {{- .Values.gateway.namespace | default .Values.namespace -}}
+{{- end -}}
+
+{{/*
+Build the spec for assayd-gateway-backends ValidatingAdmissionPolicy.
+Used ONCE: rendered to YAML in admission.yaml, rendered to JSON in the
+expected ConfigMap. The two cannot drift because they share this source.
+*/}}
+{{- define "assayd.gatewayBackendsPolicy.spec" -}}
+{{- $operators := list (printf "system:serviceaccount:%s:%s" .Values.namespace (include "assayd.operator.name" .)) -}}
+{{- range .Values.admission.extraOperators }}{{ $operators = append $operators . }}{{ end -}}
+{{- $operators = without $operators "" -}}
+{{- $backendWriters := .Values.admission.backendWriters | default dict -}}
+{{- /* Empty names are dropped here as in rbac.yaml: `--set x={}` yields [""],
+       and an empty user or group must never be admitted as a writer. */ -}}
+{{- $backendUsers := without (concat $operators ($backendWriters.users | default list)) "" -}}
+{{- /* values.yaml supplies system:masters; rbac.yaml reads the same list, so
+       admission and the token reader binding name the same writers. */ -}}
+{{- $backendGroups := without ($backendWriters.groups | default list) "" -}}
+failurePolicy: Fail
+matchConstraints:
+  resourceRules:
+    - apiGroups: ["agentgateway.dev"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["agentgatewaybackends"]
+variables:
+  - name: writer
+    expression: {{ printf "request.userInfo.username in %s || (has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in %s))" (toJson $backendUsers) (toJson $backendGroups) | quote }}
+  - name: addedFinalizer
+    expression: "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))"
+  - name: addedOwner
+    expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
+  - name: touched
+    expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+validations:
+  - expression: "!variables.touched || variables.writer"
+    message: "AgentgatewayBackends can name any in-cluster Service as a static host, an Agent's revision Service included, so writing them is reserved to the assayd operator and to admission.backendWriters (design 07 A8)"
+    reason: Forbidden
+{{- end -}}
+
+{{/*
+Build the spec for assayd-gateway-backends ValidatingAdmissionPolicyBinding.
+*/}}
+{{- define "assayd.gatewayBackendsBinding.spec" -}}
+policyName: assayd-gateway-backends
+validationActions: ["Deny"]
+{{- end -}}
+
+{{/*
+Build the spec for assayd-tool-objects ValidatingAdmissionPolicy.
+*/}}
+{{- define "assayd.toolObjectsPolicy.spec" -}}
+{{- $operators := list (printf "system:serviceaccount:%s:%s" .Values.namespace (include "assayd.operator.name" .)) -}}
+{{- range .Values.admission.extraOperators }}{{ $operators = append $operators . }}{{ end -}}
+{{- $operators = without $operators "" -}}
+{{- $gwNS := include "assayd.gatewayNamespace" . -}}
+{{- $suffix := .Values.gateway.hostnameSuffix | default "assayd.internal" | toString -}}
+failurePolicy: Fail
+matchConstraints:
+  namespaceSelector:
+    matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: [{{ $gwNS | quote }}]
+  resourceRules:
+    - apiGroups: ["gateway.networking.k8s.io"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["httproutes", "grpcroutes"]
+    - apiGroups: ["agentgateway.dev"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["agentgatewaypolicies"]
+variables:
+  - name: operator
+    expression: {{ printf "request.userInfo.username in %s" (toJson $operators) | quote }}
+  - name: managedNamePattern
+    expression: "'^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$'"
+  - name: isManagedName
+    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && object.metadata.name.matches(variables.managedNamePattern)"
+  - name: wasManagedName
+    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && oldObject.metadata.name.matches(variables.managedNamePattern)"
+  - name: toolsSuffix
+    expression: {{ printf "'.tools.%s'" $suffix | quote }}
+  - name: hasToolsHostname
+    expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && has(object.spec.hostnames) && object.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
+  - name: hadToolsHostname
+    expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && oldObject != null && has(oldObject.spec.hostnames) && oldObject.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
+  - name: uidLabelKey
+    expression: "'assayd.dev/agent-uid'"
+  - name: newHasUidLabel
+    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && has(object.metadata.labels) && variables.uidLabelKey in object.metadata.labels"
+  - name: oldHasUidLabel
+    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && has(oldObject.metadata.labels) && variables.uidLabelKey in oldObject.metadata.labels"
+  - name: newUidLabel
+    expression: "variables.newHasUidLabel ? object.metadata.labels[variables.uidLabelKey] : ''"
+  - name: oldUidLabel
+    expression: "variables.oldHasUidLabel ? oldObject.metadata.labels[variables.uidLabelKey] : ''"
+  - name: uidLabelTouched
+    expression: "variables.newHasUidLabel != variables.oldHasUidLabel || variables.newUidLabel != variables.oldUidLabel"
+  - name: targetsManagedRoute
+    expression: "request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetRefs) && object.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
+  - name: targetedManagedRoute
+    expression: "request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetRefs) && oldObject.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
+  - name: managedLabelKeys
+    expression: "['assayd.dev/agent-uid', 'assayd.dev/agent-namespace', 'assayd.dev/agent']"
+  - name: selectorCouldMatchManaged
+    expression: >-
+      request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetSelectors) && object.spec.targetSelectors.exists(s,
+        s.kind == 'HTTPRoute' && (
+          !has(s.matchLabels) || size(s.matchLabels) == 0 ||
+          s.matchLabels.all(k, k in variables.managedLabelKeys)
+        )
+      )
+  - name: selectorMatchedManaged
+    expression: >-
+      request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetSelectors) && oldObject.spec.targetSelectors.exists(s,
+        s.kind == 'HTTPRoute' && (
+          !has(s.matchLabels) || size(s.matchLabels) == 0 ||
+          s.matchLabels.all(k, k in variables.managedLabelKeys)
+        )
+      )
+  - name: isManagedObject
+    expression: "variables.isManagedName || variables.wasManagedName || variables.hasToolsHostname || variables.hadToolsHostname || variables.uidLabelTouched || variables.targetsManagedRoute || variables.targetedManagedRoute || variables.selectorCouldMatchManaged || variables.selectorMatchedManaged"
+  - name: addedFinalizer
+    expression: "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))"
+  - name: addedOwner
+    expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
+  - name: touched
+    expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+validations:
+  - expression: "!variables.touched || !variables.isManagedObject || variables.operator"
+    message: "managed tool routes and policies are authored by the assayd operator only (design 07 A9, design 30)"
+    reason: Forbidden
+{{- end -}}
+
+{{/*
+Build the spec for assayd-tool-objects ValidatingAdmissionPolicyBinding.
+*/}}
+{{- define "assayd.toolObjectsBinding.spec" -}}
+policyName: assayd-tool-objects
+validationActions: ["Deny"]
 {{- end -}}

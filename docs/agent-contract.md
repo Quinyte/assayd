@@ -61,13 +61,14 @@ The responder implements one method of A2A 1.0's HTTP+JSON binding, `SendMessage
 
 The e2e sends requests with `Content-Type: application/json`, and the responder does not check the request's media type. It implements no other method: no `GetTask`, no streaming, no push notifications.
 
-Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. The agent can still receive an unauthenticated request directly: no NetworkPolicy is created, so anything that can reach the agent's Service bypasses the gateway. `docs/install.md` walks through the auth smoke test.
+Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. By default the agent can still receive an unauthenticated request directly: anything that can reach its revision Service bypasses the gateway. The [opt-in ingress NetworkPolicy](install.md#optional-ingress-networkpolicy) limits that path to configured Gateway and operator Pods on an enforcing CNI. It is not authentication and does not restrict egress. `docs/install.md` walks through the auth smoke test.
 
 ## What the operator injects
 
 | Variable | Value | When |
 |---|---|---|
 | `ASSAYD_GATEWAY_URL` | The chart's `gateway.url`: where an agent sends outbound tool calls through the gateway. | Only when `gateway.url` is set. |
+| `ASSAYD_TOOL_HOST` | The Host header to use with `ASSAYD_GATEWAY_URL` for MCP tool calls: `<agent>.<namespace>.tools.<suffix>`. | Only when `gateway.url` is set AND the agent has a complete `spec.tools` binding (design 30). |
 
 **The `ASSAYD_` prefix is the operator's.** The Agent CRD refuses a `spec.runtime.env` name, or an `envFrom` prefix, that starts with `ASSAYD_`. The operator also appends its variables after yours, so its value wins in the container either way.
 
@@ -82,14 +83,22 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | | |
 |---|---|
 | Endpoint | `POST <ASSAYD_GATEWAY_URL>/mcp`, MCP Streamable HTTP |
-| `Host` header | The tool route's hostname, such as `mcp.demo-tools.example`. The gateway routes on it, and **the operator does not inject it**: tell the agent some other way. The responder reads `MCP_TOOL_HOST`, which is the fixture's name, not assayd's. |
+| `Host` header | `ASSAYD_TOOL_HOST`, the tool route's hostname the operator injects from `spec.tools` (design 30). Format: `<agent>.<namespace>.tools.<suffix>`. The gateway routes on it. The responder reads `ASSAYD_TOOL_HOST` first, then falls back to `MCP_TOOL_HOST` for backward compatibility. |
 | Headers | `Content-Type: application/json` and `Accept: application/json, text/event-stream` on every request. `MCP-Protocol-Version` on every request after `initialize`. `Mcp-Session-Id`, echoed from the `initialize` response, when the server issued one. |
 | Sequence | `initialize` with `protocolVersion: "2025-06-18"`, then `notifications/initialized`, then `tools/call`. |
 | Response | Either JSON or Server-Sent Events, and the client cannot choose. agentgateway answers a successful exchange as SSE, even when the server answered JSON, and answers its own errors as plain JSON. On SSE, take the `data:` event whose `id` matches the request, not the first one. |
-| A tool the gateway's allowlist refuses | JSON-RPC error `Unknown tool: <name>`, which does not say that an allowlist refused it. The tool is also missing from `tools/list`. |
+| A denied tool | Hidden from `tools/list` and refused on `tools/call` with JSON-RPC error code `-32602` and message `unknown resource`. Neither response names the tool or says an allowlist refused it. |
+| Throttled call | HTTP 200 with MCP `result.isError: true` and rate-limit text, not HTTP 429. |
 | Credentials | None. No identity is attached to the call, because design 06 has no implementation. |
 
 **`ASSAYD_GATEWAY_URL` unset means no tool calls.** The responder fails the task rather than calling anything else, and a real agent should too: it has no other address the gateway governs. Nothing enforces that, since no egress NetworkPolicy is created.
+
+### Tool policy limits (design 30)
+
+- **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
+- **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
+- **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly. The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
+- **Publication is verified at the control plane:** a candidate's evals cannot exercise the tool policy it will inherit. `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
 
 ## Sources
 
@@ -105,6 +114,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | Anonymous probe of the card path | `internal/controller/authprobe.go` |
 | Injected variables | `internal/controller/injectedenv.go` |
 | The responder's binding | `test/responder/main.go`; A2A 1.0 shapes in `docs/research/a2a-v1.0-card-and-transport-2026-09.md` |
-| The MCP call: endpoint, headers, sequence, SSE handling | `callTool` in `test/responder/main.go`; measured through agentgateway 1.5.0 in `test/e2e/mcp_test.go` |
-| `Unknown tool: <name>` for a refused tool | `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway` in `test/e2e/mcp_test.go` |
-| A refused tool's removal from `tools/list` | `TestAnAgentCallsAnMCPToolThroughTheGateway` in `test/e2e/mcp_test.go` |
+| The MCP call: endpoint, headers, sequence, SSE handling | `callTool` in `test/responder/main.go`; measured through agentgateway 1.8.1 in `test/e2e/mcp_test.go` |
+| `ASSAYD_TOOL_HOST` priority over `MCP_TOOL_HOST` | `TestToolHostHeaderPriority` in `test/responder/main_test.go` |
+| Denied tool (`-32602 unknown resource`) and removal from `tools/list` | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |
+| Throttled call (`result.isError: true`, rate-limit text) | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |

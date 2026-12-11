@@ -25,6 +25,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-logr/logr"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -61,14 +63,10 @@ const (
 	// now so that agents created today do not need a migration to acquire it.
 	Finalizer = "assayd.dev/agent-teardown"
 
-	// CondReasonActiveServiceUnaddressable names an Agent whose ACTIVE
-	// revision — the one its serving route points at — has a Service that
-	// exists and cannot carry traffic (design 02 §5, A77).
-	//
-	// It is reported and not repaired. ensureService converges only the desired
-	// revision, so once an owner's recovery edit mints a new one the broken
-	// Service is out of its reach; the repair is a separate change and the
-	// silence was not.
+	// CondReasonActiveServiceUnaddressable reports a present Service at the
+	// active revision without a usable ClusterIP. The operator converges only
+	// the desired revision, so it reports but does not repair this Service
+	// while the desired revision differs (design 02 §5, A77 and A86).
 	CondReasonActiveServiceUnaddressable = "ActiveRevisionServiceUnaddressable"
 
 	// CondReasonServiceReplaceFailed names a replace that did not complete: the
@@ -173,9 +171,18 @@ type AgentReconciler struct {
 	// what P1 ships, and NewAgentReconciler refuses an enabled one that names no
 	// Gateway.
 	Gateway GatewayConfig
+	// IngressPolicy is the design 07 A10 opt-in ingress-only NetworkPolicy
+	// configuration. Zero value — disabled — is the default, and enabling
+	// requires gateway.enabled=true and explicit non-empty GatewayPodLabels.
+	IngressPolicy IngressPolicyConfig
 	// AuthProbe sends `Create`'s anonymous probe (design 03 §3.3.3). Nil means
 	// the HTTP probe to Gateway.ServingURL; envtest injects §8.1's oracle.
 	AuthProbe AuthProber
+	// ToolAttestation is the tool attestation interface (design 30). It verifies
+	// the admission authority and provides the attestation token. Production wires
+	// the ToolAttestationRunnable; tests inject a fake with controllable state.
+	// Nil means tool attestation is disabled (no token check, Backend labels not verified).
+	ToolAttestation ToolAttester
 	// AuthDeadline is the `-auth` transaction's deadline. Zero means
 	// AuthTransactionDeadline, the design's constant; only tests set it.
 	AuthDeadline time.Duration
@@ -372,8 +379,16 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // to confirm it keeps status.eval's record (design 16 §1.1 step 11).
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 
-func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
 	logger := log.FromContext(ctx)
+	var toolRetry bool
+	defer func() {
+		// Bound a tool-only retry without replacing a shorter A2A requeue or
+		// interfering with controller-runtime's normal A2A error backoff.
+		if toolRetry && reconcileErr == nil {
+			result.RequeueAfter = earliest(result.RequeueAfter, 5*time.Second)
+		}
+	}()
 
 	var agent assaydv1alpha1.Agent
 	if err := r.Get(ctx, req.NamespacedName, &agent); err != nil {
@@ -412,58 +427,47 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{Requeue: true}, nil
 	}
 
+	status := agent.Status.DeepCopy()
+	conds := newConditionSet(agent.Generation)
+
+	// Design 02 A86: seed a stored Progressing=True/CandidateMaterialUnavailable
+	// as False/CandidateMaterialHoldNotReasserted IMMEDIATELY after newConditionSet.
+	// This must run before any early exit (external, unresolved sources, etc.) so
+	// that a revert or spec change that takes a different path clears the stale hold.
+	// A fresh hold or rollout report overrides this default.
+	seedCandidateMaterialHold(&agent, conds)
+
+	// Withdraw using the recorded publication before trying to resolve the
+	// next revision's material. That revision may never become materializable.
+	if err := r.revokeTools(ctx, &agent, status, conds); err != nil {
+		logger.Error(err, "cannot check or withdraw recorded tool publication")
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
+			"cannot check or withdraw the recorded tool publication; see operator logs")
+		toolRetry = true
+	} else if status.ToolPolicy != nil && (!r.Gateway.Enabled || agent.Spec.Runtime == nil) {
+		// No enabled tool watch is required to finish an old publication.
+		toolRetry = true
+	}
+
 	// An external agent runs elsewhere: there is no workload to materialize. The
 	// rest of its lifecycle (OAuth client, card fetch, gateway route) belongs to
 	// components that do not exist yet, so it is held rather than pretended Ready.
 	if agent.Spec.External != nil {
-		return r.reconcileExternal(ctx, &agent)
+		return r.reconcileExternal(ctx, &agent, status, conds)
 	}
 
 	if agent.Spec.Runtime == nil {
 		// Admission requires exactly one of runtime/external, and spec is now
 		// required — but an operator must not panic on an object it was handed,
 		// whatever admission did or did not run when it was created.
-		return ctrl.Result{}, r.reportUnreconcilable(ctx, &agent)
+		return ctrl.Result{}, r.reportUnreconcilable(ctx, &agent, status, conds)
 	}
 
-	// A20: resolve every referenced env source BEFORE computing an identity. The
-	// content is part of the identity, so a spec alone cannot produce one — which
-	// is the point: an editor changing a referenced ConfigMap must mint a
-	// candidate, not serve new behaviour under the old revision's gate result.
-	resolved, buffers, unresolved, err := r.resolveEnvSources(ctx, &agent)
-	if err != nil {
-		return ctrl.Result{}, err
+	desired, desiredDigest, specDigest, buffers, res, stop, err := r.phaseRevisionDigest(ctx, &agent, status, conds)
+	if stop {
+		return res, err
 	}
-
-	// `desired` NAMES the revision; `desiredDigest` IDENTIFIES it. Every equality
-	// test below is on the digest, because the name is 40 bits and a chosen
-	// collision against it takes about a second (A37).
-	desired, herr := revision.Hash(agent.Spec, resolved)
-	desiredDigest, derr := revision.Digest(agent.Spec, resolved)
-	if herr != nil || derr != nil {
-		// No revision is minted and no workload is created. A missing referent is
-		// UNRESOLVED, never a zero digest: a zero would let deleting an object
-		// mint the same hash as never having referenced it.
-		//
-		// Nothing watches env sources, so while a referenced one is unresolved
-		// the pass requeues at CardDriftInterval: a source created or made
-		// readable is found within it with no Agent event (design 02 A80). A
-		// hash or digest error with every source resolved keeps no requeue,
-		// since only a spec write ends it.
-		res := ctrl.Result{}
-		if len(unresolved) > 0 {
-			res = ctrl.Result{RequeueAfter: CardDriftInterval}
-		}
-		return res, r.reportUnresolvedSources(ctx, &agent, unresolved, cmp.Or(herr, derr))
-	}
-	// The digest the current spec mints, kept after a pin puts the pinned
-	// revision's digest in desiredDigest: a pin refusal's message judges the
-	// pinned-rollback hold against it (design 16 A26.3).
-	specDigest := desiredDigest
 	logger = logger.WithValues("revision", desired)
-
-	status := agent.Status.DeepCopy()
-	conds := newConditionSet(agent.Generation)
 
 	// The assessors run BEFORE anything can return early. A pass that exits
 	// without them merges a condition set that never saw them, and because owned
@@ -481,37 +485,23 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// derives, so that a pass returning before it does not clear them.
 	r.seedStoredAbove(&agent, status, conds)
 
-	// A42/A60: everything below goes into the operator-owned run namespace, and
-	// the operator must be able to prove it created that namespace before it
-	// writes a single copy into it.
-	runNS, err := r.ensureRunNamespace(ctx, &agent)
-	if err != nil {
-		rerr := (*runNamespaceError)(nil)
-		if !errors.As(err, &rerr) {
-			return ctrl.Result{}, err
+	runNS, res, stop, err := r.phaseRunNamespace(ctx, &agent, status, conds)
+	if stop {
+		return res, err
+	}
+
+	// Design 30 Hook B: reconcile tool routes after ensureRunNamespace succeeds.
+	// It stages the route PREPARED, writes the policy, and adds backendRefs when
+	// status tuples pass, attestation is effective, the Backend verifies, and no
+	// conflict blocks it.
+	if r.Gateway.Enabled && !toolRetry {
+		toolRetry, err = r.reconcileTools(ctx, &agent, runNS, status, conds)
+		if err != nil {
+			logger.Error(err, "cannot reconcile tool publication")
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
+				"cannot reconcile the tool publication; see operator logs")
+			toolRetry = true
 		}
-		conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, rerr.reason, rerr.message)
-		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RunNamespaceUnavailable", rerr.message)
-		if rerr.terminal {
-			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "RunNamespaceUnavailable", rerr.message)
-			status.Phase = assaydv1alpha1.PhaseDegraded
-		} else {
-			status.Phase = assaydv1alpha1.PhasePending
-		}
-		status.Conditions = conds.merge(agent.Status.Conditions)
-		status.ObservedGeneration = agent.Generation
-		if err := r.writeStatus(ctx, &agent, status); err != nil {
-			return ctrl.Result{}, err
-		}
-		if rerr.terminal {
-			// A human must act, and nothing watches what they repair, so the
-			// repair is found within CardDriftInterval with no Agent event
-			// (design 02 A80 (R)).
-			return ctrl.Result{RequeueAfter: CardDriftInterval}, nil
-		}
-		// Terminating clears by itself; nothing watches the binding record, so
-		// poll rather than wait for an event that never comes.
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	owned, err := r.ownedWorkloads(ctx, &agent, runNS)
@@ -519,62 +509,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, err
 	}
 
-	// A rollback request overrides which revision serves, and it does so by
-	// SELECTING a retained one rather than recomputing from spec (ADR-0031).
-	// Placed after the run namespace exists — the retained workloads live there —
-	// and before the collision guard, so the pinned revision is what everything
-	// downstream is checked against.
-	pin, perr := r.resolveReleasePin(ctx, &agent, runNS)
-	if perr != nil {
-		if u := (*unresolvablePinError)(nil); errors.As(perr, &u) {
-			return ctrl.Result{}, r.reportUnresolvablePin(ctx, &agent, status, conds, u, gating, specDigest)
-		}
-		return ctrl.Result{}, perr
-	}
-	// Design 16 Q5 (a), on a gated Agent with the EvalSuite CRD installed.
-	// The pinned revision's retained material is verified first, so a pin
-	// whose material is gone is refused for that and is never told to edit a
-	// suite; then the rule is applied (pinIneligible, pinrule.go). Both come
-	// before the supersession below moves the candidate, so a refusal leaves
-	// the release exactly as it found it. The rule is derived from the spec
-	// and status on every pass and reads no stored judgement:
-	//
-	//   - a pin that names the revision serving has nothing to admit or
-	//     refuse (pinIneligible's own guard);
-	//   - any other pin is refused when it names the revision the current
-	//     spec mints, or a pair failed against the suite in force, through the
-	//     unresolvable-pin path, and is otherwise admitted and bypasses the
-	//     gate. A pin admitted and not yet serving is judged again each pass.
-	//
-	// On an ungated Agent, or with the EvalSuite CRD absent, none of this
-	// runs and the pin is handled exactly as before Q5, its material verified
-	// after the supersession. An unwired reconciler's gate holds every
-	// candidate as it did. A refusal requeues on the drift interval: a suite
-	// edit can lift it, and nothing watches suites.
-	pinWhy := ""
-	if pin != nil && gating == gateEnforced {
-		if merr := r.verifyRetainedMaterial(ctx, &agent, runNS, pin.Revision, pin.Digest); merr != nil {
-			if u := (*unresolvablePinError)(nil); errors.As(merr, &u) {
-				return ctrl.Result{}, r.reportUnresolvablePin(ctx, &agent, status, conds, u, gating, specDigest)
-			}
-			return ctrl.Result{}, merr
-		}
-		// A pin to the revision serving is not judged: it has nothing to
-		// admit or refuse (pinIneligible's own guard says the same). So pinWhy
-		// stays "" on every pass on which the pin already serves, and the
-		// serving form of GatesBypassed is one text in steady state.
-		if pin.Digest != status.ActiveRevisionDigest {
-			u, why := r.pinRule(ctx, &agent, status, pin, desiredDigest)
-			if u != nil {
-				return ctrl.Result{RequeueAfter: CardDriftInterval}, r.reportUnresolvablePin(ctx, &agent, status, conds, u, gating, specDigest)
-			}
-			pinWhy = why
-			// Asserted at once, so that an exit between here and the switch —
-			// the collision guard — still says the pin is admitted. The block
-			// after the switch derives it again, serving or pending.
-			conds.set(assaydv1alpha1.CondGatesBypassed, metav1.ConditionTrue, ReasonPinnedRollback,
-				pendingPinBypass(pin, pinWhy))
-		}
+	pin, pinWhy, res, stop, err := r.phaseReleasePin(ctx, &agent, status, conds, runNS, gating, specDigest, desiredDigest)
+	if stop {
+		return res, err
 	}
 	if pin != nil {
 		// The pinned revision's material was written when it was minted and is
@@ -616,86 +553,17 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		status.CandidateRevision, status.CandidateRevisionDigest = "", ""
 	}
 
-	// A35: create the revision's own immutable copies BEFORE the workload, and
-	// point the workload at them. Order matters — publishing a workload that
-	// reads the user's object, even briefly, is the window this closes.
-	// A pinned revision's material is RESOLVED, never rewritten: ensureRevision-
-	// Material writes the buffers read from the user's current objects, which
-	// after a drift are not the bytes this revision was evaluated with, and the
-	// immutable copy correctly refuses them (ADR-0031).
-	var material map[revision.SourceRef]string
-	var merr error
-	switch {
-	case pin != nil && gating == gateEnforced:
-		// Verified above, before the pin rule.
-	case pin != nil:
-		// Verified, not rewritten and not re-pointed: the pinned Deployment already
-		// references its own copies and is not re-rendered, so this only refuses a
-		// revision whose material is gone or whose spec has changed shape.
-		merr = r.verifyRetainedMaterial(ctx, &agent, runNS, desired, desiredDigest)
-		if u := (*unresolvablePinError)(nil); merr != nil && errors.As(merr, &u) {
-			return ctrl.Result{}, r.reportUnresolvablePin(ctx, &agent, status, conds, u, gating, specDigest)
-		}
-	default:
-		material, merr = r.ensureRevisionMaterial(ctx, &agent, runNS, desired, desiredDigest, buffers)
-	}
-	if merr != nil {
-		// EVERY error here reaches the object, not only the typed one. The
-		// earlier version returned a bare error for a Forbidden create, an
-		// unavailable API server or ordinary cache lag — so an operator missing
-		// RBAC to create material produced an Agent with no phase, no conditions
-		// and a silent backoff loop. That is the NFR-8 failure this same file
-		// fixes twenty lines below for IsInvalid, and it is what made a
-		// completely broken feature undiagnosable.
-		if isNamespaceTerminating(merr) {
-			// The run namespace went Terminating between ensureRunNamespace and
-			// this create. That is a wait, not an error to retry against: the next
-			// pass meets check 12 and the handler takes over.
-			msg := fmt.Sprintf("run namespace %s is being deleted; waiting for it to be gone: %v", runNS, merr)
-			conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, ReasonTerminating, msg)
-			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RunNamespaceUnavailable", msg)
-			status.Phase = assaydv1alpha1.PhasePending
-			status.Conditions = conds.merge(agent.Status.Conditions)
-			status.ObservedGeneration = agent.Generation
-			if err := r.writeStatus(ctx, &agent, status); err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		reason := "MaterialUnavailable"
-		if me := (*materialError)(nil); errors.As(merr, &me) {
-			reason = "MaterialInvalid"
-		}
-		conds.set(assaydv1alpha1.CondRevisionMaterialUnavailable, metav1.ConditionTrue,
-			reason, merr.Error())
-
-		// This exit is BEFORE the -auth step, so carry any standing gateway report.
-		r.carryGatewayReport(conds, &agent)
-
-		// A material error degrades the Agent. A candidate-only hold that keeps
-		// Ready from the active revision is #245, and needs the active Service and
-		// gateway checks this early exit skips.
-		status.Phase = assaydv1alpha1.PhaseDegraded
-		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
-			"RevisionMaterialUnavailable", merr.Error())
-		status.Conditions = conds.merge(agent.Status.Conditions)
-		status.ObservedGeneration = agent.Generation
-		if err := r.writeStatus(ctx, &agent, status); err != nil {
-			return ctrl.Result{}, err
-		}
-		// A typed materialError is terminal until a human acts; anything else is
-		// transient and must retry with backoff.
-		if me := (*materialError)(nil); errors.As(merr, &me) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, merr
+	material, res, stop, err := r.phaseMaterial(ctx, &agent, status, conds, runNS, pin, gating,
+		desired, desiredDigest, specDigest, buffers)
+	if stop {
+		return res, err
 	}
 
 	// A PINNED revision's workload and Service are not re-rendered. This is the
 	// difference between selecting a release and recomputing one, and getting it
-	// wrong was a BLOCKER (reviews/02-step2-fable-review.md T7): every renderer
-	// below reads `agent.Spec`, so a pin only redirected which NAME was written
-	// while the pod template still came from the current spec. Measured: pin R1
+	// wrong was a BLOCKER (reviews/02-step2-fable-review.md T7): both renderers
+	// read agent.Spec, so a pin only redirected which NAME was written while
+	// the pod template still came from the current spec. Measured: pin R1
 	// after an image change and R1's Deployment ran R2's image, stamped with R1's
 	// digest — the annotation that exists to prove which projection a workload
 	// came from certifying the opposite, and the collision guard defending it on
@@ -708,162 +576,16 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// The cost is stated rather than hidden, and is in §5: while pinned, this
 	// revision's workload is NOT drift-corrected. The operator cannot converge
 	// what it has no record of — rebuilding R1's pod template needs R1's spec,
-	// and `status.revisions[]` is not on the CRD. Correcting it from the current
+	// and status.revisions[] is not on the CRD. Correcting it from the current
 	// spec is exactly the defect above.
-	if pin == nil {
-		if err := r.ensureWorkload(ctx, &agent, runNS, desired, desiredDigest, status, material); err != nil {
-			if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
-				return ctrl.Result{}, r.reportCollision(ctx, &agent, status, conds, collision)
-			}
-			if apierrors.IsInvalid(err) {
-				// The API server rejected the rendered workload. Returning a bare error
-				// here retried forever and wrote NO status, so the Agent sat at an empty
-				// phase with nothing said — the silent degraded path NFR-8 forbids, and
-				// the one an operator is least able to diagnose because the reason lives
-				// only in operator logs. A rejected render is a spec the user can fix.
-				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", err.Error())
-				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", err.Error())
-				// Another exit before the -auth step: see carryGatewayReport.
-				r.carryGatewayReport(conds, &agent)
-				status.Phase = assaydv1alpha1.PhaseDegraded
-				status.Conditions = conds.merge(agent.Status.Conditions)
-				status.ObservedGeneration = agent.Generation
-				return ctrl.Result{}, r.writeStatus(ctx, &agent, status)
-			}
-			return ctrl.Result{}, err
-		}
+	res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material)
+	if stop {
+		return res, err
 	}
 
-	// The Service is part of materializing a revision, not a later step: a Pod
-	// that reports Ready with no Service has no address, and design 03's route
-	// backendRef names this object. It is created with the workload and before
-	// readiness is judged, so a revision is never "available" without one.
-	if pin == nil {
-		if err := r.ensureService(ctx, &agent, runNS, desired, desiredDigest, status); err != nil {
-			if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
-				collision.servingNow = r.routeNames(status, desired)
-				// Requeued, unlike the workload's identical exit, because the remedy
-				// every one of these messages names — "delete that Service" — is an
-				// event nothing here watches. SetupWithManager watches no
-				// corev1.Service, and a refused object carries none of the labels
-				// byAgentLabels reads even if it did, so without this the Agent sat
-				// Degraded until the manager's ~10h resync and the message promised a
-				// recovery that did not arrive. The workload's exit has the same
-				// defect and design 02 §5 now says so.
-				return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
-					r.reportCollision(ctx, &agent, status, conds, collision)
-			}
-			// A replace that did not complete. Reported FIRST, because it is the
-			// only one of these exits that can leave no object at all under a
-			// name the serving route still points at.
-			if failed := (*serviceReplaceError)(nil); errors.As(err, &failed) {
-				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
-					CondReasonServiceReplaceFailed, failed.Error())
-				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue,
-					CondReasonServiceReplaceFailed, failed.Error())
-				r.carryGatewayReport(conds, &agent)
-				status.Phase = assaydv1alpha1.PhaseDegraded
-				status.Conditions = conds.merge(agent.Status.Conditions)
-				status.ObservedGeneration = agent.Generation
-				return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
-					r.writeStatus(ctx, &agent, status)
-			}
-			// The one shape fault convergence cannot repair, when the replace was
-			// held or the object is not one this operator has a record of
-			// creating. Reported under its own reason rather than folded into
-			// RevisionHashCollision: nothing collided, and a condition that names
-			// a cause nobody checked is the loud-and-wrong half of rule 8.
-			// Returning here is what keeps the revision unpromoted and
-			// reconcileGateway unreached, so no route is ever emitted naming the
-			// object this refuses.
-			if shape := (*serviceShapeError)(nil); errors.As(err, &shape) {
-				msg := shape.Error()
-				if r.routeNames(status, desired) {
-					// shape.Error() says what is wrong with the object and why it is
-					// left alone, and nothing about traffic. For a revision that is
-					// already serving that silence reads as "nothing is flowing": the
-					// route names this object now, and this refusal does not withdraw
-					// it. The missing-policy Lock says "The route is not withdrawn."
-					// in the same words for the same reason (authtxn.go).
-					msg += servedRouteNote
-				}
-				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, shape.reason(), msg)
-				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, shape.reason(), msg)
-				// This exit returns BEFORE the -auth step, and design 03's two
-				// conditions are owned and not sticky, so merge would CLEAR them —
-				// retracting A81's announced fail-open on an Agent whose route is
-				// still published and still serving. That is A47's defect, and this
-				// pass has checked nothing that would justify withdrawing either
-				// report.
-				r.carryGatewayReport(conds, &agent)
-				status.Phase = assaydv1alpha1.PhaseDegraded
-				status.Conditions = conds.merge(agent.Status.Conditions)
-				status.ObservedGeneration = agent.Generation
-				return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
-					r.writeStatus(ctx, &agent, status)
-			}
-			// The operator could not READ its revision Service. Its own fault,
-			// not the object's, so it is not ServiceRejected — whose update-arm
-			// remedy, "delete that Service", would send a reader to destroy an
-			// object to fix a permission. A transient read error is left to the
-			// queue's backoff, as every other transient error here is.
-			if unread := (*serviceReadError)(nil); errors.As(err, &unread) && rejectedByAPIServer(unread.cause) {
-				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
-					CondReasonServiceUnreadable, unread.Error())
-				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue,
-					CondReasonServiceUnreadable, unread.Error())
-				r.carryGatewayReport(conds, &agent)
-				status.Phase = assaydv1alpha1.PhaseDegraded
-				status.Conditions = conds.merge(agent.Status.Conditions)
-				status.ObservedGeneration = agent.Generation
-				return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
-					r.writeStatus(ctx, &agent, status)
-			}
-			if rejectedByAPIServer(err) && !errors.As(err, new(*serviceReadError)) {
-				created := errors.Is(err, errServiceCreate)
-				// A77's convergence made this exit reachable from a Service the
-				// operator OWNS, and by more than one route: it asserts an
-				// enumerated set of shape fields, so a field Kubernetes couples to
-				// the type being left can make the repair itself invalid — and an
-				// ordinary ValidatingAdmissionPolicy or webhook over `services`
-				// ("every Service must carry a cost-centre label") refuses the
-				// repair outright, which is far likelier.
-				//
-				// NOT `IsInvalid` alone, which is what this branch read. A VAP's
-				// DEFAULT reason, and what a webhook returns, is `Forbidden` — and
-				// a Forbidden repair fell through to a bare error, wrote NO
-				// status, requeued at zero and left the Agent reading
-				// `Ready=True/Available` with the off-gateway exposure standing.
-				// NFR-8's silent degraded path, on the exit that exists to report.
-				// The remedy depends on WHICH write was refused, and the message
-				// said "delete that Service" for both — naming an object that,
-				// on the create path, does not exist. Measured by the second
-				// independent review; rule 8.
-				msg := err.Error() + ". "
-				if created {
-					msg += "This operator could not CREATE this revision's Service, so there is " +
-						"no such object to delete. Something is refusing the write — look for an " +
-						"admission policy or webhook over services in this namespace — and until " +
-						"it is fixed or exempted, this revision has no address and nothing " +
-						"reaches it."
-				} else {
-					msg += "This operator could not repair its own Service in place. To recover: " +
-						"delete that Service and let the operator recreate it — and if an " +
-						"admission policy refused the repair, that policy will refuse the " +
-						"re-creation too, so fix or exempt it first."
-				}
-				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "ServiceRejected", msg)
-				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ServiceRejected", msg)
-				// And another, eight lines from the one above: see carryGatewayReport.
-				r.carryGatewayReport(conds, &agent)
-				status.Phase = assaydv1alpha1.PhaseDegraded
-				status.Conditions = conds.merge(agent.Status.Conditions)
-				status.ObservedGeneration = agent.Generation
-				return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
-					r.writeStatus(ctx, &agent, status)
-			}
-			return ctrl.Result{}, err
-		}
+	res, stop, err = r.phaseService(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest)
+	if stop {
+		return res, err
 	}
 
 	ready, err := r.workloadAvailable(ctx, &agent, runNS, desired, desiredDigest)
@@ -876,78 +598,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	desire := desiredAuth(&agent, runNS)
 	authHold := r.authHoldsPromotion(status, desire, pin)
 
-	// §3.4: the card is fetched AFTER the revision is available, because the
-	// container is the source of truth (ADR-0019) and there is nothing to read
-	// until it is running. A failure here is a REGISTRATION failure, never a
-	// serving one — the design's remedy for an unregistrable card is the
-	// 30-minute deadline, which §5 records as uncounted, so withholding traffic
-	// here would invent an enforcement the design does not describe.
-	var cardRequeue time.Duration
-	if ready && cardFetchDue(status, desiredDigest, time.Now()) {
-		card, cerr := r.fetchAndValidateCard(ctx, &agent, runNS, desired)
-		switch {
-		case cerr != nil:
-			ce := (*cardError)(nil)
-			if !errors.As(cerr, &ce) {
-				return ctrl.Result{}, cerr
-			}
-			conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionFalse, ce.reason, ce.Error())
-			// Stamp the ATTEMPT, so the retry gate measures from something that
-			// moves. Keying it on the condition's LastTransitionTime meant the gate
-			// opened permanently after its first interval.
-			recordCardAttempt(status, desired, desiredDigest, time.Now())
-			// Retries live BETWEEN reconciles, not inside one: the work queue is
-			// shared, so blocking here would let one unreachable agent delay every
-			// other agent's reconcile.
-		default:
-			// Drift, §3.4: the same revision now serves different bytes. Say so
-			// rather than replacing the digest in silence — "detectable" previously
-			// meant a human diffing two status dumps, which is not a signal.
-			prev := cardEntry(status, desiredDigest)
-			drifted := prev != nil && prev.Digest != "" && prev.Digest != card.Digest
-			status.Cards = upsertCard(status.Cards, *card, desiredDigest)
-			switch {
-			case drifted:
-				logger.Info("agent card drifted", "revision", desired,
-					"from", prev.Digest[:12], "to", card.Digest[:12])
-				conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionTrue, "CardDrifted",
-					fmt.Sprintf("revision %s now serves a different card: digest %s, was %s. "+
-						"The new card is valid and the revision keeps serving; a card change "+
-						"without a spec change is the agent redescribing itself, which nothing "+
-						"gates. No event is emitted — no EventRecorder is wired (§5)",
-						desired, card.Digest[:12], prev.Digest[:12]))
-			default:
-				conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionTrue, "CardValidated",
-					fmt.Sprintf("revision %s serves a valid A2A card (digest %s)", desired, card.Digest[:12]))
-			}
-			// Loud rather than silent, per design 09: nothing in this repository
-			// signs a card, so every agent is the unsigned BYO case that rule was
-			// written for. Clearing this would claim a verification that no code
-			// performs.
-			conds.set(assaydv1alpha1.CondCardUnsigned, metav1.ConditionTrue, "NoSigningConfigured",
-				"the card is not signature-verified: design 09's Sigstore card signing is not "+
-					"implemented, so no card in this cluster is signed or checked")
-		}
-	}
-
-	// Keep coming back until this revision HAS a card, whether or not an attempt
-	// was made just now.
-	//
-	// Setting the requeue only on a failed attempt was a real bug, found by
-	// running it: reconcile 1 fails and schedules +15s, the status write it
-	// performs immediately triggers reconcile 2, reconcile 2 skips because the
-	// retry interval has not elapsed and returns RequeueAfter=0 — and the queue's
-	// pending delayed add is consumed by that early run. Nothing ever came back,
-	// so a card that was merely fetched a second too early stayed unfetched
-	// forever. Forcing one reconcile by hand registered it instantly, which is
-	// what showed the fetch had never been the problem.
-	// Always come back while this revision is ready: on the retry interval until
-	// it registers, and on the DRIFT interval once it has. Returning zero after a
-	// successful registration is what made CardDriftInterval a bound nothing
-	// enforced — no SyncPeriod is set, so a converged agent was not re-read for
-	// the manager's ~10h default.
-	if ready {
-		cardRequeue = cardRequeueAfter(status, desiredDigest)
+	cardRequeue, err := r.phaseCard(ctx, logger, &agent, status, conds, runNS, desired, desiredDigest, ready)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// The gate is decided for a candidate only: `gates` is policy surface, so
@@ -967,9 +620,574 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		gate = r.gateFor(ctx, &agent, status, desired, desiredDigest, ready)
 	}
 
+	r.phaseRollout(ctx, logger, &agent, status, conds, runNS, pin, pinWhy, gating,
+		desired, desiredDigest, ready, authHold, gate)
+	r.phaseServingReport(&agent, status, conds, pin, pinWhy, gating)
+
+	// The ACTIVE revision's Service is READ here — never converged, never
+	// deleted — and an unusable one is reported. Shared with the hold path.
+	//
+	// ensureService converges only the DESIRED revision, which is the property
+	// design 16's A10 and A11 critiques rest on, and this does not change it:
+	// nothing is written, nothing is re-created. What it closes is the
+	// measured escape. An owner whose Service was broken edits the spec to
+	// recover; the edit mints a new desired revision; the pass that would have
+	// repaired the old one never looks at it again — and the Agent read
+	// `Ready=True/Available` while the revision its serving route names had no
+	// address at all. Repairing it is a separate change with its own review
+	// (design 02 §5); saying so is not.
+	//
+	// A MISSING Service is deliberately not reported: that is design 16's own
+	// fixture, which deletes a retired revision's Service and expects no fuss.
+	// Only one that EXISTS and cannot carry traffic raises anything.
+	r.foldActiveServiceUnavailable(ctx, &agent, runNS, status, conds, desired)
+
+	return r.phaseGatewayStatusGC(ctx, &agent, status, conds, runNS, owned, desire, cardRequeue)
+}
+
+// phaseRevisionDigest resolves env sources and computes the revision digest.
+func (r *AgentReconciler) phaseRevisionDigest(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet,
+) (desired, desiredDigest, specDigest string, buffers map[revision.SourceRef]*sourceBuffer, _ ctrl.Result, stop bool, _ error) {
+	// A20: resolve every referenced env source BEFORE computing an identity. The
+	// content is part of the identity, so a spec alone cannot produce one — which
+	// is the point: an editor changing a referenced ConfigMap must mint a
+	// candidate, not serve new behaviour under the old revision's gate result.
+	resolved, buffers, unresolved, err := r.resolveEnvSources(ctx, agent)
+	if err != nil {
+		return "", "", "", nil, ctrl.Result{}, true, errors.Join(err, r.convergeIngressPolicyOnly(ctx, agent))
+	}
+
+	// `desired` NAMES the revision; `desiredDigest` IDENTIFIES it. Every equality
+	// test below is on the digest, because the name is 40 bits and a chosen
+	// collision against it takes about a second (A37).
+	desiredDigest, err = revision.Digest(agent.Spec, resolved)
+	if err != nil {
+		// No revision is minted and no workload is created. A missing referent is
+		// UNRESOLVED, never a zero digest: a zero would let deleting an object
+		// mint the same hash as never having referenced it.
+		//
+		// Nothing watches env sources, so while a referenced one is unresolved
+		// the pass requeues at CardDriftInterval: a source created or made
+		// readable is found within it with no Agent event (design 02 A80). A
+		// hash or digest error with every source resolved keeps no requeue,
+		// since only a spec write ends it.
+		after := time.Duration(0)
+		if len(unresolved) > 0 {
+			after = CardDriftInterval
+		}
+		ingressRetry, writeErr := r.reportUnresolvedSources(ctx, agent, status, conds, unresolved, err)
+		return "", "", "", nil, ctrl.Result{RequeueAfter: earliest(after, ingressRetry)}, true, writeErr
+	}
+	desired = desiredDigest[:revision.HashLength]
+	// The digest the current spec mints, kept after a pin puts the pinned
+	// revision's digest in desiredDigest: a pin refusal's message judges the
+	// pinned-rollback hold against it (design 16 A26.3).
+	specDigest = desiredDigest
+	return desired, desiredDigest, specDigest, buffers, ctrl.Result{}, false, nil
+}
+
+// phaseRunNamespace ensures the run namespace exists and is usable.
+// A42/A60: the operator must be able to prove it created that namespace
+// before it writes a single copy into it.
+func (r *AgentReconciler) phaseRunNamespace(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet,
+) (runNS string, _ ctrl.Result, stop bool, _ error) {
+	runNS, err := r.ensureRunNamespace(ctx, agent)
+	if err != nil {
+		rerr := (*runNamespaceError)(nil)
+		if !errors.As(err, &rerr) {
+			return "", ctrl.Result{}, true, err
+		}
+		conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, rerr.reason, rerr.message)
+		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RunNamespaceUnavailable", rerr.message)
+		if rerr.terminal {
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "RunNamespaceUnavailable", rerr.message)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+		} else {
+			status.Phase = assaydv1alpha1.PhasePending
+		}
+		status.Conditions = conds.merge(agent.Status.Conditions)
+		status.ObservedGeneration = agent.Generation
+		if werr := r.writeStatus(ctx, agent, status); werr != nil {
+			return "", ctrl.Result{}, true, werr
+		}
+		if rerr.terminal {
+			// A human must act, and nothing watches what they repair, so the
+			// repair is found within CardDriftInterval with no Agent event
+			// (design 02 A80 (R)).
+			return "", ctrl.Result{RequeueAfter: CardDriftInterval}, true, nil
+		}
+		// Terminating clears by itself; nothing watches the binding record, so
+		// poll rather than wait for an event that never comes.
+		return "", ctrl.Result{RequeueAfter: 5 * time.Second}, true, nil
+	}
+	return runNS, ctrl.Result{}, false, nil
+}
+
+// phaseReleasePin resolves and admits a rollback pin.
+func (r *AgentReconciler) phaseReleasePin(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	gating gateMode, specDigest, desiredDigest string,
+) (pin *releasePin, pinWhy string, _ ctrl.Result, stop bool, _ error) {
+	// A rollback request overrides which revision serves, and it does so by
+	// SELECTING a retained one rather than recomputing from spec (ADR-0031).
+	// Placed after the run namespace exists — the retained workloads live there —
+	// and before the collision guard, so the pinned revision is what everything
+	// downstream is checked against.
+	pin, perr := r.resolveReleasePin(ctx, agent, runNS)
+	if perr != nil {
+		if u := (*unresolvablePinError)(nil); errors.As(perr, &u) {
+			return nil, "", ctrl.Result{}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
+		}
+		return nil, "", ctrl.Result{}, true, perr
+	}
+	// Design 16 Q5 (a), on a gated Agent with the EvalSuite CRD installed.
+	// The pinned revision's retained material is verified first, so a pin
+	// whose material is gone is refused for that and is never told to edit a
+	// suite; then the rule is applied (pinIneligible, pinrule.go). Both come
+	// before the supersession below moves the candidate, so a refusal leaves
+	// the release exactly as it found it. The rule is derived from the spec
+	// and status on every pass and reads no stored judgement:
+	//
+	//   - a pin that names the revision serving has nothing to admit or
+	//     refuse (pinIneligible's own guard);
+	//   - any other pin is refused when it names the revision the current
+	//     spec mints, or a pair failed against the suite in force, through the
+	//     unresolvable-pin path, and is otherwise admitted and bypasses the
+	//     gate. A pin admitted and not yet serving is judged again each pass.
+	//
+	// On an ungated Agent, or with the EvalSuite CRD absent, none of this
+	// runs and the pin is handled exactly as before Q5, its material verified
+	// after the supersession. An unwired reconciler's gate holds every
+	// candidate as it did. A refusal requeues on the drift interval: a suite
+	// edit can lift it, and nothing watches suites.
+	if pin != nil && gating == gateEnforced {
+		if merr := r.verifyRetainedMaterial(ctx, agent, runNS, pin.Revision, pin.Digest); merr != nil {
+			if u := (*unresolvablePinError)(nil); errors.As(merr, &u) {
+				return nil, "", ctrl.Result{}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
+			}
+			return nil, "", ctrl.Result{}, true, merr
+		}
+		// A pin to the revision serving is not judged: it has nothing to
+		// admit or refuse (pinIneligible's own guard says the same). So pinWhy
+		// stays "" on every pass on which the pin already serves, and the
+		// serving form of GatesBypassed is one text in steady state.
+		if pin.Digest != status.ActiveRevisionDigest {
+			u, why := r.pinRule(ctx, agent, status, pin, desiredDigest)
+			if u != nil {
+				return nil, "", ctrl.Result{RequeueAfter: CardDriftInterval}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
+			}
+			pinWhy = why
+			// Asserted at once, so that an exit between here and the switch —
+			// the collision guard — still says the pin is admitted. The block
+			// after the switch derives it again, serving or pending.
+			conds.set(assaydv1alpha1.CondGatesBypassed, metav1.ConditionTrue, ReasonPinnedRollback,
+				pendingPinBypass(pin, pinWhy))
+		}
+	}
+	return pin, pinWhy, ctrl.Result{}, false, nil
+}
+
+// phaseMaterial creates the revision's immutable env copies BEFORE the workload
+// and returns the name mappings that point to them (design 02 A35). Order
+// matters — publishing a workload that reads the user's object, even briefly,
+// is the window this closes. A pinned revision's material is RESOLVED, never rewritten:
+// ensureRevisionMaterial writes the buffers read from the user's current objects,
+// which after a drift are not the bytes this revision was evaluated with, and
+// the immutable copy correctly refuses them (ADR-0031).
+func (r *AgentReconciler) phaseMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	pin *releasePin, gating gateMode, desired, desiredDigest, specDigest string,
+	buffers map[revision.SourceRef]*sourceBuffer,
+) (material map[revision.SourceRef]string, _ ctrl.Result, stop bool, _ error) {
+	var merr error
+	switch {
+	case pin != nil && gating == gateEnforced:
+		// Verified in phaseReleasePin, before the pin rule.
+	case pin != nil:
+		// Verified, not rewritten and not re-pointed: the pinned Deployment already
+		// references its own copies and is not re-rendered, so this only refuses a
+		// revision whose material is gone or whose spec has changed shape.
+		merr = r.verifyRetainedMaterial(ctx, agent, runNS, desired, desiredDigest)
+		if u := (*unresolvablePinError)(nil); merr != nil && errors.As(merr, &u) {
+			return nil, ctrl.Result{}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
+		}
+	default:
+		material, merr = r.ensureRevisionMaterial(ctx, agent, runNS, desired, desiredDigest, buffers)
+	}
+	if merr != nil {
+		// EVERY error here reaches the object, not only the typed one. The
+		// earlier version returned a bare error for a Forbidden create, an
+		// unavailable API server or ordinary cache lag — so an operator missing
+		// RBAC to create material produced an Agent with no phase, no conditions
+		// and a silent backoff loop. That is the NFR-8 failure this same file
+		// fixes for IsInvalid, and it is what made a completely broken feature
+		// undiagnosable.
+		if isNamespaceTerminating(merr) {
+			// The run namespace went Terminating between ensureRunNamespace and
+			// this create. That is a wait, not an error to retry against: the next
+			// pass meets check 12 and the handler takes over.
+			msg := fmt.Sprintf("run namespace %s is being deleted; waiting for it to be gone: %v", runNS, merr)
+			conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, ReasonTerminating, msg)
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RunNamespaceUnavailable", msg)
+			status.Phase = assaydv1alpha1.PhasePending
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			if werr := r.writeStatus(ctx, agent, status); werr != nil {
+				return nil, ctrl.Result{}, true, werr
+			}
+			return nil, ctrl.Result{RequeueAfter: 5 * time.Second}, true, nil
+		}
+		reason := "MaterialUnavailable"
+		isTypedError := false
+		if me := (*materialError)(nil); errors.As(merr, &me) {
+			reason = "MaterialInvalid"
+			isTypedError = true
+		}
+		conds.set(assaydv1alpha1.CondRevisionMaterialUnavailable, metav1.ConditionTrue, reason, merr.Error())
+
+		// Design 02 A86: a failed candidate must not stand in for the
+		// readiness of a distinct, available active revision.
+		if pin == nil && status.ActiveRevision != "" && status.ActiveRevisionDigest != desiredDigest &&
+			r.revisionAvailable(ctx, agent, runNS, status.ActiveRevision, status.ActiveRevisionDigest) {
+			res, err := r.candidateMaterialHold(ctx, agent, status, conds, runNS, desired, merr, isTypedError)
+			return nil, res, true, err
+		}
+
+		// This exit is BEFORE the -auth step, so carry any standing gateway report.
+		r.carryGatewayReport(conds, agent)
+
+		// A material error degrades the Agent. A candidate-only hold that keeps
+		// Ready from the active revision is #245, and needs the active Service and
+		// gateway checks this early exit skips.
+		status.Phase = assaydv1alpha1.PhaseDegraded
+		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RevisionMaterialUnavailable", merr.Error())
+		status.Conditions = conds.merge(agent.Status.Conditions)
+		status.ObservedGeneration = agent.Generation
+		if werr := r.writeStatus(ctx, agent, status); werr != nil {
+			return nil, ctrl.Result{}, true, werr
+		}
+		// A typed materialError is terminal until a human acts; anything else is
+		// transient and must retry with backoff.
+		if isTypedError {
+			return nil, ctrl.Result{}, true, nil
+		}
+		return nil, ctrl.Result{}, true, merr
+	}
+	return material, ctrl.Result{}, false, nil
+}
+
+const (
+	// ReasonCandidateMaterialUnavailable reports unavailable revision material
+	// holding promotion. The active Deployment has available replicas; Service
+	// and Gateway checks still apply. Design 02 A86, #245.
+	ReasonCandidateMaterialUnavailable = "CandidateMaterialUnavailable"
+
+	// ReasonCandidateMaterialHoldNotReasserted is seeded for a stored
+	// Progressing=True/CandidateMaterialUnavailable: this pass did not reassert
+	// the hold (spec reverted, material recovered, or a different exit). It says
+	// only that the pass did not reassert it, not that no other rollout is in
+	// progress. Design 02 A86.
+	ReasonCandidateMaterialHoldNotReasserted = "CandidateMaterialHoldNotReasserted"
+)
+
+// candidateMaterialHold reports the blocked candidate and checks the active
+// Service and Gateway before publishing Ready (design 02 A86). It does not
+// record a candidate or sweep revision material.
+func (r *AgentReconciler) candidateMaterialHold(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	desired string, merr error, isTypedError bool,
+) (ctrl.Result, error) {
+	status.Phase = assaydv1alpha1.PhaseHeld
+	conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionTrue, ReasonCandidateMaterialUnavailable,
+		fmt.Sprintf("revision %s material is unavailable; revision %s remains selected",
+			desired, status.ActiveRevision))
+	conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
+		fmt.Sprintf("active revision %s remains selected and has available replicas", status.ActiveRevision))
+
+	r.foldActiveServiceUnavailable(ctx, agent, runNS, status, conds, desired)
+	// Don't carry old gateway reports: the normal -auth phase re-derives them.
+	gw, err := r.phaseGatewayStatus(ctx, agent, status, conds, runNS, desiredAuth(agent, runNS))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if isTypedError {
+		// Material copies are not watched; poll for an administrator's repair.
+		return ctrl.Result{RequeueAfter: earliest(CardDriftInterval, gw.requeue)}, nil
+	}
+	return ctrl.Result{}, merr
+}
+
+// foldActiveServiceUnavailable checks if the active revision's Service is
+// unaddressable and sets conditions accordingly. Shared between the hold path
+// and the main path. Design 02 A77, A86.
+func (r *AgentReconciler) foldActiveServiceUnavailable(ctx context.Context,
+	agent *assaydv1alpha1.Agent, runNS string, status *assaydv1alpha1.AgentStatus,
+	conds *conditionSet, desired string,
+) {
+	unusable := r.activeRevisionUnaddressable(ctx, agent, runNS, status, desired)
+	if unusable == "" {
+		return
+	}
+	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
+		CondReasonActiveServiceUnaddressable, unusable)
+	conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue,
+		CondReasonActiveServiceUnaddressable, unusable)
+	status.Phase = assaydv1alpha1.PhaseDegraded
+}
+
+// phaseWorkload ensures the Deployment for the revision exists.
+func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	pin *releasePin, desired, desiredDigest string, material map[revision.SourceRef]string,
+) (_ ctrl.Result, stop bool, _ error) {
+	if pin != nil {
+		return ctrl.Result{}, false, nil
+	}
+	if err := r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material); err != nil {
+		if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
+			return ctrl.Result{}, true, r.reportCollision(ctx, agent, status, conds, collision)
+		}
+		if apierrors.IsInvalid(err) {
+			// The API server rejected the rendered workload. Returning a bare error
+			// here retried forever and wrote NO status, so the Agent sat at an empty
+			// phase with nothing said — the silent degraded path NFR-8 forbids, and
+			// the one an operator is least able to diagnose because the reason lives
+			// only in operator logs. A rejected render is a spec the user can fix.
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", err.Error())
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", err.Error())
+			// Another exit before the -auth step: see carryGatewayReport.
+			r.carryGatewayReport(conds, agent)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			return ctrl.Result{}, true, r.writeStatus(ctx, agent, status)
+		}
+		return ctrl.Result{}, true, err
+	}
+	r.snapshotToolIntent(ctx, agent, runNS, desired, desiredDigest, status, conds)
+	return ctrl.Result{}, false, nil
+}
+
+// phaseService ensures the Service for the revision exists. The Service is part
+// of materializing a revision, not a later step: a Pod that reports Ready with
+// no Service has no address, and design 03's route backendRef names this object.
+// It is created with the workload and before readiness is judged, so a revision
+// is never "available" without one.
+func (r *AgentReconciler) phaseService(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	pin *releasePin, desired, desiredDigest string,
+) (_ ctrl.Result, stop bool, _ error) {
+	if pin != nil {
+		return ctrl.Result{}, false, nil
+	}
+	if err := r.ensureService(ctx, agent, runNS, desired, desiredDigest, status); err != nil {
+		if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
+			collision.servingNow = r.routeNames(status, desired)
+			// Requeued, unlike the workload's identical exit, because the remedy
+			// every one of these messages names — "delete that Service" — is an
+			// event nothing here watches. SetupWithManager watches no
+			// corev1.Service, and a refused object carries none of the labels
+			// byAgentLabels reads even if it did, so without this the Agent sat
+			// Degraded until the manager's ~10h resync and the message promised a
+			// recovery that did not arrive. The workload's exit has the same
+			// defect and design 02 §5 now says so.
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
+				true, r.reportCollision(ctx, agent, status, conds, collision)
+		}
+		// A replace that did not complete. Reported FIRST, because it is the
+		// only one of these exits that can leave no object at all under a
+		// name the serving route still points at.
+		if failed := (*serviceReplaceError)(nil); errors.As(err, &failed) {
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, CondReasonServiceReplaceFailed, failed.Error())
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, CondReasonServiceReplaceFailed, failed.Error())
+			r.carryGatewayReport(conds, agent)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck}, true, r.writeStatus(ctx, agent, status)
+		}
+		// The one shape fault convergence cannot repair, when the replace was
+		// held or the object is not one this operator has a record of
+		// creating. Reported under its own reason rather than folded into
+		// RevisionHashCollision: nothing collided, and a condition that names
+		// a cause nobody checked is the loud-and-wrong half of rule 8.
+		// Returning here is what keeps the revision unpromoted and
+		// reconcileGateway unreached, so no route is ever emitted naming the
+		// object this refuses.
+		if shape := (*serviceShapeError)(nil); errors.As(err, &shape) {
+			msg := shape.Error()
+			if r.routeNames(status, desired) {
+				// shape.Error() says what is wrong with the object and why it is
+				// left alone, and nothing about traffic. For a revision that is
+				// already serving that silence reads as "nothing is flowing": the
+				// route names this object now, and this refusal does not withdraw
+				// it. The missing-policy Lock says "The route is not withdrawn."
+				// in the same words for the same reason (authtxn.go).
+				msg += servedRouteNote
+			}
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, shape.reason(), msg)
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, shape.reason(), msg)
+			// This exit returns BEFORE the -auth step, and design 03's two
+			// conditions are owned and not sticky, so merge would CLEAR them —
+			// retracting A81's announced fail-open on an Agent whose route is
+			// still published and still serving. That is A47's defect, and this
+			// pass has checked nothing that would justify withdrawing either
+			// report.
+			r.carryGatewayReport(conds, agent)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck}, true, r.writeStatus(ctx, agent, status)
+		}
+		// The operator could not READ its revision Service. Its own fault,
+		// not the object's, so it is not ServiceRejected — whose update-arm
+		// remedy, "delete that Service", would send a reader to destroy an
+		// object to fix a permission. A transient read error is left to the
+		// queue's backoff, as every other transient error here is.
+		if unread := (*serviceReadError)(nil); errors.As(err, &unread) && rejectedByAPIServer(unread.cause) {
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, CondReasonServiceUnreadable, unread.Error())
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, CondReasonServiceUnreadable, unread.Error())
+			r.carryGatewayReport(conds, agent)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck}, true, r.writeStatus(ctx, agent, status)
+		}
+		if rejectedByAPIServer(err) && !errors.As(err, new(*serviceReadError)) {
+			created := errors.Is(err, errServiceCreate)
+			// A77's convergence made this exit reachable from a Service the
+			// operator OWNS, and by more than one route: it asserts an
+			// enumerated set of shape fields, so a field Kubernetes couples to
+			// the type being left can make the repair itself invalid — and an
+			// ordinary ValidatingAdmissionPolicy or webhook over `services`
+			// ("every Service must carry a cost-centre label") refuses the
+			// repair outright, which is far likelier.
+			//
+			// NOT `IsInvalid` alone, which is what this branch read. A VAP's
+			// DEFAULT reason, and what a webhook returns, is `Forbidden` — and
+			// a Forbidden repair fell through to a bare error, wrote NO
+			// status, requeued at zero and left the Agent reading
+			// `Ready=True/Available` with the off-gateway exposure standing.
+			// NFR-8's silent degraded path, on the exit that exists to report.
+			// The remedy depends on WHICH write was refused, and the message
+			// said "delete that Service" for both — naming an object that,
+			// on the create path, does not exist. Measured by the second
+			// independent review; rule 8.
+			msg := err.Error() + ". "
+			if created {
+				msg += "This operator could not CREATE this revision's Service, so there is " +
+					"no such object to delete. Something is refusing the write — look for an " +
+					"admission policy or webhook over services in this namespace — and until " +
+					"it is fixed or exempted, this revision has no address and nothing reaches it."
+			} else {
+				msg += "This operator could not repair its own Service in place. To recover: " +
+					"delete that Service and let the operator recreate it — and if an " +
+					"admission policy refused the repair, that policy will refuse the " +
+					"re-creation too, so fix or exempt it first."
+			}
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "ServiceRejected", msg)
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ServiceRejected", msg)
+			// And another, eight lines from the one above: see carryGatewayReport.
+			r.carryGatewayReport(conds, agent)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck}, true, r.writeStatus(ctx, agent, status)
+		}
+		return ctrl.Result{}, true, err
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// phaseCard fetches and validates the agent card for a ready revision.
+// §3.4: the card is fetched AFTER the revision is available, because the
+// container is the source of truth (ADR-0019) and there is nothing to read
+// until it is running. A failure here is a REGISTRATION failure, never a
+// serving one — the design's remedy for an unregistrable card is the
+// 30-minute deadline, which §5 records as uncounted, so withholding traffic
+// here would invent an enforcement the design does not describe.
+func (r *AgentReconciler) phaseCard(ctx context.Context, logger logr.Logger, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	desired, desiredDigest string, ready bool,
+) (cardRequeue time.Duration, _ error) {
+	if ready && cardFetchDue(status, desiredDigest, time.Now()) {
+		card, cerr := r.fetchAndValidateCard(ctx, agent, runNS, desired)
+		switch {
+		case cerr != nil:
+			ce := (*cardError)(nil)
+			if !errors.As(cerr, &ce) {
+				return 0, cerr
+			}
+			conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionFalse, ce.reason, ce.Error())
+			// Stamp the ATTEMPT, so the retry gate measures from something that
+			// moves. Keying it on the condition's LastTransitionTime meant the gate
+			// opened permanently after its first interval.
+			recordCardAttempt(status, desired, desiredDigest, time.Now())
+			// Retries live BETWEEN reconciles, not inside one: the work queue is
+			// shared, so blocking here would let one unreachable agent delay every
+			// other agent's reconcile.
+		default:
+			// Drift, §3.4: the same revision now serves different bytes. Say so
+			// rather than replacing the digest in silence — "detectable" previously
+			// meant a human diffing two status dumps, which is not a signal.
+			prev := cardEntry(status, desiredDigest)
+			drifted := prev != nil && prev.Digest != "" && prev.Digest != card.Digest
+			status.Cards = upsertCard(status.Cards, *card, desiredDigest)
+			switch {
+			case drifted:
+				logger.Info("agent card drifted", "revision", desired, "from", prev.Digest[:12], "to", card.Digest[:12])
+				conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionTrue, "CardDrifted",
+					fmt.Sprintf("revision %s now serves a different card: digest %s, was %s. "+
+						"The new card is valid and the revision keeps serving; a card change "+
+						"without a spec change is the agent redescribing itself, which nothing "+
+						"gates. No event is emitted — no EventRecorder is wired (§5)",
+						desired, card.Digest[:12], prev.Digest[:12]))
+			default:
+				conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionTrue, "CardValidated",
+					fmt.Sprintf("revision %s serves a valid A2A card (digest %s)", desired, card.Digest[:12]))
+			}
+			// Loud rather than silent, per design 09: nothing in this repository
+			// signs a card, so every agent is the unsigned BYO case that rule was
+			// written for. Clearing this would claim a verification that no code
+			// performs.
+			conds.set(assaydv1alpha1.CondCardUnsigned, metav1.ConditionTrue, "NoSigningConfigured",
+				"the card is not signature-verified: design 09's Sigstore card signing is not "+
+					"implemented, so no card in this cluster is signed or checked")
+		}
+	}
+	// Keep coming back until this revision HAS a card, whether or not an attempt
+	// was made just now.
+	//
+	// Setting the requeue only on a failed attempt was a real bug, found by
+	// running it: reconcile 1 fails and schedules +15s, the status write it
+	// performs immediately triggers reconcile 2, reconcile 2 skips because the
+	// retry interval has not elapsed and returns RequeueAfter=0 — and the queue's
+	// pending delayed add is consumed by that early run. Nothing ever came back,
+	// so a card that was merely fetched a second too early stayed unfetched
+	// forever. Forcing one reconcile by hand registered it instantly, which is
+	// what showed the fetch had never been the problem.
+	// Always come back while this revision is ready: on the retry interval until
+	// it registers, and on the DRIFT interval once it has. Returning zero after a
+	// successful registration is what made CardDriftInterval a bound nothing
+	// enforced — no SyncPeriod is set, so a converged agent was not re-read for
+	// the manager's ~10h default.
+	if ready {
+		cardRequeue = cardRequeueAfter(status, desiredDigest)
+	}
+	return cardRequeue, nil
+}
+
+// phaseRollout applies the rollout decision based on readiness, gates and auth holds.
+func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	pin *releasePin, pinWhy string, gating gateMode,
+	desired, desiredDigest string, ready bool, authHold string, gate gateDecision,
+) {
 	switch {
 	case !ready && status.ActiveRevision != "" && status.ActiveRevisionDigest != desiredDigest &&
-		r.revisionAvailable(ctx, &agent, runNS, status.ActiveRevision, status.ActiveRevisionDigest):
+		r.revisionAvailable(ctx, agent, runNS, status.ActiveRevision, status.ActiveRevisionDigest):
 		// A genuine rollout: an earlier revision still holds all traffic and is
 		// healthy while its successor comes up. Reporting Ready=False here would
 		// trip every alert keyed on the canonical condition on any routine spec
@@ -985,8 +1203,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// whose active workload had been deleted, which then read as a healthy
 		// rollout instead of an outage.
 		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionTrue, "CandidateNotAvailable",
-			fmt.Sprintf("revision %s is rolling out; %s continues to serve",
-				desired, status.ActiveRevision))
+			fmt.Sprintf("revision %s is rolling out; %s continues to serve", desired, status.ActiveRevision))
 		gate.report(conds)
 
 	case !ready:
@@ -997,8 +1214,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// workload serving nothing, and Progressing about a revision rolling out
 		// over itself.
 		status.CandidateRevision, status.CandidateRevisionDigest = desired, desiredDigest
-		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionFalse, "NoRolloutInFlight",
-			"no other revision is coming up")
+		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionFalse, "NoRolloutInFlight", "no other revision is coming up")
 		// EQUIVALENT to comparing names here, and the argument is worth writing
 		// down because a mutation shows this line is unpinned. This branch is
 		// reached only when the case above was false, which means either
@@ -1021,7 +1237,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 				fmt.Sprintf("revision %s is the active revision but has no available replicas", desired))
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadUnavailable",
 				fmt.Sprintf("revision %s is the active revision but has no available replicas", desired))
-			break
+			return
 		}
 		status.Phase = assaydv1alpha1.PhasePending
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadNotAvailable",
@@ -1058,10 +1274,11 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		// without the guard, adding a gate to a running agent held the revision
 		// already serving 100% of traffic, listing it as its own candidate. A12
 		// put gates on the policy surface with the reason that "a gate that
-		// re-gated itself on edit could not converge"; this is that case. Whether the AGENT is ready is a separate question from
-		// whether the CANDIDATE may promote — if an active revision is still
-		// serving, saying Ready=False would page the on-call for adding gates to a
-		// healthy agent, which is the same defect A13 fixed in the branch below.
+		// re-gated itself on edit could not converge"; this is that case.
+		// Whether the AGENT is ready is a separate question from whether the
+		// CANDIDATE may promote — if an active revision is still serving, saying
+		// Ready=False would page the on-call for adding gates to a healthy agent,
+		// which is the same defect A13 fixed in the branch above.
 		status.Phase = assaydv1alpha1.PhaseHeld
 		status.CandidateRevision, status.CandidateRevisionDigest = desired, desiredDigest
 		// Progressing must be asserted here too: it is sticky, so a branch that
@@ -1106,7 +1323,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			fmt.Sprintf("revision %s is serving", desired))
 		switch {
 		case gating == gateEnforced:
-			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(&agent))
+			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(agent))
 		case gating == gateNone && findCondition(agent.Status.Conditions, string(assaydv1alpha1.CondGatesPassed)) != nil:
 			// A removed gate's GatesPassed, naming the revision now active
 			// (Q9, A5). On a pass that promotes, assessGates named
@@ -1117,20 +1334,25 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			// so both callers take A27.1's arguments alike.
 			conds.set(assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, "NoGatesDeclared",
 				removedGateMessage(desired, desiredDigest, removedGateNote(status.Eval, desired, desiredDigest,
-					status.ActiveRevisionDigest, specPinDigest(&agent))))
+					status.ActiveRevisionDigest, specPinDigest(agent))))
 		}
 	}
+}
 
-	// GatesBypassed is derived from the spec and status on every pass that
-	// reaches here, and no stored condition is read: a pin admitted on this
-	// pass and not yet serving, or a pin naming the revision serving while
-	// status.eval's pair records no Passed verdict for it (servingPinBypass, which
-	// assessGates also derives, before anything can return early). It is
-	// owned and not sticky, so it is withdrawn on the first pass on which
-	// neither holds, and is not asserted on a pass that does not enforce the
-	// gate.
+// phaseServingReport derives GatesBypassed and ActiveRevisionPassUnrecorded.
+// GatesBypassed is derived from the spec and status on every pass that reaches
+// here, and no stored condition is read: a pin admitted on this pass and not
+// yet serving, or a pin naming the revision serving while status.eval's pair
+// records no Passed verdict for it (servingPinBypass, which assessGates also
+// derives, before anything can return early). It is owned and not sticky, so it
+// is withdrawn on the first pass on which neither holds, and is not asserted on
+// a pass that does not enforce the gate.
+func (r *AgentReconciler) phaseServingReport(agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet,
+	pin *releasePin, pinWhy string, gating gateMode,
+) {
 	if pin != nil && gating == gateEnforced {
-		if msg := servingPinBypass(&agent, status, pinWhy); msg != "" {
+		if msg := servingPinBypass(agent, status, pinWhy); msg != "" {
 			conds.set(assaydv1alpha1.CondGatesBypassed, metav1.ConditionTrue, ReasonPinnedRollback, msg)
 		} else if status.ActiveRevisionDigest != pin.Digest && pinWhy != "" {
 			conds.set(assaydv1alpha1.CondGatesBypassed, metav1.ConditionTrue, ReasonPinnedRollback,
@@ -1143,45 +1365,34 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// leaves, so a promotion of a revision with a recorded Passed verdict
 	// withdraws it on the pass that promotes (design 16 A25.1).
 	if gating == gateEnforced {
-		if msg := activeRevisionPassUnrecorded(&agent, status); msg != "" {
+		if msg := activeRevisionPassUnrecorded(agent, status); msg != "" {
 			conds.set(assaydv1alpha1.CondActiveRevisionPassUnrecorded, metav1.ConditionTrue,
 				ReasonNoPassedVerdictRecorded, msg)
 		} else {
 			conds.unset(assaydv1alpha1.CondActiveRevisionPassUnrecorded)
 		}
 	}
+}
 
-	// The ACTIVE revision's Service is READ here — never converged, never
-	// deleted — and an unusable one is reported.
-	//
-	// ensureService converges only the DESIRED revision, which is the property
-	// design 16's A10 and A11 critiques rest on, and this does not change it:
-	// nothing is written, nothing is re-created. What it closes is the
-	// measured escape. An owner whose Service was broken edits the spec to
-	// recover; the edit mints a new desired revision; the pass that would have
-	// repaired the old one never looks at it again — and the Agent read
-	// `Ready=True/Available` while the revision its serving route names had no
-	// address at all. Repairing it is a separate change with its own review
-	// (design 02 §5); saying so is not.
-	//
-	// A MISSING Service is deliberately not reported: that is design 16's own
-	// fixture, which deletes a retired revision's Service and expects no fuss.
-	// Only one that EXISTS and cannot carry traffic raises anything.
-	if unusable := r.activeRevisionUnaddressable(ctx, &agent, runNS, status, desired); unusable != "" {
-		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse,
-			CondReasonActiveServiceUnaddressable, unusable)
-		conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue,
-			CondReasonActiveServiceUnaddressable, unusable)
-		status.Phase = assaydv1alpha1.PhaseDegraded
-	}
-
-	// The route and its -auth are converged AFTER the switch above, from
-	// status.activeRevision — the revision that is SERVING, never the desired
-	// one. A candidate coming up must not take the hostname from the revision
-	// still answering on it, which is the whole reason design 02 gives a
-	// Service to every revision. With the gateway declared off this does
-	// nothing at all (design 03 §3.1's table).
-	gw, rerr := r.reconcileGateway(ctx, &agent, runNS, status, conds, desire)
+// phaseGatewayStatus reconciles the gateway route and writes status. This is
+// the shared logic used by both the main path (phaseGatewayStatusGC) and the
+// material hold path (candidateMaterialHold). Design 02 A86.
+//
+// The route and its -auth are converged AFTER the rollout switch, from
+// status.activeRevision — the revision that is SERVING, never the desired one.
+// A candidate coming up must not take the hostname from the revision still
+// answering on it, which is the whole reason design 02 gives a Service to every
+// revision. With the gateway declared off this does nothing at all (design 03
+// §3.1's table).
+//
+// On error, it writes status and returns the error (no RequeueAfter; controller-
+// runtime uses its backoff). On success, it writes status and returns the
+// gatewayOutcome for callers to use in requeue decisions.
+func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	desire authDesire,
+) (gatewayOutcome, error) {
+	gw, rerr := r.reconcileGateway(ctx, agent, runNS, status, conds, desire)
 	if rerr != nil {
 		// A route or a policy that could not be written means this agent is not
 		// reachable through the Gateway as it should be, and on a
@@ -1209,9 +1420,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			// and non-sticky, so a path that sets the phase without the condition
 			// actively CLEARS it — and design 10 alerts on the condition, so this
 			// would page nobody while the agent was unreachable. The identical
-			// defect is recorded two hundred lines above, on the
-			// WorkloadUnavailable branch; it was reintroduced here and caught by
-			// the independent review of A6.10.
+			// defect is recorded in phaseRollout, on the WorkloadUnavailable
+			// branch; it was reintroduced here and caught by the independent
+			// review of A6.10.
 			// An Agent a Create is still bringing up was never serving, so the
 			// aggregation says Pending, not Degraded (design 03 §3.3.1).
 			if status.Auth != nil && status.Auth.Mode == "" && status.Auth.Transaction != nil &&
@@ -1268,22 +1479,36 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		status.Conditions = conds.merge(agent.Status.Conditions)
 		status.ObservedGeneration = agent.Generation
-		if err := r.writeStatus(ctx, &agent, status); err != nil {
-			return ctrl.Result{}, err
+		if werr := r.writeStatus(ctx, agent, status); werr != nil {
+			return gatewayOutcome{}, werr
 		}
-		return ctrl.Result{}, rerr
+		return gatewayOutcome{}, rerr
 	}
 	withholdReady(status, conds, gw)
-
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
-	if err := r.writeStatus(ctx, &agent, status); err != nil {
-		return ctrl.Result{}, err
+	if werr := r.writeStatus(ctx, agent, status); werr != nil {
+		return gatewayOutcome{}, werr
+	}
+	return gw, nil
+}
+
+// phaseGatewayStatusGC reconciles the gateway route, writes status and collects
+// garbage. It calls phaseGatewayStatus for the shared gateway/status logic, then
+// does GC only after success. Design 02 A86.
+func (r *AgentReconciler) phaseGatewayStatusGC(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	owned []appsv1.Deployment, desire authDesire, cardRequeue time.Duration,
+) (ctrl.Result, error) {
+	gw, rerr := r.phaseGatewayStatus(ctx, agent, status, conds, runNS, desire)
+	if rerr != nil {
+		// phaseGatewayStatus already wrote status; return the error for backoff.
+		return ctrl.Result{}, rerr
 	}
 	// Collect AFTER the status that authorizes it is durable: a destructive act
 	// ordered ahead of its own record is backwards, even when it converges.
-	if err := r.collectGarbage(ctx, &agent, runNS, owned, status); err != nil {
-		return ctrl.Result{}, err
+	if gerr := r.collectGarbage(ctx, agent, runNS, owned, status); gerr != nil {
+		return ctrl.Result{}, gerr
 	}
 	// A card that could not be fetched is retried here rather than in a sleep
 	// inside the fetch, so one unreachable agent cannot delay another's reconcile.
@@ -1330,10 +1555,8 @@ func withholdReady(status *assaydv1alpha1.AgentStatus, conds *conditionSet, gw g
 
 // reportUnreconcilable records why an Agent cannot be acted on, rather than
 // error-looping with an empty status that says nothing.
-func (r *AgentReconciler) reportUnreconcilable(ctx context.Context, agent *assaydv1alpha1.Agent) error {
-	status := agent.Status.DeepCopy()
+func (r *AgentReconciler) reportUnreconcilable(ctx context.Context, agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentStatus, conds *conditionSet) error {
 	status.Phase = assaydv1alpha1.PhaseDegraded
-	conds := newConditionSet(agent.Generation)
 	// Design 03 §3.1 puts the tier condition on EVERY Agent, and an Agent that
 	// cannot be reconciled is still one. Owned and asserted nowhere else on this
 	// path, it would otherwise be CLEARED here — so an Agent that went degraded
@@ -1351,10 +1574,8 @@ func (r *AgentReconciler) reportUnreconcilable(ctx context.Context, agent *assay
 }
 
 // reconcileExternal handles an agent that runs outside this cluster.
-func (r *AgentReconciler) reconcileExternal(ctx context.Context, agent *assaydv1alpha1.Agent) (ctrl.Result, error) {
-	status := agent.Status.DeepCopy()
+func (r *AgentReconciler) reconcileExternal(ctx context.Context, agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (ctrl.Result, error) {
 	status.Phase = assaydv1alpha1.PhasePending
-	conds := newConditionSet(agent.Generation)
 	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "ExternalRegistrationUnimplemented",
 		"external agents need OAuth client provisioning (design 06) and card fetch (§3.4), "+
 			"neither of which is implemented; the agent is held rather than reported ready")
@@ -1604,18 +1825,15 @@ func (r *AgentReconciler) activeRevisionUnaddressable(ctx context.Context,
 	// selector still has EndpointSlices, and a gateway that routes to endpoints
 	// may reach the Pods through it; what is certain is that nothing addressing
 	// the ClusterIP does, the operator's own card fetch included.
-	return fmt.Sprintf("the ACTIVE revision %s is serving, and its Service %s/%s has no "+
+	return fmt.Sprintf("the ACTIVE revision %s remains selected, and its Service %s/%s has no "+
 		"ClusterIP (spec.clusterIP %q), so nothing that addresses the revision by ClusterIP "+
 		"reaches it, this operator's card fetch included; whether the gateway still delivers "+
 		"to it through its endpoints is not checked. This operator converges only the DESIRED "+
-		"revision (%s), so it will not repair that object: an edit to the spec moved the "+
-		"desired revision on and left this one behind. To recover: revert that spec edit, "+
-		"which makes %s the desired revision again, and the operator replaces its own Service "+
-		"itself — or, if it has no record of creating it, says so under "+
-		"RevisionServiceNotRecorded; or wait for revision %s to become available and be promoted, which moves "+
-		"the serving route off %s. Leave the Service in place meanwhile: with it gone the "+
-		"route names nothing at all.",
-		active, runNS, name, svc.Spec.ClusterIP, desired, active, desired, active)
+		"revision (%s), so it will not repair this Service while %s is desired. To recover: "+
+		"restore the inputs that produced %s, so it becomes desired and the operator can "+
+		"replace its recorded Service, or resolve the candidate's blockers so a new revision "+
+		"can promote. If a Gateway route still names this Service, leave it in place meanwhile.",
+		active, runNS, name, svc.Spec.ClusterIP, desired, desired, active)
 }
 
 // RefusedServiceRecheck is how soon a revision Service the operator refused is
@@ -1786,7 +2004,7 @@ func resolveEnvSourcesFrom(ctx context.Context, reader client.Reader, agent *ass
 			}
 			d := revision.ContentDigest(cm.Data, cm.BinaryData)
 			out[ref] = d
-			buffers[ref] = &sourceBuffer{kind: ref.Kind, data: cm.Data, binary: cm.BinaryData, digest: d}
+			buffers[ref] = &sourceBuffer{data: cm.Data, binary: cm.BinaryData, digest: d}
 		case "Secret":
 			var sec corev1.Secret
 			if err := reader.Get(ctx, key, &sec); err != nil {
@@ -1800,18 +2018,16 @@ func resolveEnvSourcesFrom(ctx context.Context, reader client.Reader, agent *ass
 			// Data, so reading Data alone is complete.
 			d := revision.ContentDigest(nil, sec.Data)
 			out[ref] = d
-			buffers[ref] = &sourceBuffer{kind: ref.Kind, binary: sec.Data, digest: d}
+			buffers[ref] = &sourceBuffer{binary: sec.Data, digest: d}
 		}
 	}
 	return out, buffers, unresolved, nil
 }
 
-// reportUnresolvedSources is the A20 failure path: no revision, no workload, and
-// a condition naming what could not be read.
+// reportUnresolvedSources is the A20 failure path: no new revision or workload,
+// and a condition naming what could not be read.
 func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *assaydv1alpha1.Agent,
-	unresolved []revision.SourceRef, cause error) error {
-	status := agent.Status.DeepCopy()
-	conds := newConditionSet(agent.Generation)
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, unresolved []revision.SourceRef, cause error) (time.Duration, error) {
 	r.assessGates(agent, r.gateModeOf(agent), conds, "", "")
 	r.assessSandbox(agent, conds)
 	r.assessTaskState(agent, status, conds)
@@ -1830,9 +2046,28 @@ func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *as
 	conds.set(assaydv1alpha1.CondEnvSourceUnresolved, metav1.ConditionTrue, "Unresolved", msg)
 	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "EnvSourceUnresolved", msg)
 	status.Phase = assaydv1alpha1.PhasePending
+
+	// Existing workloads still need ingress convergence (Design 07 A10).
+	// Keep the material diagnosis; report and retry ingress independently.
+	var retryAfter time.Duration
+	if err := r.convergeIngressPolicyOnly(ctx, agent); err != nil {
+		rerr := (*runNamespaceError)(nil)
+		if errors.As(err, &rerr) {
+			conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, rerr.reason, rerr.message)
+			retryAfter = 5 * time.Second
+			if rerr.terminal {
+				conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "RunNamespaceUnavailable", rerr.message)
+				status.Phase = assaydv1alpha1.PhaseDegraded
+				retryAfter = CardDriftInterval
+			}
+		} else {
+			return 0, err
+		}
+	}
+
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
-	return r.writeStatus(ctx, agent, status)
+	return retryAfter, r.writeStatus(ctx, agent, status)
 }
 
 func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string,
@@ -2070,7 +2305,7 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 						Name:      "agent",
 						Image:     rt.Image,
 						Resources: rt.Resources,
-						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.InjectedEnv),
+						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.injectedEnvFor(agent)),
 						EnvFrom:   rewriteEnvFrom(rt.EnvFrom, material),
 						Ports: []corev1.ContainerPort{{
 							Name:          "a2a",
@@ -2101,6 +2336,21 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			},
 		},
 	}
+}
+
+// injectedEnvFor returns the per-Agent InjectedEnvConfig, with ToolHost set
+// when the gateway is enabled and the tool binding is complete (design 30).
+func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEnvConfig {
+	cfg := r.InjectedEnv
+	// Design 30: ASSAYD_TOOL_HOST is injected only when the gateway URL is set
+	// and the tool binding is complete (backendRef and allowedTools present).
+	if r.Gateway.Enabled && cfg.GatewayURL != "" && len(agent.Spec.Tools) > 0 {
+		binding := &agent.Spec.Tools[0]
+		if binding.BackendRef != nil && len(binding.AllowedTools) > 0 && !binding.RequiresApproval {
+			cfg.ToolHost = ToolHostname(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix)
+		}
+	}
+	return cfg
 }
 
 // workloadAvailable reports whether a revision has at least one available
@@ -2368,6 +2618,19 @@ func (r *AgentReconciler) collectGarbage(
 	if err := r.collectRevisionMaterial(ctx, agent, runNS, keep); err != nil {
 		return err
 	}
+	// Design 30: tool material ConfigMaps are collected separately, with the same
+	// retention logic. Keep the serving digest from status.ToolPolicy until withdrawal.
+	toolKeep := make(map[string]bool)
+	for k := range keep {
+		toolKeep[k] = true
+	}
+	if status.ToolPolicy != nil && len(status.ToolPolicy.ServingDigest) == 64 {
+		// The recorded tool publication can outlive the A2A active revision.
+		toolKeep[status.ToolPolicy.ServingDigest[:revision.HashLength]] = true
+	}
+	if err := r.collectToolMaterial(ctx, agent, runNS, toolKeep); err != nil {
+		return err
+	}
 	// The Service goes with its revision for the same reason: no ownerReference,
 	// so nothing else will collect it.
 	if err := r.collectRevisionServices(ctx, agent, runNS, keep); err != nil {
@@ -2386,9 +2649,10 @@ func (r *AgentReconciler) collectGarbage(
 	// per revision this Agent ever had.
 	prunedCards := pruneCards(status, keep)
 	prunedRecords := pruneServiceRecords(status, keep)
-	if prunedCards || prunedRecords {
+	prunedIntents := pruneToolIntentChecksums(status, owned, toolKeep)
+	if prunedCards || prunedRecords || prunedIntents {
 		if err := r.writeStatus(ctx, agent, status); err != nil {
-			return fmt.Errorf("persist pruned cards and service records: %w", err)
+			return fmt.Errorf("persist pruned revision records: %w", err)
 		}
 	}
 	return r.collectPreA42Leftovers(ctx, agent)
@@ -2473,6 +2737,22 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 	if !containsString(agent.Finalizers, Finalizer) {
 		return ctrl.Result{}, nil
 	}
+
+	// Design 30: tool route teardown runs FIRST, BEFORE the run-namespace switch
+	// and outside the gateway.enabled guard, using status.toolPolicy coordinates.
+	// Route first; verify live absence before deleting the policy. An absent CRD
+	// is skipped; a failed read is retried.
+	if agent.Status.ToolPolicy != nil && agent.Status.ToolPolicy.RouteName != "" {
+		waiting, err := r.revokeToolRoute(ctx, agent)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if waiting != "" {
+			return ctrl.Result{RequeueAfter: teardownPendingRequeue},
+				r.reportTeardownWaiting(ctx, agent, waiting)
+		}
+	}
+
 	// Nothing here goes with an ownerReference: workloads and material live in
 	// the run namespace (A42) and a cross-namespace owner is treated as absent
 	// (A44/A60), so this step is the only thing that collects them. A copy left
@@ -2641,6 +2921,26 @@ func boundConditionMessages(conds []metav1.Condition) {
 	}
 }
 
+// seedCandidateMaterialHold seeds a stored Progressing=True/CandidateMaterialUnavailable
+// as False/CandidateMaterialHoldNotReasserted. The seeded condition is a default
+// that any fresh report from the hold path or the rollout switch overrides. If
+// the pass neither enters the hold path nor reaches phaseRollout, this default
+// is what gets persisted, telling the reader the prior hold was not reasserted.
+// Design 02 A86, #245.
+func seedCandidateMaterialHold(agent *assaydv1alpha1.Agent, conds *conditionSet) {
+	// Find a stored Progressing=True/CandidateMaterialUnavailable.
+	c := meta.FindStatusCondition(agent.Status.Conditions, string(assaydv1alpha1.CondProgressing))
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonCandidateMaterialUnavailable {
+		return
+	}
+	// Seed as False, keeping the original ObservedGeneration: this pass has not
+	// yet derived Progressing, so the seeded value will be overridden by any
+	// fresh report from phaseRollout or candidateMaterialHold.
+	conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionFalse, ReasonCandidateMaterialHoldNotReasserted,
+		"the prior candidate material hold was not reasserted on this pass; it may have recovered, "+
+			"the spec may have reverted, or the pass may have returned early for another reason")
+}
+
 // WorkloadName is the Deployment name for one revision of one agent. Agent names
 // are capped at 52 characters by CEL so that this always fits a DNS-1123 label.
 func WorkloadName(agent, rev string) string { return agent + "-" + rev }
@@ -2662,6 +2962,10 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Registered before the manager starts its cache, as an index must be.
 	if err := IndexAgentRunNamespace(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return fmt.Errorf("index Agents by run namespace: %w", err)
+	}
+	// Design 30: tool Backend watch maps through this index (backendToAgents).
+	if err := IndexAgentToolBackend(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return fmt.Errorf("index Agents by tool backend: %w", err)
 	}
 	// A ResourceQuota or LimitRange change in a source namespace must reach its
 	// run namespace (A60): every Agent in that namespace is enqueued, and the
@@ -2727,6 +3031,16 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		agents = agents.Watches(&gatewayv1.HTTPRoute{}, byAgentLabels)
 		for _, src := range sources {
+			agents = agents.WatchesRawSource(src)
+		}
+		// Design 30: tool policy watches — Backends, the attestation ConfigMap,
+		// and the Gateway. Each requeues Agents whose tool policy may need to
+		// change when the watched object changes.
+		toolSources, err := r.toolSources(mgr)
+		if err != nil {
+			return err
+		}
+		for _, src := range toolSources {
 			agents = agents.WatchesRawSource(src)
 		}
 	}

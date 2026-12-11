@@ -6,6 +6,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -13,95 +14,104 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// ADR-0030 step 3, the network-rules leg: **authored by hand before it is
-// compiled.**
-//
-// Governance at the gateway is theatre while the gateway is bypassable, and
-// until this test the repository proved the opposite of what it wanted:
-// TestAnAgentAnswersARequestThroughItsRevisionService reaches an agent from an
-// ordinary namespace, directly, with no gateway involved. That test is correct
-// and stays — it proves the workload half — but on its own it demonstrates that
-// nothing in the platform forces traffic through the governed path.
-//
-// **This does NOT implement design 07 A5.4.** A5.4's policy is materialized by
-// the OPERATOR into every run namespace, is shaped by values, and carries an
-// egress matrix (gateway, DNS, and the tenant's NATS endpoint) that nothing
-// here needs because no agent in this suite talks to JetStream. The operator
-// still materializes nothing and the ClusterRole still grants no
-// `networkpolicies`, which is rule 7 held: no verb ahead of the code that uses
-// it. What this test does is execute A5.4's INGRESS half by hand, so that the
-// eventual materializer is written against something that was observed to work
-// rather than against a paragraph.
+// Design 07 A10: measure ingress under the operator's own policy, on a CNI
+// that enforces it. The regular suite (including the direct Service test) runs
+// with the chart's default opt-out; the harness enables it for this test alone.
 func TestTheGatewayIsTheOnlyWayIn(t *testing.T) {
 	requireCluster(t)
-	requireOperator(t)
-	img := responderImage(t)
-
-	// A5.4: "a run that cannot observe a blocked connection reports the axis as
-	// unverified rather than green". Skipping is the honest result on a CNI that
-	// accepts the policy and ignores it — a pass there would be a lie about the
-	// one thing this test exists to establish.
+	phase := os.Getenv("ASSAYD_E2E_INGRESS_PHASE")
 	if os.Getenv("ASSAYD_E2E_NETPOL_ENFORCED") == "" {
-		reason := os.Getenv("ASSAYD_E2E_NETPOL_SKIP")
-		if reason == "" {
-			reason = "ASSAYD_E2E_NETPOL_ENFORCED is unset; `make e2e` sets it on the k3d lane only"
+		if phase != "" {
+			t.Fatal("ingress phase started without a declared enforcing CNI")
 		}
-		t.Skip("NetworkPolicy enforcement UNVERIFIED, not passed: " + reason)
+		t.Skip("NetworkPolicy enforcement UNVERIFIED, not passed: " + os.Getenv("ASSAYD_E2E_NETPOL_SKIP"))
 	}
-
-	gwNS, gwName := requireGateway(t)
-
+	if phase == "" {
+		t.Skip("operator ingress policy is tested separately after the opt-out suite")
+	}
+	if phase != "baseline" && phase != "enforced" {
+		t.Fatalf("unknown ingress phase %q", phase)
+	}
+	requireOperator(t)
+	img := os.Getenv("ASSAYD_E2E_RESPONDER_IMAGE")
+	gwNS, gwName := os.Getenv("ASSAYD_E2E_GATEWAY_NS"), os.Getenv("ASSAYD_E2E_GATEWAY_NAME")
+	operatorNS, baseline := os.Getenv("ASSAYD_E2E_OPERATOR_NS"), os.Getenv("ASSAYD_E2E_INGRESS_BASELINE")
+	if img == "" || gwNS == "" || gwName == "" || operatorNS == "" || baseline == "" {
+		t.Fatal("ingress phase requires the responder image, Gateway, operator namespace and baseline file")
+	}
 	ctx := context.Background()
-	ensureNamespace(t, ctx, "assayd-e2e")
-
-	const name = "onlygw"
-	a := &assaydv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
-		Spec: assaydv1alpha1.AgentSpec{
-			Runtime: &assaydv1alpha1.AgentRuntime{
-				Image: img,
-				Env:   []corev1.EnvVar{{Name: "AGENT_NAME", Value: name}},
-			},
-		},
+	const name, agentNS = "onlygw", "assayd-e2e"
+	ensureNamespace(t, ctx, agentNS)
+	a := gatedAgent(name, img, "")
+	a.Spec.Gates = nil
+	if phase == "baseline" {
+		// Intentionally leave this Agent running across the upgrade. The
+		// harness runs both phases only on disposable clusters.
+		if err := k8s.Create(ctx, a); err != nil {
+			t.Fatalf("create ingress baseline Agent: %v", err)
+		}
+	} else if err := k8s.Get(ctx, types.NamespacedName{Namespace: agentNS, Name: name}, a); err != nil {
+		t.Fatalf("read the same Agent after opt-in: %v", err)
 	}
-	_ = k8s.Delete(ctx, a)
-	if err := k8s.Create(ctx, a); err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), a) })
-
-	rev := revision.MustHash(a.Spec)
-	wl := controller.WorkloadName(name, rev)
+	wl := controller.WorkloadName(name, revision.MustHash(a.Spec))
 	waitAvailable(t, ctx, wl, 4*time.Minute)
-	runNS := controller.RunNamespaceName("assayd-e2e")
-	direct := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080/healthz", wl, runNS)
-
-	// The baseline matters more than it looks. Without it a denial proves only
-	// that the agent was unreachable, which is also what a broken image, a
-	// missing Service or a typo in the URL produce — and each of those would
-	// make this test pass while measuring nothing.
-	if code := probeSettled(t, ctx, "npbase", direct); code != "200" {
-		t.Fatalf("the agent is not reachable directly BEFORE any policy (code=%s), so a "+
-			"denial afterwards would prove nothing about the policy", code)
+	runNS := controller.RunNamespaceName(agentNS)
+	var svc corev1.Service
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: runNS, Name: wl}, &svc); err != nil {
+		t.Fatalf("read revision Service: %v", err)
+	}
+	if net.ParseIP(svc.Spec.ClusterIP) == nil {
+		t.Fatalf("revision Service lacks a live ClusterIP: %q", svc.Spec.ClusterIP)
+	}
+	direct := "http://" + net.JoinHostPort(svc.Spec.ClusterIP, "8080") + "/healthz"
+	identity := string(svc.UID) + " " + direct
+	if phase == "enforced" {
+		earlier, err := os.ReadFile(baseline)
+		if err != nil || string(earlier) != identity {
+			t.Fatalf("revision Service changed across the upgrade: baseline %q (%v), now %q", earlier, err, identity)
+		}
+		policyKey := types.NamespacedName{Namespace: runNS, Name: "assayd-ingress"}
+		if err := wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+			var policy networkingv1.NetworkPolicy
+			err := k8s.Get(ctx, policyKey, &policy)
+			if apierrors.IsNotFound(err) {
+				return false, nil
+			}
+			return err == nil, err
+		}); err != nil {
+			t.Fatalf("read operator-materialized ingress policy: %v", err)
+		}
+	}
+	for _, probe := range []struct{ name, namespace string }{
+		{"npdirect", agentNS}, {"np-wrong-proxy", gwNS}, {"np-wrong-operator", operatorNS},
+	} {
+		outcome := probeSettled(t, ctx, probe.namespace, probe.name+"-"+phase, direct)
+		t.Logf("%s: %s/%s -> %s: HTTP:connects:exit %s", phase, probe.namespace, probe.name, direct, outcome)
+		if phase == "baseline" && outcome != "200:1:0" {
+			t.Fatalf("source %s/%s: want direct baseline HTTP 200, got HTTP:connects:exit %q", probe.namespace, probe.name, outcome)
+		}
+		if phase == "enforced" && outcome != "000:0:7" && outcome != "000:0:28" {
+			t.Fatalf("source %s/%s: want refusal or timeout before TCP connection, got HTTP:connects:exit %q", probe.namespace, probe.name, outcome)
+		}
+	}
+	if phase == "baseline" {
+		if err := os.WriteFile(baseline, []byte(identity), 0600); err != nil {
+			t.Fatalf("record matched ingress baseline: %v", err)
+		}
+		return
 	}
 
-	applyIngressPolicy(t, ctx, runNS, gwNS, "assayd-system")
-
-	// 1. The permitted control: the gateway still gets through.
-	//
-	// On the OPERATOR'S route, not a hand-authored one. It used to author its
-	// own, which was correct while nothing emitted routes; keeping it now would
-	// leave two routes to one agent, and the one this test measured would not be
-	// the one a real install serves.
+	// The same revision now answers through its operator-emitted Gateway route.
 	route := waitForPublishedRoute(t, ctx, name, 3*time.Minute)
 	assertRouteAccepted(t, ctx, route, wl)
 	host := emittedHostname(t, name, "assayd-e2e")
@@ -115,57 +125,21 @@ func TestTheGatewayIsTheOnlyWayIn(t *testing.T) {
 			"path it is supposed to permit: %s", body)
 	}
 
-	// 2. The disallowed principal: the same agent, addressed directly, from an
-	//    ordinary namespace. This is ADR-0030's stop criterion for the slice —
-	//    "a disallowed principal failing against a permitted control" — and it is
-	//    the first time this repository has measured one.
-	if code := probeSettled(t, ctx, "npdirect", direct); code == "200" {
-		t.Fatalf("an ordinary namespace reached the agent directly (code=%s) with the policy "+
-			"applied. The gateway is bypassable, so nothing it enforces is a control", code)
-	}
-
-	// 3. A5.4's other required path, and the one a naive "gateway only" policy
-	//    breaks: the OPERATOR fetches the Agent Card in-cluster and is not a
-	//    gateway Pod. A policy that forgets it makes every candidate fail
-	//    registration and looks like a card bug rather than a network rule.
-	//
-	//    Asserted with a SECOND agent, created while the policy is on. The first
-	//    agent registered its card before the policy existed, so its status
-	//    proves only what was true earlier — re-reading it would be reading a
-	//    stale success and calling it a live one.
-	assertOperatorRegistersUnderPolicy(t, ctx, img)
+	// This new Agent has never been carded or evaluated while ingress was off.
+	const candidate = "onlygw-gated"
+	applyGateSuite(t, ctx, candidate+"-suite")
+	fresh := gatedAgent(candidate, img, candidate+"-suite")
+	createAgent(t, ctx, fresh)
+	assertOperatorRegistersUnderPolicy(t, ctx, fresh)
+	waitForVerdict(t, ctx, candidate, fresh.Spec, assaydv1alpha1.EvalVerdictPassed, 2*time.Minute)
 }
 
-// assertOperatorRegistersUnderPolicy creates an agent while the ingress policy
-// is in force and requires the operator to fetch and record its card. The
-// operator reaches the candidate directly, from assayd-system, on the same port
-// this policy governs (design 02 3.4), so this fails if the operator peer is
-// missing or wrong.
-func assertOperatorRegistersUnderPolicy(t *testing.T, ctx context.Context, img string) {
+func assertOperatorRegistersUnderPolicy(t *testing.T, ctx context.Context, a *assaydv1alpha1.Agent) {
 	t.Helper()
-	const name = "underpolicy"
-	a := &assaydv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
-		Spec: assaydv1alpha1.AgentSpec{
-			Runtime: &assaydv1alpha1.AgentRuntime{
-				Image: img,
-				Env:   []corev1.EnvVar{{Name: "AGENT_NAME", Value: name}},
-			},
-		},
-	}
-	_ = k8s.Delete(ctx, a)
-	if err := k8s.Create(ctx, a); err != nil {
-		t.Fatalf("create the under-policy agent: %v", err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), a) })
-
-	rev := revision.MustHash(a.Spec)
-	waitAvailable(t, ctx, controller.WorkloadName(name, rev), 4*time.Minute)
-
 	var live assaydv1alpha1.Agent
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
-		if err := k8s.Get(ctx, types.NamespacedName{Namespace: "assayd-e2e", Name: name}, &live); err == nil {
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: a.Namespace, Name: a.Name}, &live); err == nil {
 			// A registered card, not merely an attempt: a FAILED fetch also writes an
 			// entry, with an empty digest, and that is exactly what a policy blocking
 			// the operator would produce. Breaking on any entry would turn this test
@@ -182,48 +156,10 @@ func assertOperatorRegistersUnderPolicy(t *testing.T, ctx context.Context, img s
 		"cards=%+v phase=%q", live.Status.Cards, live.Status.Phase)
 }
 
-// applyIngressPolicy hand-authors design 07 A5.4's ingress half into the run
-// namespace: default-deny, then the two peers A5.4 names.
-//
-// podSelector is empty because the run namespace holds agent Pods and nothing
-// else — that is what design 02 A42 made it for. A NetworkPolicyPeer can name
-// Pods, namespaces or an ipBlock and NEVER a Service, so both peers are
-// namespaces, selected by the `kubernetes.io/metadata.name` label the API
-// server sets on every namespace.
-func applyIngressPolicy(t *testing.T, ctx context.Context, runNS, gwNS, operatorNS string) {
-	t.Helper()
-	port := intstr.FromInt32(8080)
-	peer := func(ns string) networkingv1.NetworkPolicyPeer {
-		return networkingv1.NetworkPolicyPeer{
-			NamespaceSelector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns},
-			},
-		}
-	}
-	np := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: "assayd-e2e-ingress", Namespace: runNS},
-		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{{
-				From:  []networkingv1.NetworkPolicyPeer{peer(gwNS), peer(operatorNS)},
-				Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
-			}},
-		},
-	}
-	_ = k8s.Delete(ctx, np)
-	if err := k8s.Create(ctx, np); err != nil {
-		t.Fatalf("apply the hand-authored ingress policy: %v", err)
-	}
-	// Deleted on the way out because the run namespace is SHARED with every other
-	// test in this package. A policy left behind would deny the direct-Service
-	// tests that legitimately bypass the gateway, and it would do it by timing
-	// out — which reads as a broken agent, not as this test's litter.
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), np) })
-}
-
-// probeSettled asks for a URL from a pod that has been running for a while, and
-// returns the HTTP code as a string ("000" when the connection never completed).
+// probeSettled asks for a URL from a Pod that has been running for a while and
+// returns HTTP status, number of TCP connections, and curl exit code. The
+// caller uses a literal Service IP, and an HTTP timeout after connecting is
+// not evidence of network isolation.
 //
 // **The settle is the whole point, and it was measured.** kube-router programs
 // a NetworkPolicy's allow rules from the SOURCE Pod's address, so a Pod that
@@ -234,25 +170,31 @@ func applyIngressPolicy(t *testing.T, ctx context.Context, runNS, gwNS, operator
 // seconds. httpInClusterHost curls on start and papers over this with retries,
 // which is right for a POSITIVE assertion and silently fatal for a negative
 // one: without the settle, a denial proves the race, not the policy.
-func probeSettled(t *testing.T, ctx context.Context, tag, url string) string {
+func probeSettled(t *testing.T, ctx context.Context, namespace, tag, url string) string {
 	t.Helper()
 	const settle = 15
 	// Always exits 0, so the code lands in the termination message whether the
 	// request was served or refused; a non-zero exit would abort the caller and
 	// a refusal is this helper's expected result half the time.
-	cmd := fmt.Sprintf(
-		"sleep %d; curl -sS --max-time 10 -o /dev/null -w '%%{http_code}' %s "+
-			"> /dev/termination-log 2>/dev/null; exit 0", settle, url)
+	cmd := fmt.Sprintf("sleep %d; code=$(curl -sS --noproxy '*' --max-time 10 -o /dev/null -w '%%{http_code}:%%{num_connects}' \"$1\"); rc=$?; "+
+		"printf '%%s:%%s' \"$code\" \"$rc\" > /dev/termination-log", settle)
 
 	name := "settled-" + tag
 	p := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot: ptr(true), RunAsUser: ptr(int64(100)),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
 			Containers: []corev1.Container{{
-				Name:                     "curl",
-				Image:                    "curlimages/curl:8.11.1",
-				Command:                  []string{"sh", "-c", cmd},
+				Name:    "curl",
+				Image:   "curlimages/curl:8.11.1",
+				Command: []string{"sh", "-c", cmd, "probe", url},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: ptr(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+				},
 				TerminationMessagePath:   "/dev/termination-log",
 				TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 			}},
@@ -262,7 +204,7 @@ func probeSettled(t *testing.T, ctx context.Context, tag, url string) string {
 	gone := time.Now().Add(time.Minute)
 	for time.Now().Before(gone) {
 		var scratch corev1.Pod
-		if err := k8s.Get(ctx, types.NamespacedName{Namespace: "assayd-e2e", Name: name}, &scratch); err != nil {
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &scratch); err != nil {
 			break
 		}
 		time.Sleep(time.Second)
@@ -275,7 +217,7 @@ func probeSettled(t *testing.T, ctx context.Context, tag, url string) string {
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
 		var got corev1.Pod
-		if err := k8s.Get(ctx, types.NamespacedName{Namespace: "assayd-e2e", Name: name}, &got); err == nil {
+		if err := k8s.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &got); err == nil {
 			for _, cs := range got.Status.ContainerStatuses {
 				if cs.State.Terminated != nil {
 					return strings.TrimSpace(cs.State.Terminated.Message)

@@ -1845,7 +1845,7 @@ func TestAnOwnerEditOverABrokenActiveRevisionIsReported(t *testing.T) {
 				t.Errorf("phase is %q, want Degraded", got.Status.Phase)
 			}
 			for _, want := range []string{"has no ClusterIP", "only the DESIRED revision",
-				"To recover", "revert that spec edit"} {
+				"To recover", "restore the inputs that produced", "If a Gateway route still names"} {
 				if !strings.Contains(ready.Message, want) {
 					t.Errorf("the message does not contain %q; it is: %s", want, ready.Message)
 				}

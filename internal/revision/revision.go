@@ -112,10 +112,10 @@ type envVar struct {
 	// environment for envFrom/valueFrom anyway, so the no-re-gate property the
 	// old rule protected did not exist.
 	//
-	// A20 and A35 are implemented — content is hashed and the workload reads an
-	// immutable copy. What remains is A42: the copies live in the Agent's own
-	// namespace, so a principal with create/delete can still replace one under
-	// the same name.
+	// A20, A35 and A42 are implemented: content is hashed, the workload reads an
+	// immutable copy, and that copy lives in the operator-owned run namespace
+	// (see runnamespace.go), so a principal with create/delete on ConfigMaps in
+	// the Agent's namespace cannot reach it.
 	Value     string     `json:"value,omitempty"`
 	ValueFrom *envSource `json:"valueFrom,omitempty"`
 }
@@ -184,9 +184,15 @@ type llm struct {
 // unknown tightening, which on the policy surface has no revision to mint and
 // therefore no safe transaction at all. Both directions gate now: turning it off
 // is a widening that must not reach production ungated either.
+//
+// Design 30: BackendRef.Name, AllowedTools (sorted) and RateLimitPerMinute are
+// projected with omitempty so a name-only binding's digest is unchanged.
 type toolBind struct {
-	Name             string `json:"name"`
-	RequiresApproval bool   `json:"requiresApproval,omitempty"`
+	Name               string   `json:"name"`
+	BackendRefName     string   `json:"backendRefName,omitempty"`
+	AllowedTools       []string `json:"allowedTools,omitempty"`
+	RateLimitPerMinute *int32   `json:"rateLimitPerMinute,omitempty"`
+	RequiresApproval   bool     `json:"requiresApproval,omitempty"`
 }
 
 // budget and expose are behaviour, per A25. They were classified policy-surface
@@ -358,7 +364,16 @@ func project(spec assaydv1alpha1.AgentSpec) behaviour {
 	}
 
 	for _, t := range spec.Tools {
-		b.Tools = append(b.Tools, toolBind{Name: t.Name, RequiresApproval: t.RequiresApproval})
+		tb := toolBind{Name: t.Name, RequiresApproval: t.RequiresApproval}
+		if t.BackendRef != nil {
+			tb.BackendRefName = t.BackendRef.Name
+		}
+		if len(t.AllowedTools) > 0 {
+			tb.AllowedTools = append([]string(nil), t.AllowedTools...)
+			sort.Strings(tb.AllowedTools)
+		}
+		tb.RateLimitPerMinute = t.RateLimitPerMinute
+		b.Tools = append(b.Tools, tb)
 	}
 
 	if bs := spec.Budget; bs != nil {

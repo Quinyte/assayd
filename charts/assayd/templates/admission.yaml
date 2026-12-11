@@ -401,3 +401,144 @@ metadata:
 spec:
   policyName: assayd-evalsuite-writers
   validationActions: ["Deny"]
+---
+{{- /*
+Design 07 A8: AgentgatewayBackends are reserved to operators and backendWriters.
+
+An AgentgatewayBackend's spec.static.host can name any in-cluster Service, an
+Agent's revision Service included. A tool route pointing at such a backend
+reaches the Agent with no <agent>-auth in front of it. Within the cluster this
+adds no reach (nothing stops a Pod reaching the Service directly, A5.4), but
+from outside the cluster it can, wherever the Gateway is exposed.
+
+The policy applies cluster-wide: the gap is not limited to run namespaces,
+because a backend in any namespace can name a cross-namespace static host.
+The agentgateway.dev group is matched; if the CRD is absent at install, the
+policy matches nothing and admits everyone — same as assayd-gateway-policies.
+
+The spec is built in _helpers.tpl and rendered here; the SAME helper is
+rendered as JSON in assayd-tool-admission-expected, so the two cannot drift.
+*/ -}}
+# An AgentgatewayBackend's static host can name any in-cluster Service (design
+# 07 A8), so writing one is reserved to the operator and to the administrators
+# in admission.backendWriters. CREATE and UPDATE; DELETE is RBAC's (A6.10).
+# The status subresource is not matched: the gateway's controller writes it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: assayd-gateway-backends
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  {{- include "assayd.gatewayBackendsPolicy.spec" . | nindent 2 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: assayd-gateway-backends
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  {{- include "assayd.gatewayBackendsBinding.spec" . | nindent 2 }}
+---
+{{- /*
+Design 07 A8: HTTPRoute and GRPCRoute in run namespaces are reserved to operators.
+
+A route in a run namespace can reach an Agent's revision Service as a backendRef
+with no cross-namespace ReferenceGrant, and that Agent has no <agent>-auth in
+front of it. The route reservation (assayd-gateway-routes) reads parentRefs and
+hostnames, not backendRefs or namespaces. This policy closes the gap: a tool
+route writer may write routes in a tools namespace, not in a run namespace.
+
+The namespace selector uses assayd.dev/run-namespace: "true", the label A5.9
+reserves to the operator. This policy is narrower than assayd-gateway-routes:
+it refuses only routes in labelled run namespaces, not every route naming the
+Gateway. The operator's own <agent>-serving routes are admitted.
+*/ -}}
+# HTTPRoute and GRPCRoute in run namespaces are authored by the assayd operator
+# only (design 07 A8). A route in a run namespace can reach an Agent's revision
+# Service with no <agent>-auth. CREATE and UPDATE; DELETE is RBAC's (A6.10).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: assayd-run-namespace-routes
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        assayd.dev/run-namespace: "true"
+    resourceRules:
+      - apiGroups: ["gateway.networking.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httproutes", "grpcroutes"]
+  variables:
+    - name: operator
+      expression: {{ printf "request.userInfo.username in %s" (toJson $operators) | quote }}
+    # What is reserved is the route's spec, labels and annotations, and
+    # additions to finalizers and ownerReferences. The garbage collector
+    # finishes a foreground delete by removing a finalizer with an UPDATE.
+    - name: addedFinalizer
+      expression: "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))"
+    - name: addedOwner
+      expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
+    - name: touched
+      expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+  validations:
+    - expression: "!variables.touched || variables.operator"
+      message: "HTTPRoute and GRPCRoute in assayd run namespaces are authored by the assayd operator only: a route in a run namespace can reach an Agent's revision Service with no <agent>-auth (design 07 A8)"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: assayd-run-namespace-routes
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  policyName: assayd-run-namespace-routes
+  validationActions: ["Deny"]
+---
+{{- /*
+Design 07 A9: tool-object reservations for managed routes and policies.
+
+The operator emits HTTPRoutes and AgentgatewayPolicies in the Gateway namespace
+for each Agent's tool policy. These objects follow a managed naming shape
+(<prefix>-<hash>-tools) and carry the assayd.dev/agent-uid label. This policy
+reserves writes to those objects: non-operators may not create or update them.
+
+The checks cover:
+  (a) a hostname ending in `.tools.<suffix>` on old OR new object (HTTPRoute, GRPCRoute)
+  (b) a name matching the managed shape `^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$` (HTTPRoute, AgentgatewayPolicy)
+  (c) any create, change or removal of `assayd.dev/agent-uid` label (HTTPRoute, AgentgatewayPolicy)
+  (d) an AgentgatewayPolicy whose targetRefs name an HTTPRoute matching the managed name shape
+  (e) an AgentgatewayPolicy whose targetSelectors could select managed routes
+
+The policy applies only to the Gateway namespace. DELETE is RBAC's (A6.10);
+a non-operator with RBAC can still delete a managed route, and PR5 recreates it.
+
+The spec is built in _helpers.tpl and rendered here; the SAME helper is
+rendered as JSON in assayd-tool-admission-expected, so the two cannot drift.
+*/ -}}
+# Tool-managed routes and policies in the Gateway namespace are authored by the
+# assayd operator only (design 07 A9). CREATE and UPDATE; DELETE is RBAC's.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: assayd-tool-objects
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  {{- include "assayd.toolObjectsPolicy.spec" . | nindent 2 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: assayd-tool-objects
+  labels:
+    {{- include "assayd.labels" . | nindent 4 }}
+spec:
+  {{- include "assayd.toolObjectsBinding.spec" . | nindent 2 }}
