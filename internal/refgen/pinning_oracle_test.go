@@ -1,3 +1,5 @@
+//go:build !race
+
 // SPDX-FileCopyrightText: 2026 Quinyte
 // SPDX-License-Identifier: Apache-2.0
 
@@ -6,8 +8,6 @@
 // cost #299 removed. It is a single-goroutine comparison, so the race build
 // adds nothing to it. It runs in `make unit`, and in CI's non-race unit job;
 // TestTheWordRunScanKeepsTheRegexpsWordBoundaries runs in both builds.
-
-//go:build !race
 
 package refgen
 
