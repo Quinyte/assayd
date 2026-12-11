@@ -216,6 +216,68 @@ a cluster administrator verify and delete `assayd-ingress` by name in each
 intended run namespace. Do not delete other policies. Uninstalling while
 retaining run namespaces also retains their ingress policies.
 
+### Restricting agent egress (not managed by assayd)
+
+assayd creates **no egress policy**. An agent Pod can call an MCP server, or
+any other endpoint, directly, bypassing the gateway's tool policy. An
+operator-managed egress policy was designed and then deferred
+([design 31](designs/31-egress-policy.md), [#296](https://github.com/Quinyte/assayd/issues/296)).
+
+A cluster administrator can write one by hand. Put it in the **actual run
+namespace** of each managed Agent workload. That is usually
+`assayd-run-<agent-namespace>`, but long namespace names are truncated and
+given a hash suffix, so read the name from the workload. If assayd recreates
+that namespace, apply the policy again.
+
+Set `spec.policyTypes: [Egress]` explicitly. A policy that has egress rules
+and no `policyTypes` also isolates ingress. Unless another ingress policy
+allows them, that can block serving traffic, card reads and evals. In the
+usual topology all of those originate outside the run namespace, and replies
+to them need no egress rule.
+
+Allow egress to:
+
+- **the Gateway's dataplane Pods**, for agents that call tools through
+  `gateway.url`. That URL must be reachable from the Agent Pod. The gateway's
+  in-cluster Service is recommended, because whether an external load balancer
+  address matches a Pod peer depends on where your CNI evaluates traffic
+  relative to address translation;
+- **cluster DNS**, on ports 53/UDP and 53/TCP. CoreDNS is commonly labelled
+  `k8s-app: kube-dns` in `kube-system`; verify the labels on your cluster;
+- **every other destination your agents legitimately need**, such as model
+  providers. For in-cluster workloads, use namespace and Pod selectors: some
+  CNIs, GKE Dataplane V2 among them, do not match Pod traffic with `ipBlock`.
+  Use `ipBlock` for external CIDRs. Whether an `ipBlock` matches a Service
+  ClusterIP also depends on the CNI.
+
+This project has **not measured** such a policy. assayd neither writes,
+repairs nor checks it. In particular:
+
+- Enforcement depends on your CNI, and NetworkPolicy is additive: another
+  policy that selects the same Pods can allow more.
+- Coverage of host-network Pods depends on the CNI. Traffic to and from the
+  Pod's own node is a documented NetworkPolicy exception, so the policy cannot
+  isolate the local node. A rule for the CoreDNS Pods does not
+  make a NodeLocal DNSCache resolver reachable. The policy does not
+  authenticate tool calls ([#81](https://github.com/Quinyte/assayd/issues/81)).
+- An empty `podSelector` also selects Pods the operator does not create in
+  that namespace.
+- Do not name it `assayd-ingress`. When ingress management is enabled, the
+  operator treats a non-terminating policy of that name without its Namespace
+  owner reference as a collision. The Agent reads `RunNamespaceUnavailable`
+  with reason `IngressPolicyCollision`, and managed workload convergence
+  pauses. The operator leaves existing workloads in place.
+
+Verify on a test workload before relying on it:
+
+- from the **actual Agent Pod**, a fresh connection to one ready IP and port
+  that the policy does not allow succeeds before the policy, fails after it
+  takes effect (a timeout counts), and succeeds again once the policy is
+  removed;
+- the agent's tool call through the gateway still completes;
+- DNS resolves through the Pod's configured resolver;
+- required outbound dependencies still work, and so does serving traffic.
+
 ## 4. API keys
 
 An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is served under API keys. Callers send `Authorization: Bearer <key>`. The operator writes the policy; you write the keys.
