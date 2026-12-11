@@ -57,3 +57,43 @@ func TestAssertServerMinorRefusesAnotherMinor(t *testing.T) {
 		})
 	}
 }
+
+// The guard is only a guard if hack/e2e.sh calls it before it builds or
+// installs anything. On a kind cluster that reports another minor, the run
+// stops with the guard's error and never reaches the image build.
+func TestE2EStopsOnAnotherMinorBeforeBuilding(t *testing.T) {
+	root := repoRoot(t)
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+	dir := t.TempDir()
+	built := filepath.Join(dir, "built")
+	stubs := map[string]string{
+		"kind": "#!/bin/sh\nexit 0\n",
+		"kubectl": `#!/bin/sh
+if [ "$1" = get ]; then printf '{\n  "gitVersion": "v1.35.5",\n  "major": "1"\n}\n'; fi
+exit 0
+`,
+		"docker": "#!/bin/sh\ntouch '" + built + "'\nexit 1\n",
+	}
+	for name, body := range stubs {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(bash, filepath.Join(root, "hack", "e2e.sh"))
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "DISTRO=kind",
+		"CLUSTER=assayd-floor-test", "EXPECT_SERVER_MINOR=1.33")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("hack/e2e.sh succeeded against a 1.35 server with EXPECT_SERVER_MINOR=1.33:\n%s", out)
+	}
+	if !strings.Contains(string(out), "expected Kubernetes 1.33.x, but the cluster runs v1.35.5") {
+		t.Errorf("hack/e2e.sh did not stop on the guard's error:\n%s", out)
+	}
+	if _, err := os.Stat(built); err == nil {
+		t.Errorf("hack/e2e.sh reached the image build before the server-minor guard:\n%s", out)
+	}
+}
