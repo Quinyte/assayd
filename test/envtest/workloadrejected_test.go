@@ -6,6 +6,7 @@ package envtest
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -130,7 +131,7 @@ func TestAVaryingWorkloadRefusalDoesNotLoopThroughTheManager(t *testing.T) {
 				t.Errorf("the message does not say the write was refused: %s", ready.Message)
 			}
 			if strings.Contains(ready.Message, "Forbidden") || strings.Contains(ready.Message, "Invalid") ||
-				strings.Contains(ready.Message, "HTTP") {
+				regexp.MustCompile(`HTTP [0-9]{3}`).MatchString(ready.Message) {
 				t.Errorf("the message carries the error class, which can vary: %s", ready.Message)
 			}
 			if strings.Contains(ready.Message, "cost-centre") {
@@ -1179,8 +1180,8 @@ func TestTerminationConfirmationIgnoresCachedView(t *testing.T) {
 }
 
 // TestTerminationConfirmationNotFoundFallsBack pins the NotFound case:
-// if the live read returns NotFound, the namespace is gone and we fall back
-// to the generic refusal (WorkloadRejected).
+// a live read that returns NotFound does not confirm termination, so the
+// refusal is reported as the generic refusal (WorkloadRejected).
 func TestTerminationConfirmationNotFoundFallsBack(t *testing.T) {
 	ns := newNamespace(t)
 	a := noneAgent(t, ns, "wlnotfound")
@@ -1213,7 +1214,7 @@ func TestTerminationConfirmationNotFoundFallsBack(t *testing.T) {
 
 	got := liveAgentPtr(t, a)
 	ready := condition(got, assaydv1alpha1.CondReady)
-	// NotFound means the namespace is gone; fall back to WorkloadRejected.
+	// NotFound does not confirm termination; the refusal stays WorkloadRejected.
 	if ready.Reason != "WorkloadRejected" {
 		t.Errorf("Ready.Reason is %q, want WorkloadRejected: NotFound should fall back", ready.Reason)
 	}

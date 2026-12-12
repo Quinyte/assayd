@@ -1004,14 +1004,13 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			//
 			// Log the status reason and HTTP code at Info for diagnosis; keep the
 			// message deterministic from the reconciler's own inputs.
-			var code int32
+			// rejectedByAPIServer only admits an error that carries an APIStatus,
+			// so the status read here is always present.
 			var st apierrors.APIStatus
-			if errors.As(refused.cause, &st) {
-				code = st.Status().Code
-			}
+			errors.As(refused.cause, &st)
 			log.FromContext(ctx).Info("Deployment write refused by API server",
 				"revision", desired, "verb", refused.verb,
-				"reason", string(apierrors.ReasonForError(refused.cause)), "code", code,
+				"reason", string(st.Status().Reason), "code", st.Status().Code,
 				"error", refused.cause.Error())
 			msg := fmt.Sprintf("the Deployment %s for revision %s was refused by the API server; "+
 				"the operator logs carry the error with its reason and HTTP code",
