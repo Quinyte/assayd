@@ -82,6 +82,11 @@ func TestConformanceClusterRunsOnAScheduleAndOnPinChanges(t *testing.T) {
 	// narrowed pattern (two named test files in place of test/conformance/**).
 	want := []string{"hack/lib.sh", "hack/conformance-cluster.sh", "go.mod", "test/conformance/**",
 		".github/workflows/conformance-cluster.yml"}
+	for _, got := range w.On.PullRequest.Paths {
+		if strings.HasPrefix(got, "!") {
+			t.Errorf("conformance-cluster.yml's pull_request paths exclude %q; an exclusion can cancel a required entry", got)
+		}
+	}
 	for _, p := range want {
 		found := false
 		for _, got := range w.On.PullRequest.Paths {

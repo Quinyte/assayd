@@ -66,9 +66,10 @@ func libPin(t *testing.T, name string) string {
 // hack/lib.sh), as far as a check without a cluster can: an upgrade of lib.sh alone fails
 // `make test` until hack/conformance-cluster.sh's default moves with it.
 //
-// It does NOT run the slice cases. Nothing does automatically: `make
-// conformance-cluster` is in neither `make test` nor CI, so whoever moves both
-// defaults must run it. What this makes impossible is moving the e2e without
+// It does NOT run the slice cases. `make conformance-cluster` is not in `make
+// test` or ci.yml. Its own workflow, conformance-cluster.yml, runs it on a pull
+// request that changes either pin file, weekly and by hand (#179); it is not
+// a required check, so whoever moves both defaults should read its result. What this makes impossible is moving the e2e without
 // touching the line that names the release the cases are measured at.
 func TestTheSliceCasesRunTheE2EsAgentgatewayRelease(t *testing.T) {
 	slice := pinOf(t, "conformance-cluster.sh", "SLICE_AGW_VERSION",
