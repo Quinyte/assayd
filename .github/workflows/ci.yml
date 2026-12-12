@@ -479,11 +479,13 @@ jobs:
           kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true
           kubectl get agents -A -o yaml || true
 
-  # Chart upgrade test: CRD apply step, from 0.4.1 and 0.5.0 (design 07 A6.17, #114).
+  # Chart upgrade test: from 0.4.1, 0.5.0, and 0.6.0 (design 07 A6.17, #114, #288).
   # Non-required: documents the gap but does not block merge.
   upgrade:
     name: upgrade (kind)
     runs-on: ubuntu-latest
+    # 8m07s measured on Colima; leave headroom for cold image pulls/builds.
+    timeout-minutes: 25
     needs: changes
     if: needs.changes.outputs.code != 'false'
     steps:
