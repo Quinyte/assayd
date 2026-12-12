@@ -917,3 +917,10 @@ func noteGovernance(conds *conditionSet, note string) {
 		conds.set(assaydv1alpha1.CondGovernanceSkipped, c.Status, c.Reason, c.Message+" | "+note)
 	}
 }
+
+// PolicyReport reports whether the controller's policy judgement is known and
+// whether it is broken.
+func PolicyReport(p *unstructured.Unstructured, gw GatewayConfig) (known, broken bool) {
+	report, _, _ := policyReport(p, gw)
+	return report != reportUnknown, report == reportBroken
+}
