@@ -15,13 +15,13 @@ import (
 )
 
 // TestVendoredGatewaySchemaVersion verifies the vendored Gateway schema matches
-// the Gateway API version hack/lib.sh installs (v1.6.0 STANDARD).
+// the Gateway API version hack/lib.sh installs (v1.6.3 STANDARD).
 //
 // The schema is vendored because online catalogs (datreeio/CRDs-catalog) track
 // the latest Gateway API release, which may accept fields the installed version
 // does not define. This test fails if:
-//   - spec.defaultScope is present (exists in v1.6.0 EXPERIMENTAL, not STANDARD)
-//   - a valid v1.6.0 STANDARD Gateway is rejected
+//   - spec.defaultScope is present (exists in v1.6.3 EXPERIMENTAL, not STANDARD)
+//   - a valid v1.6.3 STANDARD Gateway is rejected
 //
 // See test/chart/testdata/schemas/README.md for regeneration instructions.
 func TestVendoredGatewaySchemaVersion(t *testing.T) {
@@ -38,7 +38,7 @@ func TestVendoredGatewaySchemaVersion(t *testing.T) {
 		t.Fatalf("parse schema: %v", err)
 	}
 
-	// The schema must NOT have spec.defaultScope: it is in the EXPERIMENTAL channel (v1.6.0 included), not in the v1.6.0 STANDARD CRD we install.
+	// The schema must NOT have spec.defaultScope: it is in the EXPERIMENTAL channel (v1.6.3 included), not in the v1.6.3 STANDARD CRD we install.
 	// This is the structural check: if someone updates to a newer schema
 	// that includes defaultScope, this fails.
 	specProps, ok := navigateSchema(schema, "properties", "spec", "properties")
@@ -46,10 +46,10 @@ func TestVendoredGatewaySchemaVersion(t *testing.T) {
 		t.Fatal("schema missing spec.properties")
 	}
 	if _, hasDefaultScope := specProps["defaultScope"]; hasDefaultScope {
-		t.Error("vendored schema has spec.defaultScope; it should be v1.6.0 STANDARD")
+		t.Error("vendored schema has spec.defaultScope; it should be v1.6.3 STANDARD")
 	}
 
-	// The schema MUST have spec.gatewayClassName (required in v1.6.0).
+	// The schema MUST have spec.gatewayClassName (required in v1.6.3).
 	if _, hasGatewayClassName := specProps["gatewayClassName"]; !hasGatewayClassName {
 		t.Error("vendored schema missing spec.gatewayClassName; schema is incomplete")
 	}
@@ -67,7 +67,7 @@ func TestVendoredGatewaySchemaRejectsDefaultScope(t *testing.T) {
 
 	schemaDir := filepath.Join("testdata", "schemas")
 
-	// Gateway with spec.defaultScope (exists in v1.6.0 EXPERIMENTAL, not v1.6.0 STANDARD).
+	// Gateway with spec.defaultScope (exists in v1.6.3 EXPERIMENTAL, not v1.6.3 STANDARD).
 	// Use "All" which is a valid enum value in experimental schemas.
 	gatewayWithDefaultScope := `
 apiVersion: gateway.networking.k8s.io/v1
@@ -84,7 +84,7 @@ spec:
     protocol: HTTP
 `
 
-	// Valid v1.6.0 STANDARD Gateway (no defaultScope).
+	// Valid v1.6.3 STANDARD Gateway (no defaultScope).
 	validGateway := `
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -149,7 +149,7 @@ spec:
 		cmd.Stdin = strings.NewReader(gatewayWithDefaultScope)
 		out, err := cmd.CombinedOutput()
 		if err == nil {
-			t.Error("Gateway with spec.defaultScope was accepted; vendored schema may not be v1.6.0 STANDARD")
+			t.Error("Gateway with spec.defaultScope was accepted; vendored schema may not be v1.6.3 STANDARD")
 			return
 		}
 		// Must be rejected specifically as an additional property, not for some other reason.
