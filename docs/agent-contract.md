@@ -4,7 +4,7 @@ What a container must do to run as an assayd Agent, and what the operator gives 
 
 The reference implementation is `test/responder`, the e2e's agent. It is a test fixture, not design 09's SDK template. It is the only agent any test here runs, so it is the only one this contract has been measured against.
 
-How an agent calls an MCP tool through the gateway is below, in *Calling an MCP tool*. How the tool is published behind the gateway is `docs/troubleshooting.md`, appendix *Publishing MCP tools manually*.
+See [Calling an MCP tool](#calling-an-mcp-tool) for the agent side and [Approving a tool Backend](install.md#approving-a-tool-backend) for the administrator side.
 
 ## The container
 

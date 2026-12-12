@@ -74,7 +74,8 @@ make e2e          # k3d: installs the gateway stack and runs test/e2e
 | Doc | What |
 |---|---|
 | [docs/install.md](install.md) | Installing with a gateway, API keys, CRD upgrades, and one A2A task end to end |
-| [docs/troubleshooting.md](troubleshooting.md) | Conditions and their causes, and the appendix that publishes an MCP tool behind the gateway |
+| [docs/troubleshooting.md](troubleshooting.md) | Conditions and their causes |
+| [Approving a tool Backend](install.md#approving-a-tool-backend) | How an administrator makes an MCP Backend eligible for native tool policy |
 | [docs/agent-contract.md](agent-contract.md) | What a container must do to run as an Agent, what the operator injects, and how it calls an MCP tool |
 | [docs/architecture.md](architecture.md) | The full architecture (canonical) |
 | [docs/designs/README.md](designs/README.md) | Per-component designs **and their real status** — start here |
