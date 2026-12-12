@@ -8,11 +8,11 @@ So read what follows as a claim about **assayd's own released artifacts**, which
 
 ## Verify a release
 
-Substitute your release's tag and digest (from `helm show values` or the release notes):
+Use your release's tag and its **operator image** digest. Read `operator.image.digest` from the [verified chart](install.md#8-verifying-artifacts) or use the image digest from the GitHub release:
 
 ```bash
-TAG=v0.5.0   # the release you are verifying
-DIGEST=sha256:...   # from `helm show values oci://ghcr.io/quinyte/charts/assayd --version ${TAG#v}` or the release notes
+TAG=v0.6.0   # the release you are verifying
+DIGEST=sha256:...   # the operator image digest, not the chart digest
 
 IMAGE=ghcr.io/quinyte/assayd-operator
 IDENTITY="https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG}"

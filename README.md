@@ -42,8 +42,8 @@ More exclusions are in [docs/roadmap/v0.6.md §5](docs/roadmap/v0.6.md#5-out-of-
 | Doc | What |
 |---|---|
 | [docs/status.md](docs/status.md) | What assayd does and does not do today, pending work |
-| [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes; publishing an MCP tool behind the gateway |
+| [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades, and approving MCP tool Backends |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes |
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
 | [docs/roadmap/v0.7.md](docs/roadmap/v0.7.md) | The active roadmap (v0.7.0, hardening) |
