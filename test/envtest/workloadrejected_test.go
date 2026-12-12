@@ -55,9 +55,11 @@ func (c *varyingDeploymentCreate) Create(ctx context.Context, obj client.Object,
 }
 
 // alternatingClassDeploymentCreate refuses the Deployment create with a
-// different error class on each call: Forbidden 403, then a webhook-style 400,
-// then Invalid 422. This catches the case where two webhook replicas return
-// different classes, or a single webhook alternates.
+// different error class on each call, cycling Forbidden 403, Invalid 422 and a
+// webhook-style 400, as two webhook replicas or one alternating webhook could.
+// TestAnAlternatingClassRefusalDoesNotLoop requires at least two attempts, so
+// it guarantees the manager saw Forbidden then Invalid; with a stable message
+// there is no third pass to reach the 400.
 type alternatingClassDeploymentCreate struct {
 	client.Client
 	at    types.NamespacedName
