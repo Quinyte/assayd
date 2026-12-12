@@ -153,3 +153,35 @@ func finalStageUser(content string) (user string, errMsg string) {
 	}
 	return user, ""
 }
+
+// Every image this repository builds runs on the distroless `:nonroot` base,
+// written as tag AND digest: the digest pins the bytes, and the tag is what
+// Dependabot tracks. With a digest alone Dependabot resolved `:latest`, which
+// runs as root, and proposed it for all three (#258–#260).
+func TestRuntimeBasesTrackTheNonrootTag(t *testing.T) {
+	want := regexp.MustCompile(`^gcr\.io/distroless/static-debian12:nonroot@sha256:[0-9a-f]{64}$`)
+	from := regexp.MustCompile(`(?m)^FROM\s+(\S+)`)
+	var digests []string
+	for _, f := range []string{"../../Dockerfile", "../../test/responder/Dockerfile", "../../test/mcpserver/Dockerfile"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		matches := from.FindAllStringSubmatch(string(b), -1)
+		if len(matches) == 0 {
+			t.Fatalf("%s has no FROM line", f)
+		}
+		final := matches[len(matches)-1][1]
+		if !want.MatchString(final) {
+			t.Errorf("%s: the runtime base is %q, want gcr.io/distroless/static-debian12:nonroot@sha256:<digest>", f, final)
+			continue
+		}
+		digests = append(digests, final)
+	}
+	for _, d := range digests[1:] {
+		if d != digests[0] {
+			t.Errorf("the three runtime bases differ (%v); bump them together", digests)
+			break
+		}
+	}
+}

@@ -4,6 +4,7 @@
 package hack
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,5 +108,56 @@ exit 0
 	}
 	if _, err := os.Stat(built); err == nil {
 		t.Errorf("hack/e2e.sh reached the image build before the server-minor guard:\n%s", out)
+	}
+}
+
+// wait_gateway_ready (hack/lib.sh): a Gateway reported Programmed before its
+// data-plane Deployment existed, and `rollout status` failed NotFound at once
+// (PR #309's upgrade job). The helper must wait, bounded, for the Deployment,
+// and name that cause when it never appears.
+func TestWaitGatewayReadyWaitsForTheDataPlaneDeployment(t *testing.T) {
+	root := repoRoot(t)
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+	run := func(t *testing.T, appearsAfter int) (string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		// get deploy fails appearsAfter times, then succeeds; a negative value
+		// never succeeds. rollout status fails unless the Deployment exists.
+		stub := `#!/bin/sh
+n=$(cat "` + dir + `/gets" 2>/dev/null || echo 0)
+case "$*" in
+  *" wait "*) exit 0 ;;
+  *" get deploy/"*)
+    echo $((n + 1)) > "` + dir + `/gets"
+    if [ "$APPEARS_AFTER" -ge 0 ] && [ "$n" -ge "$APPEARS_AFTER" ]; then exit 0; fi
+    echo 'Error from server (NotFound): deployments.apps "assayd" not found' >&2; exit 1 ;;
+  *" rollout status "*)
+    if [ "$APPEARS_AFTER" -ge 0 ] && [ "$n" -gt "$APPEARS_AFTER" ]; then exit 0; fi
+    echo 'Error from server (NotFound): deployments.apps "assayd" not found' >&2; exit 1 ;;
+esac
+exit 0
+`
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(bash, "-c", `source "$1"; sleep() { SECONDS=$((SECONDS + 30)); }; wait_gateway_ready assayd assayd-gateway`,
+			"bash", filepath.Join(root, "hack", "lib.sh"))
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "KUBECONFIG=/fake",
+			fmt.Sprintf("APPEARS_AFTER=%d", appearsAfter))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(t, 2); err != nil {
+		t.Errorf("a Deployment that appears after Programmed failed the wait: %v\n%s", err, out)
+	}
+	out, err := run(t, -1)
+	if err == nil {
+		t.Fatalf("a Deployment that never appears passed the wait:\n%s", out)
+	}
+	if !strings.Contains(out, "data-plane Deployment assayd-gateway/assayd did not appear within 120s") {
+		t.Errorf("the failure does not name the missing Deployment:\n%s", out)
 	}
 }
