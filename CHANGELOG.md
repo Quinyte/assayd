@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **The cluster conformance suite runs in CI.** `make conformance-cluster` (`.github/workflows/conformance-cluster.yml`) runs weekly, by hand, and on pull requests that change a file carrying an agentgateway or Gateway API pin. It is not a required check. ([#179](https://github.com/Quinyte/assayd/issues/179))
+- **The cluster conformance suite runs in CI.** `make conformance-cluster` (`.github/workflows/conformance-cluster.yml`) runs weekly, by hand, and on pull requests that change the pin files it names (the pin scripts, `go.mod`, `test/conformance/`). It is not a required check. ([#179](https://github.com/Quinyte/assayd/issues/179))
 - **Chart upgrade test from v0.6.0 with gateway and tool binding**: `make upgrade-test` now includes TEST 6, which installs the published chart 0.6.0 by OCI digest with a gated Agent served under API-key policy and a complete `spec.tools` binding, then upgrades to the checkout's chart and asserts that the revision digest is unchanged, the Gateway serves an authenticated A2A task and refuses anonymous traffic, and `ToolPolicyApplied=True` holds after HEAD repairs a deleted tool route. It also runs the upgrade on a separate install without the CRD apply step and verifies the same outcome while the CRDs are byte-identical. ([#288](https://github.com/Quinyte/assayd/issues/288))
 
 ### Changed

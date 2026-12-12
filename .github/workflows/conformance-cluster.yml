@@ -9,9 +9,14 @@
 #
 # When it runs (the owner's decision, 2026-12-12, docs/roadmap/v0.7.md):
 #   - weekly, on a schedule, so the measurements do not go stale;
-#   - on a pull request that changes a file carrying an agentgateway or
-#     Gateway API pin, or the suite itself. The path filter is a superset:
-#     any change to those files triggers it, not only a change to a pin line;
+#   - on a pull request that changes one of the files in `paths:` below:
+#     the two scripts that set the agentgateway and Gateway API pins, go.mod
+#     (the gateway-api module), everything under test/conformance (the suite
+#     and its vendored CRDs), and this workflow. Any change to those files
+#     triggers it, not only a change to a pin line. It does NOT trigger on
+#     the operator code the suite calls (internal/compiler, internal/
+#     controller), the Makefile, or test/mcpserver; the weekly run covers
+#     those;
 #   - by hand (workflow_dispatch).
 # It is not a required check. A pull request it does not trigger shows no
 # result for it, which is not a pass.
@@ -37,6 +42,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # kubectl inside the one-minor skew of k3d's default k3s (v1.35.5 with
+  # k3d v5.9.0). The ubuntu-latest image's kubectl is newer.
+  KUBECTL_VERSION: v1.35.5
+  KUBECTL_SHA256: 90f75ea6ecc9ea5633262e1c0b83a40560003b30fc94a04cb099404fcef0c224
   K3D_VERSION: v5.9.0
   K3D_SHA256: 06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0
   RUNNER_ARCH_SUFFIX: amd64
@@ -56,14 +65,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # helm, kubectl and docker ship in the ubuntu-latest image.
-      - name: install k3d
+      # helm and docker ship in the ubuntu-latest image.
+      - name: install k3d and kubectl
         run: |
           set -euo pipefail
           curl -sSLo /tmp/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-${RUNNER_ARCH_SUFFIX}"
           echo "${K3D_SHA256}  /tmp/k3d" | sha256sum --check --strict
           sudo install -m 0755 /tmp/k3d /usr/local/bin/k3d
+          curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${RUNNER_ARCH_SUFFIX}/kubectl"
+          echo "${KUBECTL_SHA256}  /tmp/kubectl" | sha256sum --check --strict
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
           k3d version
+          kubectl version --client
 
       # The script fails on any FAIL, on any SKIP, and when a TestSlice case
       # did not report PASS; it creates and deletes its own clusters.
