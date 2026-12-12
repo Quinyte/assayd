@@ -229,21 +229,46 @@ func TestATransientWorkloadUpdateErrorIsNotReportedAsWorkloadRejected(t *testing
 	}
 }
 
-// TestATerminatingNamespaceWorkloadRefusalIsNotWorkloadRejected pins the
-// terminating-namespace check: a Deployment create refused with Forbidden
-// and NamespaceTerminatingCause keeps the existing namespace wait, not
-// WorkloadRejected.
-func TestATerminatingNamespaceWorkloadRefusalIsNotWorkloadRejected(t *testing.T) {
+// TestAGenuineTerminatingNamespaceReportsNamespaceUnavailable tests that
+// a genuinely terminating namespace is handled by the runNamespaceHandler
+// (check 12), not the WorkloadRejected path. The NamespaceLifecycle admission
+// never reaches the Deployment create because ensureRunNamespace catches it.
+// This test verifies the runNamespaceHandler path, not phaseWorkload.
+func TestAGenuineTerminatingNamespaceReportsNamespaceUnavailable(t *testing.T) {
 	ns := newNamespace(t)
-	a := noneAgent(t, ns, "wlterminatingns")
-	rev := revision.MustHash(a.Spec)
-	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlterminatingns", rev)}
-
-	refusing := &terminatingNamespaceRefuser{Client: k8s, at: key}
+	a := noneAgent(t, ns, "wlgenuineterm")
 	r := newGatewayReconciler("assayd-gateway", "assayd")
-	r.Client = refusing
+
+	// Let the first reconcile create the run namespace.
+	for i := 0; i < 3; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("setup pass %d: %v", i, err)
+		}
+	}
+
+	// Now delete the run namespace to make it terminating.
+	var runNamespace corev1.Namespace
+	runNSName := runNS(ns)
+	if err := k8s.Get(context.Background(), types.NamespacedName{Name: runNSName}, &runNamespace); err != nil {
+		t.Fatalf("get run namespace: %v", err)
+	}
+	if err := k8s.Delete(context.Background(), &runNamespace); err != nil {
+		t.Fatalf("delete run namespace: %v", err)
+	}
+
+	// Wait for the namespace to be terminating.
+	eventually(t, "namespace terminating", func() bool {
+		var ns corev1.Namespace
+		if err := k8s.Get(context.Background(), types.NamespacedName{Name: runNSName}, &ns); err != nil {
+			return apierrors.IsNotFound(err) // gone is also acceptable
+		}
+		return !ns.DeletionTimestamp.IsZero() || ns.Status.Phase == corev1.NamespaceTerminating
+	})
+
+	// Reconcile again - ensureRunNamespace should catch the termination.
 	var res ctrl.Result
-	for i := 0; i < 4 && !refusing.refused; i++ {
+	for i := 0; i < 4; i++ {
 		var err error
 		res, err = r.Reconcile(context.Background(),
 			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
@@ -251,56 +276,144 @@ func TestATerminatingNamespaceWorkloadRefusalIsNotWorkloadRejected(t *testing.T)
 			t.Fatalf("pass %d returned an error: %v", i, err)
 		}
 	}
-	if !refusing.refused {
-		t.Fatal("setup: the Deployment create was never refused, so the exit was not exercised")
-	}
 
 	got := liveAgentPtr(t, a)
 	ready := condition(got, assaydv1alpha1.CondReady)
 	if ready == nil {
 		t.Fatalf("no Ready condition: %+v", got.Status.Conditions)
 	}
-	// It must NOT be WorkloadRejected; it should be RunNamespaceUnavailable.
-	if ready.Reason == "WorkloadRejected" {
-		t.Errorf("a terminating namespace is reported as WorkloadRejected: %+v", ready)
-	}
+	// The runNamespaceHandler catches this, so it's RunNamespaceUnavailable.
 	if ready.Reason != "RunNamespaceUnavailable" {
-		t.Errorf("Ready.Reason is %q, want RunNamespaceUnavailable", ready.Reason)
+		t.Errorf("Ready.Reason is %q, want RunNamespaceUnavailable (from runNamespaceHandler, not phaseWorkload)", ready.Reason)
 	}
-	runNS := condition(got, assaydv1alpha1.CondRunNamespaceUnavailable)
-	if runNS == nil || runNS.Reason != "Terminating" {
-		t.Errorf("RunNamespaceUnavailable is %+v, want True/Terminating", runNS)
+	runNSCond := condition(got, assaydv1alpha1.CondRunNamespaceUnavailable)
+	if runNSCond == nil || runNSCond.Reason != "Terminating" {
+		t.Errorf("RunNamespaceUnavailable is %+v, want True/Terminating", runNSCond)
 	}
+	// Phase should be Pending while waiting for namespace deletion.
 	if got.Status.Phase != assaydv1alpha1.PhasePending {
 		t.Errorf("phase is %q, want %q", got.Status.Phase, assaydv1alpha1.PhasePending)
 	}
-	// The requeue should be short (5s), not RefusedServiceRecheck (1m).
-	if res.RequeueAfter != 5*time.Second {
-		t.Errorf("requeue is %v, want 5s for a terminating namespace", res.RequeueAfter)
+	// Should requeue to watch for namespace deletion.
+	if res.RequeueAfter == 0 {
+		t.Errorf("requeue is 0, want nonzero for a terminating namespace")
 	}
 }
 
-// terminatingNamespaceRefuser refuses the Deployment create with a Forbidden
-// that carries NamespaceTerminatingCause, as the NamespaceLifecycle admission
-// plugin does for a create into a terminating namespace.
-type terminatingNamespaceRefuser struct {
-	client.Client
-	at      types.NamespacedName
-	refused bool
+// TestAnUnconfirmedTerminatingCauseIsReportedAsWorkloadRejected pins the
+// unconfirmed case: a webhook returns NamespaceTerminatingCause but the
+// namespace is NOT terminating. It must be reported as WorkloadRejected,
+// and with a varying text must NOT loop.
+func TestAnUnconfirmedTerminatingCauseIsReportedAsWorkloadRejected(t *testing.T) {
+	for _, c := range varyingCases {
+		t.Run(c.name, func(t *testing.T) {
+			ns := newNamespace(t)
+			a := noneAgent(t, ns, "wlunconfterm"+c.suffix)
+			rev := revision.MustHash(a.Spec)
+			key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlunconfterm"+c.suffix, rev)}
+
+			mgr := newTestManager(t)
+			refusing := &varyingTerminatingCauseRefuser{Client: mgr.GetClient(), at: key, vary: c.vary}
+			writes := &agentStatusWrites{Client: refusing, from: func(live *assaydv1alpha1.Agent) bool {
+				ready := condition(live, assaydv1alpha1.CondReady)
+				return ready != nil && ready.Reason == "WorkloadRejected"
+			}}
+			r, err := controller.NewAgentReconciler(writes, mgr.GetAPIReader(), mgr.GetScheme(), operatorNamespace,
+				func() bool { return false }, labelAuthorityPresent, controller.InjectedEnvConfig{}, controller.GatewayConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.SetupWithManager(mgr); err != nil {
+				t.Fatal(err)
+			}
+			stop := startStoppable(t, mgr)
+			w0 := writes.baseline(t, "WorkloadRejected naming the refusal")
+			time.Sleep(5 * time.Second)
+			w := writes.n.Load() - w0
+			stop()
+			t.Logf("Unconfirmed terminating cause, %s: %d Agent status writes since the first "+
+				"write, %d Deployment create attempts", c.name, w, refusing.calls.Load())
+			if w != 0 {
+				t.Errorf("%d status writes since the first write, with a %s; must not loop "+
+					"(design 03 A90, #155)", w, c.name)
+			}
+			got := liveAgent(t, a)
+			ready := condition(got, assaydv1alpha1.CondReady)
+			// Must be WorkloadRejected, NOT RunNamespaceUnavailable.
+			if ready.Reason != "WorkloadRejected" {
+				t.Errorf("Ready.Reason is %q, want WorkloadRejected (not RunNamespaceUnavailable)", ready.Reason)
+			}
+			// The message must name the class, not the raw text.
+			if !strings.Contains(ready.Message, "(Forbidden)") {
+				t.Errorf("the message does not name the error class: %s", ready.Message)
+			}
+			if strings.Contains(ready.Message, "request") {
+				t.Errorf("the message carries raw error text: %s", ready.Message)
+			}
+		})
+	}
 }
 
-func (c *terminatingNamespaceRefuser) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+// varyingTerminatingCauseRefuser refuses the Deployment create with a Forbidden
+// carrying NamespaceTerminatingCause but with VARYING text, on a namespace that
+// is NOT actually terminating.
+type varyingTerminatingCauseRefuser struct {
+	client.Client
+	at    types.NamespacedName
+	vary  bool
+	calls atomic.Int64
+}
+
+func (c *varyingTerminatingCauseRefuser) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.at.Name && dep.Namespace == c.at.Namespace {
-		c.refused = true
-		// This is the shape apierrors.HasStatusCause checks for.
+		n := c.calls.Add(1)
+		msg := "namespace is being terminated"
+		if c.vary {
+			msg = fmt.Sprintf("request %d: namespace is being terminated", n)
+		}
 		return &apierrors.StatusError{
 			ErrStatus: metav1.Status{
 				Status:  metav1.StatusFailure,
 				Code:    403,
 				Reason:  metav1.StatusReasonForbidden,
-				Message: fmt.Sprintf("unable to create new content in namespace %s because it is being terminated", c.at.Namespace),
+				Message: fmt.Sprintf("unable to create new content in namespace %s: %s", c.at.Namespace, msg),
 				Details: &metav1.StatusDetails{
 					Name:  c.at.Namespace,
+					Kind:  "Namespace",
+					Group: "",
+					Causes: []metav1.StatusCause{{
+						Type:    corev1.NamespaceTerminatingCause,
+						Message: msg,
+					}},
+				},
+			},
+		}
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// terminatingNamespaceRefuserWithConfirmation refuses the Deployment create
+// with NamespaceTerminatingCause AND makes the namespace appear terminating
+// when read (simulating the race where ensureRunNamespace passed but the
+// namespace was deleted before the Deployment create).
+type terminatingNamespaceRefuserWithConfirmation struct {
+	client.Client
+	depKey  types.NamespacedName
+	runNS   string
+	refused bool
+}
+
+func (c *terminatingNamespaceRefuserWithConfirmation) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.depKey.Name && dep.Namespace == c.depKey.Namespace {
+		c.refused = true
+		return &apierrors.StatusError{
+			ErrStatus: metav1.Status{
+				Status:  metav1.StatusFailure,
+				Code:    403,
+				Reason:  metav1.StatusReasonForbidden,
+				Message: fmt.Sprintf("unable to create new content in namespace %s because it is being terminated", c.depKey.Namespace),
+				Details: &metav1.StatusDetails{
+					Name:  c.depKey.Namespace,
 					Kind:  "Namespace",
 					Group: "",
 					Causes: []metav1.StatusCause{{
@@ -312,4 +425,280 @@ func (c *terminatingNamespaceRefuser) Create(ctx context.Context, obj client.Obj
 		}
 	}
 	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c *terminatingNamespaceRefuserWithConfirmation) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	// When the reconciler does the uncached read of the namespace to confirm
+	// termination, return the namespace with DeletionTimestamp set.
+	if ns, ok := obj.(*corev1.Namespace); ok && key.Name == c.runNS && c.refused {
+		if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		// Mark it as terminating.
+		now := metav1.Now()
+		ns.DeletionTimestamp = &now
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// TestWorkloadRejectedCarriesGatewayReport pins the gateway-report carry:
+// the WorkloadRejected path preserves standing PolicyApplyIncomplete and
+// PolicyCompileFailed conditions from the agent's status.
+func TestWorkloadRejectedCarriesGatewayReport(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlrejcarry")
+	rev := revision.MustHash(a.Spec)
+	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlrejcarry", rev)}
+
+	// Use a refuser from the start.
+	refusing := &varyingDeploymentCreate{Client: k8s, at: key, vary: false}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+
+	// Let the first reconcile create the run namespace and hit the refuser.
+	for i := 0; i < 3 && refusing.calls.Load() == 0; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("setup pass %d: %v", i, err)
+		}
+	}
+	if refusing.calls.Load() == 0 {
+		t.Fatal("setup: the Deployment create was never refused (phase 1)")
+	}
+
+	// Now seed a standing gateway report into the Agent's status.
+	seedGatewayReports(t, a)
+
+	// Reconcile again - the refusal should carry the gateway reports.
+	refusing.calls.Store(0) // reset for clean check
+	for i := 0; i < 3 && refusing.calls.Load() == 0; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("carry pass %d returned an error: %v", i, err)
+		}
+	}
+	if refusing.calls.Load() == 0 {
+		t.Fatal("setup: the Deployment create was never refused (phase 2)")
+	}
+
+	got := liveAgentPtr(t, a)
+	// The gateway reports must be carried.
+	pai := condition(got, assaydv1alpha1.CondPolicyApplyIncomplete)
+	if pai == nil {
+		t.Errorf("PolicyApplyIncomplete was not carried: %+v", got.Status.Conditions)
+	}
+	pcf := condition(got, assaydv1alpha1.CondPolicyCompileFailed)
+	if pcf == nil {
+		t.Errorf("PolicyCompileFailed was not carried: %+v", got.Status.Conditions)
+	}
+	// And the WorkloadRejected reason should be set.
+	ready := condition(got, assaydv1alpha1.CondReady)
+	if ready == nil || ready.Reason != "WorkloadRejected" {
+		t.Errorf("Ready is %+v, want False/WorkloadRejected", ready)
+	}
+}
+
+// TestAConfirmedTerminatingCauseReportsNamespaceUnavailable pins the
+// confirmed termination path: when the error carries NamespaceTerminatingCause
+// AND the uncached read confirms the namespace is terminating, we get
+// Pending/RunNamespaceUnavailable, not WorkloadRejected.
+func TestAConfirmedTerminatingCauseReportsNamespaceUnavailable(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlconfterm")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlconfterm", rev)}
+
+	// Use a client that refuses the Deployment create with NamespaceTerminatingCause
+	// AND confirms the namespace is terminating on the uncached read.
+	refusing := &terminatingNamespaceRefuserWithConfirmation{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+
+	var res ctrl.Result
+	for i := 0; i < 4 && !refusing.refused; i++ {
+		var err error
+		res, err = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+		if err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !refusing.refused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	if ready == nil {
+		t.Fatalf("no Ready condition: %+v", got.Status.Conditions)
+	}
+	// Must be RunNamespaceUnavailable, NOT WorkloadRejected.
+	if ready.Reason != "RunNamespaceUnavailable" {
+		t.Errorf("Ready.Reason is %q, want RunNamespaceUnavailable", ready.Reason)
+	}
+	runNSCond := condition(got, assaydv1alpha1.CondRunNamespaceUnavailable)
+	if runNSCond == nil || runNSCond.Reason != "Terminating" {
+		t.Errorf("RunNamespaceUnavailable is %+v, want True/Terminating", runNSCond)
+	}
+	if got.Status.Phase != assaydv1alpha1.PhasePending {
+		t.Errorf("phase is %q, want %q", got.Status.Phase, assaydv1alpha1.PhasePending)
+	}
+	// The message must NOT carry raw error text.
+	if strings.Contains(ready.Message, "content") {
+		t.Errorf("the message carries raw error text: %s", ready.Message)
+	}
+	// The requeue should be short (5s).
+	if res.RequeueAfter != 5*time.Second {
+		t.Errorf("requeue is %v, want 5s for a confirmed terminating namespace", res.RequeueAfter)
+	}
+}
+
+// seedGatewayReports seeds standing PolicyApplyIncomplete and PolicyCompileFailed
+// conditions into the Agent's status.
+func seedGatewayReports(t *testing.T, a *assaydv1alpha1.Agent) {
+	t.Helper()
+	live := liveAgentPtr(t, a)
+	now := metav1.Now()
+	live.Status.Conditions = append(live.Status.Conditions,
+		metav1.Condition{
+			Type:               string(assaydv1alpha1.CondPolicyApplyIncomplete),
+			Status:             metav1.ConditionTrue,
+			Reason:             "TestSeeded",
+			Message:            "seeded for carry test",
+			LastTransitionTime: now,
+		},
+		metav1.Condition{
+			Type:               string(assaydv1alpha1.CondPolicyCompileFailed),
+			Status:             metav1.ConditionTrue,
+			Reason:             "TestSeeded",
+			Message:            "seeded for carry test",
+			LastTransitionTime: now,
+		},
+	)
+	if err := k8s.Status().Update(context.Background(), live); err != nil {
+		t.Fatalf("seed gateway reports: %v", err)
+	}
+}
+
+// TestAnInvalidWorkloadRefusalRequestsNoRequeue pins finding 3: an Invalid
+// refusal requests no delay (zero RequeueAfter) when no tool retry is pending.
+func TestAnInvalidWorkloadRefusalRequestsNoRequeue(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlinvalidnoreq")
+	rev := revision.MustHash(a.Spec)
+	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlinvalidnoreq", rev)}
+
+	refusing := &invalidDeploymentRefuser{Client: k8s, at: key}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+	var res ctrl.Result
+	for i := 0; i < 4 && !refusing.refused; i++ {
+		var err error
+		if res, err = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !refusing.refused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+	// Invalid must request no delay.
+	if res.RequeueAfter != 0 {
+		t.Errorf("Invalid requeues after %v, want 0: only a spec edit can fix it", res.RequeueAfter)
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	if ready == nil || ready.Reason != "WorkloadRejected" {
+		t.Fatalf("Ready is %+v, want False/WorkloadRejected", ready)
+	}
+	if !strings.Contains(ready.Message, "(Invalid)") {
+		t.Errorf("the message does not name the error class: %s", ready.Message)
+	}
+}
+
+// invalidDeploymentRefuser refuses the Deployment create with an Invalid error.
+type invalidDeploymentRefuser struct {
+	client.Client
+	at      types.NamespacedName
+	refused bool
+}
+
+func (c *invalidDeploymentRefuser) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.at.Name && dep.Namespace == c.at.Namespace {
+		c.refused = true
+		return apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, dep.Name,
+			nil)
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// TestAStatusConflictOnWorkloadRejectedReturnsTheError pins finding 3:
+// a status-update conflict must return the error for queue backoff, not swallow it.
+func TestAStatusConflictOnWorkloadRejectedReturnsTheError(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlstatusconflict")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlstatusconflict", rev)}
+
+	// A client that refuses the Deployment create (Forbidden) and then returns
+	// Conflict on the Agent status update.
+	refusing := &deploymentRefuserWithStatusConflict{Client: k8s, depKey: depKey, agentKey: client.ObjectKeyFromObject(a)}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+	var last error
+	for i := 0; i < 4 && !refusing.depRefused; i++ {
+		_, last = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	}
+	if !refusing.depRefused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+	if !refusing.statusConflict {
+		t.Fatal("setup: the status update conflict was never reached")
+	}
+	// The status conflict must be returned.
+	if !apierrors.IsConflict(last) {
+		t.Errorf("the status conflict returned %v, want the Conflict error for queue backoff", last)
+	}
+}
+
+// deploymentRefuserWithStatusConflict refuses the Deployment create and then
+// returns Conflict on the Agent status update.
+type deploymentRefuserWithStatusConflict struct {
+	client.Client
+	depKey         types.NamespacedName
+	agentKey       types.NamespacedName
+	depRefused     bool
+	statusConflict bool
+}
+
+func (c *deploymentRefuserWithStatusConflict) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.depKey.Name && dep.Namespace == c.depKey.Namespace {
+		c.depRefused = true
+		return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, dep.Name,
+			fmt.Errorf("refused for test"))
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c *deploymentRefuserWithStatusConflict) Status() client.SubResourceWriter {
+	return &statusConflictWriter{SubResourceWriter: c.Client.Status(), c: c}
+}
+
+type statusConflictWriter struct {
+	client.SubResourceWriter
+	c *deploymentRefuserWithStatusConflict
+}
+
+func (w *statusConflictWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	if a, ok := obj.(*assaydv1alpha1.Agent); ok && a.Name == w.c.agentKey.Name && a.Namespace == w.c.agentKey.Namespace {
+		if w.c.depRefused && !w.c.statusConflict {
+			w.c.statusConflict = true
+			return apierrors.NewConflict(schema.GroupResource{Group: "assayd.dev", Resource: "agents"}, a.Name,
+				fmt.Errorf("the object has been modified"))
+		}
+	}
+	return w.SubResourceWriter.Update(ctx, obj, opts...)
 }

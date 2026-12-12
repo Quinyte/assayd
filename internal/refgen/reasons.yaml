@@ -1960,9 +1960,11 @@ reasons:
     operator: >-
       Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design
       03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, and writes status.
-      An Invalid refusal returns with no error and no requeue, so there is no
-      backoff retry; any other refusal requests a one-minute requeue. A
-      status-update conflict or a watch event can change the actual timing.
+      An Invalid refusal requests no requeue (zero `RequeueAfter`), because only
+      a spec edit can fix it. Any other `WorkloadRejected` refusal requests a
+      one-minute requeue (`RefusedServiceRecheck`). A pending tool retry still
+      yields 5 s (agent_controller.go ~388). A status-update conflict returns
+      the error for queue backoff; a watch event can shorten the timing.
       NOTE: a ValidatingAdmissionPolicy can also return Invalid. In that case,
       fixing the policy produces no event this operator watches, so an Invalid
       from a VAP can stay until the manager's resync (~10 h) or until the spec
