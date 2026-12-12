@@ -25,8 +25,9 @@ import (
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// Design 03 A90, #155: the message names the error's class, not its varying
-// text, so a failure that persists writes status on no pass after the first.
+// Design 03 A90, #155: the message names only the operation and the revision,
+// not the error's varying text or class, so a failure that persists writes
+// status on no pass after the first.
 // The control case — a stable text — passes; the varying text fails under a
 // mutation that restores `%v` in the message.
 
@@ -70,6 +71,8 @@ func (c *alternatingClassDeploymentCreate) Create(ctx context.Context, obj clien
 			return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, dep.Name,
 				fmt.Errorf("policy refused"))
 		case 2:
+			return apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, dep.Name, nil)
+		default: // 0, 3, 6, ...
 			// Webhook-style 400 Bad Request.
 			return &apierrors.StatusError{
 				ErrStatus: metav1.Status{
@@ -79,16 +82,14 @@ func (c *alternatingClassDeploymentCreate) Create(ctx context.Context, obj clien
 					Message: "webhook denied the request",
 				},
 			}
-		default: // 0, 3, 6, ...
-			return apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, dep.Name, nil)
 		}
 	}
 	return c.Client.Create(ctx, obj, opts...)
 }
 
 // TestAVaryingWorkloadRefusalDoesNotLoopThroughTheManager pins #155 for the
-// workload path: the message names the error's class, not its text, so a
-// varying text does not drive a status-write loop.
+// workload path: the message names neither the error's text nor its class, so
+// a varying text does not drive a status-write loop.
 func TestAVaryingWorkloadRefusalDoesNotLoopThroughTheManager(t *testing.T) {
 	for _, c := range varyingCases {
 		t.Run(c.name, func(t *testing.T) {
@@ -175,6 +176,12 @@ func TestAnAlternatingClassRefusalDoesNotLoop(t *testing.T) {
 	stop()
 	t.Logf("alternating-class refusal through the manager: %d status writes since the first, %d create attempts (%d after it)",
 		w, calls, calls-c0)
+	// The first refusal is Forbidden; the write it causes brings a second
+	// pass, whose refusal is Invalid. Without that second attempt nothing
+	// alternated, and a zero count would prove nothing.
+	if calls < 2 {
+		t.Fatalf("only %d create attempts: the refusal never changed class, so the row measured nothing", calls)
+	}
 	if w != 0 {
 		t.Errorf("%d status writes since the first WorkloadRejected while the refusal's class alternated; "+
 			"the message must not vary with the class", w)
@@ -1044,27 +1051,36 @@ type terminatingCauseCreateRefuserActiveNS struct {
 	depKey  types.NamespacedName
 	runNS   string
 	refused bool
+	// code, when set, replaces the 403 Forbidden; noCause drops the
+	// NamespaceTerminatingCause. Each makes the refusal fail one guard.
+	code    int32
+	noCause bool
 }
 
 func (c *terminatingCauseCreateRefuserActiveNS) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.depKey.Name && dep.Namespace == c.depKey.Namespace {
 		c.refused = true
-		return &apierrors.StatusError{
-			ErrStatus: metav1.Status{
-				Status:  metav1.StatusFailure,
-				Code:    403,
-				Reason:  metav1.StatusReasonForbidden,
-				Message: fmt.Sprintf("namespace %s is being terminated", c.depKey.Namespace),
-				Details: &metav1.StatusDetails{
-					Name: c.depKey.Namespace,
-					Kind: "Namespace",
-					Causes: []metav1.StatusCause{{
-						Type:    corev1.NamespaceTerminatingCause,
-						Message: "namespace is terminating",
-					}},
-				},
+		st := metav1.Status{
+			Status:  metav1.StatusFailure,
+			Code:    403,
+			Reason:  metav1.StatusReasonForbidden,
+			Message: fmt.Sprintf("namespace %s is being terminated", c.depKey.Namespace),
+			Details: &metav1.StatusDetails{
+				Name: c.depKey.Namespace,
+				Kind: "Namespace",
+				Causes: []metav1.StatusCause{{
+					Type:    corev1.NamespaceTerminatingCause,
+					Message: "namespace is terminating",
+				}},
 			},
 		}
+		if c.code != 0 {
+			st.Code, st.Reason = c.code, metav1.StatusReasonBadRequest
+		}
+		if c.noCause {
+			st.Details.Causes = nil
+		}
+		return &apierrors.StatusError{ErrStatus: st}
 	}
 	return c.Client.Create(ctx, obj, opts...)
 }
@@ -1076,6 +1092,50 @@ func (c *terminatingCauseCreateRefuserActiveNS) Get(ctx context.Context, key cli
 		return c.Client.Get(ctx, key, obj, opts...)
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// The termination wait needs all three: a Forbidden refusal, the
+// NamespaceTerminatingCause, and a live read showing deletion. Here the live
+// read shows deletion, and one of the other two is missing: a webhook-style
+// 400 that carries the cause, and a 403 without it. Each must be reported as
+// the ordinary refusal it is.
+func TestTerminationGuardRequiresForbiddenAndTheCause(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int32
+		noCause bool
+	}{
+		{"a 400 carrying the cause", 400, false},
+		{"a 403 without the cause", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := newNamespace(t)
+			name := "wlguard400"
+			if tc.noCause {
+				name = "wlguardnocause"
+			}
+			a := noneAgent(t, ns, name)
+			rev := revision.MustHash(a.Spec)
+			depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName(name, rev)}
+			refusing := &terminatingCauseCreateRefuserActiveNS{Client: k8s, depKey: depKey, runNS: runNS(ns),
+				code: tc.code, noCause: tc.noCause}
+			r := newGatewayReconciler("assayd-gateway", "assayd")
+			r.Client = refusing
+			r.Reader = &nsViewReader{Reader: k8s, runNS: runNS(ns), terminating: true, enable: true}
+			for i := 0; i < 5 && !refusing.refused; i++ {
+				if _, err := r.Reconcile(context.Background(),
+					ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+					t.Fatalf("pass %d returned an error: %v", i, err)
+				}
+			}
+			if !refusing.refused {
+				t.Fatal("setup: the Deployment create was never refused")
+			}
+			if ready := condition(liveAgentPtr(t, a), assaydv1alpha1.CondReady); ready == nil || ready.Reason != "WorkloadRejected" {
+				t.Errorf("Ready is %+v, want False/WorkloadRejected: %s does not show termination", ready, tc.name)
+			}
+		})
+	}
 }
 
 // TestTerminationConfirmationIgnoresCachedView pins the reverse: the cached

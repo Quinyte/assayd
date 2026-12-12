@@ -988,8 +988,8 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			// Deployment this operator could not READ is its own access, not the
 			// render, and keeps the returned error (rule 8).
 			//
-			// The message names the operation, the revision, and the error's class
-			// (design 03 A90, #155). It does not carry the raw error text, because
+			// The message names only the operation and the revision (design 03
+			// A90, #155). It does not carry the raw error text, because
 			// an admission webhook can put a request ID or timestamp in each
 			// response: equalStatus compares messages and the Agent watch has no
 			// predicate, so a varying message drives a status-write loop. The full
@@ -1002,13 +1002,19 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			// message on every pass. `equalStatus` sees each change, and the
 			// Agent watch requeues immediately — a status-write loop.
 			//
-			// Log the class and code at Info for diagnosis; keep the message
-			// deterministic from the reconciler's own inputs.
+			// Log the status reason and HTTP code at Info for diagnosis; keep the
+			// message deterministic from the reconciler's own inputs.
+			var code int32
+			var st apierrors.APIStatus
+			if errors.As(refused.cause, &st) {
+				code = st.Status().Code
+			}
 			log.FromContext(ctx).Info("Deployment write refused by API server",
 				"revision", desired, "verb", refused.verb,
-				"class", errorClass(refused.cause), "error", refused.cause.Error())
+				"reason", string(apierrors.ReasonForError(refused.cause)), "code", code,
+				"error", refused.cause.Error())
 			msg := fmt.Sprintf("the Deployment %s for revision %s was refused by the API server; "+
-				"the operator logs carry the error and its class",
+				"the operator logs carry the error with its reason and HTTP code",
 				refused.verb, desired)
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", msg)
 			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", msg)
@@ -1854,27 +1860,6 @@ func rejectedByAPIServer(err error) bool {
 	return errors.As(err, &status)
 }
 
-// errorClass names an API error's class for logging. It is not used in the
-// condition message, because two webhook replicas can return different classes
-// for the same denial, and that would drive a status-write loop.
-func errorClass(err error) string {
-	switch {
-	case apierrors.IsInvalid(err):
-		return "Invalid"
-	case apierrors.IsForbidden(err):
-		return "Forbidden"
-	case apierrors.IsUnauthorized(err):
-		return "Unauthorized"
-	case apierrors.IsBadRequest(err):
-		return "BadRequest"
-	}
-	var st apierrors.APIStatus
-	if errors.As(err, &st) {
-		return fmt.Sprintf("HTTP %d", st.Status().Code)
-	}
-	return "unknown"
-}
-
 // namespaceIsTerminating confirms that the run namespace is actually
 // terminating, with an uncached read. A webhook can forge
 // NamespaceTerminatingCause with varying text; trusting the error alone
@@ -1882,9 +1867,10 @@ func errorClass(err error) string {
 func (r *AgentReconciler) namespaceIsTerminating(ctx context.Context, runNS string) bool {
 	var ns corev1.Namespace
 	if err := r.reader().Get(ctx, types.NamespacedName{Name: runNS}, &ns); err != nil {
-		// NotFound means the namespace is gone, which is fine — it was
-		// terminating and finished. Any other error is unexpected; log it
-		// and fall back to the generic refusal path.
+		// A failed live read cannot confirm termination, so the refusal is
+		// reported as the ordinary refusal it is. A NotFound is not proof
+		// either: the name may never have been created by this operator.
+		// Any other error is logged.
 		if !apierrors.IsNotFound(err) {
 			log.FromContext(ctx).Info("uncached namespace read failed during termination confirmation",
 				"namespace", runNS, "error", err.Error())

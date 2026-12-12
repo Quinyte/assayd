@@ -1952,11 +1952,14 @@ reasons:
       Forbidden from an admission policy or webhook over `deployments`, and
       equally an RBAC Forbidden or an Unauthorized on the write. A refused READ
       of the Deployment is not this reason: its error is returned and no status
-      is written for it. The condition message names the operation (`create` or
+      is written for it. Nor is a Forbidden create that carries
+      `NamespaceTerminatingCause` when a live read of the run namespace confirms
+      it is being deleted: that is reported as `Pending/RunNamespaceUnavailable`
+      (design 02 A87). The condition message names the operation (`create` or
       `converge`) and the revision; it does not carry the error's class or the
       raw text, because two webhook replicas can return different classes, and
       a varying message would drive a status-write loop (design 03 A90, #155).
-      The class and HTTP code are logged at Info.
+      The status reason and HTTP code are logged at Info with the full error.
     operator: >-
       Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design
       03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, and writes status.
