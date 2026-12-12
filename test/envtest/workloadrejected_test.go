@@ -554,6 +554,46 @@ func TestAConfirmedTerminatingCauseReportsNamespaceUnavailable(t *testing.T) {
 	}
 }
 
+// The confirmed-termination exit also runs before the -auth step, so it must
+// carry a standing Gateway report rather than drop it unchecked (the review
+// of #91's second round, MAJOR 2).
+func TestAConfirmedTerminatingExitCarriesGatewayReport(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wltermcarry")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wltermcarry", rev)}
+	refusing := &terminatingNamespaceRefuserWithConfirmation{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+	pass := func(phase string) {
+		t.Helper()
+		refusing.refused = false
+		for i := 0; i < 4 && !refusing.refused; i++ {
+			if _, err := r.Reconcile(context.Background(),
+				ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+				t.Fatalf("%s pass %d returned an error: %v", phase, i, err)
+			}
+		}
+		if !refusing.refused {
+			t.Fatalf("setup: the Deployment create was never refused (%s)", phase)
+		}
+	}
+	pass("first")
+	seedGatewayReports(t, a)
+	pass("carry")
+
+	got := liveAgentPtr(t, a)
+	if ready := condition(got, assaydv1alpha1.CondReady); ready == nil || ready.Reason != "RunNamespaceUnavailable" {
+		t.Fatalf("Ready is %+v, want False/RunNamespaceUnavailable: the termination exit was not taken", ready)
+	}
+	if condition(got, assaydv1alpha1.CondPolicyApplyIncomplete) == nil {
+		t.Errorf("PolicyApplyIncomplete was dropped by the termination exit: %+v", got.Status.Conditions)
+	}
+	if condition(got, assaydv1alpha1.CondPolicyCompileFailed) == nil {
+		t.Errorf("PolicyCompileFailed was dropped by the termination exit: %+v", got.Status.Conditions)
+	}
+}
+
 // seedGatewayReports seeds standing PolicyApplyIncomplete and PolicyCompileFailed
 // conditions into the Agent's status.
 func seedGatewayReports(t *testing.T, a *assaydv1alpha1.Agent) {
@@ -605,7 +645,7 @@ func TestAnInvalidWorkloadRefusalRequestsNoRequeue(t *testing.T) {
 	}
 	// Invalid must request no delay.
 	if res.RequeueAfter != 0 {
-		t.Errorf("Invalid requeues after %v, want 0: only a spec edit can fix it", res.RequeueAfter)
+		t.Errorf("Invalid requeues after %v, want 0: the workload exit requests no requeue for Invalid", res.RequeueAfter)
 	}
 
 	got := liveAgentPtr(t, a)
@@ -635,16 +675,29 @@ func (c *invalidDeploymentRefuser) Create(ctx context.Context, obj client.Object
 }
 
 // TestAStatusConflictOnWorkloadRejectedReturnsTheError pins finding 3:
-// a status-update conflict must return the error for queue backoff, not swallow it.
+// a status-update conflict must return the error for queue backoff, not swallow
+// it, on both report arms: Forbidden (requeue 1m) and Invalid (no requeue).
 func TestAStatusConflictOnWorkloadRejectedReturnsTheError(t *testing.T) {
-	ns := newNamespace(t)
-	a := noneAgent(t, ns, "wlstatusconflict")
-	rev := revision.MustHash(a.Spec)
-	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlstatusconflict", rev)}
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			statusConflictReturned(t, invalid)
+		})
+	}
+}
 
-	// A client that refuses the Deployment create (Forbidden) and then returns
-	// Conflict on the Agent status update.
-	refusing := &deploymentRefuserWithStatusConflict{Client: k8s, depKey: depKey, agentKey: client.ObjectKeyFromObject(a)}
+func statusConflictReturned(t *testing.T, invalid bool) {
+	ns := newNamespace(t)
+	name := "wlstatusconflict"
+	if invalid {
+		name = "wlstatusconflictinv"
+	}
+	a := noneAgent(t, ns, name)
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName(name, rev)}
+
+	// A client that refuses the Deployment create (Forbidden, or Invalid) and
+	// then returns Conflict on the Agent status update.
+	refusing := &deploymentRefuserWithStatusConflict{Client: k8s, depKey: depKey, agentKey: client.ObjectKeyFromObject(a), invalid: invalid}
 	r := newGatewayReconciler("assayd-gateway", "assayd")
 	r.Client = refusing
 	var last error
@@ -670,6 +723,7 @@ type deploymentRefuserWithStatusConflict struct {
 	client.Client
 	depKey         types.NamespacedName
 	agentKey       types.NamespacedName
+	invalid        bool
 	depRefused     bool
 	statusConflict bool
 }
@@ -677,6 +731,9 @@ type deploymentRefuserWithStatusConflict struct {
 func (c *deploymentRefuserWithStatusConflict) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.depKey.Name && dep.Namespace == c.depKey.Namespace {
 		c.depRefused = true
+		if c.invalid {
+			return apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, dep.Name, nil)
+		}
 		return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, dep.Name,
 			fmt.Errorf("refused for test"))
 	}
