@@ -149,31 +149,39 @@ func TestAnAlternatingClassRefusalDoesNotLoop(t *testing.T) {
 	rev := revision.MustHash(a.Spec)
 	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("altclass", rev)}
 
-	// Use a direct reconciler loop so we can control the number of iterations.
-	refusing := &alternatingClassDeploymentCreate{Client: k8s, at: key}
-	r := newGatewayReconciler("assayd-gateway", "assayd")
-	r.Client = refusing
-
-	// Drive 6 reconcile iterations to cycle through all 3 classes twice.
-	for i := 0; i < 6; i++ {
-		if _, err := r.Reconcile(context.Background(),
-			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
-			t.Fatalf("pass %d returned an error: %v", i, err)
-		}
+	// Through a real manager, as the loop it guards against runs there: each
+	// pass's refusal cycles Forbidden, a webhook-style 400, and Invalid. A
+	// message carrying the class would change on every pass, each write would
+	// enqueue the next pass through the Agent watch, and the count would climb.
+	mgr := newTestManager(t)
+	refusing := &alternatingClassDeploymentCreate{Client: mgr.GetClient(), at: key}
+	writes := &agentStatusWrites{Client: refusing, from: func(live *assaydv1alpha1.Agent) bool {
+		ready := condition(live, assaydv1alpha1.CondReady)
+		return ready != nil && ready.Reason == "WorkloadRejected"
+	}}
+	r, err := controller.NewAgentReconciler(writes, mgr.GetAPIReader(), mgr.GetScheme(), operatorNamespace,
+		func() bool { return false }, labelAuthorityPresent, controller.InjectedEnvConfig{}, controller.GatewayConfig{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("Alternating class refusal: %d Deployment create attempts", refusing.calls.Load())
-	// At least 3 attempts means we saw all three classes.
-	if refusing.calls.Load() < 3 {
-		t.Errorf("only %d Deployment create attempts; expected at least 3 to cycle through all classes", refusing.calls.Load())
+	if err := r.SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	stop := startStoppable(t, mgr)
+	w0 := writes.baseline(t, "WorkloadRejected naming the refusal")
+	c0 := refusing.calls.Load()
+	time.Sleep(5 * time.Second)
+	w, calls := writes.n.Load()-w0, refusing.calls.Load()
+	stop()
+	t.Logf("alternating-class refusal through the manager: %d status writes since the first, %d create attempts (%d after it)",
+		w, calls, calls-c0)
+	if w != 0 {
+		t.Errorf("%d status writes since the first WorkloadRejected while the refusal's class alternated; "+
+			"the message must not vary with the class", w)
 	}
 	ready := condition(liveAgent(t, a), assaydv1alpha1.CondReady)
-	if !strings.Contains(ready.Message, "was refused by the API server") {
-		t.Errorf("the message does not say the write was refused: %s", ready.Message)
-	}
-	// The message must NOT carry any class indicator.
-	if strings.Contains(ready.Message, "Forbidden") || strings.Contains(ready.Message, "Invalid") ||
-		strings.Contains(ready.Message, "HTTP") || strings.Contains(ready.Message, "400") {
-		t.Errorf("the message carries the error class, which can vary: %s", ready.Message)
+	if ready == nil || !strings.Contains(ready.Message, "was refused by the API server") {
+		t.Errorf("Ready does not say the write was refused: %+v", ready)
 	}
 }
 
@@ -918,8 +926,8 @@ func (c *terminatingCauseUpdateRefuser) Update(ctx context.Context, obj client.O
 				Reason:  metav1.StatusReasonForbidden,
 				Message: fmt.Sprintf("unable to update content in namespace %s because it is being terminated", c.depKey.Namespace),
 				Details: &metav1.StatusDetails{
-					Name:  c.depKey.Namespace,
-					Kind:  "Namespace",
+					Name: c.depKey.Namespace,
+					Kind: "Namespace",
 					Causes: []metav1.StatusCause{{
 						Type:    corev1.NamespaceTerminatingCause,
 						Message: "namespace is terminating",
@@ -1048,8 +1056,8 @@ func (c *terminatingCauseCreateRefuserActiveNS) Create(ctx context.Context, obj 
 				Reason:  metav1.StatusReasonForbidden,
 				Message: fmt.Sprintf("namespace %s is being terminated", c.depKey.Namespace),
 				Details: &metav1.StatusDetails{
-					Name:  c.depKey.Namespace,
-					Kind:  "Namespace",
+					Name: c.depKey.Namespace,
+					Kind: "Namespace",
 					Causes: []metav1.StatusCause{{
 						Type:    corev1.NamespaceTerminatingCause,
 						Message: "namespace is terminating",
