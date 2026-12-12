@@ -18,8 +18,10 @@
 #     controller), the Makefile, or test/mcpserver; the weekly run covers
 #     those;
 #   - by hand (workflow_dispatch).
-# It is not a required check. A pull request it does not trigger shows no
-# result for it, which is not a pass.
+# It is not a required check, and cannot usefully be one: a required check
+# from a path-filtered workflow blocks every pull request it does not run on.
+# A pull request it does not trigger shows no result for it, which is not a
+# pass.
 name: conformance-cluster
 
 on:
