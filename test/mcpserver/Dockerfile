@@ -21,9 +21,9 @@ COPY test/mcpserver/ test/mcpserver/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/mcpserver ./test/mcpserver
 
-# gcr.io/distroless/static-debian12:nonroot — pinned by digest for the reason
-# ADR-0019 gives: a tag is not content.
-FROM gcr.io/distroless/static-debian12@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+# Pinned by digest for the reason ADR-0019 gives: a tag is not content. The
+# `:nonroot` tag beside the digest is what Dependabot tracks (#258–#260).
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 WORKDIR /
 COPY --from=build /out/mcpserver /mcpserver
 # The chart asserts runAsNonRoot and the operator renders a read-only root
