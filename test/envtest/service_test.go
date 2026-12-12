@@ -2310,8 +2310,12 @@ func TestAForbiddenWorkloadCreateIsReportedAsWorkloadRejected(t *testing.T) {
 	if got.Status.Phase != assaydv1alpha1.PhaseDegraded {
 		t.Errorf("phase is %q, want %q", got.Status.Phase, assaydv1alpha1.PhaseDegraded)
 	}
-	if !strings.Contains(ready.Message, "every Deployment must carry a cost-centre label") {
-		t.Errorf("the message does not carry what the API server said: %s", ready.Message)
+	// The message names the error's class, not its text (#155, design 03 A90).
+	if !strings.Contains(ready.Message, "(Forbidden)") {
+		t.Errorf("the message does not name the error class: %s", ready.Message)
+	}
+	if strings.Contains(ready.Message, "every Deployment must carry a cost-centre label") {
+		t.Errorf("the message carries the raw error text, which can vary: %s", ready.Message)
 	}
 }
 

@@ -578,7 +578,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// what it has no record of — rebuilding R1's pod template needs R1's spec,
 	// and status.revisions[] is not on the CRD. Correcting it from the current
 	// spec is exactly the defect above.
-res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material)
+	res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material)
 	if stop {
 		return res, err
 	}
@@ -950,30 +950,64 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			return ctrl.Result{}, true, r.reportCollision(ctx, agent, status, conds, collision)
 		}
 		if refused := (*workloadWriteError)(nil); errors.As(err, &refused) && rejectedByAPIServer(refused.cause) {
+			// A namespace that went Terminating between ensureRunNamespace and
+			// this create is a wait, not a rejected render: the next pass meets
+			// check 12 and the handler takes over.
+			if isNamespaceTerminating(refused.cause) {
+				msg := fmt.Sprintf("run namespace %s is being deleted; waiting for it to be gone: %v", runNS, refused.cause)
+				conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, ReasonTerminating, msg)
+				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RunNamespaceUnavailable", msg)
+				status.Phase = assaydv1alpha1.PhasePending
+				status.Conditions = conds.merge(agent.Status.Conditions)
+				status.ObservedGeneration = agent.Generation
+				if werr := r.writeStatus(ctx, agent, status); werr != nil {
+					return ctrl.Result{}, true, werr
+				}
+				return ctrl.Result{RequeueAfter: 5 * time.Second}, true, nil
+			}
+
 			// The API server rejected the rendered workload. Returning a bare error
 			// here retried forever and wrote NO status, so the Agent sat at an empty
 			// phase with nothing said — the silent degraded path NFR-8 forbids, and
 			// the one an operator is least able to diagnose because the reason lives
-			// only in operator logs. A rejected render is a spec the user can fix.
+			// only in operator logs.
 			//
 			// NOT `IsInvalid` alone, which is what this branch read: a Forbidden
 			// from an admission policy over deployments fell through to the bare
 			// return (design 02 A78 recorded it). And only a refused WRITE: a
 			// Deployment this operator could not READ is its own access, not the
 			// render, and keeps the returned error (rule 8).
-			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", err.Error())
-			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", err.Error())
+			//
+			// The message names the operation, the revision, and the error's class
+			// (design 03 A90, #155). It does not carry the raw error text, because
+			// an admission webhook can put a request ID or timestamp in each
+			// response: equalStatus compares messages and the Agent watch has no
+			// predicate, so a varying message drives a status-write loop. The full
+			// error is logged at Info.
+			//
+			// Forbidden alone cannot tell RBAC from admission, so the message says
+			// the Deployment write was denied, not an admission-specific remedy.
+			log.FromContext(ctx).Info("Deployment write refused by API server",
+				"revision", desired, "verb", refused.verb, "error", refused.cause.Error())
+			msg := fmt.Sprintf("the Deployment %s for revision %s was denied (%s); "+
+				"check the operator logs for the full error",
+				refused.verb, desired, writeErrorClass(refused.cause))
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", msg)
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", msg)
 			// Another exit before the -auth step: see carryGatewayReport.
 			r.carryGatewayReport(conds, agent)
 			status.Phase = assaydv1alpha1.PhaseDegraded
 			status.Conditions = conds.merge(agent.Status.Conditions)
 			status.ObservedGeneration = agent.Generation
 			if apierrors.IsInvalid(refused.cause) {
+				// An Invalid render changes only when the spec does, and that is
+				// a watch event. A ValidatingAdmissionPolicy can also return
+				// Invalid, in which case fixing the policy produces no event the
+				// operator watches; that is stated in reasons.yaml.
 				return ctrl.Result{}, true, r.writeStatus(ctx, agent, status)
 			}
-			// An Invalid render changes only when the spec does, and that is a
-			// watch event. A policy or a role that refused the write is fixed
-			// somewhere this operator does not watch, so the write is tried again.
+			// A policy or a role that refused the write is fixed somewhere this
+			// operator does not watch, so the write is tried again.
 			return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
 				true, r.writeStatus(ctx, agent, status)
 		}
@@ -1800,6 +1834,26 @@ func rejectedByAPIServer(err error) bool {
 	// transport failure carries no status and is left to the caller's retry.
 	var status apierrors.APIStatus
 	return errors.As(err, &status)
+}
+
+// writeErrorClass names an API write error's class, which is stable from pass
+// to pass where its text is not (design 03 A90, #155). Like readErrorClass but
+// for create/update operations; it adds Invalid, which is unreachable from a
+// read.
+func writeErrorClass(err error) string {
+	switch {
+	case apierrors.IsInvalid(err):
+		return "Invalid"
+	case apierrors.IsForbidden(err):
+		return "Forbidden"
+	case apierrors.IsUnauthorized(err):
+		return "Unauthorized"
+	case apierrors.IsConflict(err):
+		return "Conflict"
+	case apierrors.IsAlreadyExists(err):
+		return "AlreadyExists"
+	}
+	return "an error of another class"
 }
 
 // activeRevisionUnaddressable returns a message when the ACTIVE revision is not

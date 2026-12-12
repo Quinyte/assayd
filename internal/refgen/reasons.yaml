@@ -1952,13 +1952,21 @@ reasons:
       Forbidden from an admission policy or webhook over `deployments`, and
       equally an RBAC Forbidden or an Unauthorized on the write. A refused READ
       of the Deployment is not this reason: its error is returned and no status
-      is written for it.
+      is written for it. The condition message names the operation (`create` or
+      `converge`), the revision, and the error's class; it does not carry the
+      raw error text, because an admission webhook can put a request ID or
+      timestamp in each response, and a varying message would drive a
+      status-write loop (design 03 A90, #155).
     operator: >-
       Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design
       03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, and writes status.
       An Invalid refusal returns with no error and no requeue, so there is no
-      backoff retry; any other refusal re-checks after `RefusedServiceRecheck`
-      (one minute).
+      backoff retry; any other refusal requests a one-minute requeue. A
+      status-update conflict or a watch event can change the actual timing.
+      NOTE: a ValidatingAdmissionPolicy can also return Invalid. In that case,
+      fixing the policy produces no event this operator watches, so an Invalid
+      from a VAP can stay until the manager's resync (~10 h) or until the spec
+      is edited.
     traffic: not-withdrawn
 
   - reason: WorkloadUnavailable
