@@ -1946,11 +1946,30 @@ reasons:
 
   - reason: WorkloadRejected
     state: >-
-      The API server refused the Deployment the operator rendered for a revision,
-      with an Invalid error.
+      The API server answered this operator's create or update of the Deployment
+      it rendered for a revision with a status error that is not on the
+      transient list `ServiceRejected` names. That is an Invalid render, a
+      Forbidden from an admission policy or webhook over `deployments`, and
+      equally an RBAC Forbidden or an Unauthorized on the write. A refused READ
+      of the Deployment is not this reason: its error is returned and no status
+      is written for it. Nor is a Forbidden create that carries
+      `NamespaceTerminatingCause` when a live read of the run namespace confirms
+      it is being deleted: that is reported as `Pending/RunNamespaceUnavailable`
+      (design 02 A87). The condition message names the operation (`create` or
+      `converge`) and the revision; it does not carry the error's class or the
+      raw text, because two webhook replicas can return different classes, and
+      a varying message would drive a status-write loop (design 03 A90, #155).
+      The status reason and HTTP code are logged at Info with the full error.
     operator: >-
-      Sets `Ready=False`, `Degraded=True` and phase `Degraded`, writes status and
-      returns with no error, so there is no backoff retry.
+      Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design
+      03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, and writes status.
+      An Invalid refusal requests no requeue (zero `RequeueAfter`): it is
+      usually fixed by a spec edit, which is a watched event, but can come from
+      a ValidatingAdmissionPolicy, which is not watched. Any other
+      `WorkloadRejected` refusal requests a one-minute requeue
+      (`RefusedServiceRecheck`). A pending tool retry can still yield 5 s
+      (agent_controller.go ~388). A status-update conflict returns the error
+      for queue backoff; a watch event can shorten the timing.
     traffic: not-withdrawn
 
   - reason: WorkloadUnavailable

@@ -949,20 +949,90 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 		if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
 			return ctrl.Result{}, true, r.reportCollision(ctx, agent, status, conds, collision)
 		}
-		if apierrors.IsInvalid(err) {
+		if refused := (*workloadWriteError)(nil); errors.As(err, &refused) && rejectedByAPIServer(refused.cause) {
+			// A namespace that went Terminating between ensureRunNamespace and
+			// this create is a wait, not a rejected render: the next pass meets
+			// check 12 and the handler takes over. Kubernetes' NamespaceLifecycle
+			// admission emits NamespaceTerminatingCause for CREATES only, with a
+			// Forbidden status. The error's StatusCause alone is not proof: a
+			// webhook can forge that cause with varying text, and trusting the
+			// error drives a status-write loop. Confirm termination with an
+			// uncached read of the namespace.
+			if refused.verb == "create" && apierrors.IsForbidden(refused.cause) &&
+				isNamespaceTerminating(refused.cause) && r.namespaceIsTerminating(ctx, runNS) {
+				log.FromContext(ctx).Info("Deployment create refused because run namespace is terminating",
+					"revision", desired, "namespace", runNS, "error", refused.cause.Error())
+				msg := fmt.Sprintf("run namespace %s is being deleted; waiting for it to be gone", runNS)
+				conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, ReasonTerminating, msg)
+				conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "RunNamespaceUnavailable", msg)
+				// Carry standing gateway reports: this exit is before the -auth step.
+				r.carryGatewayReport(conds, agent)
+				status.Phase = assaydv1alpha1.PhasePending
+				status.Conditions = conds.merge(agent.Status.Conditions)
+				status.ObservedGeneration = agent.Generation
+				if werr := r.writeStatus(ctx, agent, status); werr != nil {
+					return ctrl.Result{}, true, werr
+				}
+				return ctrl.Result{RequeueAfter: 5 * time.Second}, true, nil
+			}
+
 			// The API server rejected the rendered workload. Returning a bare error
 			// here retried forever and wrote NO status, so the Agent sat at an empty
 			// phase with nothing said — the silent degraded path NFR-8 forbids, and
 			// the one an operator is least able to diagnose because the reason lives
-			// only in operator logs. A rejected render is a spec the user can fix.
-			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", err.Error())
-			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", err.Error())
+			// only in operator logs.
+			//
+			// NOT `IsInvalid` alone, which is what this branch read: a Forbidden
+			// from an admission policy over deployments fell through to the bare
+			// return (design 02 A78 recorded it). And only a refused WRITE: a
+			// Deployment this operator could not READ is its own access, not the
+			// render, and keeps the returned error (rule 8).
+			//
+			// The message names only the operation and the revision (design 03
+			// A90, #155). It does not carry the raw error text, because
+			// an admission webhook can put a request ID or timestamp in each
+			// response: equalStatus compares messages and the Agent watch has no
+			// predicate, so a varying message drives a status-write loop. The full
+			// error is logged at Info.
+			//
+			// The message names the operation and revision only. Including the
+			// error's class looked stable (Forbidden, Invalid, ...), but two
+			// webhook replicas that deny the same write with different HTTP
+			// codes, or alternate between Forbidden and Invalid, change the
+			// message on every pass. `equalStatus` sees each change, and the
+			// Agent watch requeues immediately — a status-write loop.
+			//
+			// Log the status reason and HTTP code at Info for diagnosis; keep the
+			// message deterministic from the reconciler's own inputs.
+			// rejectedByAPIServer only admits an error that carries an APIStatus,
+			// so the status read here is always present.
+			var st apierrors.APIStatus
+			errors.As(refused.cause, &st)
+			log.FromContext(ctx).Info("Deployment write refused by API server",
+				"revision", desired, "verb", refused.verb,
+				"reason", string(st.Status().Reason), "code", st.Status().Code,
+				"error", refused.cause.Error())
+			msg := fmt.Sprintf("the Deployment %s for revision %s was refused by the API server; "+
+				"the operator logs carry the error with its reason and HTTP code",
+				refused.verb, desired)
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", msg)
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", msg)
 			// Another exit before the -auth step: see carryGatewayReport.
 			r.carryGatewayReport(conds, agent)
 			status.Phase = assaydv1alpha1.PhaseDegraded
 			status.Conditions = conds.merge(agent.Status.Conditions)
 			status.ObservedGeneration = agent.Generation
-			return ctrl.Result{}, true, r.writeStatus(ctx, agent, status)
+			if apierrors.IsInvalid(refused.cause) {
+				// An Invalid render changes only when the spec does, and that is
+				// a watch event. A ValidatingAdmissionPolicy can also return
+				// Invalid, in which case fixing the policy produces no event the
+				// operator watches; that is stated in reasons.yaml.
+				return ctrl.Result{}, true, r.writeStatus(ctx, agent, status)
+			}
+			// A policy or a role that refused the write is fixed somewhere this
+			// operator does not watch, so the write is tried again.
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck},
+				true, r.writeStatus(ctx, agent, status)
 		}
 		return ctrl.Result{}, true, err
 	}
@@ -1789,6 +1859,26 @@ func rejectedByAPIServer(err error) bool {
 	return errors.As(err, &status)
 }
 
+// namespaceIsTerminating confirms that the run namespace is actually
+// terminating, with an uncached read. A webhook can forge
+// NamespaceTerminatingCause with varying text; trusting the error alone
+// drives a status-write loop.
+func (r *AgentReconciler) namespaceIsTerminating(ctx context.Context, runNS string) bool {
+	var ns corev1.Namespace
+	if err := r.reader().Get(ctx, types.NamespacedName{Name: runNS}, &ns); err != nil {
+		// A failed live read cannot confirm termination, so the refusal is
+		// reported as the ordinary refusal it is. A NotFound is not proof
+		// either: the name may never have been created by this operator.
+		// Any other error is logged.
+		if !apierrors.IsNotFound(err) {
+			log.FromContext(ctx).Info("uncached namespace read failed during termination confirmation",
+				"namespace", runNS, "error", err.Error())
+		}
+		return false
+	}
+	return !ns.DeletionTimestamp.IsZero() || ns.Status.Phase == corev1.NamespaceTerminating
+}
+
 // activeRevisionUnaddressable returns a message when the ACTIVE revision is not
 // the desired one and its Service exists but can carry no traffic, and "" in
 // every other case. It READS and reports; it writes nothing.
@@ -2101,7 +2191,7 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		}
 
 		if err != nil {
-			return fmt.Errorf("create workload %s: %w", desired.Name, err)
+			return &workloadWriteError{verb: "create", name: desired.Name, cause: err}
 		}
 		return nil
 	case err != nil:
@@ -2187,11 +2277,25 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		existing.Spec.Replicas = desired.Spec.Replicas
 		existing.Spec.Template = desired.Spec.Template
 		if err := r.Update(ctx, &existing); err != nil {
-			return fmt.Errorf("converge workload %s: %w", existing.Name, err)
+			return &workloadWriteError{verb: "converge", name: existing.Name, cause: err}
 		}
 	}
 	return nil
 }
+
+// workloadWriteError is a revision Deployment's create or update that failed.
+// It marks the WRITE apart from the read before it, so Reconcile can report a
+// write the API server refused without calling a failed read a rejected render.
+type workloadWriteError struct {
+	verb, name string
+	cause      error
+}
+
+func (e *workloadWriteError) Error() string {
+	return fmt.Sprintf("%s workload %s: %v", e.verb, e.name, e.cause)
+}
+
+func (e *workloadWriteError) Unwrap() error { return e.cause }
 
 // templateEquivalent reports whether a workload already matches what this
 // revision and its current policy fields ask for.
