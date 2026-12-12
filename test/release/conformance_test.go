@@ -53,7 +53,7 @@ func loadConformance(t *testing.T) (conformanceWorkflow, map[string]any) {
 // hack/conformance-cluster.sh (`AGW_VERSION="${AGW_VERSION:-1.4.1}"`) do, and
 // not a line that only reads one, as hack/e2e.sh's
 // `ASSAYD_E2E_AGW_VERSION="${AGW_VERSION}"` does.
-var pinAssignment = regexp.MustCompile(`(?m)^\s*(?::\s+"\$\{)?(?:SLICE_)?(?:AGW|GWAPI)_VERSION(?::=|=)`)
+var pinAssignment = regexp.MustCompile(`(?m)^\s*(?:export\s+)?(?::\s+"\$\{)?(?:SLICE_)?(?:AGW|GWAPI)_VERSION(?::=|=)`)
 
 // matchesPath reports whether a GitHub Actions `paths` filter entry matches
 // a repository-relative file. Only the two shapes this workflow uses are
@@ -78,8 +78,23 @@ func TestConformanceClusterRunsOnAScheduleAndOnPinChanges(t *testing.T) {
 		t.Error("conformance-cluster.yml cannot be started by hand (no workflow_dispatch)")
 	}
 
-	// Every file that sets a pin must trigger the lane. Found by reading the
-	// files, so a pin moved to a new script is caught, not trusted to a list.
+	// The intended filter, entry for entry. A sampled file would accept a
+	// narrowed pattern (two named test files in place of test/conformance/**).
+	want := []string{"hack/lib.sh", "hack/conformance-cluster.sh", "go.mod", "test/conformance/**",
+		".github/workflows/conformance-cluster.yml"}
+	for _, p := range want {
+		found := false
+		for _, got := range w.On.PullRequest.Paths {
+			found = found || got == p
+		}
+		if !found {
+			t.Errorf("conformance-cluster.yml's pull_request paths lack %q (paths: %v)", p, w.On.PullRequest.Paths)
+		}
+	}
+
+	// A backstop, not a discovery of every pin: a hack/ script that ASSIGNS
+	// one in the forms used here (`: "${X:=…}"`, `X=…`, `export X=…`) must
+	// also trigger the lane, so a pin moved to a new script is caught.
 	var pinFiles []string
 	scripts, err := filepath.Glob("../../hack/*.sh")
 	if err != nil {
@@ -136,10 +151,16 @@ func TestConformanceClusterJobRunsTheSuite(t *testing.T) {
 				if continues(s.ContinueOnError) {
 					t.Errorf("%s/%s sets continue-on-error, so a failing suite would read green", name, s.label())
 				}
+				if s.If != "" {
+					t.Errorf("%s/%s has `if: %s`; the suite step must run whenever the job does", name, s.label(), s.If)
+				}
 			}
 		}
 		if j.If != "" {
 			t.Errorf("job %s has `if: %s`; the suite must run whenever the workflow does", name, j.If)
+		}
+		if continues(j.ContinueOnError) {
+			t.Errorf("job %s sets continue-on-error, so a failing suite would leave the workflow green", name)
 		}
 	}
 	if runs != 1 {
