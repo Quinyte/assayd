@@ -380,8 +380,12 @@ jobs:
   # change: the whole envtest suite against kube-apiserver 1.33.x, and the whole
   # k3d e2e, gateway stack included, on k3s 1.33. Before ADR-0037 the declared
   # floor, 1.30, was measured nowhere, and the tested Gateway API CRDs turned
-  # out not to install on it. Not required by branch protection unless the
-  # owner adds them there.
+  # out not to install on it.
+  #
+  # Both jobs are required checks on main (the owner's decision, 2026-12-12),
+  # by these exact names. On a docs-only PR their `if:` skips them, and GitHub
+  # reports a skipped job as passing, as it does for race and envtest behind
+  # the gate. If the changes job fails, the required gate job fails.
   envtest-floor:
     name: envtest (Kubernetes 1.33)
     runs-on: ubuntu-latest
