@@ -30,11 +30,11 @@
 # Requires: GWAPI_VERSION, AGW_VERSION, KUBECONFIG set.
 install_gwapi_and_agw() {
   echo "==> installing Gateway API ${GWAPI_VERSION} + agentgateway ${AGW_VERSION}"
-  kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GWAPI_VERSION}/standard-install.yaml" >/dev/null
-  helm upgrade --install agentgateway-crds \
+  kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" --request-timeout=60s apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GWAPI_VERSION}/standard-install.yaml" >/dev/null
+  helm --kubeconfig "${KUBECONFIG}" upgrade --install agentgateway-crds \
     oci://ghcr.io/agentgateway/charts/agentgateway-crds --version "${AGW_VERSION}" \
     -n agentgateway --create-namespace >/dev/null
-  helm upgrade --install agentgateway \
+  helm --kubeconfig "${KUBECONFIG}" upgrade --install agentgateway \
     oci://ghcr.io/agentgateway/charts/agentgateway --version "${AGW_VERSION}" \
     -n agentgateway --wait --timeout 5m >/dev/null
 }
@@ -89,10 +89,10 @@ wait_gateway_ready() {
   local gw_ns="${2:-${GATEWAY_NS}}"
 
   echo "==> waiting for Gateway ${gw_ns}/${gw_name} to be programmed"
-  kubectl -n "${gw_ns}" wait --for=condition=Programmed "gateway/${gw_name}" --timeout=180s >/dev/null
+  kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" wait --for=condition=Programmed "gateway/${gw_name}" --timeout=180s >/dev/null
   # Programmed is NOT enough: the Service may have zero endpoints. Wait for the
   # data plane the Service routes to.
-  kubectl -n "${gw_ns}" rollout status "deploy/${gw_name}" --timeout=600s >/dev/null
+  kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" rollout status "deploy/${gw_name}" --timeout=600s >/dev/null
 }
 
 # apply_crds: applies the CRDs from charts/assayd/crds/ using server-side apply.

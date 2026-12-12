@@ -13,6 +13,9 @@
 #      then verify healthy state.
 #   4. Smoke upgrade from 0.5.0 (which has both CRDs) on a FRESH cluster,
 #      then verify workload creation after a spec edit.
+#   5. Prod-profile rolling upgrade: verify leader handoff.
+#   6. Upgrade the published 0.6.0 release with a live gated, API-key Agent
+#      with tools, with and without applying the identical CRDs (#288).
 #
 # TEST 3 runs on a separate cluster because TEST 2's teardown leaves
 # assayd-run-default and HEAD CRDs, which would make TEST 3's install inherit
@@ -24,27 +27,39 @@
 # need, and kind setup is simpler for this single-purpose script.
 #
 # SAFETY: This script uses private kubeconfigs for each cluster and passes
-# --kubeconfig to EVERY kind and kubectl call. It records the caller's default
-# kubeconfig hash at start and fails if it changed at the end.
+# --kubeconfig to all kubectl and cluster create/delete calls. kind load has no
+# --kubeconfig option and addresses its named cluster through Docker. The
+# caller's default kubeconfig hash is checked on exit.
 
 # --- Globals (declared here, initialized by init_config inside main) --------
 # When sourcing for tests, callers may pre-set these before calling helpers.
 # Use ${VAR:-default} to avoid overwriting caller values on source.
 RUN_ID="${RUN_ID:-}"
-CLUSTER_1="${CLUSTER_1:-}" CLUSTER_2="${CLUSTER_2:-}" CLUSTER_3="${CLUSTER_3:-}"
-KUBECONFIG_1="${KUBECONFIG_1:-}" KUBECONFIG_2="${KUBECONFIG_2:-}" KUBECONFIG_3="${KUBECONFIG_3:-}"
+CLUSTER_1="${CLUSTER_1:-}" CLUSTER_2="${CLUSTER_2:-}" CLUSTER_3="${CLUSTER_3:-}" CLUSTER_4="${CLUSTER_4:-}"
+KUBECONFIG_1="${KUBECONFIG_1:-}" KUBECONFIG_2="${KUBECONFIG_2:-}" KUBECONFIG_3="${KUBECONFIG_3:-}" KUBECONFIG_4="${KUBECONFIG_4:-}"
 TMPDIR_RUN="${TMPDIR_RUN:-}"
 CALLER_KUBECONFIG="${CALLER_KUBECONFIG:-}" CALLER_KUBECONFIG_HASH="${CALLER_KUBECONFIG_HASH:-}"
 ACTIVE_KUBECONFIG="${ACTIVE_KUBECONFIG:-}"
-CLUSTER_1_CREATED="${CLUSTER_1_CREATED:-false}" CLUSTER_2_CREATED="${CLUSTER_2_CREATED:-false}" CLUSTER_3_CREATED="${CLUSTER_3_CREATED:-false}"
-CLUSTER_1_DELETED="${CLUSTER_1_DELETED:-false}" CLUSTER_2_DELETED="${CLUSTER_2_DELETED:-false}" CLUSTER_3_DELETED="${CLUSTER_3_DELETED:-false}"
+CLUSTER_1_CREATED="${CLUSTER_1_CREATED:-false}" CLUSTER_2_CREATED="${CLUSTER_2_CREATED:-false}" CLUSTER_3_CREATED="${CLUSTER_3_CREATED:-false}" CLUSTER_4_CREATED="${CLUSTER_4_CREATED:-false}"
+CLUSTER_1_DELETED="${CLUSTER_1_DELETED:-false}" CLUSTER_2_DELETED="${CLUSTER_2_DELETED:-false}" CLUSTER_3_DELETED="${CLUSTER_3_DELETED:-false}" CLUSTER_4_DELETED="${CLUSTER_4_DELETED:-false}"
 FAILED_DELETES="${FAILED_DELETES:-}"
 
 # Constants (safe to set at source time).
 CHART_OLD="0.4.1"
 CHART_SMOKE="0.5.0"
+CHART_060="0.6.0"
 CHART_REPO="oci://ghcr.io/quinyte/charts/assayd"
 EVAL_SUITE_TTL=30
+
+# v0.6.0 chart and operator digests, pinned for reproducibility.
+CHART_060_DIGEST="sha256:01b20bc598a084dc1b620c6bd10bede4fedc7b0ad2ece0e4c4869d8b6b8fcf2f"
+OPERATOR_060_DIGEST="sha256:192e5e9a9fbafc03590b38afaad90186e816bc992edc94231c83627dd481794d"
+
+# The echo responder image, pinned by digest.
+ECHO_RESPONDER_IMAGE="ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21"
+
+# KIND_NODE_IMAGE: multi-arch manifest list covering linux/amd64 and linux/arm64.
+KIND_NODE_IMAGE="kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
 
 # init_config initializes run-specific state. Called by main(), not at source.
 init_config() {
@@ -52,6 +67,7 @@ init_config() {
   CLUSTER_1="assayd-upgrade-${RUN_ID}-1"
   CLUSTER_2="assayd-upgrade-${RUN_ID}-2"
   CLUSTER_3="assayd-upgrade-${RUN_ID}-3"
+  CLUSTER_4="assayd-upgrade-${RUN_ID}-4"
 
   # B6c: Create the state directory atomically with mktemp -d to prevent symlink
   # attacks. The fixed path was racy: a symlink at the target could redirect
@@ -60,6 +76,7 @@ init_config() {
   KUBECONFIG_1="${TMPDIR_RUN}/kubeconfig-1"
   KUBECONFIG_2="${TMPDIR_RUN}/kubeconfig-2"
   KUBECONFIG_3="${TMPDIR_RUN}/kubeconfig-3"
+  KUBECONFIG_4="${TMPDIR_RUN}/kubeconfig-4"
 
   # Record the caller's default kubeconfig hash/mtime for safety check.
   CALLER_KUBECONFIG="${KUBECONFIG:-${HOME}/.kube/config}"
@@ -69,8 +86,8 @@ init_config() {
   fi
 
   ACTIVE_KUBECONFIG=""
-  CLUSTER_1_CREATED=false CLUSTER_2_CREATED=false CLUSTER_3_CREATED=false
-  CLUSTER_1_DELETED=false CLUSTER_2_DELETED=false CLUSTER_3_DELETED=false
+  CLUSTER_1_CREATED=false CLUSTER_2_CREATED=false CLUSTER_3_CREATED=false CLUSTER_4_CREATED=false
+  CLUSTER_1_DELETED=false CLUSTER_2_DELETED=false CLUSTER_3_DELETED=false CLUSTER_4_DELETED=false
   FAILED_DELETES=""
 }
 
@@ -81,16 +98,27 @@ cleanup() {
     # Report only clusters that were created and not deleted.
     local survivors=""
     if $CLUSTER_1_CREATED && ! $CLUSTER_1_DELETED; then
-      survivors+="    CLUSTER_1=${CLUSTER_1} KUBECONFIG_1=${KUBECONFIG_1}\n"
+      survivors+="    CLUSTER_1=${CLUSTER_1}"
+      if [ -e "${KUBECONFIG_1}" ]; then survivors+=" KUBECONFIG_1=${KUBECONFIG_1}"; fi
+      survivors+="\n"
     fi
     if $CLUSTER_2_CREATED && ! $CLUSTER_2_DELETED; then
-      survivors+="    CLUSTER_2=${CLUSTER_2} KUBECONFIG_2=${KUBECONFIG_2}\n"
+      survivors+="    CLUSTER_2=${CLUSTER_2}"
+      if [ -e "${KUBECONFIG_2}" ]; then survivors+=" KUBECONFIG_2=${KUBECONFIG_2}"; fi
+      survivors+="\n"
     fi
     if $CLUSTER_3_CREATED && ! $CLUSTER_3_DELETED; then
-      survivors+="    CLUSTER_3=${CLUSTER_3} KUBECONFIG_3=${KUBECONFIG_3}\n"
+      survivors+="    CLUSTER_3=${CLUSTER_3}"
+      if [ -e "${KUBECONFIG_3}" ]; then survivors+=" KUBECONFIG_3=${KUBECONFIG_3}"; fi
+      survivors+="\n"
+    fi
+    if $CLUSTER_4_CREATED && ! $CLUSTER_4_DELETED; then
+      survivors+="    CLUSTER_4=${CLUSTER_4}"
+      if [ -e "${KUBECONFIG_4}" ]; then survivors+=" KUBECONFIG_4=${KUBECONFIG_4}"; fi
+      survivors+="\n"
     fi
     if [ -n "${survivors}" ]; then
-      echo "==> KEEP=1: surviving clusters and kubeconfigs kept"
+      echo "==> KEEP=1: clusters this run claimed and may have created (a claim is made before kind runs); kubeconfigs listed where they exist"
       printf "%b" "${survivors}"
     else
       echo "==> KEEP=1: no clusters survived to keep"
@@ -102,14 +130,21 @@ cleanup() {
     echo "    State dir: ${TMPDIR_RUN}"
     return
   fi
-  echo "==> cleanup: deleting clusters this run created"
-  # Only clusters this run created are deleted, so a failure before
-  # provisioning (e.g. the image build) touches no cluster. Pass --kubeconfig
-  # to each delete to avoid touching the caller's config.
-  if $CLUSTER_1_CREATED; then kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1 || true; fi
-  if $CLUSTER_2_CREATED; then kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1 || true; fi
-  if $CLUSTER_3_CREATED; then kind delete cluster --name "${CLUSTER_3}" --kubeconfig "${KUBECONFIG_3}" >/dev/null 2>&1 || true; fi
-  rm -rf "${TMPDIR_RUN}"
+  echo "==> cleanup: deleting clusters this run owns"
+  local i cluster kubeconfig created deleted
+  for i in 1 2 3 4; do
+    cluster="CLUSTER_${i}" kubeconfig="KUBECONFIG_${i}"
+    created="CLUSTER_${i}_CREATED" deleted="CLUSTER_${i}_DELETED"
+    if ${!created} && ! ${!deleted}; then
+      delete_kind_cluster "${!cluster}" "${!kubeconfig}" "${deleted}" || exit_code=1
+    fi
+  done
+  if [ -z "${FAILED_DELETES}" ]; then
+    rm -rf "${TMPDIR_RUN}"
+  else
+    echo "ERROR: retaining private kubeconfig state in ${TMPDIR_RUN} after a failed delete" >&2
+    exit_code=1
+  fi
 
   # Safety check: verify caller's kubeconfig was not touched.
   if [ -n "${CALLER_KUBECONFIG_HASH}" ]; then
@@ -147,7 +182,7 @@ wait_for_any_deployment() {
   local ns="$1" timeout="${2:-180}"
   local name
   for _ in $(seq 1 "${timeout}"); do
-    name=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n "${ns}" get deploy -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
+    name=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${ns}" get deploy -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || true
     if [ -n "${name}" ]; then
       if kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n "${ns}" rollout status "deploy/${name}" --timeout=1s >/dev/null 2>&1; then
         return 0
@@ -213,7 +248,7 @@ crd_has_field() {
 create_gated_agent() {
   local name="$1" ns="${2:-default}"
   local pause_image="gcr.io/google-containers/pause@sha256:1ff6c18fbef2045af6b9c16bf034cc421a29027b800e4f9b68ae9b1cb3e9ae07"
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply -f - <<EOF
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<EOF
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
 metadata:
@@ -231,7 +266,7 @@ EOF
 create_ungated_agent() {
   local name="$1" ns="${2:-default}"
   local pause_image="gcr.io/google-containers/pause@sha256:1ff6c18fbef2045af6b9c16bf034cc421a29027b800e4f9b68ae9b1cb3e9ae07"
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply -f - <<EOF
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<EOF
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
 metadata:
@@ -371,20 +406,27 @@ wait_for_workload() {
   return 1
 }
 
-# create_kind_cluster creates a kind cluster with the given name and kubeconfig.
-# IMPORTANT: Passes --kubeconfig to kind create to avoid writing to caller's config.
-# Arguments: $1=cluster, $2=kubeconfig, $3=created_flag_var (name of variable to set)
+# Claim the unique name before calling kind. A signal can arrive after kind
+# creates a node but before it returns, so success cannot establish ownership.
 create_kind_cluster() {
   local cluster="$1" kubeconfig="$2" created_var="$3"
+  shift 3
   log "creating kind cluster ${cluster}"
-  # Pass --kubeconfig to kind create cluster to write directly to our private file.
-  kind create cluster --name "${cluster}" --kubeconfig "${kubeconfig}" --wait 120s >/dev/null
-  # Mark creation immediately after kind create succeeds, before any check that
-  # might fail. This ensures KEEP=1 reports the cluster even if cluster-info fails.
   printf -v "${created_var}" '%s' 'true'
-  # Set the active kubeconfig for subsequent kubectl/helm calls.
+  kind create cluster --name "${cluster}" --kubeconfig "${kubeconfig}" "$@" >/dev/null
   ACTIVE_KUBECONFIG="${kubeconfig}"
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" cluster-info >/dev/null 2>&1 || die "cluster ${cluster} is not reachable"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s cluster-info >/dev/null 2>&1 || die "cluster ${cluster} is not reachable"
+}
+
+delete_kind_cluster() {
+  local cluster="$1" kubeconfig="$2" deleted_var="$3"
+  if ! kind delete cluster --name "${cluster}" --kubeconfig "${kubeconfig}"; then
+    FAILED_DELETES+="      ${cluster}\n"
+    printf 'ERROR: could not delete %s; retry: kind delete cluster --name %q --kubeconfig %q\n' \
+      "${cluster}" "${cluster}" "${kubeconfig}" >&2
+    return 1
+  fi
+  printf -v "${deleted_var}" '%s' 'true'
 }
 
 # load_operator_image loads an already-built operator image into kind.
@@ -393,7 +435,507 @@ create_kind_cluster() {
 load_operator_image() {
   local cluster="$1"
   log "loading ${IMAGE} into kind cluster ${cluster}"
-  kind load docker-image "${IMAGE}" --name "${cluster}" >/dev/null
+  KUBECONFIG="${ACTIVE_KUBECONFIG}" kind load docker-image "${IMAGE}" --name "${cluster}" >/dev/null
+}
+
+# TEST 6 pins its node image for identical Kubernetes versions in CI and locally.
+create_kind_cluster_with_image() {
+  create_kind_cluster "$@" --image "${KIND_NODE_IMAGE}" --wait 180s
+}
+
+# wait_for_value polls a live value; the last observation is reported on timeout.
+wait_for_value() {
+  local expected="$1" timeout="$2" actual
+  shift 2
+  local deadline=$(( SECONDS + timeout ))
+  while true; do
+    if actual=$("$@") && [ "${actual}" = "${expected}" ]; then
+      return 0
+    fi
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      echo "expected ${expected}, got ${actual:-<empty>}" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+get_upgrade_agent_field() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o "jsonpath=$1"
+}
+
+get_upgrade_serving_state() {
+  # Ready alone is not evidence of an API-key route or a revision that passed its gate.
+  get_upgrade_agent_field '{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}/{.status.auth.mode}/{.status.conditions[?(@.type=="GatesPassed")].status}'
+}
+
+get_active_revision_digest() {
+  get_upgrade_agent_field '{.status.activeRevisionDigest}'
+}
+
+get_tool_policy_condition() {
+  get_upgrade_agent_field "{.status.conditions[?(@.type=='ToolPolicyApplied')].$1}"
+}
+
+dump_upgrade_tool_policy() {
+  local phase="$1"
+  echo "ToolPolicyApplied ${phase} upgrade: status=$(get_tool_policy_condition status), reason=$(get_tool_policy_condition reason), message=$(get_tool_policy_condition message)" >&2
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system --request-timeout=10s logs \
+    -l app.kubernetes.io/component=agent-operator --tail=60 --prefix >&2 || true
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s \
+    get httproute,agentgatewaypolicy,agentgatewaybackend -A -o yaml >&2 || true
+}
+
+assert_upgrade_tool_policy() {
+  local phase="$1" expected="$2"
+  if ! wait_for_value "${expected}" 180 get_tool_policy_condition status; then
+    dump_upgrade_tool_policy "${phase}"
+    die "TEST 6 FAIL: ToolPolicyApplied did not reach ${expected} ${phase} upgrade"
+  fi
+  log "    PASS: ToolPolicyApplied=${expected} ${phase} upgrade ($(get_tool_policy_condition reason))"
+}
+
+get_running_operator() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system --request-timeout=10s get pods \
+    -l app.kubernetes.io/name=assayd,app.kubernetes.io/component=agent-operator -o json |
+    jq -er '[.items[] | select(.metadata.deletionTimestamp == null) |
+      select(any(.status.containerStatuses[]?; .name == "operator" and .ready and .state.running))] |
+      if length == 1 then .[0] else empty end'
+}
+
+get_operator_image() {
+  get_running_operator | jq -er '.spec.containers[] | select(.name == "operator") | .image'
+}
+
+# Check this Agent's status and the replacement route together. Neither a
+# carried-forward condition nor an unchanged object can satisfy the repair.
+get_repaired_tool_route() {
+  local route_ns="$1" route_name="$2" old_uid="$3" agent route
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json) || return 1
+  route=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${route_ns}" \
+    get httproute "${route_name}" --ignore-not-found -o json) || return 1
+  jq -ner --argjson agent "${agent}" --argjson route "${route:-null}" --arg old "${old_uid}" '
+    $agent.status.toolPolicy as $tp |
+    select($route.metadata.uid != null and $route.metadata.uid != $old and
+      $route.metadata.uid == $tp.routeUID and
+      $route.metadata.labels["assayd.dev/agent-uid"] == $agent.metadata.uid and
+      any($route.spec.rules[]?.backendRefs[]?; .kind == "AgentgatewayBackend" and .name == $tp.backendName)) |
+    "repaired"'
+}
+
+# Prints "fresh" when ToolPolicyApplied is True with a lastTransitionTime
+# later than $1, an RFC 3339 UTC time, which orders lexically.
+get_fresh_tool_policy() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json |
+    jq -er --arg old "$1" '.status.conditions[] | select(.type == "ToolPolicyApplied" and .status == "True" and .lastTransitionTime > $old) | "fresh"'
+}
+
+repair_060_tool_route() {
+  local head_uid agent route_ns route_name old_uid old_transition
+  # Rollout is complete. With one Ready operator, pin its identity across a
+  # watched tool HTTPRoute deletion. A new UID recorded by this Agent, with
+  # forwarding restored, proves HEAD reconciled it; it does not prove that
+  # startup alone caused a reconcile or that an MCP request succeeded.
+  head_uid=$(get_running_operator | jq -er --arg image "${IMAGE}" '
+    select(any(.spec.containers[]; .name == "operator" and .image == $image)) | .metadata.uid') \
+    || die "TEST 6 FAIL: no Ready HEAD operator to witness tool route repair"
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json)
+  route_ns=$(jq -er '.status.toolPolicy.routeNamespace' <<< "${agent}")
+  route_name=$(jq -er '.status.toolPolicy.routeName' <<< "${agent}")
+  old_uid=$(jq -er '.status.toolPolicy.routeUID' <<< "${agent}")
+  old_transition=$(jq -er '.status.conditions[] | select(.type == "ToolPolicyApplied" and .status == "True") | .lastTransitionTime' <<< "${agent}") \
+    || die "TEST 6 FAIL: ToolPolicyApplied was not True before the repair witness"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${route_ns}" \
+    delete httproute "${route_name}" --wait=false >/dev/null
+  if ! wait_for_value repaired 90 get_repaired_tool_route "${route_ns}" "${route_name}" "${old_uid}"; then
+    dump_upgrade_tool_policy after
+    die "TEST 6 FAIL: HEAD did not restore this Agent's deleted tool HTTPRoute"
+  fi
+  # The condition must be re-derived, not carried: it reaches True again with
+  # a lastTransitionTime later than the one it held before the deletion.
+  if ! wait_for_value fresh 90 get_fresh_tool_policy "${old_transition}"; then
+    dump_upgrade_tool_policy after-repair
+    die "TEST 6 FAIL: ToolPolicyApplied was not re-derived to True after the route repair (still the transition of ${old_transition})"
+  fi
+  [ "$(get_running_operator | jq -er '.metadata.uid')" = "${head_uid}" ] \
+    || die "TEST 6 FAIL: HEAD operator pod changed during tool route repair"
+  log "    PASS: HEAD pod ${head_uid} restored the deleted tool HTTPRoute for upgrade-test and re-derived ToolPolicyApplied=True (transition after ${old_transition})"
+}
+
+# Pass the disposable key on curl's stdin, not in a Pod manifest, exec argv,
+# or the log. Use the serving listener from a separate Pod in default.
+probe_060_request() {
+  local id="$1" key="$2"
+  if [ -n "${key}" ]; then
+    printf 'header = "Authorization: Bearer %s"\n' "${key}"
+  fi | kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=20s -n default \
+    exec -i upgrade-probe -- curl --config - -sS --max-time 8 -w '\n%{http_code}' \
+    -H 'Host: upgrade-test.default.assayd.internal' -H 'A2A-Version: 1.0' \
+    -H 'Content-Type: application/json' \
+    --data "{\"message\":{\"messageId\":\"${id}\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"probe\"}]}}" \
+    "${SERVING_URL}/message:send"
+}
+
+assert_060_gateway_probe() {
+  local phase="$1" expected_anonymous="$2" deadline=$((SECONDS + 90)) attempt=0
+  local keyed anonymous keyed_code anonymous_code keyed_body anonymous_body
+  while true; do
+    attempt=$((attempt + 1))
+    if keyed=$(probe_060_request "keyed-${phase}-${attempt}" "${API_KEY}" 2>&1); then
+      keyed_code="${keyed##*$'\n'}"; keyed_body="${keyed%$'\n'*}"
+    else
+      keyed_code=transport-error; keyed_body="${keyed}"
+    fi
+    if anonymous=$(probe_060_request "anonymous-${phase}-${attempt}" '' 2>&1); then
+      anonymous_code="${anonymous##*$'\n'}"; anonymous_body="${anonymous%$'\n'*}"
+    else
+      anonymous_code=transport-error; anonymous_body="${anonymous}"
+    fi
+    if [ "${keyed_code}" = 200 ] && [ "${anonymous_code}" = "${expected_anonymous}" ] &&
+      jq -e '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == "upgrade-test" and
+        .task.artifacts[0].parts[0].text == "echo: probe"' >/dev/null 2>&1 <<< "${keyed_body}"; then
+      log "    PASS: Gateway ${phase} upgrade: keyed HTTP ${keyed_code} TASK_STATE_COMPLETED (upgrade-test, echo: probe); anonymous HTTP ${anonymous_code}"
+      return 0
+    fi
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      printf 'Keyed HTTP %s body: %s\nAnonymous HTTP %s body: %s\n' \
+        "${keyed_code}" "${keyed_body}" "${anonymous_code}" "${anonymous_body}" >&2
+      die "TEST 6 FAIL: Gateway probe ${phase} upgrade expected a completed task with HTTP 200 and anonymous HTTP ${expected_anonymous}"
+    fi
+    sleep 2
+  done
+}
+
+get_060_crd_versions() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get -f charts/assayd/crds/ -o json |
+    jq -ec '.items | sort_by(.metadata.name) | map([.metadata.name, .metadata.resourceVersion])'
+}
+
+# Prints "<applied>/<total>": how many installed assayd CRDs carry a
+# server-side apply by kubectl, out of how many the checkout ships. Helm
+# installs CRDs with its own manager, so the v0.6.0 install reads 0/N and the
+# with-apply branch must read N/N. A failed read or an empty inventory fails.
+# --show-managed-fields: `kubectl get` omits managedFields without it, which
+# would make every count 0 whatever was applied.
+get_060_crd_apply_count() {
+  local json
+  json=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get -f charts/assayd/crds/ -o json --show-managed-fields) || return 1
+  jq -er '.items | select(length > 0) |
+    "\(map(select(any(.metadata.managedFields[]?; .manager == "kubectl" and .operation == "Apply"))) | length)/\(length)"' <<< "${json}"
+}
+
+# Byte equality is the premise for expecting no schema difference without SSA.
+assert_crds_identical() {
+  diff -rq "$1" "$2" || die "TEST 6 FAIL: checkout CRDs differ from v0.6.0; update the no-CRD-apply expectation"
+}
+
+assert_060_before_upgrade() {
+  log "  asserting pre-upgrade state"
+  wait_for_value 'Ready/True/apikey/True' 300 get_upgrade_serving_state \
+    || die "TEST 6 FAIL: Agent did not report Ready under API keys with its gate passed before upgrade"
+  assert_060_gateway_probe before 401
+  assert_upgrade_tool_policy before True
+  PRE_UPGRADE_DIGEST=$(get_active_revision_digest)
+}
+
+assert_060_after_upgrade() {
+  log "  asserting post-upgrade state without touching the Agent"
+  wait_for_value "${IMAGE}" 60 get_operator_image \
+    || die "TEST 6 FAIL: HEAD operator image not running after upgrade"
+  log "    PASS: running operator is HEAD image: ${IMAGE}"
+  wait_for_value 'Ready/True/apikey/True' 120 get_upgrade_serving_state \
+    || die "TEST 6 FAIL: Agent did not report Ready under API keys with its gate passed after upgrade"
+  assert_060_gateway_probe after 401
+  assert_upgrade_tool_policy after True
+  assert_060_digest_unchanged after
+}
+
+assert_060_digest_unchanged() {
+  wait_for_value "${PRE_UPGRADE_DIGEST}" 120 get_active_revision_digest \
+    || die "TEST 6 FAIL: activeRevisionDigest changed $1 upgrade"
+  log "    PASS: activeRevisionDigest unchanged $1 upgrade: ${PRE_UPGRADE_DIGEST}"
+}
+
+run_060_upgrade() {
+  local apply_step="$1" GW_SVC WRITER VALUES_060 OPERATOR_060_IMAGE TOOL_TOKEN KEY_HASH API_KEY SERVING_URL revision
+  local PRE_UPGRADE_DIGEST="" crd_versions crd_total
+  local -a VALUES_ARGS
+  log "  upgrade ${apply_step} CRD apply on ${CLUSTER_4}"
+  create_kind_cluster_with_image "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_CREATED
+
+  KUBECONFIG="${ACTIVE_KUBECONFIG}" kind load docker-image "${MCPSERVER_IMAGE}" --name "${CLUSTER_4}" >/dev/null
+  load_operator_image "${CLUSTER_4}"
+
+  KUBECONFIG="${ACTIVE_KUBECONFIG}" preload_agw_images kind "${CLUSTER_4}"
+  KUBECONFIG="${ACTIVE_KUBECONFIG}" install_gwapi_and_agw
+
+  # Same bring-your-own Gateway and listeners as hack/e2e.sh. Installing the
+  # agentgateway controller does not create this Gateway or its data plane.
+  log "  creating Gateway ${GATEWAY_NS}/assayd"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<GWEOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${GATEWAY_NS}
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: assayd
+  namespace: ${GATEWAY_NS}
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+  - name: http
+    port: 8080
+    protocol: HTTP
+    allowedRoutes:
+      namespaces:
+        from: Selector
+        selector:
+          matchLabels:
+            assayd.dev/run-namespace: "true"
+  - name: tools
+    port: 8081
+    protocol: HTTP
+    allowedRoutes:
+      namespaces:
+        from: Same
+GWEOF
+  KUBECONFIG="${ACTIVE_KUBECONFIG}" wait_gateway_ready assayd "${GATEWAY_NS}"
+  GW_SVC=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${GATEWAY_NS}" get svc \
+    -l gateway.networking.k8s.io/gateway-name=assayd -o jsonpath='{.items[0].metadata.name}')
+  [ -n "${GW_SVC}" ] || die "TEST 6 FAIL: no Service for Gateway ${GATEWAY_NS}/assayd"
+  SERVING_URL="http://${GW_SVC}.${GATEWAY_NS}.svc.cluster.local:8080"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n default run upgrade-probe \
+    --image=curlimages/curl:8.11.1 --restart=Never --command -- sleep 3600 >/dev/null
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n default wait \
+    --for=condition=Ready pod/upgrade-probe --timeout=120s >/dev/null
+
+  WRITER=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s auth whoami -o jsonpath='{.status.userInfo.username}')
+  [ -n "${WRITER}" ] || die "TEST 6 FAIL: could not determine the kind admin identity"
+  VALUES_060="${TMPDIR_RUN}/upgrade-values.yaml"
+  cat > "${VALUES_060}" <<VALUESEOF
+gateway:
+  enabled: true
+  name: assayd
+  namespace: ${GATEWAY_NS}
+  hostnameSuffix: assayd.internal
+  url: http://${GW_SVC}.${GATEWAY_NS}.svc.cluster.local:8081
+  servingUrl: ${SERVING_URL}
+admission:
+  toolRouteWriters:
+    users: [assayd-e2e-tool-author]
+  backendWriters:
+    users: ["${WRITER}"]
+  apiKeyWriters:
+    users: ["${WRITER}"]
+VALUESEOF
+  VALUES_ARGS=(-f "${CHART_060_DIR}/values-local.yaml" -f "${VALUES_060}")
+
+  log "  installing chart ${CHART_060}"
+  helm --kubeconfig "${ACTIVE_KUBECONFIG}" install assayd "${CHART_060_DIR}" \
+    "${VALUES_ARGS[@]}" --wait --timeout 5m >/dev/null
+  wait_for_deployment assayd-system assayd-agent-operator 180
+  OPERATOR_060_IMAGE="ghcr.io/quinyte/assayd-operator@${OPERATOR_060_DIGEST}"
+  wait_for_value "${OPERATOR_060_IMAGE}" 60 get_operator_image || die "TEST 6 FAIL: published operator image not running"
+  log "    PASS: running published operator image: ${OPERATOR_060_IMAGE}"
+
+  # Deploy mcpserver in gateway namespace
+  log "  deploying mcpserver"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n "${GATEWAY_NS}" apply -f - <<MCPEOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcpserver
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcpserver
+  template:
+    metadata:
+      labels:
+        app: mcpserver
+    spec:
+      containers:
+      - name: mcpserver
+        image: ${MCPSERVER_IMAGE}
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcpserver
+  labels:
+    app: mcpserver
+spec:
+  selector:
+    app: mcpserver
+  ports:
+  - port: 8080
+    targetPort: 8080
+    appProtocol: agentgateway.dev/mcp
+MCPEOF
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n "${GATEWAY_NS}" rollout status deploy/mcpserver --timeout=120s >/dev/null
+  log "    mcpserver running"
+
+  # Wait for the attestation token ConfigMap and get the token
+  log "  waiting for attestation token ConfigMap"
+  TOOL_TOKEN=""
+  for _ in $(seq 1 60); do
+    TOOL_TOKEN=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system get configmap assayd-tool-attestation \
+      --request-timeout=5s -o jsonpath='{.data.token}' 2>/dev/null || true)
+    if [ -n "${TOOL_TOKEN}" ]; then
+      break
+    fi
+    sleep 2
+  done
+  if [ -z "${TOOL_TOKEN}" ]; then
+    die "TEST 6 FAIL: ConfigMap assayd-system/assayd-tool-attestation never got a non-empty data.token"
+  fi
+
+  # Create the Backend with the real attestation label
+  log "  creating AgentgatewayBackend"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<BKEOF
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: mcp-tools
+  namespace: ${GATEWAY_NS}
+  labels:
+    assayd.dev/tool-backend: "${TOOL_TOKEN}"
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+    - name: mcpserver
+      static:
+        host: mcpserver.${GATEWAY_NS}.svc.cluster.local
+        port: 8080
+BKEOF
+  log "    Backend: ${GATEWAY_NS}/mcp-tools"
+
+  log "  creating EvalSuite and gated API-key Agent with spec.tools"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<AGENTEOF
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: upgrade-suite
+spec:
+  dataset:
+    cases:
+      - id: echo-hello
+        message: "hello"
+        expect:
+          contains: "echo: hello"
+---
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: upgrade-test
+spec:
+  runtime:
+    image: ${ECHO_RESPONDER_IMAGE}
+    env:
+      - name: AGENT_NAME
+        value: upgrade-test
+  expose:
+    a2a:
+      auth: apikey
+  gates:
+    - evalSuiteRef: upgrade-suite
+  tools:
+    - name: mcp
+      backendRef:
+        name: mcp-tools
+      allowedTools: [echo_text]
+      rateLimitPerMinute: 5
+AGENTEOF
+
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" wait --for=create namespace/assayd-run-default --timeout=120s >/dev/null
+  # A disposable key source for the default namespace's Agent, as in docs/install.md.
+  API_KEY=$(openssl rand -hex 32)
+  KEY_HASH=$(printf '%s' "${API_KEY}" | shasum -a 256 | awk '{print $1}')
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<KEYEOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upgrade-api-keys
+  namespace: assayd-run-default
+  labels:
+    assayd.dev/api-keys: "true"
+data:
+  upgrade: '{"keyHash":"sha256:${KEY_HASH}","metadata":{"group":"default"}}'
+KEYEOF
+
+  assert_060_before_upgrade
+  # Require the witness at the upgrade boundary. An identical digest read
+  # twice from HEAD cannot stand in for a baseline from the published operator.
+  [ -n "${PRE_UPGRADE_DIGEST}" ] || die "TEST 6 FAIL: no baseline activeRevisionDigest captured before Helm upgrade"
+  log "    activeRevisionDigest before upgrade: ${PRE_UPGRADE_DIGEST}"
+  crd_versions=$(get_060_crd_versions)
+  crd_total=$(find charts/assayd/crds -name '*.yaml' | wc -l | tr -d ' ')
+  [ "$(get_060_crd_apply_count)" = "0/${crd_total}" ] \
+    || die "TEST 6 FAIL: before the upgrade, expected 0/${crd_total} assayd CRDs with a kubectl server-side apply, read '$(get_060_crd_apply_count || true)'; the with-apply witness would prove nothing"
+
+  if [ "${apply_step}" = with ]; then
+    log "  applying checkout CRDs server-side"
+    kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+    [ "$(get_060_crd_apply_count)" = "${crd_total}/${crd_total}" ] \
+      || die "TEST 6 FAIL: the with-apply branch left $(get_060_crd_apply_count || echo unreadable) assayd CRDs with a kubectl server-side apply, want ${crd_total}/${crd_total}"
+    log "    PASS: with-apply branch applied the checkout CRDs server-side (managedFields: kubectl Apply)"
+  else
+    log "  leaving v0.6.0 CRDs installed (no CRD apply)"
+  fi
+
+  log "  upgrading to HEAD chart with the same local and gateway values"
+  helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
+    "${VALUES_ARGS[@]}" \
+    --set operator.image.repository=assayd-operator \
+    --set operator.image.tag="${IMAGE_TAG}" \
+    --set operator.image.pullPolicy=Never \
+    --wait --timeout 5m >/dev/null
+  wait_for_deployment assayd-system assayd-agent-operator 180
+
+  if [ "${apply_step}" = without ]; then
+    [ "$(get_060_crd_versions)" = "${crd_versions}" ] \
+      || die "TEST 6 FAIL: installed CRD resourceVersions changed in the no-apply branch"
+    log "    PASS: no-apply branch preserved the installed CRD resourceVersions"
+  fi
+
+  # Verify effective values, not just the command lines. Only the operator
+  # image and its pull policy may differ.
+  for revision in 1 2; do
+    helm --kubeconfig "${ACTIVE_KUBECONFIG}" get values assayd --all --revision "${revision}" -o json |
+      jq -eS 'del(.operator.image)' > "${TMPDIR_RUN}/values-${revision}.json"
+  done
+  diff -u "${TMPDIR_RUN}/values-1.json" "${TMPDIR_RUN}/values-2.json" \
+    || die "TEST 6 FAIL: effective Helm values changed outside operator.image"
+  log "    PASS: effective Helm values unchanged outside operator.image"
+
+  # The upgraded state is judged first, as the upgrade left it. Only then is
+  # the repair witness run, so a HEAD that cannot keep the existing v0.6.0
+  # route working is not hidden behind one it re-created.
+  assert_060_after_upgrade "${apply_step}"
+  repair_060_tool_route
+  # The repair forced a fresh reconcile by the HEAD pod, so these readings are
+  # HEAD's own, not status carried forward from the published operator.
+  assert_060_gateway_probe "after-repair" 401
+  assert_upgrade_tool_policy after-repair True
+  # The repair made HEAD reconcile this Agent; it must still serve the
+  # revision the published operator served, not a re-minted one.
+  assert_060_digest_unchanged after-repair
+  VERIFIED_060_PATH="${apply_step}"
 }
 
 # --- Main --------------------------------------------------------------------
@@ -421,6 +963,13 @@ helm show chart "${CHART_REPO}" --version "${CHART_OLD}" >/dev/null 2>&1 \
 helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
   || die "chart version ${CHART_SMOKE} not found in ${CHART_REPO}"
 
+# The focused lane omits the older upgrade cases, not either v0.6.0 path.
+case "${UPGRADE_TESTS:-}" in
+  '') ;;
+  6) log "UPGRADE_TESTS=6: running only TEST 6" ;;
+  *) die "UPGRADE_TESTS must be unset or 6" ;;
+esac
+
 # Build the operator image ONCE at start, then load it into each cluster.
 # Until 2026-12 this built the image three times (once per cluster), which was
 # wasteful and tripled the build time. The build runs outside any subshell so
@@ -433,8 +982,9 @@ docker build -t "${IMAGE}" -f Dockerfile . >/dev/null
 # =============================================================================
 # CLUSTER 1: TEST 1 (stale state) and TEST 2 (recovery)
 # =============================================================================
+if [ -z "${UPGRADE_TESTS:-}" ]; then
 
-create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}" CLUSTER_1_CREATED
+create_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}" CLUSTER_1_CREATED --wait 120s
 
 load_operator_image "${CLUSTER_1}"
 
@@ -516,7 +1066,7 @@ log "TEST 2: recovery — apply CRDs after upgrade, trigger reconcile after TTL"
 
 # RECOVERY: Apply CRDs
 log "  applying HEAD CRDs (recovery step)"
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
 
 # Verify CRDs established
 wait_for_crd "evalsuites.assayd.dev" 30 || die "EvalSuite CRD not established"
@@ -533,7 +1083,7 @@ sleep $((EVAL_SUITE_TTL + 5))
 
 # Trigger reconcile by annotating the Agent (no restart required)
 log "  triggering reconcile by annotating the agent"
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" annotate agent test-gated-1 assayd.dev/crd-recovery="$(date +%s)" --overwrite >/dev/null
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s annotate agent test-gated-1 assayd.dev/crd-recovery="$(date +%s)" --overwrite >/dev/null
 
 # Wait for the transition
 log "  waiting for condition transition"
@@ -560,17 +1110,14 @@ log "  TEST 2 PASS: recovery via CRD apply + reconcile trigger works (no restart
 # CLUSTER 2: TEST 3 (documented path)
 # A fresh cluster avoids inheriting HEAD CRDs and assayd-run-default from CLUSTER 1.
 # =============================================================================
+# Delete CLUSTER 1 if it was created (and we ran tests 1-2)
+if $CLUSTER_1_CREATED && ! $CLUSTER_1_DELETED; then
+  log "deleting ${CLUSTER_1} (TESTs 1 and 2 are done)"
+  delete_kind_cluster "${CLUSTER_1}" "${KUBECONFIG_1}" CLUSTER_1_DELETED
+fi
 
 log "creating second cluster for documented upgrade path test"
-# One cluster at a time: three concurrent kind clusters starve a CI runner
-# (measured: chart 0.5.0's operator never became Available on cluster 3).
-log "deleting ${CLUSTER_1} (TESTs 1 and 2 are done)"
-if kind delete cluster --name "${CLUSTER_1}" --kubeconfig "${KUBECONFIG_1}" >/dev/null 2>&1; then
-  CLUSTER_1_DELETED=true
-else
-  FAILED_DELETES+="      ${CLUSTER_1}\n"
-fi
-create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}" CLUSTER_2_CREATED
+create_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}" CLUSTER_2_CREATED --wait 120s
 
 load_operator_image "${CLUSTER_2}"
 
@@ -614,7 +1161,7 @@ log "  PASS: Agent CRD lacks status.eval.passed (stale schema)"
 
 # DOCUMENTED PATH: Apply HEAD CRDs BEFORE helm upgrade
 log "  applying HEAD CRDs (documented step, BEFORE upgrade)"
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
 
 # Verify CRDs established
 wait_for_crd "evalsuites.assayd.dev" 30 || die "EvalSuite CRD not established"
@@ -639,7 +1186,7 @@ log "  HEAD operator running"
 
 # Trigger reconcile by annotating the Agent
 log "  triggering reconcile by annotating the agent"
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" annotate agent test-gated-3 assayd.dev/upgraded="$(date +%s)" --overwrite >/dev/null
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s annotate agent test-gated-3 assayd.dev/upgraded="$(date +%s)" --overwrite >/dev/null
 
 # Wait for the agent to be reconciled by HEAD operator
 log "  waiting for HEAD operator to reconcile agent"
@@ -658,7 +1205,7 @@ assert_healthy_state "test-gated-3"
 
 # Create an EvalSuite to prove CRD is working
 log "  creating EvalSuite to verify CRD is functional"
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply -f - <<EOF
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<EOF
 apiVersion: assayd.dev/v1alpha1
 kind: EvalSuite
 metadata:
@@ -680,15 +1227,14 @@ log "  TEST 3 PASS: documented upgrade path works correctly"
 # CLUSTER 3: TEST 4 (smoke upgrade from 0.5.0)
 # A fresh cluster avoids inheriting assayd-run-default from previous tests.
 # =============================================================================
+# Delete CLUSTER 2 if it was created
+if $CLUSTER_2_CREATED && ! $CLUSTER_2_DELETED; then
+  log "deleting ${CLUSTER_2} (TEST 3 is done)"
+  delete_kind_cluster "${CLUSTER_2}" "${KUBECONFIG_2}" CLUSTER_2_DELETED
+fi
 
 log "creating third cluster for smoke upgrade test"
-log "deleting ${CLUSTER_2} (TEST 3 is done)"
-if kind delete cluster --name "${CLUSTER_2}" --kubeconfig "${KUBECONFIG_2}" >/dev/null 2>&1; then
-  CLUSTER_2_DELETED=true
-else
-  FAILED_DELETES+="      ${CLUSTER_2}\n"
-fi
-create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_CREATED
+create_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_CREATED --wait 120s
 
 load_operator_image "${CLUSTER_3}"
 
@@ -741,7 +1287,7 @@ log "  initial: generation=${INITIAL_GEN}, observedGeneration=${INITIAL_OBS}"
 
 # Make a spec edit to force a new reconcile (annotations don't bump generation)
 log "  making spec edit to force reconcile"
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" patch agent test-smoke --type=merge -p '{"spec":{"runtime":{"replicas":2}}}' >/dev/null
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s patch agent test-smoke --type=merge -p '{"spec":{"runtime":{"replicas":2}}}' >/dev/null
 
 # Wait for the new generation to be observed
 log "  waiting for observedGeneration to match new generation"
@@ -835,7 +1381,7 @@ fi
 log "  PASS: no leftover pods"
 
 # Apply CRDs (required for HEAD install)
-kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
 
 # Install HEAD with prod profile (2 replicas) using an OLDER image first.
 # We need something to upgrade FROM. Use a modified tag to simulate old.
@@ -843,7 +1389,7 @@ OLD_IMAGE_TAG="upgrade-${RUN_ID}-old"
 OLD_IMAGE="assayd-operator:${OLD_IMAGE_TAG}"
 log "  tagging image as old: ${OLD_IMAGE}"
 docker tag "${IMAGE}" "${OLD_IMAGE}" >/dev/null
-kind load docker-image "${OLD_IMAGE}" --name "${CLUSTER_3}" >/dev/null
+KUBECONFIG="${ACTIVE_KUBECONFIG}" kind load docker-image "${OLD_IMAGE}" --name "${CLUSTER_3}" >/dev/null
 
 # Install WITHOUT --wait: Helm's Ready threshold for the operator is 0 (2 - 100%),
 # so --wait can return with zero Ready Pods. Use the "2 pods, 1 Ready" poll as
@@ -996,14 +1542,62 @@ log "  PASS: 2 non-terminating new pods, 1 Ready, no old pods"
 
 log "  TEST 5 PASS: prod-profile upgrade completed without stall"
 
+fi # older upgrade cases
+
+# =============================================================================
+# CLUSTERS 4 AND 5: TEST 6 (upgrade from 0.6.0 with gateway and tool binding, #288)
+# =============================================================================
+# Delete CLUSTER 3 if it was created
+if $CLUSTER_3_CREATED && ! $CLUSTER_3_DELETED; then
+  log "deleting ${CLUSTER_3} (TESTs 4 and 5 are done)"
+  delete_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_DELETED
+fi
+
+log "TEST 6: upgrade from ${CHART_060} with gateway and tool binding (#288)"
+
+# Source lib.sh for gateway install helpers
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=hack/lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+
+# Pull once by the OCI digest in the v0.6.0 release notes. Both the CRD
+# comparison and the install use that same artifact, never a second tag lookup.
+CHART_060_DIR="${TMPDIR_RUN}/060/assayd"
+helm pull "${CHART_REPO}@${CHART_060_DIGEST}" --untar --untardir "${TMPDIR_RUN}/060"
+assert_crds_identical charts/assayd/crds "${CHART_060_DIR}/crds"
+log "    PASS: checkout CRDs are byte-identical to v0.6.0"
+
+log "  building mcpserver image"
+MCPSERVER_IMAGE="mcpserver:test-${RUN_ID}"
+docker build -t "${MCPSERVER_IMAGE}" -f test/mcpserver/Dockerfile . >/dev/null
+
+# Each leg must return its post-upgrade verdict, not just finish Helm.
+VERIFIED_060_PATH=""
+run_060_upgrade with
+[ "${VERIFIED_060_PATH}" = with ] || die "TEST 6 FAIL: no post-upgrade verification for the with-apply branch"
+# Re-run from a fresh v0.6.0 install: Helm never changes existing CRDs, so
+# this branch must not inherit the CRD apply from the first upgrade.
+log "deleting ${CLUSTER_4} (TEST 6 with CRD apply is done)"
+delete_kind_cluster "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_DELETED
+CLUSTER_4_CREATED=false
+CLUSTER_4_DELETED=false
+CLUSTER_4="assayd-upgrade-${RUN_ID}-5"
+KUBECONFIG_4="${TMPDIR_RUN}/kubeconfig-5"
+VERIFIED_060_PATH=""
+run_060_upgrade without
+[ "${VERIFIED_060_PATH}" = without ] || die "TEST 6 FAIL: no post-upgrade verification for the no-apply branch"
+log "  Without CRD apply: same result with the byte-identical v0.6.0 CRDs"
+log "  TEST 6 PASS: both upgrades from v0.6.0 preserved the gated Agent and its tool policy"
+
 # =============================================================================
 # Summary
 # =============================================================================
 echo ""
 echo "========================================"
-echo "All upgrade tests passed"
+echo "All selected upgrade tests passed"
 echo "========================================"
 echo ""
+if [ -z "${UPGRADE_TESTS:-}" ]; then
 echo "TEST 1: Upgrade from ${CHART_OLD} WITHOUT CRD apply (cluster 1)"
 echo "  - EvalSuite CRD absent as expected"
 echo "  - Agent CRD lacks status.eval.passed"
@@ -1034,6 +1628,16 @@ echo "  - Upgraded to HEAD image"
 echo "  - All pods from new ReplicaSet, 1 Ready (leader)"
 echo "  - No pods from old ReplicaSet remain"
 echo "  - maxUnavailable 100% prevents upgrade stall (#229)"
+echo ""
+fi
+echo "TEST 6: Upgrade from ${CHART_060} with gateway and gated Agent (clusters 4 and 5, #288)"
+echo "  - Installed v0.6.0 by OCI digest"
+echo "  - Gateway stack: Gateway API ${GWAPI_VERSION}, agentgateway ${AGW_VERSION}"
+echo "  - Gateway returned keyed HTTP 200 with a completed task and anonymous HTTP 401 before and after each upgrade"
+echo "  - HEAD repaired the deleted tool HTTPRoute; ToolPolicyApplied=True before and after upgrade"
+echo "  - Checkout CRDs applied server-side, then Helm upgrade to HEAD"
+echo "  - Same activeRevisionDigest and running HEAD operator image"
+echo "  - Separate upgrade without CRD apply: same result with byte-identical CRDs"
 echo ""
 }
 
