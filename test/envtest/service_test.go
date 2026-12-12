@@ -2310,12 +2310,17 @@ func TestAForbiddenWorkloadCreateIsReportedAsWorkloadRejected(t *testing.T) {
 	if got.Status.Phase != assaydv1alpha1.PhaseDegraded {
 		t.Errorf("phase is %q, want %q", got.Status.Phase, assaydv1alpha1.PhaseDegraded)
 	}
-	// The message names the error's class, not its text (#155, design 03 A90).
-	if !strings.Contains(ready.Message, "(Forbidden)") {
-		t.Errorf("the message does not name the error class: %s", ready.Message)
+	// The message must NOT carry the error class (which can vary between webhook
+	// replicas), nor the raw error text (which can vary). It must direct the user
+	// to the operator logs for details (#91 BLOCKER).
+	if strings.Contains(ready.Message, "(Forbidden)") || strings.Contains(ready.Message, "Forbidden") {
+		t.Errorf("the message carries the error class, which can vary: %s", ready.Message)
 	}
 	if strings.Contains(ready.Message, "every Deployment must carry a cost-centre label") {
 		t.Errorf("the message carries the raw error text, which can vary: %s", ready.Message)
+	}
+	if !strings.Contains(ready.Message, "logs carry the error") {
+		t.Errorf("the message does not direct to operator logs: %s", ready.Message)
 	}
 }
 

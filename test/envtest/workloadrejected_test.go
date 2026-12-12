@@ -52,6 +52,40 @@ func (c *varyingDeploymentCreate) Create(ctx context.Context, obj client.Object,
 	return c.Client.Create(ctx, obj, opts...)
 }
 
+// alternatingClassDeploymentCreate refuses the Deployment create with a
+// different error class on each call: Forbidden 403, then a webhook-style 400,
+// then Invalid 422. This catches the case where two webhook replicas return
+// different classes, or a single webhook alternates.
+type alternatingClassDeploymentCreate struct {
+	client.Client
+	at    types.NamespacedName
+	calls atomic.Int64
+}
+
+func (c *alternatingClassDeploymentCreate) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.at.Name && dep.Namespace == c.at.Namespace {
+		n := c.calls.Add(1)
+		switch n % 3 {
+		case 1:
+			return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, dep.Name,
+				fmt.Errorf("policy refused"))
+		case 2:
+			// Webhook-style 400 Bad Request.
+			return &apierrors.StatusError{
+				ErrStatus: metav1.Status{
+					Status:  metav1.StatusFailure,
+					Code:    400,
+					Reason:  metav1.StatusReasonBadRequest,
+					Message: "webhook denied the request",
+				},
+			}
+		default: // 0, 3, 6, ...
+			return apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, dep.Name, nil)
+		}
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
 // TestAVaryingWorkloadRefusalDoesNotLoopThroughTheManager pins #155 for the
 // workload path: the message names the error's class, not its text, so a
 // varying text does not drive a status-write loop.
@@ -89,14 +123,57 @@ func TestAVaryingWorkloadRefusalDoesNotLoopThroughTheManager(t *testing.T) {
 					"that persists writes on none (design 03 A90, #155)", w, c.name)
 			}
 			ready := condition(liveAgent(t, a), assaydv1alpha1.CondReady)
-			// The message names the class, not the text.
-			if !strings.Contains(ready.Message, "(Forbidden)") {
-				t.Errorf("the message does not name the error class: %s", ready.Message)
+			// The message must NOT carry the class (which can vary between
+			// webhook replicas) or the raw error text.
+			if !strings.Contains(ready.Message, "was refused by the API server") {
+				t.Errorf("the message does not say the write was refused: %s", ready.Message)
+			}
+			if strings.Contains(ready.Message, "Forbidden") || strings.Contains(ready.Message, "Invalid") ||
+				strings.Contains(ready.Message, "HTTP") {
+				t.Errorf("the message carries the error class, which can vary: %s", ready.Message)
 			}
 			if strings.Contains(ready.Message, "cost-centre") {
 				t.Errorf("the message carries the raw error text, which can vary: %s", ready.Message)
 			}
 		})
+	}
+}
+
+// TestAnAlternatingClassRefusalDoesNotLoop pins the case where two webhook
+// replicas return different error classes (Forbidden vs Invalid vs 400), or a
+// single webhook alternates between them. The message must depend only on the
+// operation and revision, not the class.
+func TestAnAlternatingClassRefusalDoesNotLoop(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "altclass")
+	rev := revision.MustHash(a.Spec)
+	key := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("altclass", rev)}
+
+	// Use a direct reconciler loop so we can control the number of iterations.
+	refusing := &alternatingClassDeploymentCreate{Client: k8s, at: key}
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refusing
+
+	// Drive 6 reconcile iterations to cycle through all 3 classes twice.
+	for i := 0; i < 6; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	t.Logf("Alternating class refusal: %d Deployment create attempts", refusing.calls.Load())
+	// At least 3 attempts means we saw all three classes.
+	if refusing.calls.Load() < 3 {
+		t.Errorf("only %d Deployment create attempts; expected at least 3 to cycle through all classes", refusing.calls.Load())
+	}
+	ready := condition(liveAgent(t, a), assaydv1alpha1.CondReady)
+	if !strings.Contains(ready.Message, "was refused by the API server") {
+		t.Errorf("the message does not say the write was refused: %s", ready.Message)
+	}
+	// The message must NOT carry any class indicator.
+	if strings.Contains(ready.Message, "Forbidden") || strings.Contains(ready.Message, "Invalid") ||
+		strings.Contains(ready.Message, "HTTP") || strings.Contains(ready.Message, "400") {
+		t.Errorf("the message carries the error class, which can vary: %s", ready.Message)
 	}
 }
 
@@ -343,9 +420,9 @@ func TestAnUnconfirmedTerminatingCauseIsReportedAsWorkloadRejected(t *testing.T)
 			if ready.Reason != "WorkloadRejected" {
 				t.Errorf("Ready.Reason is %q, want WorkloadRejected (not RunNamespaceUnavailable)", ready.Reason)
 			}
-			// The message must name the class, not the raw text.
-			if !strings.Contains(ready.Message, "(Forbidden)") {
-				t.Errorf("the message does not name the error class: %s", ready.Message)
+			// The message must NOT carry the class or the raw text.
+			if !strings.Contains(ready.Message, "was refused by the API server") {
+				t.Errorf("the message does not say the write was refused: %s", ready.Message)
 			}
 			if strings.Contains(ready.Message, "request") {
 				t.Errorf("the message carries raw error text: %s", ready.Message)
@@ -653,8 +730,9 @@ func TestAnInvalidWorkloadRefusalRequestsNoRequeue(t *testing.T) {
 	if ready == nil || ready.Reason != "WorkloadRejected" {
 		t.Fatalf("Ready is %+v, want False/WorkloadRejected", ready)
 	}
-	if !strings.Contains(ready.Message, "(Invalid)") {
-		t.Errorf("the message does not name the error class: %s", ready.Message)
+	// The message must NOT carry the class (which can vary).
+	if !strings.Contains(ready.Message, "was refused by the API server") {
+		t.Errorf("the message does not say the write was refused: %s", ready.Message)
 	}
 }
 
@@ -758,4 +836,380 @@ func (w *statusConflictWriter) Update(ctx context.Context, obj client.Object, op
 		}
 	}
 	return w.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+// --- Finding 2: UPDATE verb with NamespaceTerminatingCause ---
+
+// TestAnUpdateWithTerminatingCauseReportsWorkloadRejected pins finding 2:
+// Kubernetes' NamespaceLifecycle emits NamespaceTerminatingCause for CREATES
+// only. An UPDATE refused with that cause, even on a namespace that IS
+// terminating, must report WorkloadRejected, not the termination wait.
+func TestAnUpdateWithTerminatingCauseReportsWorkloadRejected(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlupdterm")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlupdterm", rev)}
+
+	// First, let the Deployment be created normally.
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	for i := 0; i < 5; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("setup pass %d: %v", i, err)
+		}
+	}
+
+	// Drift the Deployment so the next reconcile tries to UPDATE it.
+	var dep appsv1.Deployment
+	if err := k8s.Get(context.Background(), depKey, &dep); err != nil {
+		t.Fatalf("get Deployment: %v", err)
+	}
+	dep.Spec.Template.Spec.Containers[0].Image = "drifted:latest"
+	if err := k8s.Update(context.Background(), &dep); err != nil {
+		t.Fatalf("drift Deployment: %v", err)
+	}
+
+	// Now refuse the UPDATE with NamespaceTerminatingCause AND make the
+	// namespace appear terminating. The terminating exception must NOT apply
+	// because the verb is "converge", not "create".
+	refusing := &terminatingCauseUpdateRefuser{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	r.Client = refusing
+	for i := 0; i < 4 && !refusing.refused; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !refusing.refused {
+		t.Fatal("setup: the Deployment update was never refused")
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	if ready == nil {
+		t.Fatalf("no Ready condition: %+v", got.Status.Conditions)
+	}
+	// Must be WorkloadRejected, NOT RunNamespaceUnavailable.
+	if ready.Reason != "WorkloadRejected" {
+		t.Errorf("Ready.Reason is %q, want WorkloadRejected (not RunNamespaceUnavailable): "+
+			"the termination exception applies to creates only", ready.Reason)
+	}
+	if got.Status.Phase != assaydv1alpha1.PhaseDegraded {
+		t.Errorf("phase is %q, want %q", got.Status.Phase, assaydv1alpha1.PhaseDegraded)
+	}
+}
+
+// terminatingCauseUpdateRefuser refuses the Deployment UPDATE with
+// NamespaceTerminatingCause and makes the namespace appear terminating.
+type terminatingCauseUpdateRefuser struct {
+	client.Client
+	depKey  types.NamespacedName
+	runNS   string
+	refused bool
+}
+
+func (c *terminatingCauseUpdateRefuser) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.depKey.Name && dep.Namespace == c.depKey.Namespace {
+		c.refused = true
+		return &apierrors.StatusError{
+			ErrStatus: metav1.Status{
+				Status:  metav1.StatusFailure,
+				Code:    403,
+				Reason:  metav1.StatusReasonForbidden,
+				Message: fmt.Sprintf("unable to update content in namespace %s because it is being terminated", c.depKey.Namespace),
+				Details: &metav1.StatusDetails{
+					Name:  c.depKey.Namespace,
+					Kind:  "Namespace",
+					Causes: []metav1.StatusCause{{
+						Type:    corev1.NamespaceTerminatingCause,
+						Message: "namespace is terminating",
+					}},
+				},
+			},
+		}
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func (c *terminatingCauseUpdateRefuser) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	// Make the namespace appear terminating.
+	if ns, ok := obj.(*corev1.Namespace); ok && key.Name == c.runNS && c.refused {
+		if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		now := metav1.Now()
+		ns.DeletionTimestamp = &now
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// --- Finding 3: distinct cached/live views for termination confirmation ---
+
+// nsViewReader is a client.Reader wrapper that intercepts Namespace Gets and
+// returns a modified view: either terminating or active. Set enable=true to
+// activate the modification; set it after the deployment create is refused.
+type nsViewReader struct {
+	client.Reader
+	runNS       string
+	terminating bool
+	returnsErr  error // if non-nil, return this error on the namespace Get when enabled
+	enable      bool  // only return the modified view when enabled
+	callCount   int
+	called      bool // true if the modified path was taken
+}
+
+func (r *nsViewReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Namespace); ok && key.Name == r.runNS {
+		r.callCount++
+		if !r.enable {
+			return r.Reader.Get(ctx, key, obj, opts...)
+		}
+		r.called = true
+		if r.returnsErr != nil {
+			return r.returnsErr
+		}
+		if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		if r.terminating {
+			ns := obj.(*corev1.Namespace)
+			now := metav1.Now()
+			ns.DeletionTimestamp = &now
+		}
+		return nil
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// TestTerminationConfirmationUsesTheLiveReader pins finding 3: the confirmation
+// must use the UNCACHED reader, not the cached client. The cached client says
+// active, the live reader says terminating.
+func TestTerminationConfirmationUsesTheLiveReader(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wllivereader")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wllivereader", rev)}
+
+	// The cached client wrapper refuses the Deployment create with
+	// NamespaceTerminatingCause but shows the namespace as ACTIVE.
+	cachedWrapper := &terminatingCauseCreateRefuserActiveNS{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	// The live reader wrapper shows the namespace as TERMINATING when enabled.
+	liveWrapper := &nsViewReader{Reader: k8s, runNS: runNS(ns), terminating: true, enable: true}
+
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = cachedWrapper
+	r.Reader = liveWrapper
+
+	var res ctrl.Result
+	for i := 0; i < 5 && !cachedWrapper.refused; i++ {
+		var err error
+		res, err = r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+		if err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !cachedWrapper.refused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+	t.Logf("call count: %d, called: %v", liveWrapper.callCount, liveWrapper.called)
+	if !liveWrapper.called {
+		t.Error("the live reader was never called; the confirmation did not use r.reader()")
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	// Because the LIVE read says terminating, it must be RunNamespaceUnavailable.
+	if ready.Reason != "RunNamespaceUnavailable" {
+		t.Errorf("Ready.Reason is %q, want RunNamespaceUnavailable: the live reader said terminating", ready.Reason)
+	}
+	if res.RequeueAfter != 5*time.Second {
+		t.Errorf("requeue is %v, want 5s for a confirmed terminating namespace", res.RequeueAfter)
+	}
+}
+
+// terminatingCauseCreateRefuserActiveNS refuses the Deployment create with
+// NamespaceTerminatingCause but shows the namespace as ACTIVE on Get.
+type terminatingCauseCreateRefuserActiveNS struct {
+	client.Client
+	depKey  types.NamespacedName
+	runNS   string
+	refused bool
+}
+
+func (c *terminatingCauseCreateRefuserActiveNS) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if dep, ok := obj.(*appsv1.Deployment); ok && dep.Name == c.depKey.Name && dep.Namespace == c.depKey.Namespace {
+		c.refused = true
+		return &apierrors.StatusError{
+			ErrStatus: metav1.Status{
+				Status:  metav1.StatusFailure,
+				Code:    403,
+				Reason:  metav1.StatusReasonForbidden,
+				Message: fmt.Sprintf("namespace %s is being terminated", c.depKey.Namespace),
+				Details: &metav1.StatusDetails{
+					Name:  c.depKey.Namespace,
+					Kind:  "Namespace",
+					Causes: []metav1.StatusCause{{
+						Type:    corev1.NamespaceTerminatingCause,
+						Message: "namespace is terminating",
+					}},
+				},
+			},
+		}
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// Get returns the namespace as ACTIVE (no DeletionTimestamp).
+func (c *terminatingCauseCreateRefuserActiveNS) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Namespace); ok && key.Name == c.runNS {
+		// Return the real namespace, which is active.
+		return c.Client.Get(ctx, key, obj, opts...)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// TestTerminationConfirmationIgnoresCachedView pins the reverse: the cached
+// client says terminating, the live reader says ACTIVE. The result must be
+// WorkloadRejected, not termination wait.
+func TestTerminationConfirmationIgnoresCachedView(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlcachedignore")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlcachedignore", rev)}
+
+	// The cached client wrapper refuses the Deployment create with
+	// NamespaceTerminatingCause AND shows the namespace as TERMINATING.
+	cachedWrapper := &terminatingNamespaceRefuserWithConfirmation{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	// The live reader wrapper shows the namespace as ACTIVE when enabled.
+	liveWrapper := &nsViewReader{Reader: k8s, runNS: runNS(ns), terminating: false, enable: true}
+
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = cachedWrapper
+	r.Reader = liveWrapper
+
+	for i := 0; i < 5 && !cachedWrapper.refused; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !cachedWrapper.refused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+	if !liveWrapper.called {
+		t.Error("the live reader was never called; the confirmation did not use r.reader()")
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	// Because the LIVE read says active, it must be WorkloadRejected.
+	if ready.Reason != "WorkloadRejected" {
+		t.Errorf("Ready.Reason is %q, want WorkloadRejected: the live reader said active", ready.Reason)
+	}
+}
+
+// TestTerminationConfirmationNotFoundFallsBack pins the NotFound case:
+// if the live read returns NotFound, the namespace is gone and we fall back
+// to the generic refusal (WorkloadRejected).
+func TestTerminationConfirmationNotFoundFallsBack(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlnotfound")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlnotfound", rev)}
+
+	// The cached client refuses with NamespaceTerminatingCause.
+	cachedWrapper := &terminatingCauseCreateRefuserActiveNS{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	// The live reader returns NotFound when enabled.
+	liveWrapper := &nsViewReader{
+		Reader:     k8s,
+		runNS:      runNS(ns),
+		returnsErr: apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, runNS(ns)),
+		enable:     true,
+	}
+
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = cachedWrapper
+	r.Reader = liveWrapper
+
+	for i := 0; i < 5 && !cachedWrapper.refused; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !cachedWrapper.refused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	// NotFound means the namespace is gone; fall back to WorkloadRejected.
+	if ready.Reason != "WorkloadRejected" {
+		t.Errorf("Ready.Reason is %q, want WorkloadRejected: NotFound should fall back", ready.Reason)
+	}
+}
+
+// TestTerminationConfirmationOtherErrorFallsBack pins the non-NotFound error
+// case: if the live read returns an unexpected error, fall back to the generic
+// refusal (WorkloadRejected) and do NOT claim termination.
+func TestTerminationConfirmationOtherErrorFallsBack(t *testing.T) {
+	ns := newNamespace(t)
+	a := noneAgent(t, ns, "wlothererr")
+	rev := revision.MustHash(a.Spec)
+	depKey := types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("wlothererr", rev)}
+
+	// Use a coordinated setup where the reader returns the error only AFTER
+	// the deployment create is refused (via the refuser's flag).
+	refuser := &terminatingCauseCreateRefuserActiveNS{Client: k8s, depKey: depKey, runNS: runNS(ns)}
+	liveWrapper := &nsViewReaderWithTrigger{
+		Reader:     k8s,
+		runNS:      runNS(ns),
+		returnsErr: apierrors.NewInternalError(fmt.Errorf("etcd unavailable")),
+		trigger:    &refuser.refused,
+	}
+
+	r := newGatewayReconciler("assayd-gateway", "assayd")
+	r.Client = refuser
+	r.Reader = liveWrapper
+
+	for i := 0; i < 5 && !refuser.refused; i++ {
+		if _, err := r.Reconcile(context.Background(),
+			ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err != nil {
+			t.Fatalf("pass %d returned an error: %v", i, err)
+		}
+	}
+	if !refuser.refused {
+		t.Fatal("setup: the Deployment create was never refused")
+	}
+
+	got := liveAgentPtr(t, a)
+	ready := condition(got, assaydv1alpha1.CondReady)
+	// A read error should fall back to WorkloadRejected, not claim termination.
+	if ready.Reason != "WorkloadRejected" {
+		t.Errorf("Ready.Reason is %q, want WorkloadRejected: an error should fall back", ready.Reason)
+	}
+	if ready.Reason == "RunNamespaceUnavailable" {
+		t.Error("a read error must NOT claim termination")
+	}
+}
+
+// nsViewReaderWithTrigger is like nsViewReader but enables itself when the
+// trigger flag becomes true. This allows the confirmation read (which happens
+// AFTER the deployment create is refused) to get the modified view.
+type nsViewReaderWithTrigger struct {
+	client.Reader
+	runNS      string
+	returnsErr error
+	trigger    *bool // when this is true, return the error
+}
+
+func (r *nsViewReaderWithTrigger) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.Namespace); ok && key.Name == r.runNS && *r.trigger {
+		if r.returnsErr != nil {
+			return r.returnsErr
+		}
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }

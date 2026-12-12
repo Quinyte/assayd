@@ -1953,22 +1953,20 @@ reasons:
       equally an RBAC Forbidden or an Unauthorized on the write. A refused READ
       of the Deployment is not this reason: its error is returned and no status
       is written for it. The condition message names the operation (`create` or
-      `converge`), the revision, and the error's class; it does not carry the
-      raw error text, because an admission webhook can put a request ID or
-      timestamp in each response, and a varying message would drive a
-      status-write loop (design 03 A90, #155).
+      `converge`) and the revision; it does not carry the error's class or the
+      raw text, because two webhook replicas can return different classes, and
+      a varying message would drive a status-write loop (design 03 A90, #155).
+      The class and HTTP code are logged at Info.
     operator: >-
       Sets `Ready=False`, `Degraded=True` and phase `Degraded`, carries design
       03's `PolicyApplyIncomplete` and `PolicyCompileFailed`, and writes status.
-      An Invalid refusal requests no requeue (zero `RequeueAfter`), because only
-      a spec edit can fix it. Any other `WorkloadRejected` refusal requests a
-      one-minute requeue (`RefusedServiceRecheck`). A pending tool retry still
-      yields 5 s (agent_controller.go ~388). A status-update conflict returns
-      the error for queue backoff; a watch event can shorten the timing.
-      NOTE: a ValidatingAdmissionPolicy can also return Invalid. In that case,
-      fixing the policy produces no event this operator watches, so an Invalid
-      from a VAP can stay until the manager's resync (~10 h) or until the spec
-      is edited.
+      An Invalid refusal requests no requeue (zero `RequeueAfter`): it is
+      usually fixed by a spec edit, which is a watched event, but can come from
+      a ValidatingAdmissionPolicy, which is not watched. Any other
+      `WorkloadRejected` refusal requests a one-minute requeue
+      (`RefusedServiceRecheck`). A pending tool retry can still yield 5 s
+      (agent_controller.go ~388). A status-update conflict returns the error
+      for queue backoff; a watch event can shorten the timing.
     traffic: not-withdrawn
 
   - reason: WorkloadUnavailable

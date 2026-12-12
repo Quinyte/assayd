@@ -952,11 +952,14 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 		if refused := (*workloadWriteError)(nil); errors.As(err, &refused) && rejectedByAPIServer(refused.cause) {
 			// A namespace that went Terminating between ensureRunNamespace and
 			// this create is a wait, not a rejected render: the next pass meets
-			// check 12 and the handler takes over. But the error's StatusCause
-			// alone is not proof: a webhook can forge that cause with varying
-			// text, and trusting the error drives a status-write loop. Confirm
-			// termination with an uncached read of the namespace.
-			if isNamespaceTerminating(refused.cause) && r.namespaceIsTerminating(ctx, runNS) {
+			// check 12 and the handler takes over. Kubernetes' NamespaceLifecycle
+			// admission emits NamespaceTerminatingCause for CREATES only, with a
+			// Forbidden status. The error's StatusCause alone is not proof: a
+			// webhook can forge that cause with varying text, and trusting the
+			// error drives a status-write loop. Confirm termination with an
+			// uncached read of the namespace.
+			if refused.verb == "create" && apierrors.IsForbidden(refused.cause) &&
+				isNamespaceTerminating(refused.cause) && r.namespaceIsTerminating(ctx, runNS) {
 				log.FromContext(ctx).Info("Deployment create refused because run namespace is terminating",
 					"revision", desired, "namespace", runNS, "error", refused.cause.Error())
 				msg := fmt.Sprintf("run namespace %s is being deleted; waiting for it to be gone", runNS)
@@ -992,13 +995,21 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			// predicate, so a varying message drives a status-write loop. The full
 			// error is logged at Info.
 			//
-			// Forbidden alone cannot tell RBAC from admission, so the message says
-			// the Deployment write was denied, not an admission-specific remedy.
+			// The message names the operation and revision only. Including the
+			// error's class looked stable (Forbidden, Invalid, ...), but two
+			// webhook replicas that deny the same write with different HTTP
+			// codes, or alternate between Forbidden and Invalid, change the
+			// message on every pass. `equalStatus` sees each change, and the
+			// Agent watch requeues immediately — a status-write loop.
+			//
+			// Log the class and code at Info for diagnosis; keep the message
+			// deterministic from the reconciler's own inputs.
 			log.FromContext(ctx).Info("Deployment write refused by API server",
-				"revision", desired, "verb", refused.verb, "error", refused.cause.Error())
-			msg := fmt.Sprintf("the Deployment %s for revision %s was denied (%s); "+
-				"check the operator logs for the full error",
-				refused.verb, desired, writeErrorClass(refused.cause))
+				"revision", desired, "verb", refused.verb,
+				"class", errorClass(refused.cause), "error", refused.cause.Error())
+			msg := fmt.Sprintf("the Deployment %s for revision %s was refused by the API server; "+
+				"the operator logs carry the error and its class",
+				refused.verb, desired)
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", msg)
 			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", msg)
 			// Another exit before the -auth step: see carryGatewayReport.
@@ -1843,13 +1854,10 @@ func rejectedByAPIServer(err error) bool {
 	return errors.As(err, &status)
 }
 
-// writeErrorClass names an API write error's class, which is stable from pass
-// to pass where its text is not (design 03 A90, #155). It covers only the
-// classes that reach this code: transients (Conflict, AlreadyExists, timeouts,
-// server errors) return earlier via rejectedByAPIServer, so their arms would
-// be unreachable. For other statuses, the class includes the HTTP code so the
-// message is still stable.
-func writeErrorClass(err error) string {
+// errorClass names an API error's class for logging. It is not used in the
+// condition message, because two webhook replicas can return different classes
+// for the same denial, and that would drive a status-write loop.
+func errorClass(err error) string {
 	switch {
 	case apierrors.IsInvalid(err):
 		return "Invalid"
@@ -1857,14 +1865,14 @@ func writeErrorClass(err error) string {
 		return "Forbidden"
 	case apierrors.IsUnauthorized(err):
 		return "Unauthorized"
+	case apierrors.IsBadRequest(err):
+		return "BadRequest"
 	}
-	// For any other status, include the HTTP code so the message is stable.
-	// A webhook denial defaults to HTTP 400.
 	var st apierrors.APIStatus
 	if errors.As(err, &st) {
 		return fmt.Sprintf("HTTP %d", st.Status().Code)
 	}
-	return "an error of another class"
+	return "unknown"
 }
 
 // namespaceIsTerminating confirms that the run namespace is actually
@@ -1874,7 +1882,13 @@ func writeErrorClass(err error) string {
 func (r *AgentReconciler) namespaceIsTerminating(ctx context.Context, runNS string) bool {
 	var ns corev1.Namespace
 	if err := r.reader().Get(ctx, types.NamespacedName{Name: runNS}, &ns); err != nil {
-		// If we can't read the namespace, don't take the terminating path.
+		// NotFound means the namespace is gone, which is fine — it was
+		// terminating and finished. Any other error is unexpected; log it
+		// and fall back to the generic refusal path.
+		if !apierrors.IsNotFound(err) {
+			log.FromContext(ctx).Info("uncached namespace read failed during termination confirmation",
+				"namespace", runNS, "error", err.Error())
+		}
 		return false
 	}
 	return !ns.DeletionTimestamp.IsZero() || ns.Status.Phase == corev1.NamespaceTerminating
