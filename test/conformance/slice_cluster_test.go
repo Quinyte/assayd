@@ -1052,7 +1052,8 @@ func TestSliceOnePerAgentPolicyCoversAPromotion(t *testing.T) {
 	requireAttached(t, p.GetName())
 	awaitCode(t, gw, servingPort, host, cardPath, "", 401, []int{200}, controller.AuthTransactionDeadline,
 		"the per-Agent policy enforcing before the promotion")
-	if b := expectCode(t, gw, servingPort, host, "/hostname", keyTeam, 200, "a keyed request before the promotion").body; !strings.HasPrefix(b, "conf-rev1-") {
+	if b := expectCode(t, gw, servingPort, host, "/hostname", keyTeam, 403, // SEEDED BREAK (#179): a keyed request is admitted, so this must fail
+		"a keyed request before the promotion").body; !strings.HasPrefix(b, "conf-rev1-") {
 		t.Fatalf("before the promotion a keyed request was served by %q, not revision conf-rev1", b)
 	}
 
