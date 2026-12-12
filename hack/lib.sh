@@ -91,7 +91,18 @@ wait_gateway_ready() {
   echo "==> waiting for Gateway ${gw_ns}/${gw_name} to be programmed"
   kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" wait --for=condition=Programmed "gateway/${gw_name}" --timeout=180s >/dev/null
   # Programmed is NOT enough: the Service may have zero endpoints. Wait for the
-  # data plane the Service routes to.
+  # data plane the Service routes to. Programmed does not mean the controller
+  # has created that Deployment yet: CI saw `rollout status` fail NotFound
+  # straight after Programmed (PR #309, upgrade (kind)). So wait, bounded, for
+  # the Deployment to exist first, and say so if it never does.
+  local deadline=$((SECONDS + 120))
+  until kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" get "deploy/${gw_name}" >/dev/null 2>&1; do
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      echo "ERROR: Gateway ${gw_ns}/${gw_name} is Programmed, but its data-plane Deployment ${gw_ns}/${gw_name} did not appear within 120s" >&2
+      return 1
+    fi
+    sleep 2
+  done
   kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" rollout status "deploy/${gw_name}" --timeout=600s >/dev/null
 }
 
