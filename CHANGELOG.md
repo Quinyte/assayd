@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Added
+
+- **The cluster conformance suite runs in CI.** `make conformance-cluster` (`.github/workflows/conformance-cluster.yml`) runs weekly, by hand, and on pull requests that change the pin files it names (the pin scripts, `go.mod`, `test/conformance/`). It is not a required check. ([#179](https://github.com/Quinyte/assayd/issues/179))
+- **Chart upgrade test from v0.6.0 with gateway and tool binding**: `make upgrade-test` now includes TEST 6, which installs the published chart 0.6.0 by OCI digest with a gated Agent served under API-key policy and a complete `spec.tools` binding, then upgrades to the checkout's chart and asserts that the revision digest is unchanged, the Gateway serves an authenticated A2A task and refuses anonymous traffic, and `ToolPolicyApplied=True` holds after HEAD repairs a deleted tool route. It also runs the upgrade on a separate install without the CRD apply step and verifies the same outcome while the CRDs are byte-identical. ([#288](https://github.com/Quinyte/assayd/issues/288))
+
+### Changed
+
+- **The release workflow verifies its own artifacts against the exact tag identity**: `…/release.yml@refs/tags/v<version>`, the identity consumers are told to verify, instead of a regexp that matched any ref. ([#184](https://github.com/Quinyte/assayd/issues/184))
+- **Breaking: the chart's Kubernetes floor is now 1.33** (`kubeVersion: ">=1.33.0-0"`), up from 1.30. Helm refuses to install or upgrade on 1.30–1.32. On 1.30 the Gateway API v1.6.0 CRDs the tested stack uses do not install. From 1.33, validation ratcheting, which the Agent CRD's transition rules rely on, is GA. CI now runs envtest and the full k3d e2e on Kubernetes 1.33. See [ADR-0037](docs/decisions/0037-kubernetes-floor-1-33.md). ([#134](https://github.com/Quinyte/assayd/issues/134))
 
 ## [0.6.0]
 

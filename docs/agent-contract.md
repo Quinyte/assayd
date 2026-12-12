@@ -4,7 +4,7 @@ What a container must do to run as an assayd Agent, and what the operator gives 
 
 The reference implementation is `test/responder`, the e2e's agent. It is a test fixture, not design 09's SDK template. It is the only agent any test here runs, so it is the only one this contract has been measured against.
 
-How an agent calls an MCP tool through the gateway is below, in *Calling an MCP tool*. How the tool is published behind the gateway is `docs/troubleshooting.md`, appendix *Publishing MCP tools manually*.
+See [Calling an MCP tool](#calling-an-mcp-tool) for the agent side and [Approving a tool Backend](install.md#approving-a-tool-backend) for the administrator side.
 
 ## The container
 
@@ -97,7 +97,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 
 - **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
-- **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly. The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
+- **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly ([#296](https://github.com/Quinyte/assayd/issues/296); an administrator can write a policy by hand, see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd)). The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
 - **Publication is verified at the control plane:** a candidate's evals cannot exercise the tool policy it will inherit. `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
 
 ## Sources

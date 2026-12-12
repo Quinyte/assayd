@@ -244,6 +244,9 @@ func TestTheVersionStepPublishesOnlyTheTagItWasStartedFrom(t *testing.T) {
 		{"a dispatch whose input drops the v", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1", "0.4.1"}, false, ""},
 		{"a dispatch whose input carries a newline", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1", "v0.4.1\nversion=9.9.9"}, false, ""},
 		{"a dispatch whose input carries shell", trigger{"workflow_dispatch", "refs/heads/main", "main", `v1"; touch PWNED; echo "`}, false, ""},
+		{"a push of a release candidate", trigger{"push", "refs/tags/v0.7.0-rc.1", "v0.7.0-rc.1", ""}, true, "0.7.0-rc.1"},
+		{"a dispatch from a tag with no v", trigger{"workflow_dispatch", "refs/tags/0.7.0", "0.7.0", "0.7.0"}, false, ""},
+		{"a push of a v tag that is not a version", trigger{"push", "refs/tags/vnext", "vnext", ""}, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -456,5 +459,143 @@ func TestEveryCheckoutBuildsTheCommitThatTriggeredTheRun(t *testing.T) {
 	// Vacuity: a test that finds no checkout passes for the wrong reason.
 	if checkouts < 2 {
 		t.Fatalf("found %d actions/checkout steps; expected one in each of image and chart", checkouts)
+	}
+}
+
+// #184: every cosign verification the release runs requires the exact
+// identity of this workflow at the tag of the version it publishes, which is
+// the identity docs/supply-chain.md tells a consumer to verify. A
+// start-anchored regexp, as these steps used before, matches any ref, so it
+// would pass a run that published another ref's code under the tag's name.
+//
+// Each verify step's own script runs against a stub cosign that records its
+// arguments. Its env and its inline expressions are evaluated for a release
+// of v0.7.0-rc.1 from that tag.
+func TestEveryVerificationRequiresTheExactTagIdentity(t *testing.T) {
+	for _, version := range []string{"0.7.0-rc.1", "1.2.3"} {
+		t.Run(version, func(t *testing.T) { verificationsFor(t, version) })
+	}
+}
+
+func verificationsFor(t *testing.T, version string) {
+	w := load(t)
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal("bash is required: the steps run under bash on the runner")
+	}
+	const (
+		repo        = "Quinyte/assayd"
+		issuer      = "https://token.actions.githubusercontent.com"
+		image       = "ghcr.io/quinyte/assayd-operator@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		chartDigest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		chart       = "ghcr.io/quinyte/charts/assayd@" + chartDigest
+	)
+	want := "https://github.com/" + repo + "/.github/workflows/release.yml@refs/tags/v" + version
+	// The expressions a verify step may use, and their values for that run.
+	// Anything else, github.ref included, fails here: the identity must come
+	// from the version being published.
+	values := map[string]string{
+		"github.repository":             repo,
+		"steps.version.outputs.version": version,
+		"needs.image.outputs.version":   version,
+		"steps.push.outputs.digest":     strings.TrimPrefix(image, "ghcr.io/quinyte/assayd-operator@"),
+	}
+	substitute := func(t *testing.T, where, s string) string {
+		t.Helper()
+		exprs, err := expressions(s)
+		if err != nil {
+			t.Fatalf("%s: %v", where, err)
+		}
+		for _, e := range exprs {
+			v, ok := values[e]
+			if !ok {
+				t.Fatalf("%s uses `${{ %s }}`, which this test cannot evaluate; a verify step's "+
+					"identity must come from the published version, not the run's ref", where, e)
+			}
+			s = regexp.MustCompile(`\$\{\{\s*`+regexp.QuoteMeta(e)+`\s*\}\}`).ReplaceAllLiteralString(s, v)
+		}
+		return s
+	}
+
+	// Each artifact's check, exactly: the subcommand, the attestation type
+	// where there is one, and the digest it verifies.
+	wantCalls := map[string][]string{
+		"image": {"verify " + image, "verify-attestation spdxjson " + image},
+		"chart": {"verify " + chart},
+	}
+	gotCalls := map[string][]string{}
+	for name, j := range w.Jobs {
+		for _, s := range j.Steps {
+			if !strings.Contains(s.Run, "cosign verify") {
+				continue
+			}
+			where := name + "/" + s.label()
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			stub := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\037' \"$a\"; done >> '" + calls + "'\necho >> '" + calls + "'\n"
+			if err := os.WriteFile(filepath.Join(dir, "cosign"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// The chart job reads the digest helm push reported from /tmp;
+			// point it at this test's directory instead.
+			if err := os.WriteFile(filepath.Join(dir, "chart.digest"), []byte(chartDigest+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "REGISTRY=ghcr.io",
+				"IMAGE_NAME=quinyte/assayd-operator", "CHART_NAME=quinyte/charts/assayd"}
+			for k, v := range s.Env {
+				env = append(env, k+"="+substitute(t, where+" env "+k, v))
+			}
+			script := strings.ReplaceAll(substitute(t, where, s.Run), "/tmp/chart.digest", "./chart.digest")
+			cmd := exec.Command(bash, "-c", script)
+			cmd.Dir = dir
+			cmd.Env = env
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s did not run against the stub: %v\n%s", where, err, out)
+			}
+			raw, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatalf("%s never called cosign: %v", where, err)
+			}
+			for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+				args := strings.Split(strings.TrimSuffix(line, "\x1f"), "\x1f")
+				if len(args) == 0 || !strings.HasPrefix(args[0], "verify") {
+					continue
+				}
+				flags := map[string][]string{}
+				for i := 1; i < len(args)-1; i++ {
+					if strings.HasPrefix(args[i], "--") {
+						flags[args[i]] = append(flags[args[i]], args[i+1])
+						i++
+					}
+				}
+				key := args[0]
+				if typ := flags["--type"]; len(typ) > 0 {
+					key += " " + strings.Join(typ, ",")
+				}
+				key += " " + args[len(args)-1]
+				gotCalls[name] = append(gotCalls[name], key)
+				if r := flags["--certificate-identity-regexp"]; len(r) > 0 {
+					t.Errorf("%s: cosign %s accepts any identity matching %q; it must require exactly %s",
+						where, args[0], r, want)
+				}
+				if id := flags["--certificate-identity"]; len(id) != 1 || id[0] != want {
+					t.Errorf("%s: cosign %s verifies identity %q, want exactly %q", where, args[0], id, want)
+				}
+				if iss := flags["--certificate-oidc-issuer"]; len(iss) != 1 || iss[0] != issuer {
+					t.Errorf("%s: cosign %s verifies issuer %q, want %q", where, args[0], iss, issuer)
+				}
+			}
+		}
+	}
+	for job, want := range wantCalls {
+		if strings.Join(gotCalls[job], " | ") != strings.Join(want, " | ") {
+			t.Errorf("the %s job's verifications are %q, want exactly %q", job, gotCalls[job], want)
+		}
+	}
+	for job := range gotCalls {
+		if _, ok := wantCalls[job]; !ok {
+			t.Errorf("job %s runs cosign verify; add it to this test's expected checks", job)
+		}
 	}
 }

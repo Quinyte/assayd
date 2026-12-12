@@ -170,7 +170,7 @@ chart-conform: ## validate rendered manifests against the k8s schemas we support
 		echo "    $$n objects"; \
 		gw=$$(grep -c '^kind: Gateway' "$$tmpfile" || true); \
 		if [ "$$gw" -gt 0 ]; then echo "    $$gw Gateway(s)"; fi; \
-		for v in 1.34.0 1.35.0 1.36.0; do \
+		for v in 1.33.0 1.34.0 1.35.0 1.36.0; do \
 			echo "    kubeconform k8s=$$v"; \
 			kubeconform -strict -summary -kubernetes-version $$v \
 				-schema-location default \
@@ -184,7 +184,7 @@ chart-conform: ## validate rendered manifests against the k8s schemas we support
 test: fmt vet unit docs conformance envtest chart release-workflow ## the pre-commit gate
 e2e: ## real cluster path on k3d (design 07's matrix, locally)
 	./hack/e2e.sh
-upgrade-test: ## chart upgrade test: CRD apply step, from 0.4.1 and 0.5.0 (design 07 A6.17, #114)
+upgrade-test: ## chart upgrade test: from 0.4.1, 0.5.0, and 0.6.0 (design 07 A6.17, #114, #288)
 	./hack/upgrade-test.sh
 verify: ## what CI runs — generation must be reproducible
 # `git diff` cannot see an untracked file, so a newly generated CRD that nobody

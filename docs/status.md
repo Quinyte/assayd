@@ -36,7 +36,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 - **Ingress isolation is off by default.** Agents are directly reachable without an enforcing ingress policy. See [optional ingress NetworkPolicy](install.md#optional-ingress-networkpolicy).
 - **Card signatures not verified.** Skills not cross-checked against grants; registration deadline not counted.
 - **Eval gate is narrow.** Blue/green, one suite per Agent, substring/equality matching, candidate's own Service, no credential. No runner, judge, dataset, canary or session replay.
-- **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#81](https://github.com/Quinyte/assayd/issues/81), [#289](https://github.com/Quinyte/assayd/issues/289)).
+- **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#81](https://github.com/Quinyte/assayd/issues/81), [#296](https://github.com/Quinyte/assayd/issues/296)). An administrator can write an egress policy by hand; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd).
 - **Knowledge-graph and drift work is designed, not built.** Designs are hypotheses until their Status line says otherwise.
 
 The disclosed security gaps of v0.6.0 are listed with their issues in the [release notes](release-notes/v0.6.0.md#known-security-gaps).
@@ -50,7 +50,6 @@ The disclosed security gaps of v0.6.0 are listed with their issues in the [relea
 - **Refused pin freezes serving revision's convergence** — route, `-auth`, drift stop converging while pin stands
 - **Chart RBAC is pinned by render, not on a cluster** — aggregation depends on cluster contents
 - **Designs 02 and 07 lag the code** — rollout steps 3–5 and A5.4 premise owed (#99, #100)
-- **1.30 CI leg owed** — chart floor is 1.30; CI runs 1.35.5 and 1.35.0 (#134)
 
 ## Planned next
 
@@ -75,7 +74,8 @@ make e2e          # k3d: installs the gateway stack and runs test/e2e
 | Doc | What |
 |---|---|
 | [docs/install.md](install.md) | Installing with a gateway, API keys, CRD upgrades, and one A2A task end to end |
-| [docs/troubleshooting.md](troubleshooting.md) | Conditions and their causes, and the appendix that publishes an MCP tool behind the gateway |
+| [docs/troubleshooting.md](troubleshooting.md) | Conditions and their causes |
+| [Approving a tool Backend](install.md#approving-a-tool-backend) | How an administrator makes an MCP Backend eligible for native tool policy |
 | [docs/agent-contract.md](agent-contract.md) | What a container must do to run as an Agent, what the operator injects, and how it calls an MCP tool |
 | [docs/architecture.md](architecture.md) | The full architecture (canonical) |
 | [docs/designs/README.md](designs/README.md) | Per-component designs **and their real status** — start here |

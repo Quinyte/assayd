@@ -155,20 +155,30 @@ func TestKEEP1SurvivorReporting(t *testing.T) {
 	}
 
 	// Test the cleanup function's KEEP=1 branch by sourcing and calling directly.
-	t.Run("only created clusters reported", func(t *testing.T) {
-		tempDir := t.TempDir()
-
-		// Link system utilities
-		for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "shasum", "printf"} {
-			realPath, _ := exec.LookPath(util)
-			if realPath != "" {
-				_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+	// Run once with the kubeconfig absent (a claim made before kind wrote it)
+	// and once with it present: the cluster is reported either way, and the
+	// kubeconfig only when it exists. The absent case also catches a reporting
+	// line that fails under set -e and exits before reporting anything.
+	for _, kubeconfigExists := range []bool{false, true} {
+		t.Run(fmt.Sprintf("only created clusters reported, kubeconfig exists=%t", kubeconfigExists), func(t *testing.T) {
+			tempDir := t.TempDir()
+			if kubeconfigExists {
+				if err := os.WriteFile(filepath.Join(tempDir, "kc1"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
 
-		// Source the script and test the cleanup logic.
-		// Since init is now inside main(), sourcing won't clobber variables.
-		cmd := exec.Command(bashPath, "-c", `
+			// Link system utilities
+			for _, util := range []string{"grep", "cat", "sed", "awk", "mktemp", "rm", "shasum", "printf"} {
+				realPath, _ := exec.LookPath(util)
+				if realPath != "" {
+					_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+				}
+			}
+
+			// Source the script and test the cleanup logic.
+			// Since init is now inside main(), sourcing won't clobber variables.
+			cmd := exec.Command(bashPath, "-c", `
 set -euo pipefail
 # Set up minimal state for cleanup function
 export KEEP=1
@@ -200,27 +210,34 @@ FAILED_DELETES=""
 # Call cleanup directly (it will return due to KEEP=1)
 cleanup
 `)
-		cmd.Env = []string{
-			"PATH=" + tempDir + ":" + os.Getenv("PATH"),
-			"HOME=" + tempDir,
-		}
-		out, err := cmd.CombinedOutput()
-		// cleanup calls exit, so this may "fail" but we check output
-		_ = err
+			cmd.Env = []string{
+				"PATH=" + tempDir + ":" + os.Getenv("PATH"),
+				"HOME=" + tempDir,
+			}
+			out, err := cmd.CombinedOutput()
+			// cleanup calls exit, so this may "fail" but we check output
+			_ = err
 
-		output := string(out)
-		// Should report cluster 1
-		if !strings.Contains(output, "CLUSTER_1=test-cluster-1") {
-			t.Errorf("should report cluster 1; got:\n%s", output)
-		}
-		// Should NOT report clusters 2 or 3 (never created)
-		if strings.Contains(output, "CLUSTER_2=") {
-			t.Errorf("should not report cluster 2 (never created); got:\n%s", output)
-		}
-		if strings.Contains(output, "CLUSTER_3=") {
-			t.Errorf("should not report cluster 3 (never created); got:\n%s", output)
-		}
-	})
+			output := string(out)
+			// Should report cluster 1
+			if !strings.Contains(output, "CLUSTER_1=test-cluster-1") {
+				t.Errorf("should report cluster 1; got:\n%s", output)
+			}
+			// Should NOT report clusters 2 or 3 (never created)
+			if strings.Contains(output, "CLUSTER_2=") {
+				t.Errorf("should not report cluster 2 (never created); got:\n%s", output)
+			}
+			if strings.Contains(output, "CLUSTER_3=") {
+				t.Errorf("should not report cluster 3 (never created); got:\n%s", output)
+			}
+			if got := strings.Contains(output, "KUBECONFIG_1="); got != kubeconfigExists {
+				t.Errorf("KUBECONFIG_1 reported=%t, want %t (the file exists=%t); got:\n%s", got, kubeconfigExists, kubeconfigExists, output)
+			}
+			if !strings.Contains(output, "State dir: ") {
+				t.Errorf("cleanup exited before reporting the state dir; got:\n%s", output)
+			}
+		})
+	}
 
 	t.Run("failed deletes warned", func(t *testing.T) {
 		tempDir := t.TempDir()
@@ -658,13 +675,232 @@ exit 0
 	}
 
 	// With KEEP=1 and CLUSTER_1_CREATED=true, cleanup should report the cluster as kept.
-	// Look for the "surviving clusters and kubeconfigs kept" message AND the cluster name.
-	if !strings.Contains(string(out), "surviving clusters and kubeconfigs kept") {
-		t.Errorf("expected 'surviving clusters and kubeconfigs kept' in output (requires CLUSTER_1_CREATED=true before cluster-info); cluster=%s, output:\n%s", strings.TrimSpace(string(clusterName)), out)
+	// Look for the KEEP=1 claimed-clusters message AND the cluster name.
+	if !strings.Contains(string(out), "clusters this run claimed and may have created") {
+		t.Errorf("expected 'clusters this run claimed and may have created' in output (requires CLUSTER_1_CREATED=true before cluster-info); cluster=%s, output:\n%s", strings.TrimSpace(string(clusterName)), out)
 	}
 
 	// Also verify the specific cluster is listed
 	if !strings.Contains(string(out), "CLUSTER_1="+strings.TrimSpace(string(clusterName))) {
 		t.Errorf("expected cluster name in KEEP=1 output; got:\n%s", out)
+	}
+}
+
+func TestUpgradeCleanupOwnsKindBeforeCreate(t *testing.T) {
+	for _, tt := range []struct {
+		name, create, want string
+		code               int
+	}{
+		{"TERM during create", "create_kind_cluster", "delete cluster --name test-kind", 143},
+		{"TERM during pinned create", "create_kind_cluster_with_image", "delete cluster --name test-kind", 143},
+		{"failed delete", "", "retry: kind delete cluster --name test-kind", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := `#!/bin/bash
+case "$1" in
+  create) echo private-kubeconfig > "$KUBECONFIG_1"; kill -TERM "$PPID" ;;
+  delete) echo "$*" >> "$KIND_TRACE"
+          if [[ "$FAIL_DELETE" = yes ]]; then echo 'kind delete failed in stub' >&2; exit 9; fi ;;
+  *) exit 99 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(dir, "kind"), []byte(stub), 0755); err != nil {
+				t.Fatal(err)
+			}
+			trace := filepath.Join(dir, "trace")
+			state := filepath.Join(dir, "state")
+			kc := filepath.Join(state, "private-config")
+			cmd := exec.Command("bash", "-s", "--", filepath.Join(repoRoot(t), "hack", "upgrade-test.sh"), tt.create, state, kc)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "KIND_TRACE="+trace)
+			cmd.Stdin = strings.NewReader(`
+set -euo pipefail
+source "$1"
+export KEEP=0 FAIL_DELETE=no KUBECONFIG_1="$4"
+CLUSTER_1=test-kind
+CLUSTER_1_CREATED=false
+CLUSTER_1_DELETED=false
+TMPDIR_RUN="$3"
+CALLER_KUBECONFIG="$3/never-created"
+CALLER_KUBECONFIG_HASH=""
+mkdir -p "$TMPDIR_RUN"
+trap cleanup EXIT
+trap 'exit 143' TERM
+if [[ -n "$2" ]]; then
+  "$2" "$CLUSTER_1" "$KUBECONFIG_1" CLUSTER_1_CREATED
+else
+  CLUSTER_1_CREATED=true
+  FAIL_DELETE=yes
+  echo private-kubeconfig > "$KUBECONFIG_1"
+fi
+`)
+			out, err := cmd.CombinedOutput()
+			if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != tt.code {
+				t.Fatalf("wanted exit %d, got %v\n%s", tt.code, err, out)
+			}
+			calls, err := os.ReadFile(trace)
+			if err != nil || string(calls) != "delete cluster --name test-kind --kubeconfig "+kc+"\n" {
+				t.Fatalf("wrong delete attempt: %q, %v\n%s", calls, err, out)
+			}
+			if tt.create == "" {
+				if !strings.Contains(string(out), tt.want) || !strings.Contains(string(out), kc) || !strings.Contains(string(out), "kind delete failed in stub") {
+					t.Fatalf("missing failure and retry details:\n%s", out)
+				}
+				if data, err := os.ReadFile(kc); err != nil || string(data) != "private-kubeconfig\n" {
+					t.Fatalf("private kubeconfig not preserved: %q, %v", data, err)
+				}
+			} else if _, err := os.Stat(state); !os.IsNotExist(err) {
+				t.Fatalf("deleted cluster left its state dir behind: %v", err)
+			}
+		})
+	}
+}
+
+// TestUpgrade060Assertions drives the checks TEST 6 calls immediately before
+// and after Helm. The live kind test supplies these observations from the API;
+// the stub keeps deliberate wrong-expectation runs out of the cluster.
+func TestUpgrade060Assertions(t *testing.T) {
+	for _, tt := range []struct {
+		name, call, toolStatus, anonymousStatus, want string
+		fail                                          bool
+		// setup runs after the defaults, so a case can break one observation.
+		setup string
+	}{
+		{"before", "assert_060_before_upgrade", "True", "401", "PASS: ToolPolicyApplied=True before upgrade", false, ""},
+		{"after", "assert_060_after_upgrade", "True", "401", "PASS: activeRevisionDigest unchanged after upgrade: baseline-digest", false, ""},
+		{"tool policy failure prints diagnostics", "assert_060_before_upgrade", "Unknown", "401", "status=Unknown, reason=PolicyReason, message=the full condition message", true, ""},
+		{"anonymous success is refused", "assert_060_before_upgrade", "True", "200", "Anonymous HTTP 200 body: anonymous-body", true, ""},
+		// Each post-upgrade check, broken alone, fails the post-upgrade
+		// assertion: removing any one of them from assert_060_after_upgrade
+		// turns its row green, and so fails this test.
+		{"after: anonymous success is refused", "assert_060_after_upgrade", "True", "200", "Gateway probe after upgrade", true, ""},
+		{"after: tool policy not True", "assert_060_after_upgrade", "Unknown", "401", "ToolPolicyApplied did not reach True after upgrade", true, ""},
+		{"after: digest changed", "assert_060_after_upgrade", "True", "401", "activeRevisionDigest changed after upgrade", true, "PRE_UPGRADE_DIGEST=other-digest"},
+		{"after: old operator image", "assert_060_after_upgrade", "True", "401", "HEAD operator image not running after upgrade", true, "IMAGE=assayd-operator:other"},
+		{"after: not served", "assert_060_after_upgrade", "True", "401", "did not report Ready under API keys with its gate passed after upgrade", true, "SERVED=Degraded/False/apikey/True"},
+		{"after: keyed request refused", "assert_060_after_upgrade", "True", "401", "Keyed HTTP 503 body", true, "KEYED_STATUS=503"},
+		{"after: keyed 200 without a completed task", "assert_060_after_upgrade", "True", "401", "Gateway probe after upgrade", true, `KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_FAILED"}}}'`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "-s", "--", filepath.Join(repoRoot(t), "hack", "upgrade-test.sh"), tt.call, tt.toolStatus, tt.anonymousStatus, tt.setup)
+			cmd.Stdin = strings.NewReader(`
+set -euo pipefail
+source "$1"
+export ACTIVE_KUBECONFIG=/fake/kubeconfig
+IMAGE=assayd-operator:upgrade-test
+PRE_UPGRADE_DIGEST=baseline-digest
+TOOL_STATUS="$3"
+ANONYMOUS_STATUS="$4"
+SERVING_URL=http://gateway.assayd-gateway.svc.cluster.local:8080
+API_KEY=fixture-key
+SERVED='Ready/True/apikey/True'
+KEYED_STATUS=200
+KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-test"},"artifacts":[{"parts":[{"text":"echo: probe"}]}]}}'
+OPERATOR_IMAGE=assayd-operator:upgrade-test
+[ -z "$5" ] || eval "$5"
+sleep() { SECONDS=$((SECONDS + 301)); }
+kubectl() {
+  [[ "$1 $2" == "--kubeconfig /fake/kubeconfig" ]] || return 2
+  case "$*" in
+    *"get agent upgrade-test"*"status.phase"*) echo "$SERVED" ;;
+    *"get agent upgrade-test"*"status.activeRevisionDigest"*) echo 'baseline-digest' ;;
+    *"get agent upgrade-test"*"ToolPolicyApplied')].status"*) echo "$TOOL_STATUS" ;;
+    *"get agent upgrade-test"*"ToolPolicyApplied')].reason"*) echo 'PolicyReason' ;;
+    *"get agent upgrade-test"*"ToolPolicyApplied')].message"*) echo 'the full condition message' ;;
+    *"get pods"*)
+      echo '{"items":[{"metadata":{},"spec":{"containers":[{"name":"operator","image":"'"$OPERATOR_IMAGE"'"}]},"status":{"containerStatuses":[{"name":"operator","ready":true,"state":{"running":{}}}]}}]}' ;;
+    *" -n default exec -i upgrade-probe -- curl "*"Host: upgrade-test.default.assayd.internal"*"${SERVING_URL}/message:send")
+      if [ "$(cat)" = 'header = "Authorization: Bearer fixture-key"' ]; then
+        printf '%s\n%s' "$KEYED_BODY" "$KEYED_STATUS"
+      else
+        printf '%s\n%s' 'anonymous-body' "$ANONYMOUS_STATUS"
+      fi ;;
+    *" logs "*) echo 'operator log sentinel' ;;
+    *"get httproute,agentgatewaypolicy,agentgatewaybackend"*) echo 'gateway objects sentinel' ;;
+    *) echo "unexpected kubectl call: $*" >&2; return 2 ;;
+  esac
+}
+"$2" with
+`)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != tt.fail || !strings.Contains(string(out), tt.want) {
+				t.Fatalf("%s: expected failure=%t and %q; got %v\n%s", tt.call, tt.fail, tt.want, err, out)
+			}
+			if tt.toolStatus == "Unknown" && (!strings.Contains(string(out), "operator log sentinel") || !strings.Contains(string(out), "gateway objects sentinel")) {
+				t.Fatalf("missing failure diagnostics:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestAssertCrdsIdentical(t *testing.T) {
+	root := repoRoot(t)
+	crds := filepath.Join(root, "charts", "assayd", "crds")
+	copyDir := t.TempDir()
+	files, err := os.ReadDir(crds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(crds, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(copyDir, f.Name()), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() ([]byte, error) {
+		return exec.Command("bash", "-c", `source "$1"; assert_crds_identical "$2" "$3"`, "--",
+			filepath.Join(root, "hack", "upgrade-test.sh"), crds, copyDir).CombinedOutput()
+	}
+	if out, err := run(); err != nil {
+		t.Fatalf("identical CRDs failed: %v\n%s", err, out)
+	}
+	// Mutate only the test's temporary copy of a generated CRD.
+	path := filepath.Join(copyDir, "assayd.dev_agents.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] ^= 1
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(); err == nil || !strings.Contains(string(out), "TEST 6 FAIL: checkout CRDs differ from v0.6.0") {
+		t.Fatalf("one changed CRD byte should fail the identity assertion: %v\n%s", err, out)
+	}
+}
+
+// The repair witness counts ToolPolicyApplied only when it was re-derived:
+// True, with a lastTransitionTime later than the one held before the deletion.
+// A condition carried forward unchanged, or one that is not True, is not fresh.
+func TestGetFreshToolPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name, status, transition string
+		fresh                    bool
+	}{
+		{"carried forward", "True", "2026-12-11T10:00:00Z", false},
+		{"re-derived", "True", "2026-12-11T10:00:05Z", true},
+		{"later but not True", "False", "2026-12-11T10:00:05Z", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "-s", "--", filepath.Join(repoRoot(t), "hack", "upgrade-test.sh"), tt.status, tt.transition)
+			cmd.Stdin = strings.NewReader(`
+set -euo pipefail
+source "$1"
+export ACTIVE_KUBECONFIG=/fake/kubeconfig
+STATUS="$2" TRANSITION="$3"
+kubectl() {
+  printf '{"status":{"conditions":[{"type":"ToolPolicyApplied","status":"%s","lastTransitionTime":"%s"}]}}' "$STATUS" "$TRANSITION"
+}
+get_fresh_tool_policy 2026-12-11T10:00:00Z
+`)
+			out, err := cmd.CombinedOutput()
+			got := err == nil && strings.TrimSpace(string(out)) == "fresh"
+			if got != tt.fresh {
+				t.Fatalf("fresh=%t, want %t; err=%v output=%q", got, tt.fresh, err, out)
+			}
+		})
 	}
 }

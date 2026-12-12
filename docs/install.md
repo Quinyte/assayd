@@ -14,12 +14,12 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.30.0` | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0` (checkout chart; published charts up to 0.6.0 declare `>=1.30.0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.6.0`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's transition rules (`optionalOldSelf=true`) require CRDValidationRatcheting, which is on by default and GA from 1.33.
+The checkout chart requires Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the Gateway API v1.6.0 CRDs this guide installs do not install on 1.30: measured, the API server refuses `TLSRoute`'s `isIP()` validation rule. Use 1.33 or later.
 
 **CI lanes** (skipped on docs-only PRs):
 
@@ -27,8 +27,9 @@ The chart requires Kubernetes 1.30+ for ValidatingAdmissionPolicy. The CRD's tra
 - `e2e (kind)` — no gateway, skips gateway-dependent tests (and the NetworkPolicy check; kind's default CNI does not enforce it)
 - `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`
 - `upgrade (kind)` — tests CRD upgrades from prior releases
+- `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` — the envtest and e2e suites, gateway included, at the chart's floor
 
-For the full matrix, see [status history § Build state](research/status-history-2026-12.md#build-state).
+For the current jobs, see [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). [Status history § Build state](research/status-history-2026-12.md#build-state) is a dated snapshot that predates the floor lanes.
 
 ## 1. Install Gateway API CRDs
 
@@ -47,11 +48,14 @@ helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgatew
 
 ## 3. Install the chart
 
-Two paths: the **published chart** (0.5.0, requires a bring-your-own Gateway) or **from a checkout** (adds managed Gateway support).
+Use the **published chart** for a released operator image, or install **from a checkout** to test a local build.
 
-### Path A: Published chart 0.5.0 (bring-your-own Gateway)
+<!-- Keep this anchor for links in published chart install notes. -->
+<a name="path-a-published-chart-050-bring-your-own-gateway"></a>
 
-Chart 0.5.0 does not render a Gateway; you create one yourself.
+### Path A: Published chart 0.6.0 (bring-your-own Gateway)
+
+Chart 0.6.0 can render a Gateway with `gateway.managed: true` and the [managed Gateway settings in Path B](#path-b-from-a-checkout-managed-gateway). This example creates a Gateway outside Helm. If you already manage a Gateway, check it against the [Gateway requirements](troubleshooting.md#appendix-gateway-requirements) instead of replacing it.
 
 **Create the Gateway namespace and Gateway:**
 
@@ -81,6 +85,12 @@ spec:
         selector:
           matchLabels:
             assayd.dev/run-namespace: "true"
+  - name: tools
+    port: 8081
+    protocol: HTTP
+    allowedRoutes:
+      namespaces:
+        from: Same
 EOF
 ```
 
@@ -97,11 +107,12 @@ kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 RELEASE_NS=default        # where Helm stores the release record; must already exist
 OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
 
-helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
+helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 \
   -n "${RELEASE_NS:?set RELEASE_NS}" \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
   --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
+  --set gateway.url="http://assayd.assayd-gateway.svc.cluster.local:8081" \
   --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
   --timeout 5m
 ```
@@ -134,9 +145,9 @@ kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent
 
 ### Path B: From a checkout (managed Gateway)
 
-The chart in this repository adds `gateway.managed: true`, which renders the Gateway and its namespace. This requires building the operator image and pushing it to a registry your cluster can pull from.
+Use the checkout's quickstart values to render the Gateway and its namespace while testing an operator build. Outside kind, build the operator image and push it to a registry your cluster can pull from.
 
-**CRDValidationRatcheting prerequisite:** the Agent CRD's transition rules (`optionalOldSelf=true`) require the `CRDValidationRatcheting` feature gate, which is on by default and GA from 1.33. On Kubernetes 1.30–1.32, verify it is enabled; without it, the API server rejects the CRD itself.
+**CRDValidationRatcheting:** the Agent CRD's transition rules (`optionalOldSelf=true`) rely on validation ratcheting, which is GA from Kubernetes 1.33, the chart's floor.
 
 **On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
 
@@ -215,6 +226,68 @@ a cluster administrator verify and delete `assayd-ingress` by name in each
 intended run namespace. Do not delete other policies. Uninstalling while
 retaining run namespaces also retains their ingress policies.
 
+### Restricting agent egress (not managed by assayd)
+
+assayd creates **no egress policy**. An agent Pod can call an MCP server, or
+any other endpoint, directly, bypassing the gateway's tool policy. An
+operator-managed egress policy was designed and then deferred
+([design 31](designs/31-egress-policy.md), [#296](https://github.com/Quinyte/assayd/issues/296)).
+
+A cluster administrator can write one by hand. Put it in the **actual run
+namespace** of each managed Agent workload. That is usually
+`assayd-run-<agent-namespace>`, but long namespace names are truncated and
+given a hash suffix, so read the name from the workload. If assayd recreates
+that namespace, apply the policy again.
+
+Set `spec.policyTypes: [Egress]` explicitly. A policy that has egress rules
+and no `policyTypes` also isolates ingress. Unless another ingress policy
+allows them, that can block serving traffic, card reads and evals. In the
+usual topology all of those originate outside the run namespace, and replies
+to them need no egress rule.
+
+Allow egress to:
+
+- **the Gateway's dataplane Pods**, for agents that call tools through
+  `gateway.url`. That URL must be reachable from the Agent Pod. The gateway's
+  in-cluster Service is recommended, because whether an external load balancer
+  address matches a Pod peer depends on where your CNI evaluates traffic
+  relative to address translation;
+- **cluster DNS**, on ports 53/UDP and 53/TCP. CoreDNS is commonly labelled
+  `k8s-app: kube-dns` in `kube-system`; verify the labels on your cluster;
+- **every other destination your agents legitimately need**, such as model
+  providers. For in-cluster workloads, use namespace and Pod selectors: some
+  CNIs, GKE Dataplane V2 among them, do not match Pod traffic with `ipBlock`.
+  Use `ipBlock` for external CIDRs. Whether an `ipBlock` matches a Service
+  ClusterIP also depends on the CNI.
+
+This project has **not measured** such a policy. assayd neither writes,
+repairs nor checks it. In particular:
+
+- Enforcement depends on your CNI, and NetworkPolicy is additive: another
+  policy that selects the same Pods can allow more.
+- Coverage of host-network Pods depends on the CNI. Traffic to and from the
+  Pod's own node is a documented NetworkPolicy exception, so the policy cannot
+  isolate the local node. A rule for the CoreDNS Pods does not
+  make a NodeLocal DNSCache resolver reachable. The policy does not
+  authenticate tool calls ([#81](https://github.com/Quinyte/assayd/issues/81)).
+- An empty `podSelector` also selects Pods the operator does not create in
+  that namespace.
+- Do not name it `assayd-ingress`. When ingress management is enabled, the
+  operator treats a non-terminating policy of that name without its Namespace
+  owner reference as a collision. The Agent reads `RunNamespaceUnavailable`
+  with reason `IngressPolicyCollision`, and managed workload convergence
+  pauses. The operator leaves existing workloads in place.
+
+Verify on a test workload before relying on it:
+
+- from the **actual Agent Pod**, a fresh connection to one ready IP and port
+  that the policy does not allow succeeds before the policy, fails after it
+  takes effect (a timeout counts), and succeeds again once the policy is
+  removed;
+- the agent's tool call through the gateway still completes;
+- DNS resolves through the Pod's configured resolver;
+- required outbound dependencies still work, and so does serving traffic.
+
 ## 4. API keys
 
 An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is served under API keys. Callers send `Authorization: Bearer <key>`. The operator writes the policy; you write the keys.
@@ -226,6 +299,8 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get.
 
 ### Admission identities
+
+On kind, add `kubeadm:cluster-admins` to `admission.backendWriters.groups` only if that group should write Backends. This allowlist applies in every namespace. The operator writes native tool routes without `admission.toolRouteWriters`. Leave that list empty unless you need hand-authored integration routes. These writer settings do not grant permission to write routes or Backends; use separate RBAC.
 
 **Never list a broad group** (such as `system:authenticated` or `system:serviceaccounts`) in `admission.apiKeyWriters`, `admission.toolRouteWriters`, or `admission.backendWriters`. `system:serviceaccounts` covers all service accounts, not just the operator's. Identities matching these groups, given RBAC on the resource, pass the writer check in the admission policy. For tool routes, the policy's listener and hostname checks and the Gateway's `allowedRoutes` still apply (see [troubleshooting § route refused by admission](troubleshooting.md#route-refused-by-admission)), but for key sets and backends those are the only guardrails. Keep these lists to explicit administrators and automation identities.
 
@@ -245,7 +320,7 @@ Until you write a key, every API-key Agent reads `Ready=False`, reason `ApiKeySo
 
 ## 5. First Agent and auth smoke test
 
-The examples use a public digest-pinned echo image—no build needed.
+Run these commands from the repository root. The examples use a public digest-pinned echo image—no build needed.
 
 **Create the Agent:**
 
@@ -363,12 +438,15 @@ fi
 
 ### Path A: Upgrading from the published chart
 
-If you installed via Path A (published chart 0.5.0 with a bring-your-own Gateway):
+This example upgrades a published 0.5.0 release with a bring-your-own Gateway to 0.6.0. Keep the Gateway and carry forward the reviewed settings for your release; the flags below match the old 0.5.0 install example. If you used a managed Gateway, keep `gateway.managed=true` and its existing settings instead.
+
+Run this block from a fresh scratch directory; Helm extracts the chart into `./assayd-chart/assayd`:
 
 ```bash
-helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 --untar --untardir assayd-chart
-: "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/
-helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.5.0 \
+helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 --untar --untardir assayd-chart &&
+: "${OPERATOR_NS:?confirm the release first}" &&
+kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/ &&
+helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 \
   -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}" \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
@@ -376,6 +454,12 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/a
   --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
   --timeout 5m
 ```
+
+The upgrade does not change your Gateway. Native tool policy in 0.6.0 needs three more things, and the upgrade sets none of them:
+
+- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. Change it to `from: Same`, as in [Path A](#path-a-published-chart-060-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
+- **`gateway.url`** in your reviewed Helm overrides, set to that listener's in-cluster URL.
+- **An approved Backend** for each MCP server, written by a trusted identity listed in `admission.backendWriters`, which also needs its own RBAC. `admission.toolRouteWriters` is not needed for the operator's routes. See [Admission identities](#admission-identities) and [Approving a tool Backend](#approving-a-tool-backend).
 
 ### Path B: Upgrading from a checkout
 
@@ -633,7 +717,7 @@ kubectl --context "${CONTEXT:?}" get agents,evalsuites -A
 
 ### Before uninstalling, check which Namespaces will survive
 
-`helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}"` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. A checkout of this chart marks both the operator Namespace and the managed Gateway Namespace; the published 0.5.0 chart marks neither, and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
+`helm uninstall` deletes every Namespace the release rendered unless the release's **stored** manifest marks it `helm.sh/resource-policy: keep`. A live annotation added with `kubectl annotate` does not count here. Read `helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}"` and look for `helm.sh/resource-policy: keep` in the annotations of each `kind: Namespace` document. Chart 0.6.0 marks the operator Namespace and, if enabled, the managed Gateway Namespace. Chart 0.5.0 does not mark the operator Namespace and renders no Gateway Namespace. If a Namespace you need to keep is not marked, stop, and upgrade the release to this chart first by following [Changing namespace settings on an existing release](#changing-namespace-settings-on-an-existing-release). Its steps work from the deployed revision and mark each at-risk Namespace live, so the upgrade does not delete those Namespaces. (Other objects the new values stop rendering, such as the managed Gateway when `gateway.managed` is turned off, are still removed.) Then check the stored manifest again: a Namespace it still lists now carries `keep`, and one it no longer lists is not touched by uninstall.
 
 Then uninstall:
 
@@ -665,19 +749,25 @@ CRDs remain after `helm uninstall`. To remove them:
 
 ## 8. Verifying artifacts
 
-The published chart and operator image are signed. See [docs/supply-chain.md](supply-chain.md) for the full verification recipe. For v0.5.0:
+Verify the published v0.6.0 chart using the OCI digest recorded in the [GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.6.0), not the mutable tag. Pull that same digest after verifying its signature:
 
 ```bash
-cosign verify ghcr.io/quinyte/charts/assayd:0.5.0 \
-  --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.5.0" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+CHART=ghcr.io/quinyte/charts/assayd
+CHART_DIGEST=sha256:01b20bc598a084dc1b620c6bd10bede4fedc7b0ad2ece0e4c4869d8b6b8fcf2f
+
+cosign verify "${CHART}@${CHART_DIGEST}" \
+  --certificate-identity 'https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.6.0' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' &&
+helm pull "oci://${CHART}@${CHART_DIGEST}"
 ```
+
+Read `operator.image.digest` from the verified chart. See [Verify a release](supply-chain.md#verify-a-release) for the operator image signature and attestations.
 
 ## 9. Not shipped today
 
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
-- Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled for one `spec.tools` binding; see [Approving a tool Backend](#approving-a-tool-backend). The manual walkthrough in the [troubleshooting.md appendix](troubleshooting.md#appendix-publishing-mcp-tools-manually-path-a-only) is for chart 0.5.0 only
+- Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled for one `spec.tools` binding; see [Approving a tool Backend](#approving-a-tool-backend)
 - More than one tool binding or target per Agent, and per-caller tool isolation
 - Egress NetworkPolicy (the [opt-in policy](#optional-ingress-networkpolicy) restricts ingress only)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)

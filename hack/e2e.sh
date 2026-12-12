@@ -238,8 +238,12 @@ k3d)
     # property of the command rather than of the environment it inherited.
     # --kubeconfig-switch-context=false for the same reason — switching the
     # current context of a file two other runs are reading IS the bug.
+    # K3S_IMAGE pins the node image, and with it the Kubernetes version; CI's
+    # floor lane sets it to the chart's floor (ADR-0037). Unset, k3d picks its
+    # own default.
     k3d cluster create "${CLUSTER}" --agents 0 --wait \
       --registry-use "k3d-${REG_NAME}:${REG_PORT}" \
+      ${K3S_IMAGE:+--image "${K3S_IMAGE}"} \
       --kubeconfig-update-default=false --kubeconfig-switch-context=false
   elif ! docker exec "k3d-${CLUSTER}-server-0" \
         cat /etc/rancher/k3s/registries.yaml 2>/dev/null \
@@ -288,6 +292,11 @@ if ! kubectl cluster-info >/dev/null 2>&1; then
   echo "restarted, delete and recreate it:  k3d cluster delete ${CLUSTER}"
   exit 1
 fi
+
+# EXPECT_SERVER_MINOR, when set, is the Kubernetes minor this run must be
+# measuring, for example 1.33. A cluster that already existed, or a node image
+# that drifted, would otherwise report a pass for a version nobody tested.
+assert_server_minor "${EXPECT_SERVER_MINOR:-}"
 
 # DOCKER_BUILD_NETWORK is an escape hatch for hosts whose container DNS returns
 # an IPv6 address the bridge network cannot route — the build then fails on

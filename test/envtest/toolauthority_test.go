@@ -260,37 +260,21 @@ func TestAuthorityMissingBindingNotEffective(t *testing.T) {
 	ns := newNamespace(t)
 	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
 
+	// Everything matching, then the backends binding alone removed, so that
+	// binding is the only difference (#300: built without the tool-objects
+	// pair matching, this test passed with every binding present).
 	createExpectedConfigMap(t, ctx, ns)
-
-	// Create only the policies, not bindings
-	failurePolicy := admissionv1.Fail
-	for _, policyName := range []string{controller.BackendsPolicyName, controller.ToolObjectsPolicyName} {
-		policy := &admissionv1.ValidatingAdmissionPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName},
-			Spec: admissionv1.ValidatingAdmissionPolicySpec{
-				FailurePolicy: &failurePolicy,
-				MatchConstraints: &admissionv1.MatchResources{
-					ResourceRules: []admissionv1.NamedRuleWithOperations{
-						{RuleWithOperations: admissionv1.RuleWithOperations{
-							Rule:       admissionv1.Rule{APIGroups: []string{"agentgateway.dev"}, Resources: []string{"agentgatewaybackends"}, APIVersions: []string{"*"}},
-							Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
-						}},
-					},
-				},
-				Validations: []admissionv1.Validation{{Expression: "true"}},
-			},
-		}
-		if err := k8s.Create(ctx, policy); err != nil {
-			t.Fatalf("create policy %s: %v", policyName, err)
-		}
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), policy) })
+	createMatchingPolicies(t, ctx)
+	bb := &admissionv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: controller.BackendsPolicyName}}
+	if err := k8s.Delete(ctx, bb); err != nil {
+		t.Fatalf("delete backends binding: %v", err)
 	}
 
 	verifier := controller.NewToolAuthorityVerifier(k8s, gateway, ns)
 
 	result := verifier.VerifyAuthority(ctx)
-	if result.Outcome == controller.ToolAuthorityEffective {
-		t.Error("missing binding should return not effective")
+	if result.Outcome != controller.ToolAuthorityNotEffective {
+		t.Errorf("missing binding should return not effective, got outcome %d", result.Outcome)
 	}
 }
 
@@ -302,49 +286,25 @@ func TestAuthorityWrongValidationActionsNotEffective(t *testing.T) {
 	ns := newNamespace(t)
 	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
 
+	// Everything matching, then the backends binding's actions changed from
+	// Deny to Warn, so that is the only difference (#300: built without the
+	// tool-objects pair matching, this test passed with Deny).
 	createExpectedConfigMap(t, ctx, ns)
-
-	// Create policies and bindings with Warn instead of Deny
-	failurePolicy := admissionv1.Fail
-	for _, policyName := range []string{controller.BackendsPolicyName, controller.ToolObjectsPolicyName} {
-		policy := &admissionv1.ValidatingAdmissionPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName},
-			Spec: admissionv1.ValidatingAdmissionPolicySpec{
-				FailurePolicy: &failurePolicy,
-				MatchConstraints: &admissionv1.MatchResources{
-					ResourceRules: []admissionv1.NamedRuleWithOperations{
-						{RuleWithOperations: admissionv1.RuleWithOperations{
-							Rule:       admissionv1.Rule{APIGroups: []string{"agentgateway.dev"}, Resources: []string{"agentgatewaybackends"}, APIVersions: []string{"*"}},
-							Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
-						}},
-					},
-				},
-				Validations: []admissionv1.Validation{{Expression: "true"}},
-			},
-		}
-		if err := k8s.Create(ctx, policy); err != nil {
-			t.Fatalf("create policy %s: %v", policyName, err)
-		}
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), policy) })
-
-		binding := &admissionv1.ValidatingAdmissionPolicyBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName},
-			Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
-				PolicyName:        policyName,
-				ValidationActions: []admissionv1.ValidationAction{admissionv1.Warn}, // Wrong!
-			},
-		}
-		if err := k8s.Create(ctx, binding); err != nil {
-			t.Fatalf("create binding %s: %v", policyName, err)
-		}
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), binding) })
+	createMatchingPolicies(t, ctx)
+	var bb admissionv1.ValidatingAdmissionPolicyBinding
+	if err := k8s.Get(ctx, types.NamespacedName{Name: controller.BackendsPolicyName}, &bb); err != nil {
+		t.Fatalf("get backends binding: %v", err)
+	}
+	bb.Spec.ValidationActions = []admissionv1.ValidationAction{admissionv1.Warn}
+	if err := k8s.Update(ctx, &bb); err != nil {
+		t.Fatalf("update backends binding actions: %v", err)
 	}
 
 	verifier := controller.NewToolAuthorityVerifier(k8s, gateway, ns)
 
 	result := verifier.VerifyAuthority(ctx)
-	if result.Outcome == controller.ToolAuthorityEffective {
-		t.Error("Warn validationActions should return not effective")
+	if result.Outcome != controller.ToolAuthorityNotEffective {
+		t.Errorf("wrong validationActions should return not effective, got outcome %d", result.Outcome)
 	}
 }
 
@@ -445,53 +405,38 @@ func TestAuthorityValidPoliciesReturnEffective(t *testing.T) {
 
 // TestAuthorityExpressionMismatchNotEffective verifies that a validation expression
 // that doesn't match expected returns not effective.
-// MUTATION: skip subset check → this FAILS
+// MUTATION: compare the policy spec without its validations → this FAILS
 func TestAuthorityExpressionMismatchNotEffective(t *testing.T) {
 	ctx := context.Background()
 	ns := newNamespace(t)
 	gateway := controller.GatewayConfig{Namespace: suiteGatewayNamespace, Name: suiteGatewayName}
 
+	// Start from everything matching, as the positive control does, so the
+	// expression is the ONLY difference. Built from the backends policy alone,
+	// this test passed even with the expected expression, because the missing
+	// tool-objects policy already made the authority not effective.
 	createExpectedConfigMap(t, ctx, ns)
+	createMatchingPolicies(t, ctx)
 
-	// Create policies with different expression than expected
-	failurePolicy := admissionv1.Fail
-	bp := &admissionv1.ValidatingAdmissionPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: controller.BackendsPolicyName},
-		Spec: admissionv1.ValidatingAdmissionPolicySpec{
-			FailurePolicy: &failurePolicy,
-			MatchConstraints: &admissionv1.MatchResources{
-				ResourceRules: []admissionv1.NamedRuleWithOperations{
-					{RuleWithOperations: admissionv1.RuleWithOperations{
-						Rule:       admissionv1.Rule{APIGroups: []string{"agentgateway.dev"}, Resources: []string{"agentgatewaybackends"}, APIVersions: []string{"*"}},
-						Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
-					}},
-				},
-			},
-			Validations: []admissionv1.Validation{{Expression: "false"}}, // Different!
-		},
+	// The expression differs from the expected "true" in TEXT only, and still
+	// admits every request: the policy is cluster-wide, its cleanup does not
+	// wait for the API server's admission cache, and a deny-all expression
+	// ("false", as this test once used) kept refusing the Backend creates of
+	// the tests that ran next (#300).
+	var bp admissionv1.ValidatingAdmissionPolicy
+	if err := k8s.Get(ctx, types.NamespacedName{Name: controller.BackendsPolicyName}, &bp); err != nil {
+		t.Fatalf("get backends policy: %v", err)
 	}
-	if err := k8s.Create(ctx, bp); err != nil {
-		t.Fatalf("create policy: %v", err)
+	bp.Spec.Validations = []admissionv1.Validation{{Expression: "1 == 1"}}
+	if err := k8s.Update(ctx, &bp); err != nil {
+		t.Fatalf("update backends policy expression: %v", err)
 	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), bp) })
-
-	bb := &admissionv1.ValidatingAdmissionPolicyBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: controller.BackendsPolicyName},
-		Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
-			PolicyName:        controller.BackendsPolicyName,
-			ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
-		},
-	}
-	if err := k8s.Create(ctx, bb); err != nil {
-		t.Fatalf("create binding: %v", err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), bb) })
 
 	verifier := controller.NewToolAuthorityVerifier(k8s, gateway, ns)
 
 	result := verifier.VerifyAuthority(ctx)
-	if result.Outcome == controller.ToolAuthorityEffective {
-		t.Error("expression mismatch should return not effective")
+	if result.Outcome != controller.ToolAuthorityNotEffective {
+		t.Errorf("expression mismatch should return not effective, got outcome %d", result.Outcome)
 	}
 }
 

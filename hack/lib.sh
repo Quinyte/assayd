@@ -30,11 +30,11 @@
 # Requires: GWAPI_VERSION, AGW_VERSION, KUBECONFIG set.
 install_gwapi_and_agw() {
   echo "==> installing Gateway API ${GWAPI_VERSION} + agentgateway ${AGW_VERSION}"
-  kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GWAPI_VERSION}/standard-install.yaml" >/dev/null
-  helm upgrade --install agentgateway-crds \
+  kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" --request-timeout=60s apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GWAPI_VERSION}/standard-install.yaml" >/dev/null
+  helm --kubeconfig "${KUBECONFIG}" upgrade --install agentgateway-crds \
     oci://ghcr.io/agentgateway/charts/agentgateway-crds --version "${AGW_VERSION}" \
     -n agentgateway --create-namespace >/dev/null
-  helm upgrade --install agentgateway \
+  helm --kubeconfig "${KUBECONFIG}" upgrade --install agentgateway \
     oci://ghcr.io/agentgateway/charts/agentgateway --version "${AGW_VERSION}" \
     -n agentgateway --wait --timeout 5m >/dev/null
 }
@@ -89,10 +89,10 @@ wait_gateway_ready() {
   local gw_ns="${2:-${GATEWAY_NS}}"
 
   echo "==> waiting for Gateway ${gw_ns}/${gw_name} to be programmed"
-  kubectl -n "${gw_ns}" wait --for=condition=Programmed "gateway/${gw_name}" --timeout=180s >/dev/null
+  kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" wait --for=condition=Programmed "gateway/${gw_name}" --timeout=180s >/dev/null
   # Programmed is NOT enough: the Service may have zero endpoints. Wait for the
   # data plane the Service routes to.
-  kubectl -n "${gw_ns}" rollout status "deploy/${gw_name}" --timeout=600s >/dev/null
+  kubectl --kubeconfig "${KUBECONFIG:?set private kubeconfig}" -n "${gw_ns}" rollout status "deploy/${gw_name}" --timeout=600s >/dev/null
 }
 
 # apply_crds: applies the CRDs from charts/assayd/crds/ using server-side apply.
@@ -133,4 +133,29 @@ k3d_load_operator() {
   local cluster="$2"
   echo "==> loading ${image} into k3d cluster ${cluster}"
   k3d image import "${image}" -c "${cluster}"
+}
+
+# assert_server_minor prints the current context's Kubernetes version and, when
+# its argument (a minor such as 1.33) is non-empty, fails unless the server
+# runs that minor. hack/e2e.sh calls it with EXPECT_SERVER_MINOR, so the floor
+# lane (ADR-0037) cannot report a pass measured on another version.
+assert_server_minor() {
+  local want="$1"
+  local raw got
+  if ! raw="$(kubectl get --raw /version 2>&1)"; then
+    if [ -z "${want}" ]; then
+      echo "WARNING: could not read the server version (${raw}); continuing, since no minor is required" >&2
+      return 0
+    fi
+    echo "ERROR: could not read the server version to check it is ${want}.x: ${raw}" >&2
+    return 1
+  fi
+  got="$(printf '%s\n' "${raw}" | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p')"
+  echo "==> the cluster runs Kubernetes ${got:-<unknown>}"
+  [ -z "${want}" ] && return 0
+  case "${got}" in
+  "v${want}".*) return 0 ;;
+  esac
+  echo "ERROR: expected Kubernetes ${want}.x, but the cluster runs ${got:-<unknown>}." >&2
+  return 1
 }

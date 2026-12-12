@@ -99,13 +99,28 @@ func ScanTestReferences(root string, v *Vocabulary) (map[string]TestReference, e
 	// Word boundaries matter: without them AuthLockPending would count every
 	// mention of AuthLock, and the unpinned list — the point of the exercise —
 	// would come back empty and wrong.
+	//
+	// A name made only of word characters ([0-9A-Za-z_]) matches `\bname\b`
+	// exactly when it is one whole run of word characters in the file, so each
+	// file is split into those runs once and every such name is a set lookup.
+	// One regexp per reason over every file's full text took minutes under
+	// -race (#299). A name with any other character keeps its regexp.
+	names := map[string][]string{}
 	pats := map[string]*regexp.Regexp{}
 	for reason := range out {
-		alt := regexp.QuoteMeta(reason)
+		alts := []string{reason}
 		if id := identOf[reason]; id != "" {
-			alt += "|" + regexp.QuoteMeta(id)
+			alts = append(alts, id)
 		}
-		pats[reason] = regexp.MustCompile(`\b(?:` + alt + `)\b`)
+		if allWordChars(alts) {
+			names[reason] = alts
+			continue
+		}
+		quoted := make([]string, len(alts))
+		for i, a := range alts {
+			quoted[i] = regexp.QuoteMeta(a)
+		}
+		pats[reason] = regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\b`)
 	}
 
 	for _, f := range files {
@@ -119,6 +134,17 @@ func ScanTestReferences(root string, v *Vocabulary) (map[string]TestReference, e
 			rel = filepath.Base(f)
 		}
 		rel = filepath.ToSlash(rel)
+		words := wordRuns(body)
+		for reason, alts := range names {
+			for _, a := range alts {
+				if words[a] {
+					tr := out[reason]
+					tr.Files = append(tr.Files, rel)
+					out[reason] = tr
+					break
+				}
+			}
+		}
 		for reason, re := range pats {
 			if re.MatchString(body) {
 				tr := out[reason]
@@ -132,4 +158,43 @@ func ScanTestReferences(root string, v *Vocabulary) (map[string]TestReference, e
 		out[r] = tr
 	}
 	return out, nil
+}
+
+// isWordChar reports whether c is a word character as RE2's \b defines it.
+func isWordChar(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// allWordChars reports whether every name is non-empty and made only of word
+// characters, the case in which a whole-run lookup equals `\bname\b`.
+func allWordChars(names []string) bool {
+	for _, n := range names {
+		if n == "" {
+			return false
+		}
+		for i := 0; i < len(n); i++ {
+			if !isWordChar(n[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// wordRuns returns the set of maximal runs of word characters in s.
+func wordRuns(s string) map[string]bool {
+	out := map[string]bool{}
+	for i := 0; i < len(s); {
+		if !isWordChar(s[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && isWordChar(s[j]) {
+			j++
+		}
+		out[s[i:j]] = true
+		i = j
+	}
+	return out
 }

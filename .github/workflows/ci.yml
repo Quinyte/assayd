@@ -30,6 +30,12 @@ env:
   # kind-action verifies kind against upstream's checksum file.
   KIND_VERSION: v0.31.0
   RUNNER_ARCH_SUFFIX: amd64
+  # The chart's Kubernetes floor (ADR-0037), and what the floor lanes run on.
+  # kubectl is pinned to the floor's own minor, inside its version skew.
+  FLOOR_K8S_MINOR: "1.33"
+  FLOOR_K3S_IMAGE: rancher/k3s:v1.33.13-k3s2@sha256:ada5ff2e138120efe877f76d514dedda65b304122112b982eab532732c028c89
+  FLOOR_KUBECTL_VERSION: v1.33.13
+  FLOOR_KUBECTL_SHA256: 316d712726d857c20744c57cb36aa47cfc79bc0af7e82cebf3780244b654c073
 
 jobs:
   # Classify the change: docs-only PRs skip race and envtest.
@@ -370,11 +376,120 @@ jobs:
           kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true
           kubectl get agents -A -o yaml || true
 
-  # Chart upgrade test: CRD apply step, from 0.4.1 and 0.5.0 (design 07 A6.17, #114).
+  # The chart's Kubernetes floor, 1.33 (ADR-0037, #134), measured on every code
+  # change: the whole envtest suite against kube-apiserver 1.33.x, and the whole
+  # k3d e2e, gateway stack included, on k3s 1.33. Before ADR-0037 the declared
+  # floor, 1.30, was measured nowhere, and the tested Gateway API CRDs turned
+  # out not to install on it.
+  #
+  # Both jobs are required checks on main (the owner's decision, 2026-12-12),
+  # by these exact names. On a docs-only PR their `if:` skips them, and GitHub
+  # reports a skipped job as passing, as it does for race and envtest behind
+  # the gate. If the changes job fails, the required gate job fails.
+  envtest-floor:
+    name: envtest (Kubernetes 1.33)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The suite runs on exactly the assets whose version is checked here, and
+      # verbosely, so the rows the floor rests on are named in the log and
+      # required to report PASS: T61 (assayd-evalsuite-writers) and the CRD
+      # ratcheting rows.
+      - name: envtest against kube-apiserver at the floor
+        run: |
+          set -euo pipefail
+          setup_envtest="$(go env GOPATH)/bin/setup-envtest"
+          make "${setup_envtest}"
+          assets="$("${setup_envtest}" use "${FLOOR_K8S_MINOR}.x" -p path)"
+          version="$("${assets}/kube-apiserver" --version)"
+          echo "${version}"
+          case "${version}" in
+            "Kubernetes v${FLOOR_K8S_MINOR}."*) ;;
+            *) echo "::error::expected kube-apiserver ${FLOOR_K8S_MINOR}.x, got ${version}"; exit 1 ;;
+          esac
+          KUBEBUILDER_ASSETS="${assets}" go test ./test/envtest/... -count=1 -timeout=20m -v 2>&1 | tee /tmp/envtest.log
+          missing=0
+          for row in TestOnlyAnAgentEditorWritesAnEvalSuite TestAStoredCardPathStaysEditable \
+              TestAnAgentStoredWithUnreadFieldsCanStillBeUpdatedAndFinalized \
+              TestAnAgentStoredWithADottedNameCanStillBeFinalized TestAnAgentStoredWithABudgetCanStillBeFinalized; do
+            grep -Eq "^--- PASS: ${row} \(" /tmp/envtest.log || { echo "::error::${row} did not report PASS at the floor"; missing=1; }
+          done
+          exit "${missing}"
+
+  e2e-floor:
+    name: e2e (k3d, Kubernetes 1.33)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: install k3d and kubectl
+        run: |
+          set -euo pipefail
+          curl -sSLo /tmp/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-${RUNNER_ARCH_SUFFIX}"
+          echo "${K3D_SHA256}  /tmp/k3d" | sha256sum --check --strict
+          sudo install -m 0755 /tmp/k3d /usr/local/bin/k3d
+          curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/${FLOOR_KUBECTL_VERSION}/bin/linux/${RUNNER_ARCH_SUFFIX}/kubectl"
+          echo "${FLOOR_KUBECTL_SHA256}  /tmp/kubectl" | sha256sum --check --strict
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+          k3d version
+          kubectl version --client
+
+      # T62 and the native tool-policy row must report PASS: a skipped row is
+      # not a measurement of the floor.
+      - name: e2e at the floor
+        run: |
+          set -uo pipefail
+          # Written to a file and printed after, so the rows can be checked;
+          # test/docs reads every word after `make` as a target.
+          status=0
+          make e2e > /tmp/e2e.log 2>&1 || status=$?
+          cat /tmp/e2e.log
+          [ "${status}" -eq 0 ] || exit "${status}"
+          missing=0
+          for row in TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster TestOperatorEmittedToolPolicyWithSpecTools; do
+            grep -Eq "^--- PASS: ${row} \(" /tmp/e2e.log || { echo "::error::${row} did not report PASS at the floor"; missing=1; }
+          done
+          exit "${missing}"
+        env:
+          DISTRO: k3d
+          CLUSTER: assayd-floor
+          K3S_IMAGE: ${{ env.FLOOR_K3S_IMAGE }}
+          EXPECT_SERVER_MINOR: ${{ env.FLOOR_K8S_MINOR }}
+          ASSAYD_E2E_DISPOSABLE_CLUSTER: '1'
+
+      - name: operator logs on failure
+        if: failure()
+        run: |
+          KUBECONFIG="$(mktemp)"
+          export KUBECONFIG
+          k3d kubeconfig get assayd-floor > "$KUBECONFIG" || true
+          kubectl version || true
+          kubectl -n assayd-system describe deploy/assayd-agent-operator || true
+          kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true
+          kubectl get agents -A -o yaml || true
+
+  # Chart upgrade test: from 0.4.1, 0.5.0, and 0.6.0 (design 07 A6.17, #114, #288).
   # Non-required: documents the gap but does not block merge.
   upgrade:
     name: upgrade (kind)
     runs-on: ubuntu-latest
+    # 8m07s measured on Colima; leave headroom for cold image pulls/builds.
+    timeout-minutes: 25
     needs: changes
     if: needs.changes.outputs.code != 'false'
     steps:
