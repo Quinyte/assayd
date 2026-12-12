@@ -21,15 +21,10 @@ import (
 // otherwise be defensive code no test can pin (rule 5). They are pinned by
 // ancestor_test.go instead.
 //
-// **This is a TRANSCRIPTION of `internal/controller`'s `policyReport`, not a
-// call into it**, because that function is unexported and exporting it is a
-// production change to an approved slice. A transcription can drift, and one
-// already had: an earlier version of `broken` called `Accepted=Unknown` a
-// break where `policyReport` counts it as known and not broken, so a cluster
-// case could have gone green on a state the operator treats as CLEARING. The
-// table in ancestor_test.go is the code's own cases, row by row, for that
-// reason. A real cross-check needs `policyReport` exported or moved to a
-// shared package, and is owed (design 03 A82).
+// The answer transcribes `internal/controller`'s `policyReport`.
+// ancestor_test.go compares both answers for the same condition cases at the
+// policy's current generation, including `Accepted=Unknown`, which once
+// drifted (design 03 A82).
 
 // ancestorCondition is one condition on one policy ancestor, carrying the two
 // fields §3.3.2's tuple reads beyond the status: the REASON, which separates
