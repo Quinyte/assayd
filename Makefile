@@ -146,7 +146,7 @@ release-workflow: ## a dispatch publishes only the tag it was started from; noth
 	go test ./test/release/... -count=1
 
 # Vendored CRD schemas for kubeconform (see test/chart/testdata/schemas/README.md).
-# Gateway API v1.6.0 is pinned to match hack/lib.sh GWAPI_VERSION.
+# Gateway API v1.6.3 is pinned to match hack/lib.sh GWAPI_VERSION.
 CRD_SCHEMA_DIR := test/chart/testdata/schemas
 
 chart-conform: ## validate rendered manifests against the k8s schemas we support

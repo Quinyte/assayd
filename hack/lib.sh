@@ -22,7 +22,7 @@
 # The one place these are pinned. A caller may override them from the
 # environment; scripts that source this file must not set their own defaults,
 # or the two copies drift (e2e once ran 1.5.0 while claiming 1.8.1).
-: "${GWAPI_VERSION:=v1.6.0}"
+: "${GWAPI_VERSION:=v1.6.3}"
 : "${AGW_VERSION:=1.8.1}"
 : "${GATEWAY_NS:=assayd-gateway}"
 

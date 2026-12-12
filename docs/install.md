@@ -15,7 +15,7 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 | Component | Version | Source |
 |-----------|---------|--------|
 | Kubernetes | `>=1.33.0` (checkout chart; published charts up to 0.6.0 declare `>=1.30.0`) | `charts/assayd/Chart.yaml` |
-| Gateway API CRDs | `v1.6.0`, standard channel | `hack/lib.sh` |
+| Gateway API CRDs | `v1.6.3`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
@@ -34,7 +34,7 @@ For the current jobs, see [`.github/workflows/ci.yml`](../.github/workflows/ci.y
 ## 1. Install Gateway API CRDs
 
 ```bash
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
 ```
 
 ## 2. Install agentgateway
