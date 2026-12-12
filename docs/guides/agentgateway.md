@@ -1,6 +1,6 @@
 # agentgateway in assayd
 
-[agentgateway](https://agentgateway.dev) is the proxy and policy engine that serves assayd's Agent routes. Install its CRDs and controller **separately** from the assayd chart. The [installation guide](../install.md) gives the tested pins (agentgateway 1.8.1, standard Gateway API v1.6.0) and two ways to provide a Gateway:
+[agentgateway](https://agentgateway.dev) is the proxy and policy engine that serves assayd's Agent routes. Install its CRDs and controller **separately** from the assayd chart. The [installation guide](../install.md) gives the tested pins (agentgateway 1.8.1, standard Gateway API v1.6.3) and two ways to provide a Gateway:
 
 - **Chart-managed Gateway:** chart 0.6.0 and later render the Gateway and its namespace with `gateway.managed: true`. That also requires `gateway.enabled: true`, a `gateway.namespace` distinct from the operator namespace, and `gateway.servingUrl`; see the [managed Gateway settings](../install.md#path-b-from-a-checkout-managed-gateway). The chart does not install the agentgateway controller.
 - **User-managed Gateway:** supply the Gateway and configure its namespace and URLs as shown in [install Path A](../install.md#path-a-published-chart-060-bring-your-own-gateway). A mismatched namespace can defeat the intended admission reservation; the serving URL must reach the `http` listener used for the operator's probes.

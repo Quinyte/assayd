@@ -9,14 +9,14 @@ ensures reproducibility and pins the exact version tested.
 
 ## gateway.networking.k8s.io/gateway_v1.json
 
-**Source:** Gateway API v1.6.0 standard-install.yaml  
-**URL:** https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml  
+**Source:** Gateway API v1.6.3 standard-install.yaml  
+**URL:** https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml  
 **CRD:** `gateways.gateway.networking.k8s.io`, version `v1`
 
 ### Why vendored?
 
 The datreeio/CRDs-catalog tracks the latest Gateway API release. This
-repository installs Gateway API v1.6.0 STANDARD (hack/lib.sh `GWAPI_VERSION`).
+repository installs Gateway API v1.6.3 STANDARD (hack/lib.sh `GWAPI_VERSION`). Regenerated from v1.6.3 on 2026-12-12, the file is byte-identical to the v1.6.0 one: the two standard Gateway CRDs differ only in the bundle-version annotation.
 The experimental channel at that version and later standard versions may
 accept fields like `spec.defaultScope` that the v1.6.0 standard CRD does
 not define. The schema must match what is installed.

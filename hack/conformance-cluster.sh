@@ -40,7 +40,7 @@ CLUSTER="${CONF_CLUSTER:-assayd-cf-${RUN_ID}}"
 SLICE_CLUSTER="${CLUSTER}-slice"
 AGW_VERSION="${AGW_VERSION:-1.4.1}"
 SLICE_AGW_VERSION="${SLICE_AGW_VERSION:-1.8.1}"
-GWAPI_VERSION="${GWAPI_VERSION:-v1.6.0}"
+GWAPI_VERSION="${GWAPI_VERSION:-v1.6.3}"
 KEEP="${KEEP:-0}"
 
 # k3d refuses a cluster name over 32 characters, and a CONF_CLUSTER long
