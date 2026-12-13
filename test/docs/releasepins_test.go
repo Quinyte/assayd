@@ -17,9 +17,9 @@ const releaseVersion = `\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?`
 
 var (
 	releasedHeading = regexp.MustCompile(`(?m)^## \[(` + releaseVersion + `)\]`)
-	agwDefault      = regexp.MustCompile(`(?m)^[ \t]*:[ \t]+"\$\{AGW_VERSION:=(` + releaseVersion + `)\}"[ \t]*\r?$`)
+	agwDefault      = regexp.MustCompile(`(?m)^[ \t]*:[ \t]+"\$\{AGW_VERSION:=(` + releaseVersion + `)\}"(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$`)
 	versionLiteral  = regexp.MustCompile(`^` + releaseVersion + `$`)
-	releasePin      = regexp.MustCompile(`--version(?:=|[[:space:]]|\\\r?\n)(?:[[:space:]]|\\\r?\n)*|` +
+	releasePin      = regexp.MustCompile(`--version\b(?:(?:=|[ \t]|\\\r?\n)(?:[ \t]|\\\r?\n)*)?|` +
 		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)(` + releaseVersion + `)`)
 )
 
@@ -44,8 +44,24 @@ func TestReleasePinFixtures(t *testing.T) {
 		name, install, want string
 		changelog, lib      string
 	}{
-		{name: "prose and newest release", install: "To pin the published chart, use --version 0.7.0."},
+		{name: "prose trailing period is not a version literal", install: "To pin the published chart, use --version 0.7.0.",
+			want: `docs/install.md:1: unrecognized --version pin "0.7.0."`},
+		{name: "quoted trailing period is not a version literal", install: `--version "0.7.0."`,
+			want: `docs/install.md:1: unrecognized --version pin "0.7.0."`},
+		{name: "prose code span", install: "To pin the published chart, use `--version 0.7.0`."},
+		{name: "backtick inside a quoted word is not a code span delimiter", install: "Use `--version \"0.7.0`\"`.",
+			want: "docs/install.md:1: unrecognized --version pin \"0.7.0``.\""},
+		{name: "escape is not a version literal", install: `--version 0\.7.0`,
+			want: `docs/install.md:1: unrecognized --version pin "0\\.7.0"`},
+		{name: "unspaced separator is not a version literal", install: `--version 0.7.0&&`,
+			want: `docs/install.md:1: unrecognized --version pin "0.7.0&&"`},
+		{name: "bare prose flag", install: "The --version flag sets a version.",
+			want: `docs/install.md:1: unrecognized --version pin "flag"`},
+		{name: "bare flag at end of file", install: "--version 0.7.0\ngit --version",
+			want: `docs/install.md:2: unrecognized --version pin ""`},
 		{name: "agentgateway", install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1"},
+		{name: "agentgateway default with trailing comment", install: "--version 1.8.1",
+			lib: `: "${AGW_VERSION:=1.8.1}"  # agentgateway release` + "\n"},
 		{name: "stale agentgateway", install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.5.0",
 			want: "docs/install.md:1: --version 1.5.0" + wantFlag},
 		{name: "chart URL in comment", install: "helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 # oci://ghcr.io/agentgateway/charts/agentgateway",
@@ -123,7 +139,14 @@ func checkReleasePins(changelog, install, lib string) []string {
 			if install[pin[2]:pin[3]] != latest {
 				problems = append(problems, fmt.Sprintf("docs/install.md:%d: %s: want %s", line, install[pin[0]:pin[1]], latest))
 			}
-		} else if version := pinArgument(install[pin[1]:]); !versionLiteral.MatchString(version) {
+			continue
+		}
+		version := ""
+		if pin[1]-pin[0] > len("--version") {
+			codeSpan := pin[0] > 0 && install[pin[0]-1] == '`'
+			version = pinArgument(install[pin[1]:], codeSpan)
+		}
+		if !versionLiteral.MatchString(version) {
 			problems = append(problems, fmt.Sprintf("docs/install.md:%d: unrecognized --version pin %q", line, version))
 		} else if version != latest && version != gateway {
 			problems = append(problems, fmt.Sprintf("docs/install.md:%d: --version %s: want assayd %s or agentgateway %s", line, version, latest, gateway))
@@ -133,11 +156,12 @@ func checkReleasePins(changelog, install, lib string) []string {
 }
 
 // pinArgument reads one literal word, joining adjacent quoted and unquoted fragments.
-func pinArgument(text string) string {
+func pinArgument(text string, codeSpan bool) string {
 	var word strings.Builder
 	var quote rune
+	codeSpan = codeSpan && len(text) > 0 && text[0] != '\'' && text[0] != '"'
 	for _, r := range text {
-		if quote == 0 && unicode.IsSpace(r) {
+		if quote == 0 && (unicode.IsSpace(r) || codeSpan && r == '`') {
 			break
 		}
 		switch {
@@ -152,5 +176,5 @@ func pinArgument(text string) string {
 	if quote != 0 {
 		return ""
 	}
-	return strings.TrimRight(word.String(), ".,;:)`")
+	return word.String()
 }
