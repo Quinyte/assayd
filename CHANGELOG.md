@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- Nothing yet. -->
+
+## [0.7.0]
+
+A hardening release: the Kubernetes floor moves to 1.33, every non-transient refused workload write is reported, and CI measures more of what v0.6.0 claims. See [docs/release-notes/v0.7.0.md](docs/release-notes/v0.7.0.md).
+
 ### Added
 
 - **The cluster conformance suite runs in CI.** `make conformance-cluster` (`.github/workflows/conformance-cluster.yml`) runs weekly, by hand, and on pull requests that change the pin files it names (the pin scripts, `go.mod`, `test/conformance/`). It is not a required check. ([#179](https://github.com/Quinyte/assayd/issues/179))
@@ -15,9 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Gateway API v1.6.3** replaces v1.6.0 in the tested stack (`hack/lib.sh`, `go.mod`). The standard CRD schemas are unchanged; 1.6.1–1.6.3 changed conformance tests and one description. ([#179](https://github.com/Quinyte/assayd/issues/179))
-
 - **The release workflow verifies its own artifacts against the exact tag identity**: `…/release.yml@refs/tags/v<version>`, the identity consumers are told to verify, instead of a regexp that matched any ref. ([#184](https://github.com/Quinyte/assayd/issues/184))
-- **Breaking: the chart's Kubernetes floor is now 1.33** (`kubeVersion: ">=1.33.0-0"`), up from 1.30. Helm refuses to install or upgrade on 1.30–1.32. On 1.30 the Gateway API v1.6.0 CRDs the tested stack uses do not install. From 1.33, validation ratcheting, which the Agent CRD's transition rules rely on, is GA. CI now runs envtest and the full k3d e2e on Kubernetes 1.33. See [ADR-0037](docs/decisions/0037-kubernetes-floor-1-33.md). ([#134](https://github.com/Quinyte/assayd/issues/134))
+- **Breaking: the chart's Kubernetes floor is now 1.33** (`kubeVersion: ">=1.33.0-0"`), up from 1.30. Helm refuses to install or upgrade on 1.30–1.32. On 1.30 the Gateway API CRDs do not install: this was measured with v1.6.0, and v1.6.3's standard CRDs are schema-identical. From 1.33, validation ratcheting, which the Agent CRD's transition rules rely on, is GA. CI now runs envtest and the full k3d e2e on Kubernetes 1.33. See [ADR-0037](docs/decisions/0037-kubernetes-floor-1-33.md). ([#134](https://github.com/Quinyte/assayd/issues/134))
+- **The runtime base images pin `distroless/static-debian12:nonroot` by tag and digest**, so dependency updates track `:nonroot` and not `:latest`, which runs as root. The digest is unchanged.
+
+### Fixed
+
+- **Every non-transient refused Deployment create or update is reported as `WorkloadRejected`**, not only an `Invalid` one. Before, other refusals, such as a `Forbidden` from RBAC, an admission policy or a webhook, wrote no status. Transient errors still return for retry. The one exception is a `Forbidden` create carrying `NamespaceTerminatingCause` that a live read confirms: it reads `Pending/RunNamespaceUnavailable`. Contributed by Akshat Bhaskar ([@aksbhaskar](https://github.com/aksbhaskar), #275), carried into #311. ([#91](https://github.com/Quinyte/assayd/issues/91))
+- **The conformance suite's ancestor answers are cross-checked against the controller's `PolicyReport`**. Contributed by Akshat Bhaskar (#268). ([#180](https://github.com/Quinyte/assayd/issues/180))
+- **Test and harness reliability:**
+  - an envtest write-count baseline race ([#253](https://github.com/Quinyte/assayd/issues/253));
+  - authority tests that left a deny-all admission policy behind ([#300](https://github.com/Quinyte/assayd/issues/300));
+  - `internal/refgen` running close to the race-build timeout ([#299](https://github.com/Quinyte/assayd/issues/299));
+  - waiting for the Gateway's data-plane Deployment after `Programmed` (#310).
+- **The install guide's published-chart path installs, upgrades and verifies chart 0.6.0**, and covers what native tool policy needs on a bring-your-own Gateway ([#290](https://github.com/Quinyte/assayd/issues/290)). It states that assayd writes no egress policy ([#289](https://github.com/Quinyte/assayd/issues/289)).
 
 ## [0.6.0]
 
@@ -198,7 +215,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Quinyte/assayd/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Quinyte/assayd/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Quinyte/assayd/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/Quinyte/assayd/compare/v0.4.0...v0.4.1

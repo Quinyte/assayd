@@ -567,7 +567,7 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 # Then re-run the wait loop above
 ```
 
-**If you skip the CRD step:** gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. Apply CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
+**If you skip the CRD step and the installed CRDs are older than the chart's** (for example, upgrading from 0.4.x): gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. When the installed CRDs already match the target's, as from 0.6.0 to 0.7.0, whose CRDs are byte-identical, nothing changes. Otherwise, apply the CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 
 ```bash
 : "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite

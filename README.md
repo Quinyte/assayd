@@ -28,14 +28,14 @@ For production installs, see [docs/install.md](docs/install.md).
 
 An agent framework or LLM runtime, a sandbox, an identity system, or an agent registry. Good open-source projects exist for each (kagent, Agent Sandbox, SPIFFE/SPIRE, agent registries), and assayd will integrate with them rather than rebuilding them.
 
-**What v0.6 defers:**
+**What assayd does not do yet:**
 - canary rollouts;
 - LLM-based judges;
 - dataset-based evaluation;
 - budget enforcement (`spec.budget` is refused at admission);
 - restricting an agent's direct egress, so a tool call that bypasses the gateway is not governed.
 
-More exclusions are in [docs/roadmap/v0.6.md §5](docs/roadmap/v0.6.md#5-out-of-scope-for-v06). The next release is planned in [docs/roadmap/v0.7.md](docs/roadmap/v0.7.md).
+More exclusions are in [docs/roadmap/v0.7.md §5](docs/roadmap/v0.7.md#5-out-of-scope-for-v07). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
 
 ## Links
 
