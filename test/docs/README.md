@@ -5,7 +5,17 @@ SPDX-License-Identifier: Apache-2.0
 
 # test/docs — documentation consistency tests
 
-This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, and that approval status is consistent across documents.
+This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, that approval status is consistent across documents, and that the install guide's version pins follow the latest release.
+
+| Test | Purpose |
+|---|---|
+| `releasepins_test.go` | Checks `--version X.Y.Z` and `--version=X.Y.Z` in `docs/install.md` against either the first released heading in `CHANGELOG.md` or the `AGW_VERSION` default in `hack/lib.sh`, catching stale agentgateway pins as well as stale assayd pins. `charts/assayd:X.Y.Z`, `refs/tags/vX.Y.Z`, and `releases/tag/vX.Y.Z` must match the assayd release only; tags on agentgateway chart URLs must match `AGW_VERSION`. All comparisons include prerelease and build suffixes. |
+
+A published-chart command must carry a `--version` pin unless the chart reference already includes a tag or digest; put each reference without a tag or digest on its own logical line (including continuations). Every `--version` occurrence in `docs/install.md` must be followed by an exact version literal as one shell word. The value starts immediately after `=`, or follows a space or tab that remains after removing line continuations. Variables, escapes, trailing punctuation (including backticks), and bare mentions of the flag fail the check. In prose, describe the version in words or point to a command block instead of showing the flag. For chart tags, release links, and signature identities, the whole version token must match; an extra component or trailing period is not ignored. The test also fails if it finds no pins, if either source version is missing, or if the two source versions are equal.
+
+The test does not infer which chart owns a flag. A flag using the other chart's current version passes, for example an assayd flag set to `AGW_VERSION`.
+
+This guard catches stale pins accidentally left at release time; it does not try to reject every malformed shell spelling. It does not check the `CHART_DIGEST` value, digest-form OCI references, or YAML `version` and `appVersion` fields. Checking the published digest and verifying the release end to end belong to the post-release verification workflow ([#315](https://github.com/Quinyte/assayd/issues/315)).
 
 ## Test-discovery grammar
 
