@@ -4,7 +4,7 @@
 
 ## What is true today
 
-Evidence as of v0.6.0 (tag commit `14335ce`, 2026-12-11; agentgateway 1.8.1). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 48677441247 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
+Evidence as of v0.7.0 (`main` at `5974d8c`, 2026-12-12; agentgateway 1.8.1, Gateway API v1.6.3; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 49010833917 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
 
 | Capability | Ships & measured | Limits |
 |---|---|---|
@@ -39,7 +39,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 - **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#81](https://github.com/Quinyte/assayd/issues/81), [#296](https://github.com/Quinyte/assayd/issues/296)). An administrator can write an egress policy by hand; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd).
 - **Knowledge-graph and drift work is designed, not built.** Designs are hypotheses until their Status line says otherwise.
 
-The disclosed security gaps of v0.6.0 are listed with their issues in the [release notes](release-notes/v0.6.0.md#known-security-gaps).
+The disclosed security gaps of v0.7.0 are listed with their issues in the [release notes](release-notes/v0.7.0.md#known-security-gaps).
 
 `docs/designs/02-agent-crd-operator.md` §5 is the authoritative list. `SECURITY.md` repeats it.
 
@@ -53,7 +53,7 @@ The disclosed security gaps of v0.6.0 are listed with their issues in the [relea
 
 ## Planned next
 
-v0.7.0 is a hardening release: [docs/roadmap/v0.7.md](roadmap/v0.7.md). Nothing in it ships until this page says so.
+v0.7.0 is a hardening release ([docs/roadmap/v0.7.md](roadmap/v0.7.md), [release notes](release-notes/v0.7.0.md)); see the GitHub Releases page for whether it is published. The next release is chosen from user feedback; see the roadmap's §5 for the candidates.
 
 ## Try it
 
