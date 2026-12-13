@@ -9,7 +9,11 @@ This package checks that every test directory is named in both a Makefile recipe
 
 | Test | Purpose |
 |---|---|
-| `releasepins_test.go` | Checks literal version pins in `docs/install.md`: `--version X.Y.Z` and `--version=X.Y.Z` (with or without quotes around the value), `charts/assayd:X.Y.Z`, `refs/tags/vX.Y.Z`, and `releases/tag/vX.Y.Z`. The version, including any prerelease or build suffix, must exactly match the first released heading in `CHANGELOG.md`. A Helm invocation that names an agentgateway chart is exempt only for its `--version` flag. |
+| `releasepins_test.go` | Checks `--version X.Y.Z` and `--version=X.Y.Z` in `docs/install.md` against either the first released heading in `CHANGELOG.md` or the `AGW_VERSION` default in `hack/lib.sh`, catching stale agentgateway pins as well as stale assayd pins. `charts/assayd:X.Y.Z`, `refs/tags/vX.Y.Z`, and `releases/tag/vX.Y.Z` must match the assayd release only. All comparisons include prerelease and build suffixes. |
+
+For `--version`, the test joins the quoted and unquoted fragments of one word, accepts a continuation before the value, and strips trailing prose punctuation: `.`, `,`, `;`, `:`, `)`, and a closing backtick. It rejects unrecognized values such as variables. It also fails if it finds no pins, if either source version is missing, or if the two source versions are equal.
+
+The test does not infer which chart owns a flag. A flag using the other chart's current version passes, for example an assayd flag set to `AGW_VERSION`.
 
 This test does not check the `CHART_DIGEST` value, digest-form OCI references, or YAML `version` and `appVersion` fields. Checking the published digest belongs to the post-release verification workflow ([#315](https://github.com/Quinyte/assayd/issues/315)).
 
