@@ -21,6 +21,7 @@ var (
 	// The separator is either = alone or a run with at least one space or tab after continuations are removed.
 	releasePin = regexp.MustCompile(`--version(?:=|(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*)?|` +
 		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)([^ \t\r\n"'\x60)\]>]*)`)
+	publishedChart = regexp.MustCompile(`(oci://ghcr\.io/(?:quinyte/charts/assayd|agentgateway/charts/[A-Za-z0-9_.-]+))([^A-Za-z0-9_./-]|$)`)
 )
 
 func TestInstallReleasePins(t *testing.T) {
@@ -81,6 +82,14 @@ func TestReleasePinFixtures(t *testing.T) {
 			want: `docs/install.md:1: unrecognized --version pin "flag"`},
 		{name: "bare flag at end of file", install: "--version 0.7.0\ngit --version",
 			want: `docs/install.md:2: unrecognized --version pin ""`},
+		{name: "published chart on continued command needs a version", install: "helm install assayd oci://ghcr.io/quinyte/charts/assayd \\\n  -n x",
+			want: "docs/install.md:1: published chart oci://ghcr.io/quinyte/charts/assayd has no --version pin"},
+		{name: "published chart pinned on a continuation", install: "helm install assayd oci://ghcr.io/quinyte/charts/assayd \\\n  --version 0.7.0"},
+		{name: "agentgateway reference on a continuation needs its own command pin",
+			install: "helm pull \\\n  oci://ghcr.io/agentgateway/charts/agentgateway-crds\nhelm pull other --version 1.8.1",
+			want:    "docs/install.md:2: published chart oci://ghcr.io/agentgateway/charts/agentgateway-crds has no --version pin"},
+		{name: "digest-pinned chart does not need a flag", install: "helm pull oci://ghcr.io/quinyte/charts/assayd@sha256:abc\nreleases/tag/v0.7.0"},
+		{name: "tag-pinned chart does not need a flag", install: "helm pull oci://ghcr.io/quinyte/charts/assayd:0.7.0"},
 		{name: "agentgateway", install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1"},
 		{name: "agentgateway default with trailing comment", install: "--version 1.8.1",
 			lib: `: "${AGW_VERSION:=1.8.1}"  # agentgateway release` + "\n"},
@@ -150,11 +159,11 @@ func checkReleasePins(changelog, install, lib string) []string {
 		return []string{fmt.Sprintf("CHANGELOG.md:1: newest assayd release and hack/lib.sh AGW_VERSION both equal %s; --version check is ambiguous", latest)}
 	}
 
+	problems := missingPublishedChartPins(install)
 	pins := releasePin.FindAllStringSubmatchIndex(install, -1)
-	if len(pins) == 0 {
+	if len(pins) == 0 && len(problems) == 0 {
 		return []string{"docs/install.md:1: no release pins found"}
 	}
-	var problems []string
 	for _, pin := range pins {
 		line := 1 + strings.Count(install[:pin[0]], "\n")
 		if pin[2] >= 0 {
@@ -175,6 +184,32 @@ func checkReleasePins(changelog, install, lib string) []string {
 		} else if version != latest && version != gateway {
 			problems = append(problems, fmt.Sprintf("docs/install.md:%d: --version %s: want assayd %s or agentgateway %s", line, version, latest, gateway))
 		}
+	}
+	return problems
+}
+
+// missingPublishedChartPins groups physical lines by trailing backslashes,
+// retaining the line where each reference appears for the diagnostic.
+func missingPublishedChartPins(install string) []string {
+	var problems, pending []string
+	hasVersion := false
+	lines := strings.Split(install, "\n")
+	for i, line := range lines {
+		hasVersion = hasVersion || strings.Contains(line, "--version")
+		for _, ref := range publishedChart.FindAllStringSubmatch(line, -1) {
+			if ref[2] == "@" || ref[2] == ":" {
+				continue
+			}
+			pending = append(pending, fmt.Sprintf("docs/install.md:%d: published chart %s has no --version pin", i+1, ref[1]))
+		}
+		if i+1 < len(lines) && strings.HasSuffix(strings.TrimSuffix(line, "\r"), "\\") {
+			continue
+		}
+		if !hasVersion {
+			problems = append(problems, pending...)
+		}
+		pending = pending[:0]
+		hasVersion = false
 	}
 	return problems
 }
