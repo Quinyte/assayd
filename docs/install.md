@@ -14,12 +14,12 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.33.0` (checkout chart; published charts up to 0.6.0 declare `>=1.30.0`) | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0-0` (chart 0.7.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.6.3`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-The checkout chart requires Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the Gateway API v1.6.0 CRDs this guide installs do not install on 1.30: measured, the API server refuses `TLSRoute`'s `isIP()` validation rule. Use 1.33 or later.
+Chart 0.7.0 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.6.3 standard CRDs in this guide have the same schema.
 
 **CI lanes** (skipped on docs-only PRs):
 
@@ -50,12 +50,13 @@ helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgatew
 
 Use the **published chart** for a released operator image, or install **from a checkout** to test a local build.
 
-<!-- Keep this anchor for links in published chart install notes. -->
+<!-- Keep these anchors for existing links to Path A. -->
 <a name="path-a-published-chart-050-bring-your-own-gateway"></a>
+<a name="path-a-published-chart-060-bring-your-own-gateway"></a>
 
-### Path A: Published chart 0.6.0 (bring-your-own Gateway)
+### Path A: Published chart 0.7.0 (bring-your-own Gateway)
 
-Chart 0.6.0 can render a Gateway with `gateway.managed: true` and the [managed Gateway settings in Path B](#path-b-from-a-checkout-managed-gateway). This example creates a Gateway outside Helm. If you already manage a Gateway, check it against the [Gateway requirements](troubleshooting.md#appendix-gateway-requirements) instead of replacing it.
+Chart 0.7.0 can render a Gateway with `gateway.managed: true` and the [managed Gateway settings in Path B](#path-b-from-a-checkout-managed-gateway). This example creates a Gateway outside Helm. If you already manage a Gateway, check it against the [Gateway requirements](troubleshooting.md#appendix-gateway-requirements) instead of replacing it.
 
 **Create the Gateway namespace and Gateway:**
 
@@ -107,7 +108,7 @@ kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
 RELEASE_NS=default        # where Helm stores the release record; must already exist
 OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
 
-helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 \
+helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 \
   -n "${RELEASE_NS:?set RELEASE_NS}" \
   --set gateway.enabled=true \
   --set gateway.namespace=assayd-gateway \
@@ -403,13 +404,16 @@ Expected: `401` (no key), `200` with task completed (permitted key), `403` (vali
 
 **`helm upgrade` never updates `crds/`.** Apply them before every upgrade, after confirming the release below.
 
+**Check the cluster version first.** Chart 0.7.0 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+
 ```bash
 CONTEXT=my-cluster   # your kube context
+kubectl --context "${CONTEXT:?}" version
 helm list -A --kube-context "${CONTEXT:?}" | grep assayd
 CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 ```
 
-**Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Every command below that changes the cluster refuses to run while either is unset.
+**Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Do not continue until both are set.
 
 ```bash
 unset RELEASE_NS OPERATOR_NS
@@ -438,28 +442,40 @@ fi
 
 ### Path A: Upgrading from the published chart
 
-This example upgrades a published 0.5.0 release with a bring-your-own Gateway to 0.6.0. Keep the Gateway and carry forward the reviewed settings for your release; the flags below match the old 0.5.0 install example. If you used a managed Gateway, keep `gateway.managed=true` and its existing settings instead.
+This example upgrades a published 0.6.0 release with a bring-your-own Gateway to 0.7.0. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
 
-Run this block from a fresh scratch directory; Helm extracts the chart into `./assayd-chart/assayd`:
+Run this block from a fresh scratch directory. Set `VALUES_FILE` to the absolute path to your reviewed overrides and `KUBE_VERSION` to the server version reported above:
 
 ```bash
-helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 --untar --untardir assayd-chart &&
-: "${OPERATOR_NS:?confirm the release first}" &&
-kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/ &&
-helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 \
-  -n "${RELEASE_NS:?set RELEASE_NS to your release namespace}" \
-  --set gateway.enabled=true \
-  --set gateway.namespace=assayd-gateway \
-  --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
-  --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
-  --timeout 5m
+helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 --untar --untardir assayd-chart &&
+helm template assayd ./assayd-chart/assayd --is-upgrade \
+  --kube-version "${KUBE_VERSION:?set KUBE_VERSION to the server version}" \
+  -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?set VALUES_FILE to your reviewed overrides}" > assayd-rendered.yaml
 ```
 
-The upgrade does not change your Gateway. Native tool policy in 0.6.0 needs three more things, and the upgrade sets none of them:
+Stop if the render fails. Check that the operator Deployment in `assayd-rendered.yaml` uses the intended image, not the old release's digest. Compare the rendered Namespaces with the stored release manifest. If the chart stops rendering a Namespace you need, follow [Changing namespace settings](#changing-namespace-settings-on-an-existing-release) first.
 
-- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. Change it to `from: Same`, as in [Path A](#path-a-published-chart-060-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
+Apply the CRDs server-side before upgrading, even though they are byte-identical to 0.6.0's. Use the same overrides you rendered:
+
+```bash
+: "${OPERATOR_NS:?confirm the release first}" "${RELEASE_NS:?confirm the release first}" "${VALUES_FILE:?}" &&
+kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/ &&
+helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 \
+  --reset-values -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?}" --timeout 5m
+```
+
+Check that the live operator Deployment uses the image you checked in the render:
+
+```bash
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="operator")].image}{"\n"}'
+```
+
+The upgrade does not change a bring-your-own Gateway. If you already use native tool policy, keep its configuration and approved Backends. Otherwise, check these requirements before enabling it:
+
+- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-070-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
 - **`gateway.url`** in your reviewed Helm overrides, set to that listener's in-cluster URL.
-- **An approved Backend** for each MCP server, written by a trusted identity listed in `admission.backendWriters`, which also needs its own RBAC. `admission.toolRouteWriters` is not needed for the operator's routes. See [Admission identities](#admission-identities) and [Approving a tool Backend](#approving-a-tool-backend).
+- **An approved Backend** for each MCP server, written by an operator or a trusted identity listed in `admission.backendWriters`. The writer also needs RBAC. `admission.toolRouteWriters` is not needed for the operator's routes. See [Admission identities](#admission-identities) and [Approving a tool Backend](#approving-a-tool-backend).
 
 ### Path B: Upgrading from a checkout
 
@@ -480,7 +496,7 @@ Keep the same `operator.image.*` overrides you used at install. If you built a n
 
 ### Changing namespace settings on an existing release
 
-On an upgrade, Helm deletes every object the previous release revision rendered and the new revision does not, unless the **live** object carries `helm.sh/resource-policy: keep`. That includes Namespaces. (On uninstall, Helm reads `keep` from the stored manifest instead.) This chart now renders the operator Namespace, and the managed Gateway Namespace, with `keep`. A Namespace rendered by an earlier chart revision does not have it yet, and **the chart does not check**.
+On an upgrade, Helm deletes every object the previous release revision rendered and the new revision does not, unless the **live** object carries `helm.sh/resource-policy: keep`. That includes Namespaces. (On uninstall, Helm reads `keep` from the stored manifest instead.) Chart 0.6.0 and later render the operator Namespace and the managed Gateway Namespace with `keep`. A Namespace from an older chart may not have it, and **the chart does not check** the live annotation.
 
 Before you set `createNamespace=false`, change `namespace` or `gateway.namespace`, or turn `gateway.managed` off on an existing release:
 
@@ -567,26 +583,36 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 # Then re-run the wait loop above
 ```
 
-**If you skip the CRD step and the installed CRDs are older than the chart's** (for example, upgrading from 0.4.x): gated Agents read `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`; gateway-enabled Agents read `PolicyApplyIncomplete=True/AuthRecordNotKept`. When the installed CRDs already match the target's, as from 0.6.0 to 0.7.0, whose CRDs are byte-identical, nothing changes. Otherwise, apply the CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
+**If you skip the CRD step on an older install** (for example, upgrading from 0.4.x), missing CRDs or status fields can leave gated Agents at `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`, or gateway-enabled Agents at `PolicyApplyIncomplete=True/AuthRecordNotKept`. An install already using 0.6.0's CRDs has the same schema as 0.7.0. If you left older CRDs in place, apply the target CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 
 ```bash
 : "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite
 ```
 
-**CRD validation after upgrade:** `spec.card.path` gains validation—paths with `?`, `#`, `%`, spaces or non-ASCII bytes are refused. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
+**CRD validation after upgrade:** As in 0.6.0, `spec.card.path` refuses paths with `?`, `#`, `%`, spaces or non-ASCII bytes. CRD validation ratcheting preserves stored values that no longer pass: status writes and unrelated spec edits succeed while the invalid path is **unchanged**; changing the path to another invalid value is refused.
 
-**Admission policies after upgrade:** Two new policies close A6.15's remaining gaps:
+**Admission policies after upgrade:** These two policies were already in 0.6.0:
 
-- `assayd-gateway-backends`: reserves `AgentgatewayBackend` creates and updates to operators and `admission.backendWriters` (default: `groups: ["system:masters"]`). Use `backendWriters` for identities that author Backends — a Backend's static host can name any in-cluster Service.
+- `assayd-gateway-backends`: reserves `AgentgatewayBackend` creates and protected updates, including label changes, to operators and `admission.backendWriters` (default: `groups: ["system:masters"]`). Use `backendWriters` for identities that author Backends — a Backend's static host can name any in-cluster Service.
 - `assayd-run-namespace-routes`: reserves HTTPRoute and GRPCRoute in run namespaces to operators only. Routes in a run namespace can reach an Agent's revision Service with no `<agent>-auth`. Tool route authors (via `toolRouteWriters`) attach to the `tools` listener, not to run namespaces; adding them to `backendWriters` does not help here and grants unrelated Backend access.
 
-**Audit existing resources:** these policies do not re-validate existing Backends or routes until their next update, nor do they check whether existing destinations are safe. Before updating hand-authored Backends, ensure the authoring identity is in `backendWriters` or is an operator. Routes in run namespaces by non-operators must be migrated before updating.
+**Audit existing resources:** these policies do not retroactively check existing Backends or routes, nor do they check whether existing destinations are safe. Before updating hand-authored Backends, ensure the authoring identity is in `backendWriters` or is an operator. Routes in run namespaces by non-operators must be migrated before updating.
 
 ## Approving a tool Backend
 
 An `AgentgatewayBackend` names an MCP server destination. For the operator to route traffic to it, the Backend must be **approved**: labelled with the current attestation token.
 
-**v0.6 approved Backend shape (design 30):** exactly ONE `static` target with a literal `host` (the MCP server's cluster DNS name) and an explicit `port`. `sessionRouting: Stateless`. No `selector` targets, `backendRef` targets, multiple targets, or Stateful routing. Example:
+The chart's `assayd-gateway-backends` admission policy ([design 07 A8](designs/07-umbrella-chart-ci.md#a8-2026-12-07-176--agentgatewaybackend-and-run-namespace-routes-reserved-to-operators)) reserves creating or labelling a Backend to operators and identities in `admission.backendWriters`. See [Admission identities](#admission-identities). The writer still needs Kubernetes RBAC for the write.
+
+To opt in a trusted admin group, add it to `admission.backendWriters.groups` in your reviewed Helm values, or use this flag when installing or [upgrading](#6-upgrading):
+
+```bash
+--set 'admission.backendWriters.groups={system:masters,your-backend-admin-group}'
+```
+
+Name your own admin group; do not copy a group from another cluster. This flag replaces the list, so include any existing groups you still trust. Admission changes can take a few seconds to apply, so retry a denial from `assayd-gateway-backends` just after `helm upgrade`.
+
+**Approved Backend shape (design 30):** exactly ONE `static` target with a literal `host` (the MCP server's cluster DNS name) and an explicit `port`. `sessionRouting: Stateless`. No `selector` targets, `backendRef` targets, multiple targets, or Stateful routing. Example:
 
 ```yaml
 apiVersion: agentgateway.dev/v1alpha1
@@ -619,17 +645,24 @@ The chart also grants `get` on `assayd-tool-attestation` to the `backendWriters`
 
 1. Read the current attestation token:
    ```bash
+   CONTEXT=my-cluster         # your kube context
    OPERATOR_NS=assayd-system  # where the operator runs
-   TOKEN=$(kubectl -n "${OPERATOR_NS}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}')
+   TOKEN=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}')
    echo "Token: $TOKEN"
    ```
    If the ConfigMap is missing or `lossPending` is set, the operator is recovering from an authority loss; wait for it to complete.
 
-2. Label the Backend with the token:
+2. For a new Backend, save the YAML above as `backend.yaml`, with your Gateway namespace, target and current token in place of the example values. Test admission with a server-side dry run. If it is refused, nothing is created; check the writer identity and its RBAC before retrying.
+   ```bash
+   kubectl --context "${CONTEXT:?}" create --dry-run=server -f backend.yaml &&
+   kubectl --context "${CONTEXT:?}" create -f backend.yaml
+   ```
+
+   If the Backend already exists, label it with the token instead:
    ```bash
    GATEWAY_NS=assayd-gateway  # the gateway.namespace
    BACKEND=my-mcp-backend     # your Backend name
-   kubectl -n "${GATEWAY_NS}" label agentgatewaybackend "${BACKEND}" assayd.dev/tool-backend="${TOKEN}" --overwrite
+   kubectl --context "${CONTEXT:?}" -n "${GATEWAY_NS:?}" label agentgatewaybackend "${BACKEND:?}" assayd.dev/tool-backend="${TOKEN:?}" --overwrite
    ```
 
 **Re-attestation:** if the admission binding is recreated (deleted and re-created), or if the operator observes its authority has lapsed, every existing approval is invalidated. Backends must be re-labelled with the new token. The operator reports `ToolBackendNotReattested` for Backends whose label does not match the current token.
@@ -749,14 +782,14 @@ CRDs remain after `helm uninstall`. To remove them:
 
 ## 8. Verifying artifacts
 
-Verify the published v0.6.0 chart using the OCI digest recorded in the [GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.6.0), not the mutable tag. Pull that same digest after verifying its signature:
+Verify the published v0.7.0 chart using the OCI digest recorded in the [GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.7.0), not the mutable tag. Pull that same digest after verifying its signature:
 
 ```bash
 CHART=ghcr.io/quinyte/charts/assayd
-CHART_DIGEST=sha256:01b20bc598a084dc1b620c6bd10bede4fedc7b0ad2ece0e4c4869d8b6b8fcf2f
+CHART_DIGEST=sha256:49afd329e1136dcfeb3be777724d99e5442c6d11bc58a92a97201ce641488f70
 
 cosign verify "${CHART}@${CHART_DIGEST}" \
-  --certificate-identity 'https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.6.0' \
+  --certificate-identity 'https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.7.0' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' &&
 helm pull "oci://${CHART}@${CHART_DIGEST}"
 ```

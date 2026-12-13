@@ -5,7 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # test/docs — documentation consistency tests
 
-This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, and that approval status is consistent across documents.
+This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, that approval status is consistent across documents, and that install pins follow the latest release.
+
+| Test | Purpose |
+|---|---|
+| `releasepins_test.go` | Checks the assayd chart version flags, OCI tags, release links and signature identities in `docs/install.md` against the first released version heading in `CHANGELOG.md`. |
 
 ## Test-discovery grammar
 
