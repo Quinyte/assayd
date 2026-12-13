@@ -19,8 +19,9 @@ var (
 	releasedHeading = regexp.MustCompile(`(?m)^## \[(` + releaseVersion + `)\]`)
 	agwDefault      = regexp.MustCompile(`(?m)^[ \t]*:[ \t]+"\$\{AGW_VERSION:=(` + releaseVersion + `)\}"(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$`)
 	versionLiteral  = regexp.MustCompile(`^` + releaseVersion + `$`)
-	releasePin      = regexp.MustCompile(`--version\b(?:(?:=|[ \t]|\\\r?\n)(?:[ \t]|\\\r?\n)*)?|` +
-		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)(` + releaseVersion + `)`)
+	// The separator is either = alone or a run with at least one space or tab after continuations are removed.
+	releasePin = regexp.MustCompile(`--version\b(?:=|(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*)?|` +
+		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)([0-9A-Za-z.+-]*)`)
 )
 
 func TestInstallReleasePins(t *testing.T) {
@@ -48,9 +49,22 @@ func TestReleasePinFixtures(t *testing.T) {
 			want: `docs/install.md:1: unrecognized --version pin "0.7.0."`},
 		{name: "quoted trailing period is not a version literal", install: `--version "0.7.0."`,
 			want: `docs/install.md:1: unrecognized --version pin "0.7.0."`},
-		{name: "prose code span", install: "To pin the published chart, use `--version 0.7.0`."},
-		{name: "backtick inside a quoted word is not a code span delimiter", install: "Use `--version \"0.7.0`\"`.",
-			want: "docs/install.md:1: unrecognized --version pin \"0.7.0``.\""},
+		{name: "prose code span is not exempt", install: "`--version 0.7.0`",
+			want: "docs/install.md:1: unrecognized --version pin \"0.7.0`\""},
+		{name: "backtick in fenced bash is not a terminator", install: "```bash\nhelm pull chart `--version 0.7.0`\n```",
+			want: "docs/install.md:2: unrecognized --version pin \"0.7.0`\""},
+		{name: "space after equals leaves an empty value", install: "--version= 0.7.0",
+			want: `docs/install.md:1: unrecognized --version pin ""`},
+		{name: "continuation with no space joins the flag and value", install: "--version\\\n0.7.0",
+			want: `docs/install.md:1: unrecognized --version pin ""`},
+		{name: "indent after continuation separates flag and value", install: "--version\\\n  0.7.0"},
+		{name: "extra component in chart tag", install: "charts/assayd:0.7.0.1",
+			want: `docs/install.md:1: unrecognized release pin "charts/assayd:0.7.0.1"`},
+		{name: "extra component in tag ref", install: "refs/tags/v0.7.0.1",
+			want: `docs/install.md:1: unrecognized release pin "refs/tags/v0.7.0.1"`},
+		{name: "trailing period in release link", install: "releases/tag/v0.7.0.",
+			want: `docs/install.md:1: unrecognized release pin "releases/tag/v0.7.0."`},
+		{name: "closing parenthesis delimits release link", install: "releases/tag/v0.7.0)"},
 		{name: "escape is not a version literal", install: `--version 0\.7.0`,
 			want: `docs/install.md:1: unrecognized --version pin "0\\.7.0"`},
 		{name: "unspaced separator is not a version literal", install: `--version 0.7.0&&`,
@@ -80,7 +94,7 @@ func TestReleasePinFixtures(t *testing.T) {
 			want: `docs/install.md:1: unrecognized --version pin "0.7.0 rc.1"`},
 		{
 			name:    "all pin forms at their physical lines",
-			install: "--version=0.6.0\n--version \\\n  '0.6.1'\ncharts/assayd:0.7.0-rc.2+build.2\nrefs/tags/v0.7.0-rc.3 releases/tag/v1.8.1\nUse `--version 0.7.0+build.4`.",
+			install: "--version=0.6.0\n--version \\\n  '0.6.1'\ncharts/assayd:0.7.0-rc.2+build.2\nrefs/tags/v0.7.0-rc.3 releases/tag/v1.8.1\n--version 0.7.0+build.4",
 			want: "docs/install.md:1: --version 0.6.0" + wantFlag + "\n" +
 				"docs/install.md:2: --version 0.6.1" + wantFlag + "\n" +
 				"docs/install.md:4: charts/assayd:0.7.0-rc.2+build.2: want 0.7.0\n" +
@@ -136,15 +150,17 @@ func checkReleasePins(changelog, install, lib string) []string {
 	for _, pin := range pins {
 		line := 1 + strings.Count(install[:pin[0]], "\n")
 		if pin[2] >= 0 {
-			if install[pin[2]:pin[3]] != latest {
+			version := install[pin[2]:pin[3]]
+			if !versionLiteral.MatchString(version) {
+				problems = append(problems, fmt.Sprintf("docs/install.md:%d: unrecognized release pin %q", line, install[pin[0]:pin[1]]))
+			} else if version != latest {
 				problems = append(problems, fmt.Sprintf("docs/install.md:%d: %s: want %s", line, install[pin[0]:pin[1]], latest))
 			}
 			continue
 		}
 		version := ""
 		if pin[1]-pin[0] > len("--version") {
-			codeSpan := pin[0] > 0 && install[pin[0]-1] == '`'
-			version = pinArgument(install[pin[1]:], codeSpan)
+			version = pinArgument(install[pin[1]:])
 		}
 		if !versionLiteral.MatchString(version) {
 			problems = append(problems, fmt.Sprintf("docs/install.md:%d: unrecognized --version pin %q", line, version))
@@ -156,12 +172,11 @@ func checkReleasePins(changelog, install, lib string) []string {
 }
 
 // pinArgument reads one literal word, joining adjacent quoted and unquoted fragments.
-func pinArgument(text string, codeSpan bool) string {
+func pinArgument(text string) string {
 	var word strings.Builder
 	var quote rune
-	codeSpan = codeSpan && len(text) > 0 && text[0] != '\'' && text[0] != '"'
 	for _, r := range text {
-		if quote == 0 && (unicode.IsSpace(r) || codeSpan && r == '`') {
+		if quote == 0 && unicode.IsSpace(r) {
 			break
 		}
 		switch {
