@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"unicode"
 )
 
 const releaseVersion = `\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?`
@@ -20,8 +19,8 @@ var (
 	agwDefault      = regexp.MustCompile(`(?m)^[ \t]*:[ \t]+"\$\{AGW_VERSION:=(` + releaseVersion + `)\}"(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$`)
 	versionLiteral  = regexp.MustCompile(`^` + releaseVersion + `$`)
 	// The separator is either = alone or a run with at least one space or tab after continuations are removed.
-	releasePin = regexp.MustCompile(`--version\b(?:=|(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*)?|` +
-		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)([0-9A-Za-z.+-]*)`)
+	releasePin = regexp.MustCompile(`--version(?:=|(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*)?|` +
+		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)([^ \t\r\n"'\x60)\]>]*)`)
 )
 
 func TestInstallReleasePins(t *testing.T) {
@@ -64,7 +63,16 @@ func TestReleasePinFixtures(t *testing.T) {
 			want: `docs/install.md:1: unrecognized release pin "refs/tags/v0.7.0.1"`},
 		{name: "trailing period in release link", install: "releases/tag/v0.7.0.",
 			want: `docs/install.md:1: unrecognized release pin "releases/tag/v0.7.0."`},
+		{name: "underscore suffix in tag ref", install: "refs/tags/v0.7.0_rc.1",
+			want: `docs/install.md:1: unrecognized release pin "refs/tags/v0.7.0_rc.1"`},
+		{name: "underscore suffix in chart tag", install: "charts/assayd:0.7.0_build.1",
+			want: `docs/install.md:1: unrecognized release pin "charts/assayd:0.7.0_build.1"`},
 		{name: "closing parenthesis delimits release link", install: "releases/tag/v0.7.0)"},
+		{name: "single quote delimits tag ref", install: "refs/tags/v0.7.0'"},
+		{name: "flag joined to a version without a separator", install: "--version0.7.0",
+			want: `docs/install.md:1: unrecognized --version pin ""`},
+		{name: "non-breaking space is part of the value", install: "--version 0.7.0\u00a0-rc.1",
+			want: `docs/install.md:1: unrecognized --version pin "0.7.0\u00a0-rc.1"`},
 		{name: "escape is not a version literal", install: `--version 0\.7.0`,
 			want: `docs/install.md:1: unrecognized --version pin "0\\.7.0"`},
 		{name: "unspaced separator is not a version literal", install: `--version 0.7.0&&`,
@@ -176,7 +184,7 @@ func pinArgument(text string) string {
 	var word strings.Builder
 	var quote rune
 	for _, r := range text {
-		if quote == 0 && unicode.IsSpace(r) {
+		if quote == 0 && strings.ContainsRune(" \t\r\n", r) {
 			break
 		}
 		switch {

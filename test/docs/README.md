@@ -15,7 +15,7 @@ Every `--version` occurrence in `docs/install.md` must be followed by an exact v
 
 The test does not infer which chart owns a flag. A flag using the other chart's current version passes, for example an assayd flag set to `AGW_VERSION`.
 
-This test does not check the `CHART_DIGEST` value, digest-form OCI references, or YAML `version` and `appVersion` fields. Checking the published digest belongs to the post-release verification workflow ([#315](https://github.com/Quinyte/assayd/issues/315)).
+This guard catches stale pins accidentally left at release time; it does not try to reject every malformed shell spelling. It does not check the `CHART_DIGEST` value, digest-form OCI references, or YAML `version` and `appVersion` fields. Checking the published digest and verifying the release end to end belong to the post-release verification workflow ([#315](https://github.com/Quinyte/assayd/issues/315)).
 
 ## Test-discovery grammar
 
