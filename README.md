@@ -46,7 +46,7 @@ More exclusions are in [docs/roadmap/v0.7.md §5](docs/roadmap/v0.7.md#5-out-of-
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes |
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
-| [docs/roadmap/v0.7.md](docs/roadmap/v0.7.md) | The active roadmap (v0.7.0, hardening) |
+| [docs/roadmap/v0.8.md](docs/roadmap/v0.8.md) | The proposed next roadmap (v0.8.0); [v0.7.md](docs/roadmap/v0.7.md) is complete |
 | [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |
 | [SECURITY.md](SECURITY.md) | Security policy and what is NOT yet enforced |
 
