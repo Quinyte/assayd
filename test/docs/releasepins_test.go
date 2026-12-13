@@ -12,16 +12,20 @@ import (
 	"testing"
 )
 
-const releaseVersion = `\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?`
+const (
+	releaseVersion     = `\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?`
+	gatewayChartPrefix = "oci://ghcr.io/agentgateway/charts/"
+)
 
 var (
 	releasedHeading = regexp.MustCompile(`(?m)^## \[(` + releaseVersion + `)\]`)
 	agwDefault      = regexp.MustCompile(`(?m)^[ \t]*:[ \t]+"\$\{AGW_VERSION:=(` + releaseVersion + `)\}"(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$`)
 	versionLiteral  = regexp.MustCompile(`^` + releaseVersion + `$`)
+	gatewayChart    = regexp.QuoteMeta(gatewayChartPrefix) + `[A-Za-z0-9_.-]+`
 	// The separator is either = alone or a run with at least one space or tab after continuations are removed.
 	releasePin = regexp.MustCompile(`--version(?:=|(?:\\\r?\n)*[ \t](?:[ \t]|\\\r?\n)*)?|` +
-		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)([^ \t\r\n"'\x60)\]>]*)`)
-	publishedChart = regexp.MustCompile(`(oci://ghcr\.io/(?:quinyte/charts/assayd|agentgateway/charts/[A-Za-z0-9_.-]+))([^A-Za-z0-9_./-]|$)`)
+		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v|` + gatewayChart + `:)([^ \t\r\n"'\x60)\]>]*)`)
+	publishedChart = regexp.MustCompile(`(oci://ghcr\.io/quinyte/charts/assayd|` + gatewayChart + `)([^A-Za-z0-9_./-]|$)`)
 )
 
 func TestInstallReleasePins(t *testing.T) {
@@ -41,6 +45,7 @@ func TestReleasePinFixtures(t *testing.T) {
 	const changelog = "## [Unreleased]\n\n## [0.7.0] - 2026-12-13\n\n## [0.6.0]\n"
 	const lib = `: "${AGW_VERSION:=1.8.1}"` + "\n"
 	const wantFlag = ": want assayd 0.7.0 or agentgateway 1.8.1"
+	const wantOwnLine = ": put each published-chart command on its own logical line (found 2 on one)"
 	for _, tc := range []struct {
 		name, install, want string
 		changelog, lib      string
@@ -90,18 +95,34 @@ func TestReleasePinFixtures(t *testing.T) {
 			want:    "docs/install.md:2: published chart oci://ghcr.io/agentgateway/charts/agentgateway-crds has no --version pin"},
 		{name: "digest-pinned chart does not need a flag", install: "helm pull oci://ghcr.io/quinyte/charts/assayd@sha256:abc\nreleases/tag/v0.7.0"},
 		{name: "tag-pinned chart does not need a flag", install: "helm pull oci://ghcr.io/quinyte/charts/assayd:0.7.0"},
+		{name: "second chained chart cannot borrow the first chart's flag",
+			install: "helm upgrade --install agentgateway-crds oci://ghcr.io/agentgateway/charts/agentgateway-crds --version 1.8.1 && \\\n  helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgateway",
+			want:    "docs/install.md:2" + wantOwnLine},
+		{name: "chained charts without flags still need separate lines",
+			install: "helm pull oci://ghcr.io/quinyte/charts/assayd && helm pull oci://ghcr.io/agentgateway/charts/agentgateway && \\\n  helm pull oci://ghcr.io/agentgateway/charts/agentgateway-crds",
+			want: "docs/install.md:1: put each published-chart command on its own logical line (found 3 on one)\n" +
+				"docs/install.md:1: published chart oci://ghcr.io/quinyte/charts/assayd has no --version pin\n" +
+				"docs/install.md:1: published chart oci://ghcr.io/agentgateway/charts/agentgateway has no --version pin\n" +
+				"docs/install.md:2: published chart oci://ghcr.io/agentgateway/charts/agentgateway-crds has no --version pin"},
+		{name: "tag and digest references do not count as unpinned",
+			install: "helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 && helm pull oci://ghcr.io/agentgateway/charts/agentgateway:1.8.1 && helm pull oci://ghcr.io/agentgateway/charts/agentgateway-crds@sha256:abc"},
+		{name: "stale agentgateway chart tag", install: "oci://ghcr.io/agentgateway/charts/agentgateway:1.5.0",
+			want: "docs/install.md:1: oci://ghcr.io/agentgateway/charts/agentgateway:1.5.0: want 1.8.1"},
+		{name: "current agentgateway chart tag", install: "oci://ghcr.io/agentgateway/charts/agentgateway:1.8.1"},
+		{name: "unrecognized agentgateway chart tag", install: "oci://ghcr.io/agentgateway/charts/agentgateway-crds:1.8.1_rc.1",
+			want: `docs/install.md:1: unrecognized release pin "oci://ghcr.io/agentgateway/charts/agentgateway-crds:1.8.1_rc.1"`},
 		{name: "agentgateway", install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1"},
 		{name: "agentgateway default with trailing comment", install: "--version 1.8.1",
 			lib: `: "${AGW_VERSION:=1.8.1}"  # agentgateway release` + "\n"},
 		{name: "stale agentgateway", install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.5.0",
 			want: "docs/install.md:1: --version 1.5.0" + wantFlag},
 		{name: "chart URL in comment", install: "helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.6.0 # oci://ghcr.io/agentgateway/charts/agentgateway",
-			want: "docs/install.md:1: --version 0.6.0" + wantFlag},
+			want: "docs/install.md:1" + wantOwnLine + "\ndocs/install.md:1: --version 0.6.0" + wantFlag},
 		{name: "chart URL in description", install: `helm install assayd oci://ghcr.io/quinyte/charts/assayd --description 'oci://ghcr.io/agentgateway/charts/agentgateway' --version 0.6.0`,
-			want: "docs/install.md:1: --version 0.6.0" + wantFlag},
+			want: "docs/install.md:1" + wantOwnLine + "\ndocs/install.md:1: --version 0.6.0" + wantFlag},
 		{name: "mixed commands on a continuation",
 			install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1 && \\\n  helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.6.0",
-			want:    "docs/install.md:2: --version 0.6.0" + wantFlag},
+			want:    "docs/install.md:2" + wantOwnLine + "\ndocs/install.md:2: --version 0.6.0" + wantFlag},
 		{name: "quoted fragment and suffix", install: `--version="0.7.0"-rc.1`,
 			want: "docs/install.md:1: --version 0.7.0-rc.1" + wantFlag},
 		{name: "quoted and continued flags", install: "--version=0.7.0\n--version '0.7.0'\n--version=\"0.7.0\"\n--version \\\n  0.7.0"},
@@ -167,11 +188,15 @@ func checkReleasePins(changelog, install, lib string) []string {
 	for _, pin := range pins {
 		line := 1 + strings.Count(install[:pin[0]], "\n")
 		if pin[2] >= 0 {
-			version := install[pin[2]:pin[3]]
+			ref, version := install[pin[0]:pin[1]], install[pin[2]:pin[3]]
+			want := latest
+			if strings.HasPrefix(ref, gatewayChartPrefix) {
+				want = gateway
+			}
 			if !versionLiteral.MatchString(version) {
-				problems = append(problems, fmt.Sprintf("docs/install.md:%d: unrecognized release pin %q", line, install[pin[0]:pin[1]]))
-			} else if version != latest {
-				problems = append(problems, fmt.Sprintf("docs/install.md:%d: %s: want %s", line, install[pin[0]:pin[1]], latest))
+				problems = append(problems, fmt.Sprintf("docs/install.md:%d: unrecognized release pin %q", line, ref))
+			} else if version != want {
+				problems = append(problems, fmt.Sprintf("docs/install.md:%d: %s: want %s", line, ref, want))
 			}
 			continue
 		}
@@ -191,7 +216,12 @@ func checkReleasePins(changelog, install, lib string) []string {
 // missingPublishedChartPins groups physical lines by trailing backslashes,
 // retaining the line where each reference appears for the diagnostic.
 func missingPublishedChartPins(install string) []string {
-	var problems, pending []string
+	type chartRef struct {
+		line int
+		ref  string
+	}
+	var problems []string
+	var pending []chartRef
 	hasVersion := false
 	lines := strings.Split(install, "\n")
 	for i, line := range lines {
@@ -200,13 +230,18 @@ func missingPublishedChartPins(install string) []string {
 			if ref[2] == "@" || ref[2] == ":" {
 				continue
 			}
-			pending = append(pending, fmt.Sprintf("docs/install.md:%d: published chart %s has no --version pin", i+1, ref[1]))
+			pending = append(pending, chartRef{line: i + 1, ref: ref[1]})
 		}
 		if i+1 < len(lines) && strings.HasSuffix(strings.TrimSuffix(line, "\r"), "\\") {
 			continue
 		}
+		if len(pending) > 1 {
+			problems = append(problems, fmt.Sprintf("docs/install.md:%d: put each published-chart command on its own logical line (found %d on one)", pending[1].line, len(pending)))
+		}
 		if !hasVersion {
-			problems = append(problems, pending...)
+			for _, chart := range pending {
+				problems = append(problems, fmt.Sprintf("docs/install.md:%d: published chart %s has no --version pin", chart.line, chart.ref))
+			}
 		}
 		pending = pending[:0]
 		hasVersion = false
