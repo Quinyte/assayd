@@ -13,9 +13,19 @@ import (
 	"testing"
 )
 
+const (
+	releaseNumber = `\d+\.\d+\.\d+`
+	releaseSuffix = `(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`
+	versionArg    = `"` + releaseNumber + `[^"\n]*"|'` + releaseNumber + `[^'\n]*'|` + releaseNumber + `[^\s"'` + "`" + `]*`
+	quotedArg     = `"(?:\\[^\n]|[^"\\\n])*"|'[^'\n]*'`
+)
+
 var (
-	releasedHeading = regexp.MustCompile(`(?m)^## \[(\d+\.\d+\.\d+)\]`)
-	releasePin      = regexp.MustCompile(`(?:--version[ \t]+|\bcharts/assayd:|\brefs/tags/v|\breleases/tag/v)(\d+\.\d+\.\d+)\b`)
+	releasedHeading = regexp.MustCompile(`(?m)^## \[(` + releaseNumber + `)\]`)
+	releasePin      = regexp.MustCompile(`--version(?:=|(?:[ \t]|\\\r?\n)+)(` + versionArg + `)|` +
+		`\b(?:charts/assayd:|refs/tags/v|releases/tag/v)(` + releaseNumber + releaseSuffix + `)`)
+	shellBoundary = regexp.MustCompile(quotedArg + `|\\\r?\n|&&|[;|\n]`)
+	shellWord     = regexp.MustCompile(`(?:` + quotedArg + `|[^\s'"]+)+`)
 )
 
 func TestInstallReleasePins(t *testing.T) {
@@ -63,6 +73,51 @@ func TestReleasePinFixtures(t *testing.T) {
 			},
 		},
 		{
+			name:      "agentgateway exemption ends at the next invocation",
+			changelog: changelog,
+			install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1 && \\\n" +
+				"  helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.6.0\n" +
+				"helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1; helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.6.1\n" +
+				"helm pull oci://ghcr.io/agentgateway/charts/agentgateway --version 1.8.1 | helm template assayd oci://ghcr.io/quinyte/charts/assayd --version 0.6.2\n",
+			want: []string{
+				`docs/install.md:2: --version 0.6.0 pins 0.6.0, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:3: --version 0.6.1 pins 0.6.1, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:4: --version 0.6.2 pins 0.6.2, want 0.7.0 (first release in CHANGELOG.md)`,
+			},
+		},
+		{
+			name:      "equals and quoted flags are checked",
+			changelog: changelog,
+			install: `helm pull oci://ghcr.io/quinyte/charts/assayd --version=0.6.0
+helm pull oci://ghcr.io/quinyte/charts/assayd --version "0.6.1"
+helm pull oci://ghcr.io/quinyte/charts/assayd --version '0.6.2'
+helm pull oci://ghcr.io/quinyte/charts/assayd --version="0.6.3"
+helm pull oci://ghcr.io/quinyte/charts/assayd --version='0.7.0'
+`,
+			want: []string{
+				`docs/install.md:1: --version=0.6.0 pins 0.6.0, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:2: --version "0.6.1" pins 0.6.1, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:3: --version '0.6.2' pins 0.6.2, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:4: --version="0.6.3" pins 0.6.3, want 0.7.0 (first release in CHANGELOG.md)`,
+			},
+		},
+		{
+			name:      "prerelease and build suffixes are part of the pin",
+			changelog: changelog,
+			install: `helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.7.0-rc.1
+helm pull oci://ghcr.io/quinyte/charts/assayd --version='0.7.0+build.1'
+oci://ghcr.io/quinyte/charts/assayd:0.7.0-rc.2+build.2
+release.yml@refs/tags/v0.7.0-rc.3 https://github.com/Quinyte/assayd/releases/tag/v0.7.0+build.3
+`,
+			want: []string{
+				`docs/install.md:1: --version 0.7.0-rc.1 pins 0.7.0-rc.1, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:2: --version='0.7.0+build.1' pins 0.7.0+build.1, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:3: charts/assayd:0.7.0-rc.2+build.2 pins 0.7.0-rc.2+build.2, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:4: refs/tags/v0.7.0-rc.3 pins 0.7.0-rc.3, want 0.7.0 (first release in CHANGELOG.md)`,
+				`docs/install.md:4: releases/tag/v0.7.0+build.3 pins 0.7.0+build.3, want 0.7.0 (first release in CHANGELOG.md)`,
+			},
+		},
+		{
 			name:      "no release heading",
 			changelog: "## [Unreleased]\n\n### [0.7.0]\n\n[0.7.0]: https://example.com\n",
 			install:   "oci://ghcr.io/quinyte/charts/assayd:0.7.0\n",
@@ -71,8 +126,8 @@ func TestReleasePinFixtures(t *testing.T) {
 		{
 			name:      "no assayd pins",
 			changelog: changelog,
-			install: "helm pull oci://ghcr.io/agentgateway/charts/agentgateway-crds \\\n" +
-				"  --version 1.8.1\n",
+			install: "helm template agentgateway oci://ghcr.io/agentgateway/charts/agentgateway-crds \\\n" +
+				`  --set 'example=a;b|c&&d' --set "example2=a;b|c&&d" --version="1.8.1"` + "\n",
 			want: []string{"docs/install.md:1: no assayd release pins found"},
 		},
 	} {
@@ -93,31 +148,55 @@ func checkReleasePins(changelog, install string) []string {
 	latest := heading[1]
 
 	var problems []string
-	pins := 0
-	lines := strings.Split(install, "\n")
-	start := 0
-	for i, line := range lines {
-		if strings.HasSuffix(line, "\\") {
+	pins, start, line := 0, 0, 1
+	// Split invocations without losing the physical line of a pin. Quoted
+	// arguments and escaped newlines are not command separators.
+	for _, boundary := range append(shellBoundary.FindAllStringIndex(install, -1), []int{len(install), len(install)}) {
+		from, to := boundary[0], boundary[1]
+		if from < to && strings.ContainsAny(install[from:from+1], `"'\`) {
 			continue
 		}
-		// The agentgateway chart versions are dependency pins. Look at the
-		// whole continued command, but report the pin's physical line.
-		agentgatewayChart := strings.Contains(strings.Join(lines[start:i+1], "\n"), "oci://ghcr.io/agentgateway/charts/")
-		for j := start; j <= i; j++ {
-			for _, pin := range releasePin.FindAllStringSubmatch(lines[j], -1) {
-				if strings.HasPrefix(pin[0], "--version") && agentgatewayChart {
+		command := install[start:from]
+		dependency := isAgentgatewayHelm(command)
+		for _, pin := range releasePin.FindAllStringSubmatchIndex(command, -1) {
+			var version string
+			if pin[2] >= 0 {
+				if dependency {
 					continue
 				}
-				pins++
-				if pin[1] != latest {
-					problems = append(problems, fmt.Sprintf("docs/install.md:%d: %s pins %s, want %s (first release in CHANGELOG.md)", j+1, pin[0], pin[1], latest))
-				}
+				version = strings.Trim(command[pin[2]:pin[3]], `"'`)
+			} else {
+				version = command[pin[4]:pin[5]]
+			}
+			pins++
+			if version != latest {
+				pinLine := line + strings.Count(command[:pin[0]], "\n")
+				problems = append(problems, fmt.Sprintf("docs/install.md:%d: %s pins %s, want %s (first release in CHANGELOG.md)", pinLine, command[pin[0]:pin[1]], version, latest))
 			}
 		}
-		start = i + 1
+		line += strings.Count(install[start:to], "\n")
+		start = to
 	}
 	if pins == 0 {
 		return []string{"docs/install.md:1: no assayd release pins found"}
 	}
 	return problems
+}
+
+func isAgentgatewayHelm(command string) bool {
+	const chartPrefix = "oci://ghcr.io/agentgateway/charts/"
+	if !strings.Contains(command, chartPrefix) {
+		return false
+	}
+	command = strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(command)
+	words := shellWord.FindAllString(command, -1)
+	if len(words) == 0 || words[0] != "helm" {
+		return false
+	}
+	for _, word := range words[1:] {
+		if strings.HasPrefix(strings.Trim(word, `"'`), chartPrefix) {
+			return true
+		}
+	}
+	return false
 }

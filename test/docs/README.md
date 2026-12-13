@@ -5,11 +5,13 @@ SPDX-License-Identifier: Apache-2.0
 
 # test/docs — documentation consistency tests
 
-This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, that approval status is consistent across documents, and that install pins follow the latest release.
+This package checks that every test directory is named in both a Makefile recipe and CI, that links resolve, that approval status is consistent across documents, and that the install guide's version pins follow the latest release.
 
 | Test | Purpose |
 |---|---|
-| `releasepins_test.go` | Checks the assayd chart version flags, OCI tags, release links and signature identities in `docs/install.md` against the first released version heading in `CHANGELOG.md`. |
+| `releasepins_test.go` | Checks literal version pins in `docs/install.md`: `--version X.Y.Z` and `--version=X.Y.Z` (with or without quotes around the value), `charts/assayd:X.Y.Z`, `refs/tags/vX.Y.Z`, and `releases/tag/vX.Y.Z`. The version, including any prerelease or build suffix, must exactly match the first released heading in `CHANGELOG.md`. A Helm invocation that names an agentgateway chart is exempt only for its `--version` flag. |
+
+This test does not check the `CHART_DIGEST` value, digest-form OCI references, or YAML `version` and `appVersion` fields. Checking the published digest belongs to the post-release verification workflow ([#315](https://github.com/Quinyte/assayd/issues/315)).
 
 ## Test-discovery grammar
 

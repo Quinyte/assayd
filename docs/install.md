@@ -14,7 +14,7 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.33.0-0` (chart 0.7.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0`) | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0-0` (chart 0.7.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.6.3`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
@@ -416,27 +416,34 @@ CANDIDATE_NS=        # the NAMESPACE column for assayd in the output above
 **Confirm the release, and read the operator's namespace from the release itself.** This sets `RELEASE_NS` and `OPERATOR_NS` only when the release exists and owns exactly one operator Deployment. Do not continue until both are set.
 
 ```bash
-unset RELEASE_NS OPERATOR_NS
-if manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
-  # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
-  if rows=$(printf '%s\n' "$manifest" | kubectl --context "$CONTEXT" get -f - --ignore-not-found \
-      -o go-template='{{range .items}}{{if eq .kind "Deployment"}}{{printf "%q %q %q\n" .metadata.namespace (index .metadata.annotations "meta.helm.sh/release-name") (index .metadata.annotations "meta.helm.sh/release-namespace")}}{{end}}{{end}}'); then
-    # Every value is Go-quoted, so a newline, NUL or space inside one cannot
-    # pass for an exact match. A missing annotations map makes kubectl fail
-    # above; a missing key prints an empty value, which never matches.
-    owned=$(printf '%s\n' "$rows" | awk -v want="\"assayd\" \"$CANDIDATE_NS\"" \
-      'NF == 3 && ($2 " " $3) == want {gsub(/"/, "", $1); print $1}')
-    if [ "$(printf '%s\n' "$rows" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$owned" | grep -c .)" = 1 ]; then
-      RELEASE_NS=$CANDIDATE_NS OPERATOR_NS=$owned
-      echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
-    else
-      echo "expected exactly one operator Deployment owned by release assayd in ${CANDIDATE_NS}; got: '${rows}': stop" >&2
-    fi
-  else
-    echo "could not read the release's objects: stop" >&2
+read_operator_namespace() {
+  local release_ns="${1:?set the release namespace}" manifest rows owned
+  if ! manifest=$(helm --kube-context "${CONTEXT:?}" get manifest assayd -n "$release_ns"); then
+    echo "could not read release 'assayd' in '${release_ns}': stop" >&2
+    return 1
   fi
-else
-  echo "no release 'assayd' in '${CANDIDATE_NS}': stop" >&2
+  # Each live Deployment the release renders: namespace, then Helm's ownership annotations.
+  if ! rows=$(printf '%s\n' "$manifest" | kubectl --context "${CONTEXT:?}" get -f - --ignore-not-found \
+      -o go-template='{{range .items}}{{if eq .kind "Deployment"}}{{printf "%q %q %q\n" .metadata.namespace (index .metadata.annotations "meta.helm.sh/release-name") (index .metadata.annotations "meta.helm.sh/release-namespace")}}{{end}}{{end}}'); then
+    echo "could not read the release's objects: stop" >&2
+    return 1
+  fi
+  # Every value is Go-quoted, so a newline, NUL or space inside one cannot
+  # pass for an exact match. A missing annotations map makes kubectl fail
+  # above; a missing key prints an empty value, which never matches.
+  owned=$(printf '%s\n' "$rows" | awk -v want="\"assayd\" \"$release_ns\"" \
+    'NF == 3 && ($2 " " $3) == want {gsub(/"/, "", $1); print $1}')
+  if [ "$(printf '%s\n' "$rows" | grep -c .)" != 1 ] || [ "$(printf '%s\n' "$owned" | grep -c .)" != 1 ]; then
+    echo "expected exactly one operator Deployment owned by release assayd in ${release_ns}; got: '${rows}': stop" >&2
+    return 1
+  fi
+  printf '%s\n' "$owned"
+}
+
+unset RELEASE_NS OPERATOR_NS
+if OPERATOR_NS=$(read_operator_namespace "${CANDIDATE_NS:?set CANDIDATE_NS}"); then
+  RELEASE_NS=$CANDIDATE_NS
+  echo "confirmed: release in ${RELEASE_NS}, operator in ${OPERATOR_NS}"
 fi
 ```
 
@@ -464,13 +471,6 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/a
   --reset-values -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?}" --timeout 5m
 ```
 
-Check that the live operator Deployment uses the image you checked in the render:
-
-```bash
-kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="operator")].image}{"\n"}'
-```
-
 The upgrade does not change a bring-your-own Gateway. If you already use native tool policy, keep its configuration and approved Backends. Otherwise, check these requirements before enabling it:
 
 - **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-070-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
@@ -493,6 +493,18 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd charts/assayd \
 ```
 
 Keep the same `operator.image.*` overrides you used at install. If you built a new image, set `IMAGE_TAG` to its tag.
+
+### Check the upgraded operator
+
+After a successful upgrade, read the operator namespace again using the function from the confirmation block. The old namespace may still exist even if the operator moved. For Path A, check that the live Deployment uses the image you checked in the render. For Path B, check that it uses the intended local build.
+
+```bash
+OPERATOR_NS=$(read_operator_namespace "${RELEASE_NS:?confirm the release first}") &&
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-operator \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="operator")].image}{"\n"}'
+```
+
+Stop if either command fails or the image is not the one you expected.
 
 ### Changing namespace settings on an existing release
 
@@ -542,7 +554,7 @@ A listed Namespace without a live `keep` is deleted, with everything in it, by t
 
 **Chart 0.5.0 and earlier**: the upgrade can stall with the OLD leader still running (#229). The simple "any Ready pod" check would print success while the new pods are stuck.
 
-Paste this AFTER `helm install` or `helm upgrade`:
+Paste this AFTER `helm install` or `helm upgrade`. For an upgrade, [check the upgraded operator](#check-the-upgraded-operator) first to refresh `OPERATOR_NS`:
 
 ```bash
 # Wait for the operator Deployment to have a Ready pod of the CURRENT template.
@@ -550,6 +562,7 @@ Paste this AFTER `helm install` or `helm upgrade`:
 #   observedGeneration == generation, updatedReplicas == replicas,
 #   replicas == spec.replicas (no ACTIVE old-RS pods; FilterActivePods excludes
 #   deletion-timestamped Pods), readyReplicas >= 1.
+: "${CONTEXT:?}" "${OPERATOR_NS:?read the operator namespace first}"
 DEPLOY=assayd-agent-operator
 ready=""; err="no read attempted"; errf=$(mktemp) && errok=1 || { errf=/dev/null; errok=""; }
 end=$((SECONDS + 180))  # starts no new read after 3 minutes
@@ -647,13 +660,18 @@ The chart also grants `get` on `assayd-tool-attestation` to the `backendWriters`
    ```bash
    CONTEXT=my-cluster         # your kube context
    OPERATOR_NS=assayd-system  # where the operator runs
-   TOKEN=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}')
-   echo "Token: $TOKEN"
+   if TOKEN=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}') && [ -n "$TOKEN" ]; then
+     echo "Token: $TOKEN"
+   else
+     unset TOKEN
+     echo "No attestation token: stop here" >&2
+   fi
    ```
-   If the ConfigMap is missing or `lossPending` is set, the operator is recovering from an authority loss; wait for it to complete.
+   Do not prepare `backend.yaml` if the read failed or no token was returned. If `lossPending` is set, wait for the operator to finish recovering before retrying.
 
 2. For a new Backend, save the YAML above as `backend.yaml`, with your Gateway namespace, target and current token in place of the example values. Test admission with a server-side dry run. If it is refused, nothing is created; check the writer identity and its RBAC before retrying.
    ```bash
+   : "${TOKEN:?read the current attestation token first}" &&
    kubectl --context "${CONTEXT:?}" create --dry-run=server -f backend.yaml &&
    kubectl --context "${CONTEXT:?}" create -f backend.yaml
    ```
