@@ -59,6 +59,47 @@ func readReleaseFixture(t *testing.T, dir, name string) string {
 	return string(data)
 }
 
+// Expose only the discovered tools, not their directories. Put them ahead of
+// the system utilities so a distro Go cannot shadow the setup-go binary.
+func releaseFixtureToolPath(t *testing.T, systemPath string, tools ...string) string {
+	t.Helper()
+	bin := t.TempDir()
+	for _, tool := range tools {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Fatalf("could not resolve fixture %s executable: %v", tool, err)
+		}
+		if !filepath.IsAbs(path) {
+			t.Fatalf("fixture %s executable is not absolute: %q", tool, path)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin + ":" + systemPath
+}
+
+func TestReleaseFixtureToolPath(t *testing.T) {
+	setup, system := t.TempDir(), t.TempDir()
+	writeReleaseFixture(t, setup, "go", "#!/bin/sh\necho setup-go\n")
+	writeReleaseFixture(t, setup, "ambient-helper", "#!/bin/sh\nexit 0\n")
+	writeReleaseFixture(t, system, "go", "#!/bin/sh\necho system-go\n")
+	writeReleaseFixture(t, system, "system-helper", "#!/bin/sh\necho system-helper\n")
+	t.Setenv("PATH", setup+":"+system)
+	path := releaseFixtureToolPath(t, system, "go")
+
+	cmd := exec.Command("/bin/sh", "-ec", "go; system-helper")
+	cmd.Env = []string{"PATH=" + path}
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "setup-go\nsystem-helper\n" {
+		t.Errorf("fixture did not prefer discovered Go and retain basic system tools: %v\n%s", err, out)
+	}
+	cmd = exec.Command("/bin/sh", "-c", "command -v ambient-helper")
+	cmd.Env = []string{"PATH=" + path}
+	if out, err := cmd.CombinedOutput(); err == nil || len(out) != 0 {
+		t.Errorf("fixture exposed a tool from the discovered Go's directory: %v\n%s", err, out)
+	}
+}
+
 func recordScriptCommand(dir, script string, env ...string) *exec.Cmd {
 	// Actions' default shell is bash -e. Adding pipefail here would hide its
 	// removal from the Helm push step, letting a failed push yield a digest.

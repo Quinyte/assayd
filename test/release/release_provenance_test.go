@@ -343,14 +343,7 @@ func TestPublicSLSAEntrypoints(t *testing.T) {
 			t.Errorf("looked up a tool on the relative PATH: %v", err)
 		}
 	})
-	launcherPath := "/usr/bin:/bin"
-	for _, tool := range []string{"go", "jq"} {
-		path, err := exec.LookPath(tool)
-		if err != nil || !filepath.IsAbs(path) {
-			t.Fatalf("could not resolve fixture %s executable: %v", tool, err)
-		}
-		launcherPath += ":" + filepath.Dir(path)
-	}
+	launcherPath := releaseFixtureToolPath(t, "/usr/bin:/bin", "go", "jq")
 	const tag = "v0.8.0-rc.1"
 	commit, digest := strings.Repeat("c", 40), "sha256:"+strings.Repeat("d", 64)
 	body := publicSLSAEnvelope(t, strings.NewReplacer(slsaTag, tag, slsaCommit, commit, slsaDigest[7:], digest[7:]).Replace)

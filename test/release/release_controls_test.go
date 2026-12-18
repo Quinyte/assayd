@@ -32,15 +32,8 @@ func publishedControlCommand(t *testing.T, ctx context.Context, dir string, args
 	cmd := exec.CommandContext(ctx, "/bin/bash", append([]string{"-p", script}, args...)...)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = dir
-	paths := []string{dir, "/bin", "/usr/bin"}
-	for _, tool := range []string{"go", "jq", "sha256sum"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		paths = append(paths, filepath.Dir(path))
-	}
-	cmd.Env = append([]string{"PATH=" + strings.Join(paths, ":"), "HOME=" + dir,
+	path := releaseFixtureToolPath(t, "/bin:/usr/bin", "go", "jq", "sha256sum")
+	cmd.Env = append([]string{"PATH=" + dir + ":" + path, "HOME=" + dir,
 		"TMPDIR=" + filepath.Join(dir, "private runs"), "GIT_CONFIG_GLOBAL=/dev/null",
 		"GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_REPOSITORY=Quinyte/assayd",
 		"GITHUB_REF=refs/heads/main", "GITHUB_WORKFLOW_REF=" + controlWorkflow,

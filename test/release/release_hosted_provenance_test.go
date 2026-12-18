@@ -52,14 +52,7 @@ func TestHostedProvenanceBindsExactResolvedRecord(t *testing.T) {
 	record := strings.NewReplacer(recordCommit, otherCommit, imageDigest, digest).Replace(expectedRecord(modernTag, `"42"`))
 	marker := "PASS: public SLSA provenance (" + modernTag + " " + otherCommit + " " + slsaImage + "@" + digest + ")\n"
 	cache := releaseNotesCacheEnv(t)
-	launcherPath := "/usr/bin:/bin"
-	for _, tool := range []string{"go", "jq"} {
-		path, err := exec.LookPath(tool)
-		if err != nil || !filepath.IsAbs(path) {
-			t.Fatalf("could not resolve fixture %s executable: %v", tool, err)
-		}
-		launcherPath += ":" + filepath.Dir(path)
-	}
+	launcherPath := releaseFixtureToolPath(t, "/usr/bin:/bin", "go", "jq")
 	for _, tc := range []struct{ name, marker, mode, want string }{
 		{"matching public SLSA", "", "", ""},
 		{"wrong SLSA identity", "", "wrong-identity", "workflow"},
