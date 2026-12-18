@@ -4,12 +4,18 @@
 package docs
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 const (
@@ -38,6 +44,141 @@ func TestInstallReleasePins(t *testing.T) {
 	}
 	for _, problem := range checkReleasePins(read("CHANGELOG.md"), read("docs/install.md"), read("hack/lib.sh")) {
 		t.Error(problem)
+	}
+}
+
+func TestReleaseRecipeContract(t *testing.T) {
+	changelog, err := os.ReadFile(filepath.Join(repoRoot, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	heading := releasedHeading.FindSubmatch(changelog)
+	if heading == nil {
+		t.Fatal("CHANGELOG.md:1: no released version heading")
+	}
+	// Only the version comes from the changelog. These well-shaped test inputs
+	// test explicit placeholders, not whether any artifact has been published.
+	digest := "sha256:" + strings.Repeat("a", 64)
+	cmd := exec.Command("bash", "-c", `source "$1" && shift && _release_recipe_data "$@"`, "_",
+		"hack/release-verify.sh", ".",
+		"v"+string(heading[1]), strings.Repeat("b", 40), digest, digest)
+	cmd.Dir = repoRoot
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("release docs do not match the consumer contract: %v\n%s", err, out)
+	}
+}
+
+func TestQuickstartContextBeforeAPIKeys(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join(repoRoot, "docs/install.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := goldmark.DefaultParser().Parse(text.NewReader(source))
+	const setup = `export KUBECONFIG="/path/printed/by/quickstart"
+CONTEXT=kind-assayd-quickstart`
+	inPathB, setupFound := false, false
+	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
+		switch node := n.(type) {
+		case *ast.Heading:
+			heading := string(node.Lines().Value(source))
+			if node.Level == 2 && heading == "4. API keys" {
+				if !setupFound {
+					t.Fatal("docs/install.md: put the quickstart kubeconfig export and context assignment immediately after the Path B quickstart instructions, before API keys")
+				}
+				return
+			}
+			if node.Level <= 3 {
+				inPathB = node.Level == 3 && heading == "Path B: From a checkout (managed Gateway)"
+			}
+		case *ast.Paragraph:
+			if !inPathB || !bytes.HasPrefix(node.Lines().Value(source), []byte("**On kind:** run `make quickstart`")) {
+				continue
+			}
+			intro, ok := n.NextSibling().(*ast.Paragraph)
+			if !ok {
+				continue
+			}
+			block, ok := intro.NextSibling().(*ast.FencedCodeBlock)
+			if ok && string(block.Language(source)) == "bash" && strings.TrimSpace(string(block.Lines().Value(source))) == setup {
+				setupFound = true
+			}
+		}
+	}
+	t.Fatal("docs/install.md: missing API keys heading after the Path B quickstart instructions")
+}
+
+// Keep the checkout and shared walkthrough commands on the selected install
+// context too. This is separate from the bounded tagged Path A recipe check.
+func TestPublishedInstallExplicitContext(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join(repoRoot, "docs/install.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := goldmark.DefaultParser().Parse(text.NewReader(source))
+	checked := map[string]int{"install": 0, "shared walkthrough": 0}
+	const writerIdentity = `kubectl --context "${CONTEXT:?}" auth whoami`
+	writerChecked := false
+	section := "install"
+	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
+		if h, ok := n.(*ast.Heading); ok && h.Level == 2 {
+			switch string(h.Lines().Value(source)) {
+			case "4. API keys":
+				section = "writer identity"
+			case "5. First Agent and auth smoke test":
+				section = "shared walkthrough"
+			case "6. Upgrading":
+				section = ""
+			}
+		}
+		if section == "" {
+			break
+		}
+		if err := ast.Walk(n, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+			block, ok := node.(*ast.FencedCodeBlock)
+			if !entering || !ok || string(block.Language(source)) != "bash" {
+				return ast.WalkContinue, nil
+			}
+			lines := block.Lines()
+			for i := 0; i < lines.Len(); i++ {
+				segment := lines.At(i)
+				line := strings.TrimSpace(string(segment.Value(source)))
+				if section == "writer identity" && node.Parent() == root && line == writerIdentity {
+					writerChecked = true
+				}
+				line = strings.TrimPrefix(line, "if ")
+				// The walkthrough also reads names through assignments such
+				// as GW_SVC=$(kubectl ...). This checks literal command lines.
+				if _, command, found := strings.Cut(line, "=$("); found {
+					line = command
+				}
+				words := strings.Fields(line)
+				flag := "--context"
+				switch {
+				case len(words) == 0:
+					continue
+				case words[0] == "helm" && (len(words) < 2 || words[1] != "pull"):
+					flag = "--kube-context"
+				case words[0] == "kubectl":
+				default:
+					continue
+				}
+				checked[section]++
+				if len(words) < 3 || words[1] != flag || words[2] != `"${CONTEXT:?}"` {
+					t.Errorf("docs/install.md:%d: %s %s must start with %s %s", bytes.Count(source[:segment.Start], []byte("\n"))+1, section, words[0], flag, `"${CONTEXT:?}"`)
+				}
+			}
+			return ast.WalkSkipChildren, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !writerChecked {
+		t.Errorf("docs/install.md: API keys must include %s in a root-level bash block", writerIdentity)
+	}
+	for section, count := range checked {
+		if count == 0 {
+			t.Errorf("no cluster commands checked for %s", section)
+		}
 	}
 }
 

@@ -10,11 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/Quinyte/assayd/internal/docanchor"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -23,31 +23,18 @@ import (
 	"golang.org/x/net/html"
 )
 
-// githubSlugger implements GitHub's heading anchor algorithm.
-//
-// The algorithm: lowercase with strings.ToLower, remove characters not in
-// \p{L}, \p{M}, \p{N}, \p{Pc}, space, or hyphen-minus, replace spaces with -,
-// append -N for duplicates where N is allocated against all previous slugs.
-//
-// Known residue: Greek final sigma (ς vs σ) is not modeled; github-slugger uses
-// a library that handles it specially. The repo has no Greek headings.
+// githubSlugger allocates duplicate suffixes against all previous heading
+// slugs. The base fragment is shared with the release recipe checker.
 type githubSlugger struct {
-	seen  map[string]bool
-	strip *regexp.Regexp
+	seen map[string]bool
 }
 
 func newGithubSlugger() *githubSlugger {
-	return &githubSlugger{
-		seen:  make(map[string]bool),
-		strip: regexp.MustCompile(`[^\p{L}\p{M}\p{N}\p{Pc} -]`),
-	}
+	return &githubSlugger{seen: make(map[string]bool)}
 }
 
-func (s *githubSlugger) slug(text string) string {
-	text = strings.ToLower(text)
-	text = s.strip.ReplaceAllString(text, "")
-	text = strings.ReplaceAll(text, " ", "-")
-	base := text
+func (s *githubSlugger) allocate(base string) string {
+	text := base
 	if s.seen[text] {
 		for n := 1; ; n++ {
 			candidate := fmt.Sprintf("%s-%d", base, n)
@@ -88,9 +75,7 @@ func extractAnchors(source []byte) map[string]bool {
 		}
 		switch node := n.(type) {
 		case *ast.Heading:
-			var buf bytes.Buffer
-			extractHeadingText(node, source, &buf)
-			anchors[slugger.slug(buf.String())] = true
+			anchors[slugger.allocate(docanchor.HeadingSlug(node, source))] = true
 		case *ast.RawHTML:
 			extractHTMLAnchors(node.Segments.Value(source), anchors)
 		case *ast.HTMLBlock:
@@ -104,25 +89,6 @@ func extractAnchors(source []byte) map[string]bool {
 		return ast.WalkContinue, nil
 	})
 	return anchors
-}
-
-// extractHeadingText builds heading text: entities resolved in Text nodes,
-// code span content taken literally (so `&amp;` slugs to "amp", not empty).
-func extractHeadingText(n ast.Node, source []byte, buf *bytes.Buffer) {
-	for child := n.FirstChild(); child != nil; child = child.NextSibling() {
-		switch c := child.(type) {
-		case *ast.Text:
-			buf.Write(util.ResolveNumericReferences(util.ResolveEntityNames(c.Value(source))))
-		case *ast.CodeSpan:
-			for gc := c.FirstChild(); gc != nil; gc = gc.NextSibling() {
-				if t, ok := gc.(*ast.Text); ok {
-					buf.Write(t.Value(source))
-				}
-			}
-		default:
-			extractHeadingText(child, source, buf)
-		}
-	}
 }
 
 // extractHTMLAnchors extracts id (any element) and name (<a> only) from HTML.
@@ -408,6 +374,8 @@ func TestGithubSlugger(t *testing.T) {
 		{[]string{"a", "a-1", "a"}, []string{"a", "a-1", "a-2"}},
 		{[]string{"a", "a", "a-1"}, []string{"a", "a-1", "a-1-1"}},
 		{[]string{"Section 1.2.3"}, []string{"section-123"}},
+		{[]string{"8\u00a0. Verifying artifacts", "8. Verifying artifacts", "8 . Verifying artifacts"},
+			[]string{"8-verifying-artifacts", "8-verifying-artifacts-1", "8--verifying-artifacts"}},
 		{[]string{"Hello   World"}, []string{"hello---world"}},
 		{[]string{"A & B"}, []string{"a--b"}},
 		// Unicode: em-dash (—) is removed, so "01 — The x" → "01--the-x".
@@ -418,7 +386,7 @@ func TestGithubSlugger(t *testing.T) {
 	for _, tt := range tests {
 		s := newGithubSlugger()
 		for i, h := range tt.headings {
-			if got := s.slug(h); got != tt.want[i] {
+			if got := s.allocate(docanchor.BaseSlug(h)); got != tt.want[i] {
 				t.Errorf("slug(%q) = %q, want %q", h, got, tt.want[i])
 			}
 		}
@@ -453,6 +421,10 @@ func TestCrossFileLinkFixtures(t *testing.T) {
 		{"data-id not anchor", map[string]string{"doc.md": "[x](t.md#d)\n", "t.md": "# H\n<div data-id=\"d\"></div>\n"}, "fragment #d not found"},
 		{"fragment case mismatch", map[string]string{"doc.md": "[x](t.md#HEADING)\n", "t.md": "# heading\n"}, "fragment #HEADING not found"},
 		{"ampersand entity in heading", map[string]string{"doc.md": "[x](t.md#a--b)\n", "t.md": "# A &amp; B\n"}, ""},
+		{"entity NBSP in heading collides before suffix allocation", map[string]string{
+			"doc.md": "[x](t.md#8-verifying-artifacts)\n[y](t.md#8-verifying-artifacts-1)\n",
+			"t.md":   "### 8&#160;. Verifying artifacts\n\n## 8. Verifying artifacts\n",
+		}, ""},
 		{"code span in heading", map[string]string{"doc.md": "[x](t.md#amp)\n", "t.md": "# `&amp;`\n"}, ""},
 		{"escape repo root", map[string]string{"doc.md": "[x](../out.md)\n"}, "escapes repo root"},
 		{"..guide.md is filename", map[string]string{"doc.md": "[x](..g.md)\n", "..g.md": "#\n"}, ""},

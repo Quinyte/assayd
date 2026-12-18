@@ -8,37 +8,42 @@ So read what follows as a claim about **assayd's own released artifacts**, which
 
 ## Verify a release
 
-Use your release's tag and its **operator image** digest. Read `operator.image.digest` from the [verified chart](install.md#8-verifying-artifacts) or use the image digest from the GitHub release:
+### Check the image signature and SBOM
 
+Use cosign 3.1.5 to check the signing bundle and the separate software bill of materials (SBOM) attestation.
+
+Set `TAG` to `v0.7.0` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `IMAGE_DIGEST` to the operator image digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.7.0), not the chart digest. Stop if it differs from `operator.image.digest` in the [verified chart](install.md#8-verifying-artifacts).
+
+<!-- assayd-release:image-verify -->
 ```bash
-TAG=v0.6.0   # the release you are verifying
-DIGEST=sha256:...   # the operator image digest, not the chart digest
-
-IMAGE=ghcr.io/quinyte/assayd-operator
-IDENTITY="https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG}"
-ISSUER=https://token.actions.githubusercontent.com
-
-# 1. Signature
-cosign verify "${IMAGE}@${DIGEST}" \
-  --certificate-identity "$IDENTITY" \
-  --certificate-oidc-issuer "$ISSUER"
-
-# 2. SBOM attestation
-cosign verify-attestation --type spdxjson "${IMAGE}@${DIGEST}" \
-  --certificate-identity "$IDENTITY" \
-  --certificate-oidc-issuer "$ISSUER"
-
-# 3. SLSA provenance
-cosign verify-attestation --type slsaprovenance1 "${IMAGE}@${DIGEST}" \
-  --certificate-identity "$IDENTITY" \
-  --certificate-oidc-issuer "$ISSUER"
-
-# 4. GitHub attestation (alternative provenance check)
-#    Requires `gh` to be authenticated: `gh auth status`
-gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo Quinyte/assayd --cert-identity "$IDENTITY"
+cosign verify-attestation --type https://sigstore.dev/cosign/sign/v1 --check-claims=true \
+  --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG:?}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-sha "${RELEASE_COMMIT:?}" \
+  "ghcr.io/quinyte/assayd-operator@${IMAGE_DIGEST:?}" &&
+cosign verify-attestation --type spdxjson --check-claims=true \
+  --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG:?}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-sha "${RELEASE_COMMIT:?}" \
+  "ghcr.io/quinyte/assayd-operator@${IMAGE_DIGEST:?}"
 ```
 
-The exact `--certificate-identity` names the release workflow at that tag's ref. Any deviation — wrong tag, wrong workflow path, `main` instead of the tag — fails verification.
+The exact certificate identity names the release workflow at the tag's ref; the SHA flag separately binds the build commit. Neither check needs a registry login. If checking anonymously, use an isolated tool home and registry configuration with no credential helpers.
+
+## Additional provenance checks
+
+SLSA provenance is separate from the signing bundle and SBOM above. The bounded consumer recipe check does not cover either of these provenance commands. For releases with public provenance, you can check it separately:
+
+```bash
+cosign verify-attestation --type slsaprovenance1 "ghcr.io/quinyte/assayd-operator@${IMAGE_DIGEST:?}" \
+  --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG:?}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Or, with an authenticated GitHub CLI (`gh auth status`), check the GitHub attestation:
+
+```bash
+gh attestation verify "oci://ghcr.io/quinyte/assayd-operator@${IMAGE_DIGEST:?}" --repo Quinyte/assayd \
+  --cert-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG:?}"
+```
 
 ## What is published, and where
 
@@ -47,13 +52,13 @@ The exact `--certificate-identity` names the release workflow at that tag's ref.
 | Operator image | `ghcr.io/quinyte/assayd-operator` (amd64, arm64) | published, cosign-signed, SBOM attested, SLSA provenance attached — **provenance is conditional, see below** |
 | Helm chart | `oci://ghcr.io/quinyte/charts/assayd` | published, cosign-signed, pinned to the image by digest |
 
-**SLSA provenance is not unconditional, and this table used to read as though it were.** The `SLSA provenance` step in `release.yml` carries `if: github.event.repository.visibility == 'public'`, because GitHub's attestation API refuses user-owned *private* repositories; when it does not run, the release emits a `::warning::` and the image ships signed and SBOM-attested with **no provenance**. The repository is public today, so the step runs — the state above is what was measured at v0.4.0, not a guarantee the workflow makes for every tag.
+**SLSA provenance is not unconditional.** The `SLSA provenance` upload step in `release.yml` runs only if GitHub reports the repository as public. The image job warns if it skips that step: uploading a signed image with an SBOM is not provenance verification. The table records what was measured at v0.4.0, not a guarantee for every tag.
 
 Both are published by `.github/workflows/release.yml`. **Two things trigger it, not one**, and this page said "only … on a `v*` tag": a push of a `v*` tag, **and `workflow_dispatch` with a `tag` input**.
 
-**A dispatch is NOT equivalent to a tag push, and treating it as one was the hazard.** Only the version *string* comes from the input — `github.event.inputs.tag || github.ref_name` — and **neither job's checkout takes a `ref:`** (`release.yml:54`, `:201`), so both build `github.sha`, the commit of the ref the run was started from. Without the guard below, **dispatching `tag: v0.4.1` from `main` publishes `main`'s code as `0.4.1`**, signs it, and attests it.
+**A dispatch is NOT equivalent to a tag push, and treating it as one was the hazard.** On dispatch the requested version comes from the input, but neither publisher's checkout takes a `ref:`: both build `github.sha`, the commit of the ref the run was started from. Without a guard, dispatching `tag: v0.4.1` from `main` could publish, sign and attest `main`'s code as `0.4.1`.
 
-**The guard.** In the `release.yml` that sits beside this page, the image job's `version` step — the step right after checkout, before `push`, `cosign sign`, both attestations and the whole chart job — fails the run when the event is `workflow_dispatch` and `github.ref` is not exactly `refs/tags/<the tag input>`. That test is false on a tag push, so a tag push publishes exactly as before. `make release-workflow` (`test/release/`), in `make test` and in CI, runs that step's own script over a case table, and fails if any later step, or any other job, could run after it refuses, or if a `run:` script inlines any `${{ }}` expression outside a four-entry allowlist. `v0.5.0` is the first release whose `release.yml` contains it (`release.yml:84` at that tag). It was cut by a tag push, on which the guard's test is false, so no release run has yet exercised a refusal.
+**The guard.** Before either package push, the image job requires an exact `refs/tags/<tag>` ref and a supported tag (`vX.Y.Z` or `vX.Y.Z-rc.N`). On tag push it derives the tag from the ref; on dispatch the input must name that same tag. It also refuses to publish if the exact-tag GitHub Release already exists or cannot be checked (only HTTP 404 confirms absence). `make release-workflow` (`test/release/`), in `make test` and CI, exercises the actual guard and checks that dependent jobs do not bypass it. `v0.5.0` was the first release with the dispatch ref guard, not the first with the exact-Release check.
 
 **A dispatch runs the `release.yml` on the ref it was started from**, not the one on `main`. So the guard covers a dispatch only when that ref's `release.yml` contains it. No tag up to and including `v0.4.1` does; `v0.5.0`'s does. For a run whose `release.yml` contains the guard, it refuses:
 
@@ -94,11 +99,19 @@ cosign verify "${IMAGE}@${DIGEST}" \
 
 Both pass. The same identity with `…@refs/heads/main` fails, and so does the sha check with a wrong commit. The second command needs a clone that has the tag; `v0.4.0^{commit}` is `e061faca8863dabae4b475717a60db0175e9557d`. `--certificate-github-workflow-trigger push` also passes for v0.4.0, and `workflow_dispatch` fails.
 
-**The workflow's own verification requires the exact tag identity** ([#184](https://github.com/Quinyte/assayd/issues/184)). Each of its `cosign verify` steps passes `--certificate-identity https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/v<version>`, the identity this page tells you to verify, in place of the start-anchored regexp it used to pass. `make release-workflow` runs each verify step's own script against a stub `cosign`, for two versions. It fails if any call accepts another identity, or if any artifact's check changes subcommand, type or target. The `version` step also applies a release-tag naming rule, `v` followed by a digit, before anything is published. It refuses `0.7.0`, which could never match the identity, and `vnext`, which is not a release. It is not full version validation. Before the change, the exact identity was checked by hand: it passes for the images that charts 0.6.0 and 0.5.0 pin, and fails for both with `…@refs/tags/v0.4.1`. These checks still run *after* the artifact is pushed and signed, so a wrong-ref run fails half-published, the v0.2.0 shape this page documents below. The guard above refuses the same wrong-ref case *before* anything is published, for runs of a workflow that contains it. The first release run with this check was the release-candidate tag `v0.7.0-rc.1` (release run 48852968728). It passed, and its results are recorded on [#184](https://github.com/Quinyte/assayd/issues/184).
+**The workflow's own verification requires the exact tag identity** ([#184](https://github.com/Quinyte/assayd/issues/184)). Each of its `cosign verify` steps passes `--certificate-identity https://github.com/<owner>/<repo>/.github/workflows/release.yml@refs/tags/v<version>`, the identity this page tells you to verify, in place of the start-anchored regexp it used to pass. `make release-workflow` runs each verify step's own script against a stub `cosign`, for two versions. It fails if any call accepts another identity, or if any artifact's check changes subcommand, type or target. The `version` step checks the supported release-tag format before anything is published. It refuses `0.7.0`, which could never match the identity, and `vnext`, which is not a release. Before the change, the exact identity was checked by hand: it passes for the images that charts 0.6.0 and 0.5.0 pin, and fails for both with `…@refs/tags/v0.4.1`. These checks still run *after* the artifact is pushed and signed, so a wrong-ref run fails half-published, the v0.2.0 shape this page documents below. The guard above refuses the same wrong-ref case *before* anything is published, for runs of a workflow that contains it. The first release run with this check was the release-candidate tag `v0.7.0-rc.1` (release run 48852968728). It passed, and its results are recorded on [#184](https://github.com/Quinyte/assayd/issues/184).
 
-So: **prefer a tag push.** If you must dispatch, start it from the tag itself (`refs/tags/<tag>` in "Use workflow from") on a tag whose `release.yml` has the guard — no tag up to and including `v0.4.1` does, and `v0.5.0`'s does — and run the first command above against what was published.
+**Before creating or pushing a stable tag, obtain separate, explicit owner authorization for that exact stable version.** Approval for a release candidate, or a successful candidate run, does not authorize the stable tag. A tag push starts the package publisher, so do not wait for the GitHub Release step to seek approval.
 
-**What the workflow verifies of itself, and what it does not.** Before it finishes, the image job runs `cosign verify` and `cosign verify-attestation --type spdxjson` against the digest it just pushed, and the chart job runs `cosign verify` against the chart digest. It **never** runs `cosign verify-attestation --type slsaprovenance1` and **never** runs `gh attestation verify`. So the signature and the SBOM attestation are checked by the release itself; **the SLSA provenance is not** — every provenance claim on this page comes from a dated manual check, named as such below.
+Before using the tag-triggered publisher, confirm that effective repository rules restrict **creation** of matching release tags to authorized actors, as well as preventing unauthorized updates and deletion. If effective tag protection cannot be guaranteed, require an explicit approval gate **before any package write**; do not use this publisher until that gate is in place. This runbook does not confirm which rules or bypasses are effective for the organization.
+
+Once those prerequisites are met, **prefer a tag push.** If you must dispatch, start it from the tag itself (`refs/tags/<tag>` in "Use workflow from") on a tag whose `release.yml` has the guards above, and run the first command above against what was published.
+
+**Package publication is not a GitHub Release.** The image and chart jobs push, sign and check their own uploads; the image job also verifies its SPDX SBOM attestation. The `record` job binds both digests to the exact public tag commit and the publishing run. `verify-release.yml` takes that same-run record with read-only permissions, checks the tagged instructions and artifacts, and requires a separate successful `below-floor`, `floor-smoke`, and `upgrade` job on native Linux/amd64. A manual verifier dispatch instead starts from an already published exact-tag Release; it does not publish anything. The historical `v0.7.0` dispatch is a negative diagnostic, not a substitute for any required row. On `main`, the manual `stale-doc-pin` and `wrong-digest` controls require a published `v0.8.0` or newer tag (including RCs). Each checks the exact published Release, changes one input in a private copy, and reruns the ordinary preflight checks. Both are expected to fail for their named mismatch and must not start cluster rows or emit a release verdict. Use `control: none` for the historical `v0.7.0` diagnostic.
+
+**The Release gate requires public SLSA v1 provenance.** After checking the tagged instructions and OCI artifacts, the read-only verifier uses pinned Cosign 3.1.5 and the trusted provenance helper to check the operator image at the resolved image digest, bound to `release.yml` at the exact tag and commit. This is separate from the signing bundle and SBOM. Missing, invalid, or mismatched provenance stops the workflow before cluster setup; only the exact provenance-checked record and success of all required rows can yield `verified_record`. The historical `v0.7.0` check still stops at the untouched stale install pin, before OCI or provenance verification. Only `finalize` has permission to create the Release: it requires the identical verified record, checks the public tag and both GHCR tag mappings again, and rechecks Release absence. It creates once with the exact digest record in the notes. Stable tags require reviewed notes in `docs/release-notes/<tag>.md`; an RC may use generated notes and is never marked latest. There is no draft, edit, or separate latest-marking step.
+
+**Recovery.** Failed verification can leave the GHCR bytes without a Release. For a transient failure, retry failed verification jobs with the same producer record instead of repushing packages. If create returns an ambiguous result, inspect the exact-tag Release before any recovery; do not edit it, move the tag, or repush over it. The public Git and registry checks are not an atomic transaction. Keep release tags immutable and do not run a competing publisher or create the Release out of band.
 
 **GHCR creates a new package private, whatever the repository's visibility,** and GitHub offers no API to change it. Each package is made public by hand in its package settings. **Both existing packages were made public on 2026-09-11.** Without any credentials, `ghcr.io/quinyte/assayd-operator:0.2.1` and `ghcr.io/quinyte/charts/assayd:0.2.1` pull (HTTP 200), `helm show chart oci://ghcr.io/quinyte/charts/assayd --version 0.2.1` answers, and `cosign verify` of the image signature succeeds. The same holds for `0.3.0`, checked on 2026-09-14 with no credentials: the image and the chart manifests answer HTTP 200. Any **new** package a future release creates will still start private, and needs the same manual change before anyone outside the organization can pull it.
 
@@ -125,17 +138,13 @@ The identity you verify against is a workflow, not a person. Use the exact `--ce
 
 The SBOM is attached as a signed attestation rather than a release file, because an SBOM nobody can verify is documentation, not evidence. The [Verify a release](#verify-a-release) recipe checks it with the exact workflow identity.
 
-**SLSA build provenance is attached to the registry from v0.2.0 on — while the repository stays public.** v0.1.x had none, because GitHub's attestation API refuses a user-owned private repository, and that is still a live condition rather than history: the step is guarded by `if: github.event.repository.visibility == 'public'`, so a release cut while the repository is private ships signed and SBOM-attested with no provenance and only a `::warning::` in the log. Check, do not assume.
+**SLSA build provenance is attached to the registry from v0.2.0 on — while the repository stays public.** v0.1.x had none, because GitHub's attestation API refuses a user-owned private repository, and that is still a live condition rather than history: the step is guarded by `if: github.event.repository.visibility == 'public'`, so the image job can upload a signed, SBOM-attested image without provenance and warns when it skips the upload. Check, do not assume.
 
 ## Digests, not tags
 
 The chart takes `operator.image.digest`, and **the digest wins over the tag when both are set** — the tag is dropped from the rendered reference rather than carried alongside it, because `repo:tag@digest` resolves by digest and the tag then reads as though it mattered.
 
-A tag can be repointed at other content after it was signed. A digest names the content. The release workflow pins the published chart to the digest it just published and verified, so installing the published chart at defaults runs the artifact that was signed:
-
-```bash
-helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.4.0
-```
+A tag can be repointed at other content after it was signed. A digest names the content. The release workflow pins the published chart to the image digest it just published and verified. Follow the [published chart install](install.md#path-a-published-chart-070-bring-your-own-gateway) to install from the verified chart archive without overriding that pin.
 
 The chart **in the repository** carries an empty `digest`, because only a release knows it. Installing from a checkout therefore resolves by tag, unless you pass `--set operator.image.digest=sha256:...`.
 
@@ -146,7 +155,7 @@ Stated plainly, because a supply-chain page that overclaims is worse than none:
 - **The chart in a checkout is not pinned.** Only the published chart carries the digest; see above.
 - **No `.sig` verification at install time.** Nothing forces a cluster to reject an unsigned assayd chart; that is the Sigstore policy-controller's job (design 07 A2 chose it; A3 defines its enforcement contract) and assayd does not ship one for itself yet. It does not enforce this for agent images either: admission there checks digest-pinning only and verifies no signature, as the correction at the top of this page says.
 - **A new package starts private.** GHCR sets visibility at creation, and GitHub has no API to change it. If a release ever publishes under a new package name, someone with admin rights on the organization has to make it public by hand. Until then, anyone outside the organization is refused with `403`. See above.
-- **The release never verifies its own SLSA provenance.** It verifies the signature and the SBOM attestation from outside before it finishes; it runs neither `cosign verify-attestation --type slsaprovenance1` nor `gh attestation verify`. Every provenance statement on this page is a dated manual check by a person, and a release that attached no provenance — because the visibility guard skipped the step — would still finish green.
+- **Public SLSA provenance is required by the hosted Release gate, not by the bounded consumer recipe.** If the producer skips the provenance upload, the signed image and SBOM alone cannot authorize a Release. The historical observations on this page were manual; they are not evidence of a hosted gate run.
 - **This page trails the tags.** It is hand-maintained, nothing regenerates it, and `v0.4.1` and `v0.5.0` are tagged while this page's verified-from-outside record stops at `v0.4.0`. Read a version claim here as "last checked", never as "current".
 
 ## For reviewers

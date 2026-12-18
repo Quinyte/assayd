@@ -1,0 +1,448 @@
+# Only the reusable gate can return Release authority to release.yml.
+# Manual runs use an already published exact Release and cannot call a writer.
+name: verify release
+
+on:
+  workflow_call:
+    inputs:
+      record:
+        required: true
+        type: string
+    outputs:
+      verified_record:
+        description: Exact same-run record, after all required checks
+        value: ${{ jobs.gate.outputs.verified_record }}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact published version tag (for example v0.8.0-rc.1)
+        required: true
+        type: string
+      control:
+        description: Independent negative control on an exact published tag (expected to fail)
+        type: choice
+        default: none
+        options: [none, stale-doc-pin, wrong-digest]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: resolve exact release inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      record: ${{ steps.resolve.outputs.record }}
+      provenance_record: ${{ steps.provenance.outputs.record }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - &modules
+        name: prepare trusted Go dependencies
+        run: |
+          go version
+          go mod download
+
+      - &cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      - &helm
+        name: install pinned Linux/amd64 Helm
+        run: |
+          set -euo pipefail
+          [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]
+          dir=$(mktemp -d "$RUNNER_TEMP/assayd-helm.XXXXXXXX")
+          archive="$dir/helm.tar.gz"
+          curl -qfsSL --connect-timeout 10 --max-time 120 https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz -o "$archive"
+          printf '759c656fbd9c11e6a47784ecbeac6ad1eb16a9e76d202e51163ab78504848862  %s\n' "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$dir" linux-amd64/helm
+          printf '%s\n' "$dir/linux-amd64" >> "$GITHUB_PATH"
+          "$dir/linux-amd64/helm" version --short
+          cosign version
+
+      - id: resolve
+        env:
+          CALL_RECORD: ${{ inputs.record }}
+          INPUT_TAG: ${{ inputs.tag }}
+          CONTROL: ${{ inputs.control }}
+        run: |
+          set -euo pipefail
+          source hack/release-verify.sh
+          # A workflow_call inherits github.event_name from its caller, which
+          # can itself be a tag-bound dispatch. Only the call declares record.
+          if [ -n "$CALL_RECORD" ]; then
+            if [ -n "$INPUT_TAG$CONTROL" ]; then
+              echo '::error::invalid inputs to reusable resolve'
+              exit 1
+            fi
+            tag=${GITHUB_REF#refs/tags/}
+            if [ "$GITHUB_REPOSITORY" != Quinyte/assayd ] || [ "$GITHUB_REF" != "refs/tags/$tag" ]; then
+              echo '::error::caller repository or ref does not match the release'
+              exit 1
+            fi
+            record=$(validate_release_record "$CALL_RECORD" "$tag" "$GITHUB_SHA")
+            if [ "$record" != "$CALL_RECORD" ]; then
+              echo '::error::call record is not canonical JSON'
+              exit 1
+            fi
+            if [ "$(jq -er '.run_id' <<< "$record")" != "$GITHUB_RUN_ID" ]; then
+              echo '::error::call record does not match caller run ID'
+              exit 1
+            fi
+          elif [ -n "$INPUT_TAG" ]; then
+            tag=$INPUT_TAG
+            if ! release_tag_valid "$tag"; then
+              echo '::error::invalid release tag'
+              exit 1
+            fi
+            if [ "${CONTROL:-none}" != none ]; then
+              # A control can only report its diagnostic; it cannot supply a
+              # record or continue into provenance, cluster rows, or the gate.
+              if /bin/bash -p hack/release-controls.sh "$CONTROL" "$tag"; then
+                echo '::error::seeded control unexpectedly exited zero'
+                exit 2
+              else
+                exit "$?"
+              fi
+            fi
+            if [ "$tag" = v0.7.0 ]; then
+              # Independent historical diagnostic: no copied docs or altered record.
+              if hack/release-verify.sh preflight "$tag"; then
+                echo '::error::historical control unexpectedly passed'
+                exit 1
+              else
+                exit "$?"
+              fi
+            fi
+            record=$(_release_read_public_record "$tag")
+          else
+            echo '::error::no release record or exact tag supplied'
+            exit 1
+          fi
+
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/assayd-resolve.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          printf '%s\n' "$record" > "$scratch/record.json"
+          # The trusted worker checks exact tagged inputs and artifacts without
+          # a cluster. The public preflight CLI still must not pass on OCI alone.
+          state=failed
+          status=0
+          _release_preflight_worker "$scratch" "$tag" "$scratch/record.json" || status=$?
+          if [ "$status" -eq 0 ]; then
+            if [ "$(jq -ceS '.record' "$scratch/consumer.json")" != "$record" ]; then
+              echo '::error::preflight handoff did not preserve the resolved record'
+              exit 1
+            fi
+            state='passed (tagged docs and OCI only)'
+          fi
+          printf '### Preflight %s: %s\n\nLauncher run %s, attempt %s\n\n    %s\n' \
+            "$tag" "$state" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$record" >> "$GITHUB_STEP_SUMMARY"
+          [ "$status" -eq 0 ] || exit "$status"
+          printf 'record=%s\n' "$record" >> "$GITHUB_OUTPUT"
+
+      - id: provenance
+        name: verify public operator SLSA provenance
+        env:
+          RECORD: ${{ steps.resolve.outputs.record }}
+        run: |
+          set -euo pipefail
+          source hack/release-record.sh
+          tag=$(jq -er '.tag | strings' <<< "$RECORD")
+          commit=$(jq -er '.commit | strings' <<< "$RECORD")
+          record=$(validate_release_record "$RECORD" "$tag" "$commit")
+          if [ "$record" != "$RECORD" ]; then
+            echo '::error::resolved record is not canonical JSON'
+            exit 1
+          fi
+          image_digest=$(jq -er '.image_digest' <<< "$record")
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/assayd-provenance.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          status=0
+          /bin/bash -p hack/release-provenance.sh "$tag" "$commit" "$image_digest" > "$scratch/provenance.stdout" || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::error::public SLSA provenance helper exited $status"
+            exit "$status"
+          fi
+          marker="PASS: public SLSA provenance ($tag $commit ghcr.io/quinyte/assayd-operator@$image_digest)"
+          if ! printf '%s\n' "$marker" | cmp -s -- - "$scratch/provenance.stdout"; then
+            echo '::error::expected exact scoped public SLSA provenance success line'
+            exit 1
+          fi
+          printf '### %s\n\nLauncher run %s, attempt %s\n\n' "$marker" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          printf 'record=%s\n' "$record" >> "$GITHUB_OUTPUT"
+
+  exercise:
+    name: exercise (${{ matrix.row }})
+    needs: resolve
+    # Standard x86_64 hosted VM, not a self-hosted or emulated daemon.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - row: below-floor
+            kubectl: v1.33.13
+          - row: floor-smoke
+            kubectl: v1.33.13
+          - row: upgrade
+            kubectl: v1.35.0
+    steps:
+      - &require_provenance
+        name: require SLSA provenance
+        env:
+          RECORD: ${{ needs.resolve.outputs.record }}
+          PROVENANCE_RECORD: ${{ needs.resolve.outputs.provenance_record }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RECORD:-}" ] || [ "${PROVENANCE_RECORD:-}" != "$RECORD" ]; then
+            echo '::error::missing or mismatched public SLSA provenance handoff for the resolved record'
+            exit 1
+          fi
+
+      - *checkout
+      - *go
+      - *modules
+      - *cosign
+      - *helm
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true
+          version: v0.31.0
+          kubectl_version: ${{ matrix.kubectl }}
+
+      - name: bind the local Docker socket and report versions
+        run: |
+          set -euo pipefail
+          socket=$(realpath -e /var/run/docker.sock)
+          test -S "$socket"
+          export DOCKER_HOST="unix://$socket"
+          platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')
+          test "$platform" = linux/amd64
+          docker version
+          kind version
+          kubectl version --client
+          printf 'DOCKER_HOST=%s\n' "$DOCKER_HOST" >> "$GITHUB_ENV"
+
+      - name: provision the hosted kind network
+        if: matrix.row == 'floor-smoke' || matrix.row == 'upgrade'
+        run: |
+          set -euo pipefail
+          if [[ ${DOCKER_HOST:-} != unix:///* ]]; then
+            echo '::error::kind network setup requires the verified local Docker socket'
+            exit 1
+          fi
+          socket=${DOCKER_HOST#unix://}
+          if ! physical=$(realpath -e "$socket") || [[ "$physical" != "$socket" || ! -S "$socket" ]]; then
+            echo '::error::kind network setup requires a physical Docker Unix socket'
+            exit 1
+          fi
+          unset DOCKER_CONTEXT
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/assayd-kind-network.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          docker_network() {
+            timeout --signal=KILL 15s docker --host "$DOCKER_HOST" network "$@"
+          }
+          list_kind() {
+            docker_network ls --no-trunc '--filter=name=^kind$' '--format={{.ID}}' > "$scratch/list"
+          }
+          require_absent() {
+            list_kind
+            if [ -s "$scratch/list" ]; then
+              echo '::error::expected no existing kind network on this disposable VM'
+              exit 1
+            fi
+          }
+
+          # The hosted VM owns its network until disposal. Never adopt, prune,
+          # or deduplicate networks. The standalone rows only check existence.
+          require_absent
+          mtu=$(docker_network inspect bridge '--format={{ index .Options "com.docker.network.driver.mtu" }}')
+          # Docker Engine API 1.48+ (Docker 28+) accepts explicit IPv4 even for dual stack.
+          opts=(-d=bridge -o com.docker.network.bridge.enable_ip_masquerade=true --ipv4=true)
+          case "$mtu" in
+            ''|0) mtu='' ;;
+            *)
+              if ! [[ "$mtu" =~ ^[1-9][0-9]*$ ]]; then
+                echo '::error::malformed default Docker bridge MTU'
+                exit 1
+              fi
+              opts+=(-o "com.docker.network.driver.mtu=$mtu") ;;
+          esac
+          # kind v0.31.0 pkg/cluster/internal/providers/docker/network.go:
+          # generateULASubnetFromName("kind", 0..4), in probe order.
+          subnets=(fc00:308f:f853:ccd::/64 fc00:5ac0:8866:27d0::/64 fc00:da22:ddd9:fcae::/64
+            fc00:c3cf:aa7c:42e1::/64 fc00:54c4:3131:6ea8::/64)
+          attempt=0
+          subnet=${subnets[0]}
+          create_failed() {
+            echo "::error::could not create the hosted kind network (Docker exit $status)"
+            cat -- "$scratch/create.stderr" >&2
+            exit 1
+          }
+          while :; do
+            args=("${opts[@]}")
+            if [ -n "$subnet" ]; then args+=(--ipv6 --subnet "$subnet"); fi
+            if docker_network create "${args[@]}" kind > "$scratch/create" 2> "$scratch/create.stderr"; then
+              break
+            else
+              status=$?
+            fi
+            # Retry only kind's known daemon errors, never a timeout or a
+            # failure with a returned ID. IPv4-only gets just one attempt.
+            if [[ "$status" != 1 || -s "$scratch/create" || -z "$subnet" ]]; then create_failed; fi
+            detail=$(<"$scratch/create.stderr")
+            case "$detail" in
+              'Error response from daemon: Cannot read IPv6 setup for bridge'*|\
+              'Error response from daemon: Failed to Setup IP tables: Unable to enable NAT rule:  (iptables failed: ip6tables'*|\
+              'Error response from daemon: setting default policy to DROP in FORWARD chain failed:  (iptables failed: ip6tables'*)
+                [ "$attempt" -eq 0 ] || create_failed
+                subnet='' ;;
+              'Error response from daemon: Pool overlaps with other one on this address space'*|\
+              'Error response from daemon: '*"networks have overlapping"*)
+                attempt=$((attempt + 1))
+                [ "$attempt" -lt "${#subnets[@]}" ] || create_failed
+                subnet=${subnets[attempt]} ;;
+              *) create_failed ;;
+            esac
+            require_absent
+          done
+
+          id=$(<"$scratch/create")
+          if ! [[ "$id" =~ ^[0-9a-f]{64}$ ]] || ! printf '%s\n' "$id" | cmp -s -- - "$scratch/create"; then
+            echo '::error::Docker did not return one full kind network creation ID'
+            exit 1
+          fi
+          list_kind
+          if ! cmp -s -- "$scratch/create" "$scratch/list"; then
+            echo '::error::exact kind network listing does not match its creation ID'
+            exit 1
+          fi
+          inspected=$(docker_network inspect "$id")
+          if ! jq -es --arg id "$id" --arg mtu "$mtu" --arg subnet "$subnet" '
+            length == 1 and (.[0] | type == "array" and length == 1 and (.[0] |
+              .Id == $id and .Name == "kind" and .Driver == "bridge" and .Scope == "local" and .Internal == false
+              and (.Containers == null or (.Containers | type == "object" and length == 0))
+              and .Options["com.docker.network.bridge.enable_ip_masquerade"] == "true"
+              and ($mtu == "" or .Options["com.docker.network.driver.mtu"] == $mtu)
+              and .EnableIPv4 == true
+              and any(.IPAM.Config[]; .Subnet | strings | test("\\A(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])\\z"))
+              and .EnableIPv6 == ($subnet != "")
+              and ($subnet == "" or any(.IPAM.Config[]; .Subnet == $subnet))))' <<< "$inspected" > /dev/null; then
+            echo '::error::created kind network identity or bridge options do not match'
+            exit 1
+          fi
+          printf 'Verified hosted kind network %s\n' "$id"
+
+      - name: install BuildKit
+        if: matrix.row == 'floor-smoke' || matrix.row == 'upgrade'
+        run: |
+          set -euo pipefail
+          if [[ ${DOCKER_HOST:-} != unix:///* ]]; then
+            echo '::error::BuildKit setup requires the verified local Docker socket'
+            exit 1
+          fi
+          docker_socket=${DOCKER_HOST#unix://}
+          if ! physical=$(realpath -e "$docker_socket") || [[ "$physical" != "$docker_socket" || ! -S "$docker_socket" ]]; then
+            echo '::error::BuildKit setup requires a physical Docker Unix socket'
+            exit 1
+          fi
+          parent=$(realpath -e "$RUNNER_TEMP")
+          dir=$(mktemp -d "$parent/assayd-buildkit.XXXXXXXX")
+          archive="$dir/buildkit.tar.gz"
+          curl -qfsSL --connect-timeout 10 --max-time 120 \
+            https://github.com/moby/buildkit/releases/download/v0.27.1/buildkit-v0.27.1.linux-amd64.tar.gz -o "$archive"
+          printf '6061f46ecaca327332e848f2282b1e7d5a217c42bf5fe100fdf2645b8a020baa  %s\n' "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$dir" bin/buildctl bin/buildkitd
+          socket="$dir/buildkitd.sock"
+          runc=$(command -v runc)
+          [[ "$runc" == /* && -x "$runc" ]]
+          # The daemon is owned by this disposable VM. Do not share the Docker
+          # service's workers, default Buildx builder, sockets or caches.
+          sudo systemd-run --quiet --unit=assayd-release-buildkit --service-type=notify \
+            --property=TimeoutStartSec=30s --property=RuntimeMaxSec=90m \
+            "$dir/bin/buildkitd" --config /dev/null --root "$dir/state" --addr "unix://$socket" \
+            --group "$(id -g)" --containerd-worker=false --oci-worker=true \
+            --oci-worker-binary "$runc" --oci-worker-platform linux/amd64
+          if [[ ! -S "$socket" || -L "$socket" || "$socket" -ef "$docker_socket" ]]; then
+            echo '::error::BuildKit service did not create its own physical Unix socket'
+            exit 1
+          fi
+          "$dir/bin/buildctl" --version
+          timeout 10s "$dir/bin/buildctl" --addr "unix://$socket" debug workers
+          printf '%s\n' "$dir/bin" >> "$GITHUB_PATH"
+          printf 'ASSAYD_RELEASE_BUILDKIT_SOCKET=%s\n' "$socket" >> "$GITHUB_ENV"
+
+      - name: exercise row
+        env:
+          ROW: ${{ matrix.row }}
+          RECORD: ${{ needs.resolve.outputs.record }}
+        run: |
+          set -euo pipefail
+          case "$ROW" in
+            below-floor|floor-smoke|upgrade) ;;
+            *) echo '::error::invalid hosted release row'; exit 1 ;;
+          esac
+          tag=$(jq -er '.tag' <<< "$RECORD")
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/assayd-exercise.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          printf '%s\n' "$RECORD" > "$scratch/record.json"
+          status=0
+          /bin/bash -p hack/release-verify.sh exercise-row "$ROW" "$tag" "$scratch/record.json" > "$scratch/row.stdout" || status=$?
+          state=failed
+          if [ "$status" -ne 0 ]; then
+            echo "::error::$ROW launcher exited $status"
+          elif ! LC_ALL=C awk -v marker="PASS a3:$ROW" '
+            /^PASS a3:/ { count++; if ($0 == marker) matched = NR }
+            END { exit !(count == 1 && matched == NR) }' "$scratch/row.stdout"; then
+            echo "::error::expected exactly one terminal PASS a3:$ROW"
+            status=1
+          else
+            state=passed
+            cat -- "$scratch/row.stdout"
+          fi
+          printf '### Row %s (%s): %s\n\nLauncher run %s, attempt %s\n\n    %s\n' \
+            "$ROW" "$tag" "$state" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RECORD" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  gate:
+    name: gate verified release
+    needs: [resolve, exercise]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      verified_record: ${{ steps.verdict.outputs.verified_record }}
+    steps:
+      - *require_provenance
+
+      - id: verdict
+        env:
+          RECORD: ${{ needs.resolve.outputs.record }}
+        run: |
+          set -euo pipefail
+          test -n "$RECORD"
+          printf '### Release gate passed\n\nLauncher run %s, attempt %s\n\n    %s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RECORD" >> "$GITHUB_STEP_SUMMARY"
+          printf 'verified_record=%s\n' "$RECORD" >> "$GITHUB_OUTPUT"

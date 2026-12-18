@@ -33,16 +33,20 @@ For the current jobs, see [`.github/workflows/ci.yml`](../.github/workflows/ci.y
 
 ## 1. Install Gateway API CRDs
 
+Set `CONTEXT` to the intended kube context before setup. Keep that same kubeconfig and `CONTEXT` for Gateway setup, installation, operator readiness, and the shared walkthrough. Stop if a setup command fails.
+
+<!-- assayd-release:gateway-api -->
 ```bash
-kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
+kubectl --context "${CONTEXT:?}" apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
 ```
 
 ## 2. Install agentgateway
 
+<!-- assayd-release:agentgateway -->
 ```bash
-helm upgrade --install agentgateway-crds oci://ghcr.io/agentgateway/charts/agentgateway-crds \
-  --version 1.8.1 -n agentgateway --create-namespace
-helm upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgateway \
+helm --kube-context "${CONTEXT:?}" upgrade --install agentgateway-crds oci://ghcr.io/agentgateway/charts/agentgateway-crds \
+  --version 1.8.1 -n agentgateway --create-namespace &&
+helm --kube-context "${CONTEXT:?}" upgrade --install agentgateway oci://ghcr.io/agentgateway/charts/agentgateway \
   --version 1.8.1 -n agentgateway --wait --timeout 5m
 ```
 
@@ -54,21 +58,21 @@ Use the **published chart** for a released operator image, or install **from a c
 <a name="path-a-published-chart-050-bring-your-own-gateway"></a>
 <a name="path-a-published-chart-060-bring-your-own-gateway"></a>
 
-### Path A: Published chart 0.7.0 (bring-your-own Gateway)
+### Prepare the Gateway for Path A
 
-Chart 0.7.0 can render a Gateway with `gateway.managed: true` and the [managed Gateway settings in Path B](#path-b-from-a-checkout-managed-gateway). This example creates a Gateway outside Helm. If you already manage a Gateway, check it against the [Gateway requirements](troubleshooting.md#appendix-gateway-requirements) instead of replacing it.
+The chart can render a Gateway with `gateway.managed: true` and the [managed Gateway settings in Path B](#path-b-from-a-checkout-managed-gateway). This example creates a Gateway outside Helm. If you already manage a Gateway, check it against the [Gateway requirements](troubleshooting.md#appendix-gateway-requirements) instead of replacing it. For a fresh Gateway, create and label its namespace, then create the Gateway.
 
-**Create the Gateway namespace and Gateway:**
-
+<!-- assayd-release:gateway-namespace -->
 ```bash
-kubectl create namespace assayd-gateway
-kubectl label namespace assayd-gateway \
+kubectl --context "${CONTEXT:?}" create namespace assayd-gateway &&
+kubectl --context "${CONTEXT:?}" label namespace assayd-gateway \
   pod-security.kubernetes.io/enforce=baseline \
   pod-security.kubernetes.io/enforce-version=latest
 ```
 
+<!-- assayd-release:gateway -->
 ```bash
-kubectl apply -f - <<'EOF'
+kubectl --context "${CONTEXT:?}" apply -f - <<'EOF'
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -95,44 +99,71 @@ spec:
 EOF
 ```
 
-**Wait for the Gateway and its data plane.** A `Programmed` Gateway can still have no endpoints; wait for the rollout too:
+**Wait for the Gateway and its data plane.** A `Programmed` Gateway can still have no endpoints, and its data-plane Deployment may not exist yet. Wait for the Deployment to be created before checking its rollout. Do not install the chart unless all three checks pass:
 
+<!-- assayd-release:gateway-ready -->
 ```bash
-kubectl -n assayd-gateway wait --for=condition=Programmed gateway/assayd --timeout=180s
-kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
+kubectl --context "${CONTEXT:?}" -n assayd-gateway wait --for=condition=Programmed gateway/assayd --timeout=180s &&
+kubectl --context "${CONTEXT:?}" -n assayd-gateway wait --for=create deploy/assayd --timeout=120s &&
+kubectl --context "${CONTEXT:?}" -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
 
-**Install the chart.** On kind, add the `kubeadm:cluster-admins` group to `apiKeyWriters`. The chart renders the operator namespace (`assayd-system` by default), so no `--create-namespace` is needed; the `-n` flag sets where Helm stores the **release record**:
+Set `RELEASE_NS` to an existing namespace (`default` in this example), and `OPERATOR_NS` to the operator namespace (`assayd-system` unless you change `.Values.namespace`). The chart creates the operator namespace; `-n` is where Helm stores the **release record**. Set `VALUES_FILE` to the absolute path to your reviewed overrides. For the Gateway above, start with:
 
+<!-- assayd-release:gateway-values -->
+```yaml
+gateway:
+  enabled: true
+  managed: false
+  namespace: assayd-gateway
+  name: assayd
+  servingUrl: http://assayd.assayd-gateway.svc.cluster.local:8080
+  url: http://assayd.assayd-gateway.svc.cluster.local:8081
+```
+
+On kind, include `kubeadm:cluster-admins` in `admission.apiKeyWriters.groups` alongside `system:masters`. On other clusters, use the identities described in [Admission identities](#admission-identities). Do not override the chart's pinned operator image. If this install will use tool Backends, [select a Backend writer](#backend-approval-procedure) before installing.
+
+### Path A: Published chart 0.7.0 (bring-your-own Gateway)
+
+For the published chart, [prepare the Gateway and your values](#prepare-the-gateway-for-path-a) first. Use the same explicit `CONTEXT` here.
+
+#### Check the published version
+
+Pull the published version in an empty scratch directory. Stop unless Helm reports the chart OCI manifest digest from [Verifying artifacts](#8-verifying-artifacts). Do not install this tag-pulled archive.
+
+<!-- assayd-release:chart-pin -->
 ```bash
-RELEASE_NS=default        # where Helm stores the release record; must already exist
-OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
+helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.7.0
+```
 
-helm install assayd oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 \
-  -n "${RELEASE_NS:?set RELEASE_NS}" \
-  --set gateway.enabled=true \
-  --set gateway.namespace=assayd-gateway \
-  --set gateway.servingUrl="http://assayd.assayd-gateway.svc.cluster.local:8080" \
-  --set gateway.url="http://assayd.assayd-gateway.svc.cluster.local:8081" \
-  --set 'admission.apiKeyWriters.groups={system:masters,kubeadm:cluster-admins}' \
-  --timeout 5m
+#### Install this version
+
+Use the absolute `ASSAYD_CHART_FILE` selected in [Verifying artifacts](#8-verifying-artifacts). Do not use the archive from the version pull.
+
+<!-- assayd-release:install -->
+```bash
+helm --kube-context "${CONTEXT:?}" install assayd "${ASSAYD_CHART_FILE:?}" \
+  -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?}" --timeout 5m
 ```
 
 **`gateway.namespace` is load-bearing.** An admission policy reserves route authorship by comparing a route's `parentRef` namespace to this value. Point it at the wrong namespace and the reservation matches nothing.
 
-**Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. On a fresh install, wait until at least one pod is Ready:
+### Check operator readiness for Path A
 
+**Wait for the operator.** Under the `prod` profile (the default), two replicas run and only the leader is ever Ready—the standby waits for the lease. On a fresh install, wait until at least one pod is Ready. Do not continue to the walkthrough if no pod becomes Ready:
+
+<!-- assayd-release:operator-ready -->
 ```bash
 ready=""
-for _ in $(seq 1 150); do   # up to 5 minutes
-  if kubectl -n "${OPERATOR_NS:?}" get pods -l app.kubernetes.io/component=agent-operator \
+for _ in $(seq 1 150); do   # retry with a two-second delay
+  if kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get pods -l app.kubernetes.io/component=agent-operator \
       -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
       | grep -qx True; then ready=1; break; fi
   sleep 2
 done
 if [ -n "$ready" ]; then echo "Operator ready"; else
-  echo "No operator pod became Ready within 5 minutes:"
-  kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator | tail -30
+  echo "No operator pod became Ready during polling:"
+  kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator | tail -30
 fi
 ```
 
@@ -140,8 +171,9 @@ fi
 
 If it hangs, check pod events:
 
+<!-- assayd-release:operator-diagnostics -->
 ```bash
-kubectl -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" describe pods -l app.kubernetes.io/component=agent-operator
 ```
 
 ### Path B: From a checkout (managed Gateway)
@@ -151,6 +183,15 @@ Use the checkout's quickstart values to render the Gateway and its namespace whi
 **CRDValidationRatcheting:** the Agent CRD's transition rules (`optionalOldSelf=true`) rely on validation ratcheting, which is GA from Kubernetes 1.33, the chart's floor.
 
 **On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
+
+Quickstart does not change your shell's kubeconfig. Before continuing to §4 (API keys), set the private `KUBECONFIG` and `CONTEXT` in your shell. Use the exact path from the `export KUBECONFIG=...` line printed by quickstart:
+
+```bash
+export KUBECONFIG="/path/printed/by/quickstart"
+CONTEXT=kind-assayd-quickstart
+```
+
+If you overrode `CLUSTER`, set `CONTEXT` to `kind-<CLUSTER>` instead (for example, `CONTEXT=kind-my-demo`).
 
 **On any cluster:**
 
@@ -166,8 +207,8 @@ Use the checkout's quickstart values to render the Gateway and its namespace whi
    RELEASE_NS=default        # where Helm stores the release record; must already exist
    OPERATOR_NS=assayd-system # where the operator runs (.Values.namespace); the chart creates it
 
-   kubectl apply --server-side --force-conflicts -f charts/assayd/crds/
-   helm install assayd charts/assayd \
+   kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f charts/assayd/crds/
+   helm --kube-context "${CONTEXT:?}" install assayd charts/assayd \
      -n "${RELEASE_NS:?set RELEASE_NS}" \
      -f charts/assayd/values-quickstart.yaml \
      --set operator.image.repository=your-registry/assayd-operator \
@@ -181,7 +222,7 @@ Use the checkout's quickstart values to render the Gateway and its namespace whi
 **Wait for the operator** (profile local runs one replica):
 
 ```bash
-kubectl -n "${OPERATOR_NS:?}" wait pod \
+kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" wait pod \
   -l app.kubernetes.io/component=agent-operator \
   --for=condition=Ready --timeout=120s
 ```
@@ -189,8 +230,8 @@ kubectl -n "${OPERATOR_NS:?}" wait pod \
 **Verify the managed Gateway:**
 
 ```bash
-kubectl -n assayd-gateway get gateway assayd
-kubectl -n assayd-gateway rollout status deploy/assayd --timeout=300s
+kubectl --context "${CONTEXT:?}" -n assayd-gateway get gateway assayd
+kubectl --context "${CONTEXT:?}" -n assayd-gateway rollout status deploy/assayd --timeout=300s
 ```
 
 ### Optional ingress NetworkPolicy
@@ -295,13 +336,19 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 **Two layers of access control:**
 
-1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy, scoped to run namespaces only, guards `ConfigMap`s carrying the `assayd.dev/api-keys` label. It admits the assayd operator, any identity in `admission.extraOperators`, and any user or group in `admission.apiKeyWriters`. Everyone else is refused any CREATE of a labelled `ConfigMap`, and any UPDATE where the old or the new object carries the label (so removing the label is guarded too) and the write changes `data`, `binaryData`, `labels`, `immutable`, or adds a finalizer or ownerReference. Default: `apiKeyWriters.groups: ["system:masters"]`. On kind, the admin is in `kubeadm:cluster-admins`, not `system:masters`; list it with `--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'`. Check your identity with `kubectl auth whoami`.
+1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy, scoped to run namespaces only, guards `ConfigMap`s carrying the `assayd.dev/api-keys` label. It admits the assayd operator, any identity in `admission.extraOperators`, and any user or group in `admission.apiKeyWriters`. Everyone else is refused any CREATE of a labelled `ConfigMap`, and any UPDATE where the old or the new object carries the label (so removing the label is guarded too) and the write changes `data`, `binaryData`, `labels`, `immutable`, or adds a finalizer or ownerReference. Default: `apiKeyWriters.groups: ["system:masters"]`. On kind, the admin is in `kubeadm:cluster-admins`, not `system:masters`; list it with `--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'`.
 
-2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get.
+2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get. Cleanup in the auth smoke test also needs `get` and `delete` on ConfigMap `demo-api-keys` in `assayd-run-demo` and Pod `assayd-auth-probe` in `demo`. To prove their removal, the separate `kubectl wait --for=delete` also needs `list` and `watch` for the respective resource types and namespaces, with a field selector for each object's name.
+
+Check the identity that will write the keys on your install context:
+
+```bash
+kubectl --context "${CONTEXT:?}" auth whoami
+```
 
 ### Admission identities
 
-On kind, add `kubeadm:cluster-admins` to `admission.backendWriters.groups` only if that group should write Backends. This allowlist applies in every namespace. The operator writes native tool routes without `admission.toolRouteWriters`. Leave that list empty unless you need hand-authored integration routes. These writer settings do not grant permission to write routes or Backends; use separate RBAC.
+For a single trusted Backend writer, use the [Backend approval procedure](#backend-approval-procedure). The Backend writer allowlist applies in every namespace. The operator writes native tool routes without `admission.toolRouteWriters`. Leave that list empty unless you need hand-authored integration routes. These writer settings do not grant permission to write routes or Backends; use separate RBAC.
 
 **Never list a broad group** (such as `system:authenticated` or `system:serviceaccounts`) in `admission.apiKeyWriters`, `admission.toolRouteWriters`, or `admission.backendWriters`. `system:serviceaccounts` covers all service accounts, not just the operator's. Identities matching these groups, given RBAC on the resource, pass the writer check in the admission policy. For tool routes, the policy's listener and hostname checks and the Gateway's `allowedRoutes` still apply (see [troubleshooting § route refused by admission](troubleshooting.md#route-refused-by-admission)), but for key sets and backends those are the only guardrails. Keep these lists to explicit administrators and automation identities.
 
@@ -321,34 +368,56 @@ Until you write a key, every API-key Agent reads `Ready=False`, reason `ApiKeySo
 
 ## 5. First Agent and auth smoke test
 
-Run these commands from the repository root. The examples use a public digest-pinned echo image—no build needed.
+Use Bash from the repository root, with the same kubeconfig and explicit `CONTEXT` as your install. For a published install, use the fixtures from the exact release tag, not from the default branch. Review both fixtures before applying them. The echo image is digest-pinned; no build is needed. Use a fresh, disposable demo namespace. Stop if any block fails.
 
-**Create the Agent:**
-
+<!-- assayd-release:smoke-fixtures -->
 ```bash
-kubectl create namespace demo
-kubectl apply -f examples/echo-suite.yaml -n demo
-kubectl apply -f examples/echo-agent.yaml -n demo
+kubectl --context "${CONTEXT:?}" create namespace demo &&
+kubectl --context "${CONTEXT:?}" -n demo apply -f examples/echo-suite.yaml &&
+kubectl --context "${CONTEXT:?}" -n demo apply -f examples/echo-agent.yaml
 ```
 
-**Wait for auth and registration separately.** The card fetch retries every 15 seconds and can lag the auth wait:
+**Wait for auth and registration separately.** The card fetch retries every 15 seconds and can lag the auth wait.
 
+<!-- assayd-release:smoke-register -->
 ```bash
-kubectl -n demo wait agent/echo --for=jsonpath='{.status.auth.mode}'=apikey --timeout=10m
-kubectl -n demo wait agent/echo --for=condition=Registered --timeout=2m
+kubectl --context "${CONTEXT:?}" -n demo wait agent/echo --for=jsonpath='{.status.auth.mode}'=apikey --timeout=10m &&
+kubectl --context "${CONTEXT:?}" -n demo wait agent/echo --for=condition=Registered --timeout=2m
 ```
 
-**Write a key:**
+**Run the auth smoke test.** Use the API-key writer identity configured in §4. Run the whole block in one go with no shell or session recording. Only hashes go into the ConfigMap. The disposable bearer keys stay in the local subshell and go to curl through stdin on an already-running, digest-pinned client Pod. Do not put them in Pod fields, command arguments, or diagnostic logs. The Gateway listener in this example is HTTP inside the cluster; do not use production keys. A successful `kubectl exec` alone is not a successful transfer: each response must end with curl’s write-out for that probe, including a fresh random marker, the expected HTTP status, and a zero curl exit code. The marker is not sent to the Gateway.
 
+<!-- assayd-release:smoke-auth -->
 ```bash
-RUN_NS=$(kubectl get ns -l assayd.dev/agent-namespace=demo -o jsonpath='{.items[0].metadata.name}')
-PERMITTED=$(openssl rand -hex 32)
-OTHER=$(openssl rand -hex 32)
+(
+  set +x +v +a
+  set -o pipefail
+  unset SMOKE_ALLOWED_KEY SMOKE_OTHER_KEY SMOKE_NONCE SMOKE_RESPONSE SMOKE_TRAILER SMOKE_ALLOWED || exit 1
 
-PERMITTED_HASH=$(printf '%s' "$PERMITTED" | shasum -a 256 | cut -d' ' -f1)
-OTHER_HASH=$(printf '%s' "$OTHER" | shasum -a 256 | cut -d' ' -f1)
+  kubectl --context "${CONTEXT:?}" auth whoami -o json |
+    jq -es 'select(length == 1) | .[0] |
+      select(.apiVersion == "authentication.k8s.io/v1" and .kind == "SelfSubjectReview") |
+      .status.userInfo | select((.username | strings | test("\\S")) and
+        (if has("groups") then (.groups | if type == "array" then all(.[];
+          if type == "string" then test("\\S") else false end) else false end) else true end)) |
+      {username, groups}' || { echo 'Could not confirm API-key writer identity' >&2; exit 1; }
 
-kubectl apply -f - <<EOF
+  RUN_NS=$(kubectl --context "${CONTEXT:?}" get ns -l assayd.dev/agent-namespace=demo -o json |
+    jq -ers 'select(length == 1) | .[0].items | select(length == 1) |
+      .[0].metadata.name | select(. == "assayd-run-demo")') || exit 1
+  GW_SVC=$(kubectl --context "${CONTEXT:?}" -n assayd-gateway get svc \
+    -l gateway.networking.k8s.io/gateway-name=assayd -o json |
+    jq -ers 'select(length == 1) | .[0].items | select(length == 1) |
+      .[0].metadata.name | strings | select(test("\\A[a-z][a-z0-9-]{0,62}\\z"))') || exit 1
+  GW_URL="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080"
+
+  SMOKE_ALLOWED_KEY=$(openssl rand -hex 32) && SMOKE_OTHER_KEY=$(openssl rand -hex 32) || exit 1
+  [[ $SMOKE_ALLOWED_KEY =~ ^[a-f0-9]{64}$ && $SMOKE_OTHER_KEY =~ ^[a-f0-9]{64}$ &&
+     $SMOKE_ALLOWED_KEY != "$SMOKE_OTHER_KEY" ]] || exit 1
+  ALLOWED_HASH=$(builtin printf '%s' "$SMOKE_ALLOWED_KEY" | shasum -a 256 | cut -d' ' -f1) &&
+  OTHER_HASH=$(builtin printf '%s' "$SMOKE_OTHER_KEY" | shasum -a 256 | cut -d' ' -f1) || exit 1
+
+  kubectl --context "${CONTEXT:?}" create -f - <<EOF || exit 1
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -357,48 +426,86 @@ metadata:
   labels:
     assayd.dev/api-keys: "true"
 data:
-  demo-client: '{"keyHash":"sha256:${PERMITTED_HASH}","metadata":{"group":"demo"}}'
+  demo-client: '{"keyHash":"sha256:${ALLOWED_HASH}","metadata":{"group":"demo"}}'
   other-client: '{"keyHash":"sha256:${OTHER_HASH}","metadata":{"group":"other"}}'
 EOF
+
+  kubectl --context "${CONTEXT:?}" -n demo wait agent/echo --for=condition=Ready --timeout=2m || exit 1
+  kubectl --context "${CONTEXT:?}" -n demo run assayd-auth-probe --restart=Never \
+    --image=curlimages/curl@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69 \
+    --command -- sleep 300 || exit 1
+  kubectl --context "${CONTEXT:?}" -n demo wait pod/assayd-auth-probe --for=condition=Ready --timeout=2m || exit 1
+
+  RUN_ID=$(openssl rand -hex 16) || exit 1
+  [[ $RUN_ID =~ ^[a-f0-9]{32}$ ]] || exit 1
+  probe() {
+    {
+      case "$1" in
+        none) : ;;
+        allowed) builtin printf 'header = "Authorization: Bearer %s"\n' "$SMOKE_ALLOWED_KEY" ;;
+        wrong-group) builtin printf 'header = "Authorization: Bearer %s"\n' "$SMOKE_OTHER_KEY" ;;
+        *) return 1 ;;
+      esac
+    } | kubectl --context "${CONTEXT:?}" -n demo exec -i --request-timeout=20s assayd-auth-probe -- \
+      curl -q --config - --noproxy '*' -sS --max-time 8 --max-filesize 16384 -w "\nassayd-smoke:$2:%{http_code}:%{exitcode}" \
+      -H 'Host: echo.demo.assayd.internal' -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' \
+      --data "{\"message\":{\"messageId\":\"${RUN_ID}-$1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"hello\"}]}}" \
+      "${GW_URL}/message:send"
+  }
+
+  capture_probe() {
+    local SMOKE_NONCE SMOKE_RESPONSE SMOKE_TRAILER read_status=0
+    SMOKE_NONCE=$(openssl rand -hex 16 2>/dev/null) || return
+    [[ $SMOKE_NONCE =~ ^[a-f0-9]{32}$ ]] || return 1
+    SMOKE_TRAILER=$'\n'assayd-smoke:"$SMOKE_NONCE:$2:0"
+    # pipefail requires kubectl to succeed as well as the raw byte check.
+    probe "$1" "$SMOKE_NONCE" 2>/dev/null | {
+      # EOF returns 1; reaching a NUL or the byte limit returns 0.
+      LC_ALL=C IFS= read -r -d '' -n "$((16384 + ${#SMOKE_TRAILER} + 1))" SMOKE_RESPONSE || read_status=$?
+      [[ $read_status == 1 && $SMOKE_RESPONSE == *"$SMOKE_TRAILER" ]] || return 1
+      builtin printf '%s' "${SMOKE_RESPONSE%"$SMOKE_TRAILER"}"
+    }
+  }
+  if ! { capture_probe none 401 >/dev/null && SMOKE_ALLOWED=$(capture_probe allowed 200) &&
+         capture_probe wrong-group 403 >/dev/null; }; then
+    echo 'Auth smoke request failed: expected curl write-out and HTTP 401/200/403' >&2
+    exit 1
+  fi
+  if jq -es 'length == 1 and (.[0].task |
+       .status.state == "TASK_STATE_COMPLETED" and .metadata.agent == "echo" and
+       .artifacts[0].parts[0].text == "echo: hello")' >/dev/null 2>&1 <<< "$SMOKE_ALLOWED"; then
+    echo 'Auth smoke: HTTP 401/200/403 and completed A2A echo'
+  else
+    echo 'Auth smoke failed: expected HTTP 401/200/403 and completed A2A echo' >&2
+    exit 1
+  fi
+)
 ```
 
-**Wait for Ready:**
+**Remove the demo key set and client that the walkthrough created, even if the probe fails.** Use the [cleanup permissions](#4-api-keys) above. The block requests each deletion with `--wait=false` and then separately proves absence with `kubectl wait --for=delete`, including when the object was already absent. It attempts cleanup of both resources, reports the failed stage and exit code, and returns the last nonzero status if either cleanup fails. The expected observations are HTTP 401 with no key, HTTP 200 with a completed A2A task and the text “echo: hello” for the permitted key, and HTTP 403 for the key in the wrong group. A Ready condition alone is not a smoke pass. The Gateway can take longer than the Agent to observe the new key set; this can make the probe fail even when the Agent is Ready.
 
+<!-- assayd-release:smoke-cleanup -->
 ```bash
-kubectl -n demo wait agent/echo --for=condition=Ready --timeout=2m
+(
+  cleanup() {
+    local stage=delete rc=0
+    if kubectl --context "${CONTEXT:?}" -n "$1" delete "$2" --wait=false --ignore-not-found --request-timeout=20s >/dev/null 2>&1; then
+      stage='prove deletion of'
+      kubectl --context "${CONTEXT:?}" -n "$1" wait "$2" --for=delete --timeout="$3" --request-timeout="$4" >/dev/null 2>&1 || rc=$?
+    else
+      rc=$?
+    fi
+    if (( rc != 0 )); then
+      builtin printf 'Auth smoke cleanup: %s %s failed (exit %d)\n' "$stage" "$2" "$rc" >&2
+    fi
+    return "$rc"
+  }
+  status=0
+  cleanup assayd-run-demo configmap/demo-api-keys 20s 30s || status=$?
+  cleanup demo pod/assayd-auth-probe 60s 70s || status=$?
+  exit "$status"
+)
 ```
-
-**Run the auth smoke test.** Find the Gateway Service and test three cases:
-
-```bash
-GW_SVC=$(kubectl -n assayd-gateway get svc \
-  -l gateway.networking.k8s.io/gateway-name=assayd \
-  -o jsonpath='{.items[0].metadata.name}')
-GW_URL="http://${GW_SVC}.assayd-gateway.svc.cluster.local:8080"
-BODY='{"message":{"messageId":"test-1","role":"ROLE_USER","parts":[{"text":"hello"}]}}'
-
-# No key: expect 401
-kubectl run test-nokey --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
-  curl -sS -w '\n%{http_code}\n' -X POST "${GW_URL}/message:send" \
-  -H 'Host: echo.demo.assayd.internal' -H 'Content-Type: application/json' \
-  -H 'A2A-Version: 1.0' -d "$BODY"
-
-# Permitted key: expect 200
-kubectl run test-permitted --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
-  curl -sS -w '\n%{http_code}\n' -X POST "${GW_URL}/message:send" \
-  -H 'Host: echo.demo.assayd.internal' -H 'Content-Type: application/json' \
-  -H 'A2A-Version: 1.0' -H "Authorization: Bearer ${PERMITTED}" -d "$BODY"
-
-# Wrong group: expect 403
-kubectl run test-wronggroup --rm -i --restart=Never --quiet --image=curlimages/curl:8.11.1 -- \
-  curl -sS -w '\n%{http_code}\n' -X POST "${GW_URL}/message:send" \
-  -H 'Host: echo.demo.assayd.internal' -H 'Content-Type: application/json' \
-  -H 'A2A-Version: 1.0' -H "Authorization: Bearer ${OTHER}" -d "$BODY"
-```
-
-Expected: `401` (no key), `200` with task completed (permitted key), `403` (valid key, wrong group).
-
-**Security note:** this shortcut passes keys on the `kubectl run` command line, so they appear in the Pod spec readable by anyone who can read Pods in `default`. Do not do this with keys you intend to keep.
 
 ## 6. Upgrading
 
@@ -451,23 +558,34 @@ fi
 
 This example upgrades a published 0.6.0 release with a bring-your-own Gateway to 0.7.0. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
 
-Run this block from a fresh scratch directory. Set `VALUES_FILE` to the absolute path to your reviewed overrides and `KUBE_VERSION` to the server version reported above:
+#### Render and read the stored manifest
 
+Follow the [published version check](#check-the-published-version) for the target release. Set `VALUES_FILE` to the absolute path to your reviewed overrides and `KUBE_VERSION` to the server version reported above. Set `RENDERED_FILE`, `STORED_MANIFEST`, and `CRDS_FILE` to separate new output paths in a private scratch directory.
+
+Use the absolute `ASSAYD_CHART_FILE` selected in [Verifying artifacts](#8-verifying-artifacts) for the target release and the same overrides for rendering and upgrading. Run `helm --kube-context "${CONTEXT:?}" history assayd -n "${RELEASE_NS:?}"` and set `DEPLOYED_REVISION` to the latest revision only if it is deployed. Stop if the history read fails, the revision is ambiguous, or the latest revision is not deployed.
+
+<!-- assayd-release:upgrade-render -->
 ```bash
-helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 --untar --untardir assayd-chart &&
-helm template assayd ./assayd-chart/assayd --is-upgrade \
-  --kube-version "${KUBE_VERSION:?set KUBE_VERSION to the server version}" \
-  -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?set VALUES_FILE to your reviewed overrides}" > assayd-rendered.yaml
+helm template assayd "${ASSAYD_CHART_FILE:?}" --is-upgrade \
+  --kube-version "${KUBE_VERSION:?}" -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?}" > "${RENDERED_FILE:?}" &&
+helm --kube-context "${CONTEXT:?}" get manifest assayd -n "${RELEASE_NS:?}" \
+  --revision "${DEPLOYED_REVISION:?}" > "${STORED_MANIFEST:?}"
 ```
 
-Stop if the render fails. Check that the operator Deployment in `assayd-rendered.yaml` uses the intended image, not the old release's digest. Compare the rendered Namespaces with the stored release manifest. If the chart stops rendering a Namespace you need, follow [Changing namespace settings](#changing-namespace-settings-on-an-existing-release) first.
+Stop if either command fails. Check that the rendered operator Deployment uses the intended image, not the old release's digest.
 
-Apply the CRDs server-side before upgrading, even though they are byte-identical to 0.6.0's. Use the same overrides you rendered:
+#### Compare Namespaces and upgrade
 
+Apply the custom resource definitions (CRDs) server-side before upgrading, even though they are byte-identical to 0.6.0's. Use the same verified archive and overrides you rendered.
+
+Before applying CRDs or upgrading, compare the Namespace names in `STORED_MANIFEST` and `RENDERED_FILE` from the preceding step. Stop if either manifest cannot be read or parsed, contains no objects, or if any stored Namespace is absent from the render. Resolve omissions using [Changing namespace settings](#changing-namespace-settings-on-an-existing-release) before using a separate, reviewed migration procedure.
+
+<!-- assayd-release:upgrade -->
 ```bash
-: "${OPERATOR_NS:?confirm the release first}" "${RELEASE_NS:?confirm the release first}" "${VALUES_FILE:?}" &&
-kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f assayd-chart/assayd/crds/ &&
-helm --kube-context "${CONTEXT:?}" upgrade assayd oci://ghcr.io/quinyte/charts/assayd --version 0.7.0 \
+: "${OPERATOR_NS:?}" "${CONTEXT:?}" "${RELEASE_NS:?}" "${VALUES_FILE:?}" &&
+helm show crds "${ASSAYD_CHART_FILE:?}" > "${CRDS_FILE:?}" &&
+kubectl --context "${CONTEXT:?}" apply --server-side --force-conflicts -f "${CRDS_FILE:?}" &&
+helm --kube-context "${CONTEXT:?}" upgrade assayd "${ASSAYD_CHART_FILE:?}" \
   --reset-values -n "${RELEASE_NS:?}" -f "${VALUES_FILE:?}" --timeout 5m
 ```
 
@@ -617,36 +735,6 @@ An `AgentgatewayBackend` names an MCP server destination. For the operator to ro
 
 The chart's `assayd-gateway-backends` admission policy ([design 07 A8](designs/07-umbrella-chart-ci.md#a8-2026-12-07-176--agentgatewaybackend-and-run-namespace-routes-reserved-to-operators)) reserves creating or labelling a Backend to operators and identities in `admission.backendWriters`. See [Admission identities](#admission-identities). The writer still needs Kubernetes RBAC for the write.
 
-To opt in a trusted admin group, add it to `admission.backendWriters.groups` in your reviewed Helm values, or use this flag when installing or [upgrading](#6-upgrading):
-
-```bash
---set 'admission.backendWriters.groups={system:masters,your-backend-admin-group}'
-```
-
-Name your own admin group; do not copy a group from another cluster. This flag replaces the list, so include any existing groups you still trust. Admission changes can take a few seconds to apply, so retry a denial from `assayd-gateway-backends` just after `helm upgrade`.
-
-**Approved Backend shape (design 30):** exactly ONE `static` target with a literal `host` (the MCP server's cluster DNS name) and an explicit `port`. `sessionRouting: Stateless`. No `selector` targets, `backendRef` targets, multiple targets, or Stateful routing. Example:
-
-```yaml
-apiVersion: agentgateway.dev/v1alpha1
-kind: AgentgatewayBackend
-metadata:
-  name: my-mcp-backend
-  namespace: assayd-gateway  # the gateway.namespace
-  labels:
-    assayd.dev/tool-backend: "<token>"  # from the approval procedure below
-spec:
-  mcp:
-    sessionRouting: Stateless
-    targets:
-    - name: my-mcpserver
-      static:
-        host: mcpserver.my-namespace.svc.cluster.local
-        port: 8080
-```
-
-Backend shapes outside this approval set are refused with `ToolBackendNotApproved`.
-
 **Two RBAC fences, which assayd does not verify.** The approval scheme assumes both; configure them yourself, through install and through any repair:
 
 1. **Only reserved writers write Backends in the Gateway namespace.** Grant `create`, `update`, `patch` and `delete` on `agentgatewaybackends` there only to the identities in `admission.backendWriters` (and the operator). The admission policy `assayd-gateway-backends` refuses other identities' new writes, but it cannot take away an RBAC grant, and objects written before it existed are not re-checked.
@@ -654,34 +742,91 @@ Backend shapes outside this approval set are refused with `ToolBackendNotApprove
 
 The chart also grants `get` on `assayd-tool-attestation` to the `backendWriters` users and groups, so they can read the token. That is a convenience for the procedure below, not a fence.
 
-**Procedure:**
+### Backend approval procedure
 
-1. Read the current attestation token:
-   ```bash
-   CONTEXT=my-cluster         # your kube context
-   OPERATOR_NS=assayd-system  # where the operator runs
-   if TOKEN=$(kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get configmap assayd-tool-attestation -o jsonpath='{.data.token}') && [ -n "$TOKEN" ]; then
-     echo "Token: $TOKEN"
-   else
-     unset TOKEN
-     echo "No attestation token: stop here" >&2
-   fi
-   ```
-   Do not prepare `backend.yaml` if the read failed or no token was returned. If `lossPending` is set, wait for the operator to finish recovering before retrying.
+Before installing or upgrading, use the same kubeconfig and explicit `CONTEXT` as the install. Run this block as the trusted identity that will create the Backend; do not impersonate another user. It accepts one nonempty username with the characters shown below and rejects reserved `system:` and `kubeadm:` identities. Stop on failure; do not substitute a group.
 
-2. For a new Backend, save the YAML above as `backend.yaml`, with your Gateway namespace, target and current token in place of the example values. Test admission with a server-side dry run. If it is refused, nothing is created; check the writer identity and its RBAC before retrying.
-   ```bash
-   : "${TOKEN:?read the current attestation token first}" &&
-   kubectl --context "${CONTEXT:?}" create --dry-run=server -f backend.yaml &&
-   kubectl --context "${CONTEXT:?}" create -f backend.yaml
-   ```
+<!-- assayd-release:backend-writer -->
+```bash
+(
+  set -o pipefail
+  values=$(
+    kubectl --context "${CONTEXT:?}" auth whoami -o json |
+      jq -es 'select(length == 1) | .[0] |
+        select(.apiVersion == "authentication.k8s.io/v1" and .kind == "SelfSubjectReview") |
+        .status.userInfo.username | strings |
+        select(test("\\A[A-Za-z0-9][A-Za-z0-9._@:+/-]*\\z") and
+          (startswith("system:") or startswith("kubeadm:") | not)) |
+        {admission: {backendWriters: {users: [.], groups: []}}}'
+  ) || { echo 'Could not determine a narrow Backend writer: stop here' >&2; exit 1; }
+  builtin printf '%s\n' "$values"
+)
+```
 
-   If the Backend already exists, label it with the token instead:
-   ```bash
-   GATEWAY_NS=assayd-gateway  # the gateway.namespace
-   BACKEND=my-mcp-backend     # your Backend name
-   kubectl --context "${CONTEXT:?}" -n "${GATEWAY_NS:?}" label agentgatewaybackend "${BACKEND:?}" assayd.dev/tool-backend="${TOKEN:?}" --overwrite
-   ```
+Merge the printed JSON (also valid YAML) into your reviewed `VALUES_FILE`, not in place of your other overrides. This single-writer example sets `admission.backendWriters.users` to just the observed username and clears `admission.backendWriters.groups`, replacing the chart's default `system:masters` allowlist. Review the impact before replacing an existing writer list. Do not copy the reported groups or change `admission.toolRouteWriters` or `admission.apiKeyWriters`. The overrides grant no Backend write RBAC.
+
+After the operator is ready, define this helper in the same Bash session. Keep the same kubeconfig, explicit `CONTEXT`, and writer identity. Set `OPERATOR_NS` to the namespace where the installed operator runs. The helper reads the current binding UID and epoch together from the named ConfigMap. If the read fails, the token is missing or malformed, or `lossPending` is present, stop and investigate. After a pending loss, wait for the operator to recover and then read again.
+
+<!-- assayd-release:backend-attestation -->
+```bash
+read_backend_token() (
+  set -o pipefail
+  kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get configmap assayd-tool-attestation -o json |
+    jq -ers --arg ns "${OPERATOR_NS:?}" 'select(length == 1) | .[0] |
+      select(.apiVersion == "v1" and .kind == "ConfigMap" and
+        .metadata.namespace == $ns and .metadata.name == "assayd-tool-attestation") |
+      .data | objects | select(has("lossPending") | not) |
+      .token | strings | select(test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[a-z2-7]{25}[aeimquy4]\\z"))'
+)
+```
+
+This Path A example assumes an existing MCP Service `mcpserver` in `assayd-gateway`, exposing port 8080 with `appProtocol: agentgateway.dev/mcp`. For another Gateway namespace or MCP Service, review the namespace, literal Service DNS name and port before running the block. Use exactly one static target with `sessionRouting: Stateless` ([design 30](designs/30-native-tool-policy.md#destination-authority)). The operator refuses selector targets, backend references, multiple targets and Stateful routing with `ToolBackendNotApproved`.
+
+<!-- assayd-release:backend-create -->
+```bash
+(
+  set +x +v +a
+  unset TOKEN BACKEND_MANIFEST || exit 1
+  TOKEN=$(read_backend_token) || { echo 'No current Backend attestation: stop here' >&2; exit 1; }
+  BACKEND_MANIFEST=$(cat <<EOF
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: mcp-tools
+  namespace: assayd-gateway
+  labels:
+    assayd.dev/tool-backend: "${TOKEN:?}"
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+    - name: mcpserver
+      static:
+        host: mcpserver.assayd-gateway.svc.cluster.local
+        port: 8080
+EOF
+  ) || exit 1
+  kubectl --context "${CONTEXT:?}" create --dry-run=server -f - <<< "$BACKEND_MANIFEST" >/dev/null &&
+    kubectl --context "${CONTEXT:?}" create -f - <<< "$BACKEND_MANIFEST"
+)
+```
+
+The real create runs only after the server-side dry run succeeds on the same object and context. A refusal may mean the reviewed writer list has not taken effect yet or that the identity lacks RBAC. Check the actual error before retrying. A successful create alone does not prove approval or MCP traffic.
+
+## Re-attesting an existing Backend
+
+For an existing Backend, read the current token with the helper above and update the approval label instead. Use the same kubeconfig and context, and name the actual Backend and Gateway namespace. Do not run this with shell tracing or session recording.
+
+```bash
+(
+  set +x +v +a
+  unset TOKEN || exit 1
+  GATEWAY_NS=assayd-gateway  # the gateway.namespace
+  BACKEND=mcp-tools          # your Backend name
+  TOKEN=$(read_backend_token) &&
+    kubectl --context "${CONTEXT:?}" -n "${GATEWAY_NS:?}" label agentgatewaybackend "${BACKEND:?}" assayd.dev/tool-backend="${TOKEN:?}" --overwrite
+)
+```
 
 **Re-attestation:** if the admission binding is recreated (deleted and re-created), or if the operator observes its authority has lapsed, every existing approval is invalidated. Backends must be re-labelled with the new token. The operator reports `ToolBackendNotReattested` for Backends whose label does not match the current token.
 
@@ -800,19 +945,26 @@ CRDs remain after `helm uninstall`. To remove them:
 
 ## 8. Verifying artifacts
 
-Verify the published v0.7.0 chart using the OCI digest recorded in the [GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.7.0), not the mutable tag. Pull that same digest after verifying its signature:
+### Verify and select the chart archive
 
+Use Helm 3.19.4 and cosign 3.1.5.
+
+Set `TAG` to `v0.7.0` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.7.0), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
+
+<!-- assayd-release:chart-verify -->
 ```bash
-CHART=ghcr.io/quinyte/charts/assayd
-CHART_DIGEST=sha256:49afd329e1136dcfeb3be777724d99e5442c6d11bc58a92a97201ce641488f70
-
-cosign verify "${CHART}@${CHART_DIGEST}" \
-  --certificate-identity 'https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/v0.7.0' \
-  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' &&
-helm pull "oci://${CHART}@${CHART_DIGEST}"
+cosign verify-attestation --type https://sigstore.dev/cosign/sign/v1 --check-claims=true \
+  --certificate-identity "https://github.com/Quinyte/assayd/.github/workflows/release.yml@refs/tags/${TAG:?}" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-sha "${RELEASE_COMMIT:?}" \
+  "ghcr.io/quinyte/charts/assayd@${CHART_DIGEST:?}" &&
+helm pull "oci://ghcr.io/quinyte/charts/assayd@${CHART_DIGEST:?}"
 ```
 
-Read `operator.image.digest` from the verified chart. See [Verify a release](supply-chain.md#verify-a-release) for the operator image signature and attestations.
+Stop if verification or the digest pull fails, Helm reports a different digest, or the second directory does not contain exactly one regular `.tgz` file. Set `ASSAYD_CHART_FILE` to the absolute path of that digest-pulled file, not the archive from the version pull. Use it unchanged for install, upgrade render, CRDs, and upgrade.
+
+Read `operator.image.digest` from the verified chart. See [Verify a release](supply-chain.md#verify-a-release) for the operator image signature and software bill of materials (SBOM).
+
+The `assayd-release` markers identify the published chart pull, install, upgrade and artifact checks. The verifier checks those command blocks as text and constructs its own arguments; it never runs tagged shell. The check does not prove that the guide ran on a cluster.
 
 ## 9. Not shipped today
 

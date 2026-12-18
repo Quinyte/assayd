@@ -121,10 +121,15 @@ vuln: ## reachable vulnerabilities in dependencies
 # The e2e fixtures' own tests are unit tests too (#129): hack/e2e.sh builds the
 # fixtures, but runs none of their tests. test/docs fails on a tested package
 # that `make test` or CI does not reach.
+# The subprocess release fixtures in test/hack take about 17 minutes on a
+# two-worker local run. Give only that package a larger, bounded budget;
+# individual fixture deadlines and other packages' timeouts stay unchanged.
 unit: ## pure logic, no cluster
-	go test ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... ./test/hack/... -count=1
+	go test ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... -count=1
+	go test ./test/hack/... -count=1 -timeout=25m
 race: ## unit tests under the race detector (required evidence for review)
-	go test -race ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... ./test/hack/... -count=1
+	go test -race ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... -count=1
+	go test -race ./test/hack/... -count=1 -timeout=25m
 envtest: $(SETUP_ENVTEST) ## reconcile behaviour against a real API server
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path)" go test ./test/envtest/... -count=$(ENVTEST_COUNT) -timeout=$(ENVTEST_TIMEOUT)
 cover: ## coverage over changed packages
@@ -142,8 +147,10 @@ chart: ## render the chart and hold it to the doctrine (pods, stateful deps, RBA
 	helm lint charts/assayd
 	go test ./test/chart/... -count=1
 
+# The full release fixture suite has taken over 10 minutes locally. Keep the
+# package budget separate from the launcher's per-operation deadlines.
 release-workflow: ## a dispatch publishes only the tag it was started from; nothing publishes after a refusal
-	go test ./test/release/... -count=1
+	go test ./test/release/... -count=1 -timeout=15m
 
 # Vendored CRD schemas for kubeconform (see test/chart/testdata/schemas/README.md).
 # Gateway API v1.6.3 is pinned to match hack/lib.sh GWAPI_VERSION.
