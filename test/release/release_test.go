@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Quinyte
 // SPDX-License-Identifier: Apache-2.0
 
-// Package release holds the release workflow to the one property nobody can
-// test by cutting a release: a `workflow_dispatch` publishes only the tag it
-// was started from.
+// Package release exercises the actual release workflows without publishing:
+// a dispatch can publish packages only for its own tag, and only the
+// same-run verified artifacts may become a GitHub Release.
 //
-// Neither checkout in release.yml takes a `ref:`, so both jobs build
-// github.sha, the commit of the ref the run was started from, while the
+// Neither publisher's checkout takes a `ref:`, so both build github.sha, the
+// commit of the ref the run was started from, while the
 // version string comes from the `tag` input. A dispatch of `tag: v0.4.1` from
 // main once could publish main's code as 0.4.1, signed and attested, and every
 // downstream verification passed. The `version` step now refuses that run.
@@ -82,23 +82,49 @@ type job struct {
 	If              string
 	Needs           []string
 	Steps           []step
+	Outputs         map[string]string
+	Permissions     map[string]string
 	Defaults        defaults
 	ContinueOnError yaml.Node
+	Uses            string
+	With            map[string]string
+	Secrets         yaml.Node
+	RunsOn          string
+	Strategy        struct {
+		FailFast *bool `yaml:"fail-fast"`
+		Matrix   struct {
+			Include []map[string]string `yaml:"include"`
+		} `yaml:"matrix"`
+	}
 }
 
 // UnmarshalYAML accepts `needs:` as a string or a list, as GitHub does.
 func (j *job) UnmarshalYAML(n *yaml.Node) error {
 	var raw struct {
-		If              string    `yaml:"if"`
-		Needs           yaml.Node `yaml:"needs"`
-		Steps           []step    `yaml:"steps"`
-		Defaults        defaults  `yaml:"defaults"`
-		ContinueOnError yaml.Node `yaml:"continue-on-error"`
+		If              string            `yaml:"if"`
+		Needs           yaml.Node         `yaml:"needs"`
+		Steps           []step            `yaml:"steps"`
+		Outputs         map[string]string `yaml:"outputs"`
+		Permissions     map[string]string `yaml:"permissions"`
+		Defaults        defaults          `yaml:"defaults"`
+		ContinueOnError yaml.Node         `yaml:"continue-on-error"`
+		Uses            string            `yaml:"uses"`
+		With            map[string]string `yaml:"with"`
+		Secrets         yaml.Node         `yaml:"secrets"`
+		RunsOn          string            `yaml:"runs-on"`
+		Strategy        yaml.Node         `yaml:"strategy"`
 	}
 	if err := n.Decode(&raw); err != nil {
 		return err
 	}
 	j.If, j.Steps, j.Defaults, j.ContinueOnError = raw.If, raw.Steps, raw.Defaults, raw.ContinueOnError
+	j.Outputs, j.Permissions = raw.Outputs, raw.Permissions
+	j.Uses, j.With, j.Secrets, j.RunsOn = raw.Uses, raw.With, raw.Secrets, raw.RunsOn
+	if raw.Strategy.Kind != 0 {
+		if err := raw.Strategy.Decode(&j.Strategy); err != nil {
+			return err
+		}
+	}
 	switch raw.Needs.Kind {
 	case 0:
 	case yaml.ScalarNode:
@@ -112,13 +138,19 @@ func (j *job) UnmarshalYAML(n *yaml.Node) error {
 }
 
 type workflow struct {
-	Defaults defaults       `yaml:"defaults"`
-	Jobs     map[string]job `yaml:"jobs"`
+	Defaults    defaults                  `yaml:"defaults"`
+	Jobs        map[string]job            `yaml:"jobs"`
+	Permissions map[string]string         `yaml:"permissions"`
+	On          map[string]map[string]any `yaml:"on"`
+	Concurrency struct {
+		Group            string    `yaml:"group"`
+		CancelInProgress yaml.Node `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
 }
 
-func load(t *testing.T) workflow {
+func loadWorkflow(t *testing.T, path string) workflow {
 	t.Helper()
-	b, err := os.ReadFile(workflowPath)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the release workflow: %v", err)
 	}
@@ -126,6 +158,12 @@ func load(t *testing.T) workflow {
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatalf("parse the release workflow: %v", err)
 	}
+	return w
+}
+
+func load(t *testing.T) workflow {
+	t.Helper()
+	w := loadWorkflow(t, workflowPath)
 	if _, ok := w.Jobs["image"]; !ok {
 		t.Fatal("release.yml has no `image` job; these tests are written against it")
 	}
@@ -178,19 +216,17 @@ func versionStep(t *testing.T, w workflow) (step, int) {
 var wantEnv = map[string]string{
 	"EVENT": "${{ github.event_name }}",
 	"REF":   "${{ github.ref }}",
-	"TAG":   "${{ github.event.inputs.tag || github.ref_name }}",
+	"TAG":   "${{ github.event.inputs.tag }}",
 }
 
 type trigger struct {
-	event   string // github.event_name
-	ref     string // github.ref
-	refName string // github.ref_name
-	input   string // github.event.inputs.tag; "" when the event has no inputs
+	event string // github.event_name
+	ref   string // github.ref
+	input string // github.event.inputs.tag; "" when the event has no inputs
 }
 
-// evaluate resolves the step's env the way GitHub does for these three
-// expressions. On a push, github.event.inputs is null, so `||` falls through
-// to github.ref_name.
+// evaluate resolves the step's env the way GitHub does. On a push the absent
+// input is empty; the step derives the tag from the pushed ref.
 func evaluate(t *testing.T, env map[string]string, tr trigger) []string {
 	t.Helper()
 	var out []string
@@ -201,11 +237,8 @@ func evaluate(t *testing.T, env map[string]string, tr trigger) []string {
 			v = tr.event
 		case "${{ github.ref }}":
 			v = tr.ref
-		case "${{ github.event.inputs.tag || github.ref_name }}":
+		case "${{ github.event.inputs.tag }}":
 			v = tr.input
-			if v == "" {
-				v = tr.refName
-			}
 		default:
 			t.Fatalf("cannot evaluate %s: %s", k, expr)
 		}
@@ -236,21 +269,27 @@ func TestTheVersionStepPublishesOnlyTheTagItWasStartedFrom(t *testing.T) {
 		publish bool
 		version string
 	}{
-		{"a tag push", trigger{"push", "refs/tags/v0.4.1", "v0.4.1", ""}, true, "0.4.1"},
-		{"a dispatch from the tag it names", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1", "v0.4.1"}, true, "0.4.1"},
-		{"a dispatch from main naming a tag", trigger{"workflow_dispatch", "refs/heads/main", "main", "v0.4.1"}, false, ""},
-		{"a dispatch from another tag", trigger{"workflow_dispatch", "refs/tags/v0.4.0", "v0.4.0", "v0.4.1"}, false, ""},
-		{"a dispatch from a BRANCH named like the tag", trigger{"workflow_dispatch", "refs/heads/v0.4.1", "v0.4.1", "v0.4.1"}, false, ""},
-		{"a dispatch whose input drops the v", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1", "0.4.1"}, false, ""},
-		{"a dispatch whose input carries a newline", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1", "v0.4.1\nversion=9.9.9"}, false, ""},
-		{"a dispatch whose input carries shell", trigger{"workflow_dispatch", "refs/heads/main", "main", `v1"; touch PWNED; echo "`}, false, ""},
-		{"a push of a release candidate", trigger{"push", "refs/tags/v0.7.0-rc.1", "v0.7.0-rc.1", ""}, true, "0.7.0-rc.1"},
-		{"a dispatch from a tag with no v", trigger{"workflow_dispatch", "refs/tags/0.7.0", "0.7.0", "0.7.0"}, false, ""},
-		{"a push of a v tag that is not a version", trigger{"push", "refs/tags/vnext", "vnext", ""}, false, ""},
+		{"a tag push", trigger{"push", "refs/tags/v0.4.1", ""}, true, "0.4.1"},
+		{"a dispatch from the tag it names", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1"}, true, "0.4.1"},
+		{"a dispatch from main naming a tag", trigger{"workflow_dispatch", "refs/heads/main", "v0.4.1"}, false, ""},
+		{"a dispatch from another tag", trigger{"workflow_dispatch", "refs/tags/v0.4.0", "v0.4.1"}, false, ""},
+		{"a dispatch with blank input", trigger{"workflow_dispatch", "refs/tags/v0.4.1", ""}, false, ""},
+		{"a dispatch with differently cased input", trigger{"workflow_dispatch", "refs/tags/v0.8.0-rc.1", "v0.8.0-RC.1"}, false, ""},
+		{"a push cannot be a branch", trigger{"push", "refs/heads/v0.4.1", ""}, false, ""},
+		{"tag has a leading zero", trigger{"push", "refs/tags/v0.08.0", ""}, false, ""},
+		{"tag has a leading zero in the candidate number", trigger{"push", "refs/tags/v0.8.0-rc.01", ""}, false, ""},
+		{"tag has unsupported suffix", trigger{"push", "refs/tags/v0.8.0-beta.1", ""}, false, ""},
+		{"a dispatch from a BRANCH named like the tag", trigger{"workflow_dispatch", "refs/heads/v0.4.1", "v0.4.1"}, false, ""},
+		{"a dispatch whose input drops the v", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "0.4.1"}, false, ""},
+		{"a dispatch whose input carries a newline", trigger{"workflow_dispatch", "refs/tags/v0.4.1", "v0.4.1\nversion=9.9.9"}, false, ""},
+		{"a dispatch whose input carries shell", trigger{"workflow_dispatch", "refs/heads/main", `v1"; touch PWNED; echo "`}, false, ""},
+		{"a push of a release candidate", trigger{"push", "refs/tags/v0.7.0-rc.1", ""}, true, "0.7.0-rc.1"},
+		{"a dispatch from a tag with no v", trigger{"workflow_dispatch", "refs/tags/0.7.0", "0.7.0"}, false, ""},
+		{"a push of a v tag that is not a version", trigger{"push", "refs/tags/vnext", ""}, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := releaseFixture(t)
 			out := filepath.Join(dir, "github_output")
 			if err := os.WriteFile(out, nil, 0o644); err != nil {
 				t.Fatal(err)
@@ -290,11 +329,8 @@ func TestTheVersionStepPublishesOnlyTheTagItWasStartedFrom(t *testing.T) {
 // statusFunc matches GitHub's status-check functions, case-insensitively as
 // GitHub reads them, so `!cancelled()` and `Always()` count. An `if:` without one
 // gets an implicit success(), so the step is skipped once the version step
-// has failed. An `if:` with one runs regardless, unless it also requires the
-// push to have succeeded.
+// has failed. Do not let an explicit status function override that policy.
 var statusFunc = regexp.MustCompile(`(?i)\b(always|failure|cancelled|success)\s*\(`)
-
-const pushSucceeded = "steps.push.outcome == 'success'"
 
 func TestNothingIsPublishedAfterTheVersionStepRefuses(t *testing.T) {
 	w := load(t)
@@ -311,12 +347,8 @@ func TestNothingIsPublishedAfterTheVersionStepRefuses(t *testing.T) {
 		if s.ID == "push" {
 			pushSeen = true
 		}
-		if !statusFunc.MatchString(s.If) {
-			continue
-		}
-		if !strings.Contains(s.If, pushSucceeded) || strings.Contains(s.If, "||") {
-			t.Errorf("step %q has `if: %s`, which runs after the version step has failed; "+
-				"it must carry no status function, or require %s with no `||`", s.label(), s.If, pushSucceeded)
+		if statusFunc.MatchString(s.If) || continues(s.ContinueOnError) {
+			t.Errorf("step %q can mask or run after a failed version or pre-push check", s.label())
 		}
 	}
 	if !pushSeen {
@@ -406,6 +438,14 @@ func expressions(s string) ([]string, error) {
 
 func TestNoRunScriptCarriesAnExpressionOutsideTheAllowlist(t *testing.T) {
 	w := load(t)
+	v := loadWorkflow(t, verifierWorkflowPath)
+	for name, j := range v.Jobs {
+		for _, s := range j.Steps {
+			if e, err := expressions(s.Run); err != nil || len(e) != 0 {
+				t.Errorf("verifier %s/%s: pass expressions through env, never through shell text: %v, %v", name, s.label(), e, err)
+			}
+		}
+	}
 	seen := 0
 	for name, j := range w.Jobs {
 		for _, s := range j.Steps {
@@ -440,13 +480,13 @@ func TestNoRunScriptCarriesAnExpressionOutsideTheAllowlist(t *testing.T) {
 // guard exists to close, with the guard still passing.
 func TestEveryCheckoutBuildsTheCommitThatTriggeredTheRun(t *testing.T) {
 	w := load(t)
-	checkouts := 0
+	checkouts := make(map[string][]int)
 	for name, j := range w.Jobs {
-		for _, s := range j.Steps {
+		for i, s := range j.Steps {
 			if !strings.HasPrefix(s.Uses, "actions/checkout@") {
 				continue
 			}
-			checkouts++
+			checkouts[name] = append(checkouts[name], i)
 			for _, key := range []string{"ref", "repository"} {
 				if v, ok := s.With[key]; ok {
 					t.Errorf("job %q: checkout sets `%s: %v`; every checkout must build "+
@@ -456,9 +496,29 @@ func TestEveryCheckoutBuildsTheCommitThatTriggeredTheRun(t *testing.T) {
 			}
 		}
 	}
-	// Vacuity: a test that finds no checkout passes for the wrong reason.
-	if checkouts < 2 {
-		t.Fatalf("found %d actions/checkout steps; expected one in each of image and chart", checkouts)
+	// The read-only record job also checks out. Counting across jobs let a
+	// publisher lose its checkout without tripping the guard.
+	for _, name := range []string{"image", "chart"} {
+		t.Run(name, func(t *testing.T) {
+			indices := checkouts[name]
+			if len(indices) != 1 {
+				t.Fatalf("expected exactly one checkout in %s, found %d", name, len(indices))
+			}
+			j := w.Jobs[name]
+			at := indices[0]
+			if s := j.Steps[at]; s.If != "" || continues(s.ContinueOnError) {
+				t.Errorf("%s checkout must succeed before the publisher can proceed", name)
+			}
+			labels := []string{"version", "push"}
+			if name == "chart" {
+				labels = []string{"pin the chart to the published digest", "package and push"}
+			}
+			for _, label := range labels {
+				if _, usesFiles := releaseStep(t, j, label); usesFiles <= at {
+					t.Errorf("%s checkout must precede %q, which reads the checkout", name, label)
+				}
+			}
+		})
 	}
 }
 

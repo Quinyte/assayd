@@ -107,7 +107,9 @@ jobs:
 
   static:
     name: static checks
-    runs-on: ubuntu-latest
+    # Release fixtures exercise GNU timeout. Match the hosted release verifier
+    # instead of following ubuntu-latest to another coreutils implementation.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -116,7 +118,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # helm and kubectl ship in the ubuntu-latest image.
+      # helm and kubectl ship in the ubuntu-24.04 image.
 
       # `make verify` installs crdoc with `go install pkg@version`. That module
       # graph is outside this one, so setup-go's cache neither keys on it nor

@@ -210,7 +210,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/authtxn.go:632` in `raiseIncomplete()` — from the local `reason`, one of 9 reasons it folds to
 - `internal/controller/agent_controller.go:1617` in `withholdReady()` — from `w.reason`, one of the 13 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_keysource_cluster_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authkeysource_test.go`
+**Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_keysource_cluster_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authkeysource_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
 **State:** On a pass of a SERVED API-key Agent (`status.auth.mode` is `apikey`) that leaves the transaction slot empty — including the pass on which a `Create` or `Lock` reaches `Served` — a live, uncached list of the ConfigMaps its live `<agent>-auth` selects (by `matchLabels`, in the policy's own namespace) succeeded and found no entry in `data`: no ConfigMap carries the label, or none that does holds an entry in `data`. An entry under `binaryData` is not counted, because agentgateway 1.5.0 builds its key set from `data` alone, and the message says how many of the ConfigMaps hold entries only there (design 03 A89, §9 D8 (R1)). A key under `binaryData` beside any `data` entry in any labelled ConfigMap reads present, and is not reported. While the policy is enforcing, every request then gets `401`, with a key or without one.
 
@@ -558,7 +558,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:1363` in `phaseRollout()` — constant at the call site
 - `internal/controller/agent_controller.go:1392` in `phaseRollout()` — constant at the call site
 
-**Referenced by a test:** `test/e2e/e2e_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authkeysource_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authserved_test.go`, `test/envtest/collision_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/imagesignature_test.go`, `test/envtest/material_test.go`, `test/envtest/pin_test.go`, `test/envtest/race_client_test.go`, `test/envtest/service_test.go`, `test/envtest/toolpublication_test.go`
+**Referenced by a test:** `internal/releaserow/workload_refusal_test.go`, `test/e2e/e2e_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authkeysource_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authserved_test.go`, `test/envtest/collision_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/imagesignature_test.go`, `test/envtest/material_test.go`, `test/envtest/pin_test.go`, `test/envtest/race_client_test.go`, `test/envtest/service_test.go`, `test/envtest/toolpublication_test.go`, `test/hack/release_floor_admission_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`, `test/hack/release_floor_smoke_test.go`
 
 **State:** An active revision is selected. This reason is used during rollout, after promotion, and when a candidate is held for auth, gates, or unavailable revision material. It is a controller report, not a traffic probe.
 
@@ -991,7 +991,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/gate.go:113` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
 - `internal/controller/agent_controller.go:1366` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/exemption_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/quickstart_test.go`
+**Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/exemption_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/quickstart_test.go`, `test/hack/release_floor_eval_test.go`
 
 **State:** `status.eval` records a `Failed` verdict for the candidate's full digest against the digest of the suite read in this pass.
 
@@ -1011,7 +1011,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:1332` in `phaseRollout()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`
+**Referenced by a test:** `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/hack/release_floor_eval_test.go`
 
 **State:** A gated candidate of a served Agent is held by design 03's I1 promotion hold: its `-auth` input does not compile. The I1 branch comes before the gate branch.
 
@@ -1052,7 +1052,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:2590` in `assessPromotedGate()` — constant at the call site
 - `internal/controller/agent_controller.go:2596` in `assessPromotedGate()` — constant at the call site
 
-**Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`
+**Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
 **State:** `status.eval`'s pair records `Passed` for the revision being promoted or serving, by its full digest; or, for the revision serving, `status.eval.passed[]` holds an entry for it, as after a revert to a revision that passed once a later run start has replaced its record (design 16 A25.5), or a pin to such a revision, on the passes design 16 §1.1 says the promotion branch asserts `GatesPassed` on (A29.1). For a candidate, the gate was satisfied: the verdict in the pair is for the suite digest read in this pass, and a card digest is recorded for the candidate.
 
@@ -2226,7 +2226,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/toolpolicy.go:893` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
+**Referenced by a test:** `test/hack/release_floor_mcp_proxy_test.go`, `test/hack/release_floor_upgrade_test.go`
 
 **State:** The tool binding has backendRef, allowedTools, and optionally rateLimitPerMinute, and the route and policy are published and confirmed in live spec/status.
 
@@ -2605,7 +2605,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:1019` in `phaseWorkload()` — constant at the call site
 - `internal/controller/agent_controller.go:1018` in `phaseWorkload()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/service_test.go`, `test/envtest/workloadrejected_test.go`
+**Referenced by a test:** `internal/releaserow/workload_refusal_test.go`, `test/envtest/service_test.go`, `test/envtest/workloadrejected_test.go`, `test/hack/release_floor_admission_test.go`
 
 **State:** The API server answered this operator's create or update of the Deployment it rendered for a revision with a status error that is not on the transient list `ServiceRejected` names. That is an Invalid render, a Forbidden from an admission policy or webhook over `deployments`, and equally an RBAC Forbidden or an Unauthorized on the write. A refused READ of the Deployment is not this reason: its error is returned and no status is written for it. Nor is a Forbidden create that carries `NamespaceTerminatingCause` when a live read of the run namespace confirms it is being deleted: that is reported as `Pending/RunNamespaceUnavailable` (design 02 A87). The condition message names the operation (`create` or `converge`) and the revision; it does not carry the error's class or the raw text, because two webhook replicas can return different classes, and a varying message would drive a status-write loop (design 03 A90, #155). The status reason and HTTP code are logged at Info with the full error.
 
@@ -2638,7 +2638,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 ## Reasons no test in this repository names
 
-12 of the 115 reasons the operator can set are named by no test file
+11 of the 115 reasons the operator can set are named by no test file
 anywhere under `internal/`, `api/` or `test/`. Each is a string this operator will put on a user's
 object, and no test in this repository fails if it changes, stops being set, or is set for the
 wrong state. That is not a claim that the BEHAVIOUR is untested — a test can exercise a path and
@@ -2653,7 +2653,6 @@ unpinned.
 - [`ToolAdmissionNotEffective`](#tooladmissionnoteffective)
 - [`ToolAdmissionUnverifiable`](#tooladmissionunverifiable)
 - [`ToolBackendUnreadable`](#toolbackendunreadable)
-- [`ToolBindingComplete`](#toolbindingcomplete)
 - [`ToolPolicyNarrowed`](#toolpolicynarrowed)
 - [`ToolStatusNotKept`](#toolstatusnotkept)
 - [`WorkloadNotAvailable`](#workloadnotavailable)
@@ -2694,5 +2693,5 @@ their own section above. This page reports them; it does not settle them.
 
 **Every reason set is closed.** Each struct reason field the page reads had all of its writes folded, so a `field` row lists every reason that field can hold.
 
-**Coverage of the test reference scan.** 103 of 115 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
+**Coverage of the test reference scan.** 104 of 115 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
 

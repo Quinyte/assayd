@@ -27,6 +27,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   REGISTRY: ghcr.io
   # Lowercased at use, not here: OCI repository names must be lowercase and this
@@ -53,57 +57,36 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A dispatch must be started FROM the tag it names. Neither checkout in
-      # this workflow takes a `ref:`, so both build github.sha — the commit of
-      # the ref the run was started from — while the version string comes from
-      # the `tag` input. Dispatching `tag: v0.4.1` from main therefore built
-      # main and published it as 0.4.1, signed and attested, and the
-      # start-anchored identity regexp the verify steps then used matched any
-      # ref, so every check passed. The verify steps now require the exact tag
-      # identity (#184), which is a second line of defence: it runs after the
-      # push, so it fails a wrong-ref run half-published, not before. This step refuses that run before anything
-      # is pushed, signed or attested: every step after it has no `if:`, or an
-      # `if:` with no status function (so GitHub applies success()), or
-      # requires steps.push.outcome == 'success'; and the chart job `needs:`
-      # this one. On a tag push the event is `push`, the test below is false,
-      # and the step does exactly what it did before.
-      #
-      # The values arrive through env, not `${{ }}` in the script, so the
-      # free-text input is data to the shell, never shell text. The same holds
-      # for the version in the chart job, which splices it into a yq
-      # expression as text. A version carrying `"`, `$(` or a space cannot get
-      # there: it is not a valid image tag, so the `push` step below fails with
-      # "invalid reference format" before anything is pushed, and the chart
-      # job needs this one. Measured with `docker buildx build -t
-      # 'ghcr.io/quinyte/assayd-operator:1"|.x = "y'`.
+      # The checkout builds github.sha. #184: a dispatch from main used to
+      # build and sign main as the version named in the input. Refuse before
+      # publishing unless the actual tag ref is exactly the requested one.
+      # Keep the later exact-tag signature checks as a second line of defence.
       - id: version
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
-          if [ "${EVENT}" = "workflow_dispatch" ] && [ "${REF}" != "refs/tags/${TAG}" ]; then
+          source hack/release-record.sh
+          if [ "${EVENT}" = push ]; then
+            TAG="${REF#refs/tags/}"
+          fi
+          if [ "${REF}" != "refs/tags/${TAG}" ] || ! release_tag_valid "${TAG}"; then
             # One line: a newline in the input would end the ::error:: early.
             shown="$(printf '%s' "${TAG}" | tr '\r\n' '  ')"
-            echo "::error::refusing to publish '${shown}' from ${REF}: a dispatch builds the ref it was started from, so it must be started from refs/tags/${shown} (choose the tag, not a branch, in 'Use workflow from'), and the tag input must be the tag's exact name"
+            echo "::error::refusing to publish '${shown}' from ${REF}: run from the exact refs/tags/<tag> ref, using vX.Y.Z or vX.Y.Z-rc.N; a dispatch must name that tag"
             exit 1
           fi
-          # A release-tag naming rule (#184): v followed by a digit. It is not
-          # full version validation (v1bogus passes). It refuses a tag such as
-          # 0.7.0, which could never match the verify steps' identity
-          # …/release.yml@refs/tags/v<version> and would fail half-published,
-          # and one such as vnext, which is not a release, before anything is
-          # published.
-          case "${TAG}" in
-            v[0-9]*) ;;
-            *)
-              shown="$(printf '%s' "${TAG}" | tr '\r\n' '  ')"
-              echo "::error::refusing to publish '${shown}': a release tag must be v followed by the version, such as v0.7.0 or v0.7.0-rc.1"
-              exit 1
-              ;;
-          esac
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: reject existing release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          source hack/release-finalize.sh
+          require_no_published_release "v$VERSION"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -187,18 +170,14 @@ jobs:
             "support user-owned private repositories. The image is still cosign-signed " \
             "and carries an SBOM attestation. See docs/supply-chain.md."
 
-      # Verify what we just published, from the outside, exactly as a consumer
-      # would. `if: always()` because this is the step that proves the signature
-      # is real — gating it behind an optional step meant the first release
-      # pushed a signed image and never checked it, which is how an unverified
-      # artifact ships while the log looks reassuring.
+      # Verify what we just published. An optional (skipped) provenance step
+      # does not prevent normal success evaluation; a failed one must.
       #
       # The identity is exact: this workflow, at the tag of the version being
       # published (#184). A consumer verifies with the same string
       # (docs/supply-chain.md). It arrives through env because the version is
       # the tag's name.
       - name: verify the published image
-        if: always() && steps.push.outcome == 'success'
         env:
           IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/v${{ steps.version.outputs.version }}
         run: |
@@ -220,6 +199,8 @@ jobs:
       contents: read
       packages: write
       id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -247,6 +228,11 @@ jobs:
           DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           set -euo pipefail
+          source hack/release-record.sh
+          if ! release_digest_valid "${DIGEST}"; then
+            echo '::error::Buildx did not return a valid image digest'
+            exit 1
+          fi
           # yq ships in the ubuntu-latest image. The pinned installer that used
           # to live here fetched yq_linux_arm64 — correct only for the DGX, and
           # an unrunnable binary anywhere else.
@@ -257,10 +243,12 @@ jobs:
           grep -E "digest|tag" charts/assayd/values.yaml | head -4
 
       - name: package and push
+        id: push
         env:
           VERSION: ${{ needs.image.outputs.version }}
         run: |
           set -euo pipefail
+          source hack/release-record.sh
           # helm ships in the ubuntu-latest image. An arm64 fallback lived here
           # from the brief self-hosted detour and would have installed the wrong
           # architecture had it ever fired.
@@ -272,12 +260,9 @@ jobs:
           # below finds nothing — after the chart has already been pushed.
           helm push "/tmp/assayd-${VERSION}.tgz" \
             "oci://${REGISTRY}/${CHART_REPO}" 2>&1 | tee /tmp/push.log
-          # grep -m1, not `grep | head -1`: head closes the pipe, grep takes
-          # SIGPIPE, and pipefail turns a successful push into a failed step.
-          # That exact race already cost a CI run; it was fixed in ci.yml and
-          # missed here, which is the same one-file-at-a-time mistake twice.
-          grep -m1 -oE "sha256:[0-9a-f]{64}" /tmp/push.log > /tmp/chart.digest
-          test -s /tmp/chart.digest || { echo "no chart digest in push output"; exit 1; }
+          digest=$(helm_push_digest /tmp/push.log)
+          printf '%s\n' "$digest" > /tmp/chart.digest
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
       - name: sign the chart
         run: |
@@ -294,3 +279,120 @@ jobs:
             --certificate-identity "${IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${REGISTRY}/${CHART_NAME}@$(cat /tmp/chart.digest)"
+
+  record:
+    name: record what was published
+    runs-on: ubuntu-latest
+    needs: [image, chart]
+    permissions:
+      contents: read
+    outputs:
+      record: ${{ steps.record.outputs.record }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: record
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          VERSION: ${{ needs.image.outputs.version }}
+          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          source hack/release-record.sh
+          tag="v${VERSION}"
+          if [ "$REPOSITORY" != Quinyte/assayd ] || [ "$REF" != "refs/tags/$tag" ]; then
+            echo '::error::release record repository or ref does not match the publisher'
+            exit 1
+          fi
+          if [ "$(git rev-parse --verify HEAD)" != "$COMMIT" ]; then
+            echo '::error::release record checkout does not match the workflow SHA'
+            exit 1
+          fi
+          cancel_tag_lookup() {
+            trap '' INT TERM
+            local pid
+            # The lookup is this step's only background job. Read the job
+            # table even if cancellation lands before the first wait.
+            pid=$(jobs -p)
+            if [ -n "$pid" ]; then
+              # Bash can defer TERM while it is in a command substitution.
+              # Stop only the worker; a curl already in flight stays bounded.
+              kill -KILL "$pid" 2>/dev/null || :
+              wait "$pid" 2>/dev/null || :
+            fi
+            exit "$1"
+          }
+          tag_commit_file='' pending_cancel='' allocation_status=0
+          trap 'if [ -n "$tag_commit_file" ]; then rm -f -- "$tag_commit_file"; fi' EXIT
+          # During mktemp, defer cancellation until its path can be cleaned up.
+          trap 'pending_cancel=130' INT
+          trap 'pending_cancel=143' TERM
+          tag_commit_file=$(mktemp "${TMPDIR:-/tmp}/assayd-release-tag.XXXXXXXX") || allocation_status=$?
+          trap 'cancel_tag_lookup 130' INT
+          trap 'cancel_tag_lookup 143' TERM
+          [ -z "$pending_cancel" ] || exit "$pending_cancel"
+          [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
+          # Do not run the whole lookup in a command substitution: killing
+          # this step could orphan that shell and let it start another hop.
+          public_tag_commit "$tag" >"$tag_commit_file" &
+          if ! wait "$!" || [ "$(<"$tag_commit_file")" != "$COMMIT" ]; then
+            echo '::error::release record public tag does not match the workflow SHA'
+            exit 1
+          fi
+          trap - INT TERM
+          record=$(make_release_record "$tag" "$COMMIT" "$CHART_DIGEST" "$IMAGE_DIGEST" "$RUN_ID")
+          printf '%s\n' "$record" > release-record.json
+          printf 'record=%s\n' "$record" >> "$GITHUB_OUTPUT"
+          printf '### Uploaded artifact record (not a Release)\n\n    %s\n' "$record" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-record-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-record.json
+          if-no-files-found: error
+
+  verify:
+    name: verify published artifacts without write access
+    needs: [image, chart, record]
+    uses: ./.github/workflows/verify-release.yml
+    permissions:
+      contents: read
+    with:
+      record: ${{ needs.record.outputs.record }}
+
+  finalize:
+    name: create the verified GitHub Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [image, chart, record, verify]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: prepare trusted release-notes parser dependency
+        run: go mod download github.com/yuin/goldmark
+
+      - name: create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCED: ${{ needs.record.outputs.record }}
+          VERIFIED: ${{ needs.verify.outputs.verified_record }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          hack/release-finalize.sh "$PRODUCED" "$VERIFIED" "$tag" "$GITHUB_SHA" "$GITHUB_RUN_ID" "docs/release-notes/$tag.md"

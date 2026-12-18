@@ -58,6 +58,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Quinyte"
 SPDX-License-Identifier = "Apache-2.0"
 
+# First-party public release attestation fixture. Keep the captured DSSE JSON
+# unchanged; adding a comment would make it invalid JSON.
+[[annotations]]
+path = ["test/release/testdata/v0.7.0-cosign-slsa.dsse.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Quinyte"
+SPDX-License-Identifier = "Apache-2.0"
+
 # THIRD PARTY, and deliberately not swept into the block above. This is the
 # agentgateway CRD chart, vendored as e2e test data. It is Apache-2.0 like this
 # project, but the copyright is Solo.io's, and annotating someone else's

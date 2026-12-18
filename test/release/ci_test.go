@@ -38,6 +38,7 @@ type ciWorkflow struct {
 
 type ciJob struct {
 	Name     string      `yaml:"name"`
+	RunsOn   string      `yaml:"runs-on"`
 	If       string      `yaml:"if"`
 	Needs    yaml.Node   `yaml:"needs"`
 	Steps    []ciStep    `yaml:"steps"`
@@ -90,6 +91,12 @@ func extractRunScript(t *testing.T, steps []ciStep, nameOrID string) string {
 	}
 	t.Fatalf("no step with name or id %q", nameOrID)
 	return ""
+}
+
+func TestStaticReleaseFixtureRunner(t *testing.T) {
+	if got := loadCI(t).Jobs["static"].RunsOn; got != "ubuntu-24.04" {
+		t.Errorf("static checks must use the ubuntu-24.04 release runner with GNU coreutils, got %q", got)
+	}
 }
 
 // TestTheClassifierStep tests the changes job's classifier script against fixture git repos.
