@@ -53,7 +53,7 @@ The disclosed security gaps of v0.7.0 are listed with their issues in the [relea
 
 ## Planned next
 
-v0.7.0, a hardening release, was published on 2026-12-13 ([docs/roadmap/v0.7.md](roadmap/v0.7.md), [release notes](release-notes/v0.7.0.md)). The next plan, [docs/roadmap/v0.8.md](roadmap/v0.8.md), is proposed and not yet adopted: it finishes v0.7's evidence, closes the security gaps already in v0.x scope, and takes one planned feature through the design track.
+v0.7.0, a hardening release, was published on 2026-12-13 ([docs/roadmap/v0.7.md](roadmap/v0.7.md), [release notes](release-notes/v0.7.0.md)). The owner adopted the [v0.8.0 plan](roadmap/v0.8.md): finish v0.7's evidence, close selected in-scope security gaps, and take a planned feature through the design track without committing to build it before review and admission.
 
 ## Try it
 
