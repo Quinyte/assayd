@@ -251,7 +251,9 @@ func TestTaggedFetchHasHardDeadline(t *testing.T) {
 			t.Fatal("GNU coreutils timeout is required by the verifier test")
 		}
 	}
-	timerSignal := regexp.MustCompile(`(?m)^g?timeout: sending signal KILL to command 'git'$`)
+	// GNU timeout reports either its invocation path or its basename.
+	timerSignal := regexp.MustCompile(`(?m)^(?:` + regexp.QuoteMeta(deadline) + `|` +
+		regexp.QuoteMeta(filepath.Base(deadline)) + `): sending signal KILL to command 'git'$`)
 	for _, tc := range []struct {
 		name, fixture string
 		timerFires    bool
