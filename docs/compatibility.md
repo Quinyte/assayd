@@ -1,4 +1,6 @@
-# Compatibility in v0.7.0
+# Compatibility in v0.8.0-rc.1
+
+This prerelease exercises the release verification gate. The API schemas, Kubernetes floor, and supported integration scope are unchanged from v0.7.0. See the [candidate release notes](release-notes/v0.8.0-rc.1.md).
 
 ## API
 
@@ -10,7 +12,7 @@ v0.7.0 changes no CRD schema: its `crds/` are byte-identical to v0.6.0's. It doe
 
 ## Platform and integrations
 
-| Surface | v0.7.0 scope |
+| Surface | Scope unchanged from v0.7.0 |
 |---|---|
 | Kubernetes | The chart declares **1.33.0** as its floor ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)), so Helm refuses 1.30–1.32. CI measures the floor on every code change: `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` are required checks. The k3d and kind lanes run **1.35.x**. Validation ratcheting, which the Agent CRD's transition rules rely on, is GA from 1.33. |
 | Gateway | Optional and off by default. The tested stack is standard Gateway API **v1.6.3** and agentgateway **1.8.1**. These are test pins, not a guarantee about other combinations. The v1.6.3 standard CRD schemas match v1.6.0's. Install the gateway controller and its CRDs separately; see [install prerequisites](install.md#prerequisites). The agentgateway contract checks (`make conformance-cluster`) run in CI weekly and on pull requests that change the pins. |
@@ -20,10 +22,10 @@ v0.7.0 changes no CRD schema: its `crds/` are byte-identical to v0.6.0's. It doe
 
 ## Upgrading
 
-Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.7.0, check the published chart with the `--version 0.7.0` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
+Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.8.0-rc.1, check the published chart with the `--version 0.8.0-rc.1` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
 
-**Check your cluster version first.** Chart 0.7.0 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check your cluster version first.** Chart 0.8.0-rc.1 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
-Render the target chart with your overrides and compare its Namespaces with the stored manifest of the deployed revision. Stop before applying CRDs or upgrading if the render omits any stored Namespace. Use [the namespace preservation procedure](install.md#changing-namespace-settings-on-an-existing-release) to plan a separate migration; otherwise Helm can delete that Namespace and its contents. Apply the new CRDs explicitly before `helm upgrade`, because Helm does not update the CRDs in `crds/`. v0.7.0's CRDs are unchanged from v0.6.0, but the step is the procedure for every release. CI's upgrade test (TEST 6) checks the upgrade from the published 0.6.0 chart, with a gated Agent and native tool policy in place, both with and without that step.
+Render the target chart with your overrides and compare its Namespaces with the stored manifest of the deployed revision. Stop before applying CRDs or upgrading if the render omits any stored Namespace. Use [the namespace preservation procedure](install.md#changing-namespace-settings-on-an-existing-release) to plan a separate migration; otherwise Helm can delete that Namespace and its contents. Apply the new CRDs explicitly before `helm upgrade`, because Helm does not update the CRDs in `crds/`. The candidate's CRDs are unchanged from v0.7.0, but the step is the procedure for every release. The prerelease verification gate exercises the upgrade from the published v0.7.0 chart.
 
 For the current limits of the gateway, eval gate and workload trust model, see [project status](status.md) and [security policy](../SECURITY.md). This document does not promise a maintenance or backport schedule.

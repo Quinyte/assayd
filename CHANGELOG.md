@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Nothing yet. -->
 
+## [0.8.0-rc.1]
+
+A release candidate for the published-artifact verification gate. See [release notes](docs/release-notes/v0.8.0-rc.1.md). This is not the stable v0.8.0 release.
+
+### Changed
+
+- Before creating a GitHub Release, the release workflow checks the exact tag and published digests, verifies public provenance, and runs below-floor, Kubernetes 1.33 smoke, and previous-release upgrade checks on Linux/amd64. ([#315](https://github.com/Quinyte/assayd/issues/315))
+- The install guide pins the candidate chart and documents matching the published digest, retaining the same verified archive for upgrade, and configuring the Backend writer identity. ([#313](https://github.com/Quinyte/assayd/issues/313), [#314](https://github.com/Quinyte/assayd/issues/314))
+
 ## [0.7.0]
 
 A hardening release: the Kubernetes floor moves to 1.33, every non-transient refused workload write is reported, and CI measures more of what v0.6.0 claims. See [docs/release-notes/v0.7.0.md](docs/release-notes/v0.7.0.md).
@@ -215,7 +224,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.8.0-rc.1...HEAD
+[0.8.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.1
 [0.7.0]: https://github.com/Quinyte/assayd/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Quinyte/assayd/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Quinyte/assayd/compare/v0.4.1...v0.5.0
