@@ -286,6 +286,16 @@ func TestMCPProxyChild(t *testing.T) {
 		report := obj{"parentRef": parent, "controllerName": gwController, "conditions": []obj{accepted, resolved}}
 		out["status"] = obj{"parents": []obj{report}}
 		switch scenario {
+		case "matching-route-status-section":
+			parent["sectionName"] = "tools"
+		case "matching-route-status-port":
+			parent["port"] = 8081
+		case "matching-route-status-section-and-port", "wrong-listener", "unexpected-route-spec-port", "wrong-route-backend",
+			"no-route-status-parents", "extra-route-status-parent", "wrong-route-status-listener-with-matching-port", "wrong-route-status-port-with-matching-section",
+			"stale-route", "refused-route", "wrong-route-controller", "wrong-route-status-gateway", "policy-widened", "wrong-gateway-listener":
+			parent["sectionName"], parent["port"] = "tools", 8081
+		}
+		switch scenario {
 		case "wrong-route-version":
 			out["apiVersion"] = "gateway.networking.k8s.io/v1beta1"
 		case "wrong-route-kind":
@@ -297,16 +307,20 @@ func TestMCPProxyChild(t *testing.T) {
 			accepted["observedGeneration"], resolved["observedGeneration"] = 0, 0
 		case "wrong-listener":
 			p["sectionName"] = "http"
+		case "unexpected-route-spec-port":
+			p["port"] = 8081
 		case "wrong-route-backend":
 			back["name"] = "different"
 		case "no-route-status-parents":
 			out["status"] = obj{"parents": []obj{}}
 		case "extra-route-status-parent":
 			out["status"] = obj{"parents": []obj{report, {"parentRef": parent, "controllerName": "other.dev/controller"}}}
-		case "wrong-route-status-listener":
-			parent["sectionName"] = "tools"
-		case "wrong-route-status-port":
-			parent["port"] = 8081
+		case "wrong-route-status-listener", "wrong-route-status-listener-with-matching-port":
+			parent["sectionName"] = "http"
+		case "wrong-route-status-port", "wrong-route-status-port-with-matching-section":
+			parent["port"] = 8080
+		case "wrong-route-status-gateway":
+			parent["name"] = "different"
 		case "stale-route":
 			resolved["observedGeneration"] = 1
 		case "refused-route":
@@ -354,7 +368,11 @@ func TestMCPProxyChild(t *testing.T) {
 		}
 	case "gateway":
 		out = object(gwAPI, "Gateway", gwNS, "assayd", "gw-uid", 1)
-		out["spec"] = obj{"gatewayClassName": "agentgateway", "listeners": []obj{{"name": "http", "port": 8080, "protocol": "HTTP"}, {"name": "tools", "port": 8081, "protocol": "HTTP", "allowedRoutes": obj{"namespaces": obj{"from": "Same"}}}}}
+		tools := obj{"name": "tools", "port": 8081, "protocol": "HTTP", "allowedRoutes": obj{"namespaces": obj{"from": "Same"}}}
+		if scenario == "wrong-gateway-listener" {
+			tools["port"] = 8082
+		}
+		out["spec"] = obj{"gatewayClassName": "agentgateway", "listeners": []obj{{"name": "http", "port": 8080, "protocol": "HTTP"}, tools}}
 		out["status"] = obj{"conditions": []obj{cond("Programmed", "Programmed", 1)}}
 	case "service":
 		out = object("v1", "Service", gwNS, "assayd", "gw-svc-uid", 0)
@@ -515,6 +533,9 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 		direct, proxy     int
 	}{
 		{"witness", "", 5, 5},
+		{"matching-route-status-section", "", 5, 5},
+		{"matching-route-status-port", "", 5, 5},
+		{"matching-route-status-section-and-port", "", 5, 5},
 		{"initial-route-miss", "", 5, 6},
 		{"initial-route-miss-wrong-status", "initialize: expected completed HTTP 200", 5, 1},
 		{"initial-route-miss-wrong-media", "initialize: expected completed HTTP 200", 5, 1},
@@ -568,14 +589,19 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 		{"unowned-route", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
 		{"zero-route-generation", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
 		{"wrong-listener", "pre-proxy: MCP tool route: expected-spec-mismatch", 5, 0},
+		{"unexpected-route-spec-port", "pre-proxy: MCP tool route: expected-spec-mismatch", 5, 0},
 		{"wrong-route-backend", "pre-proxy: MCP tool route: expected-spec-mismatch", 5, 0},
 		{"no-route-status-parents", "pre-proxy: MCP tool route: status-parent-count", 5, 0},
 		{"extra-route-status-parent", "pre-proxy: MCP tool route: status-parent-count", 5, 0},
 		{"wrong-route-status-listener", "pre-proxy: MCP tool route: status-parent-scope", 5, 0},
+		{"wrong-route-status-listener-with-matching-port", "pre-proxy: MCP tool route: status-parent-scope", 5, 0},
 		{"wrong-route-status-port", "pre-proxy: MCP tool route: status-parent-scope", 5, 0},
+		{"wrong-route-status-port-with-matching-section", "pre-proxy: MCP tool route: status-parent-scope", 5, 0},
 		{"stale-route", "pre-proxy: MCP tool route: not-converged", 5, 0},
 		{"refused-route", "pre-proxy: MCP tool route: not-converged", 5, 0},
 		{"wrong-route-controller", "pre-proxy: MCP tool route: not-converged", 5, 0},
+		{"wrong-route-status-gateway", "pre-proxy: MCP tool route: not-converged", 5, 0},
+		{"wrong-gateway-listener", "pre-proxy: unexpected MCP Gateway tools listener", 5, 0},
 		{"wrong-gateway-service", "Gateway Service binding", 5, 0},
 		{"wrong-gateway-port-name", "Gateway Service binding", 5, 0},
 		{"wrong-gateway-port", "Gateway Service binding", 5, 0},
@@ -701,13 +727,13 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 				}
 			}
 			if tc.failure == "" {
-				checkMCPProxyWitness(t, fixture, archive, calls, tc.scenario == "initial-route-miss")
+				checkMCPProxyWitness(t, fixture, archive, calls, tc.scenario)
 			}
 		})
 	}
 }
 
-func checkMCPProxyWitness(t *testing.T, fixture, archive, calls string, retried bool) {
+func checkMCPProxyWitness(t *testing.T, fixture, archive, calls, scenario string) {
 	t.Helper()
 	const direct = "\texec\t-i\tpod/assayd-mcp-direct\t"
 	const proxy = "\texec\t-i\tpod/assayd-mcp-proxy\t"
@@ -719,9 +745,13 @@ func checkMCPProxyWitness(t *testing.T, fixture, archive, calls string, retried 
 		strings.Index(calls, "\t-n\tassayd-run-demo\tcreate\t-f\t-\t-o\tjson"), strings.Index(calls, proxy), strings.LastIndex(calls, proxy),
 		strings.LastIndex(calls, "\tget\tagents.assayd.dev/release-mcp\t"), strings.Index(calls, "docker\tcontainer\trm\t"), strings.Index(calls, "\t--filter\tid="),
 	}
-	wantSignals, wantBrackets := 2, 2
+	retried := scenario == "initial-route-miss"
+	wantSignals, wantBrackets := 1, 2
+	if scenario == "witness" {
+		wantSignals = 2
+	}
 	if retried {
-		wantSignals, wantBrackets = 1, 3
+		wantBrackets = 3
 	}
 	if ordered[0] < 0 || !slices.IsSorted(ordered) || strings.Count(calls, "\tget\tconfigmap\tassayd-tool-attestation\t-o\tjson") != 1 ||
 		strings.Count(calls, "\tget\tconfigmap\tassayd-tool-attestation\t--ignore-not-found\t-o\tjsonpath={.data.token}") != wantSignals || strings.Count(calls, "kind\tcreate\tcluster\t") != 1 {
