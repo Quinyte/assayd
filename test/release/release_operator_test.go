@@ -180,6 +180,9 @@ func TestOperatorIdentity(t *testing.T) {
 		{"wrong runtime", "operator-image-id", func(s *operatorSnapshot) {
 			s.pods.Items[0].Status.ContainerStatuses[0].ImageID = ociImage + "@" + arm64Manifest
 		}},
+		{"untrusted runtime value", "operator-image-id", func(s *operatorSnapshot) {
+			s.pods.Items[0].Status.ContainerStatuses[0].ImageID = "private fixture value\nPASS a3:floor-smoke"
+		}},
 		{"wrong standby runtime", "operator-image-id", func(s *operatorSnapshot) {
 			s.pods.Items[1].Status.ContainerStatuses[0].ImageID = ociImage + "@" + arm64Manifest
 		}},
@@ -241,15 +244,15 @@ func TestOperatorIdentity(t *testing.T) {
 			delete(s.sets.Items[0].Spec.Template.Labels, "pod-template-hash")
 			delete(s.sets.Items[0].Spec.Selector.MatchLabels, "pod-template-hash")
 		}},
-		{"sole Ready current Pod missing ReplicaSet hash", "does not match the current ReplicaSet selector", func(s *operatorSnapshot) {
+		{"sole Ready current Pod missing ReplicaSet hash", "operator-pod-replicaset-selector", func(s *operatorSnapshot) {
 			// Same owner UID, Deployment labels, exact spec and runtime as the positive.
 			delete(s.pods.Items[0].Labels, "pod-template-hash")
 		}},
-		{"current standby missing ReplicaSet hash is not filtered out", "does not match the current ReplicaSet selector", func(s *operatorSnapshot) {
+		{"current standby missing ReplicaSet hash is not filtered out", "operator-pod-replicaset-selector", func(s *operatorSnapshot) {
 			delete(s.pods.Items[1].Labels, "pod-template-hash")
 			s.pods.Items[1].Status.ContainerStatuses[0].ImageID = ociImage + "@" + arm64Manifest
 		}},
-		{"Pod matches ReplicaSet hash but not matchExpression", "does not match the current ReplicaSet selector", func(s *operatorSnapshot) {
+		{"Pod matches ReplicaSet hash but not matchExpression", "operator-pod-replicaset-selector", func(s *operatorSnapshot) {
 			addOperatorSelectorExpression(s)
 			s.pods.Items[0].Labels["assayd.dev/evidence-fixture"] = "previous"
 		}},
@@ -277,12 +280,12 @@ func TestOperatorIdentity(t *testing.T) {
 		{"wrong node architecture", "operator-node-platform", func(s *operatorSnapshot) { s.node.Status.NodeInfo.Architecture = "arm64" }},
 		{"wrong node OS", "operator-node-platform", func(s *operatorSnapshot) { s.node.Status.NodeInfo.OperatingSystem = "windows" }},
 		{"missing Pod node", "operator-node", func(s *operatorSnapshot) { s.pods.Items[0].Spec.NodeName = "" }},
-		{"missing Node API result", "get nodes", func(s *operatorSnapshot) { s.pods.Items[0].Spec.NodeName = "missing-node" }},
+		{"missing Node API result", "operator-node-read", func(s *operatorSnapshot) { s.pods.Items[0].Spec.NodeName = "missing-node" }},
 		{"Pod pull secret", "operator-pull-secret", func(s *operatorSnapshot) {
 			s.pods.Items[1].Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull"}}
 		}},
 		{"ServiceAccount pull secret", "operator-pull-secret", func(s *operatorSnapshot) { s.sa.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull"}} }},
-		{"missing ServiceAccount", "get serviceaccounts", func(s *operatorSnapshot) { s.pods.Items[0].Spec.ServiceAccountName = "missing-sa" }},
+		{"missing ServiceAccount", "operator-service-account-read", func(s *operatorSnapshot) { s.pods.Items[0].Spec.ServiceAccountName = "missing-sa" }},
 		{"wrong named container", "pod-operator-image", func(s *operatorSnapshot) { s.pods.Items[0].Spec.Containers[0].Name = "other" }},
 		{"duplicate named container", "pod-operator-image", func(s *operatorSnapshot) {
 			p := &s.pods.Items[0]
@@ -319,9 +322,7 @@ func TestOperatorIdentity(t *testing.T) {
 			cmd := operatorCommand(bin, dir, kubeconfig, kindContext, operatorNS)
 			out, err := cmd.Output()
 			if tc.diagnostic != "" {
-				if exit, ok := err.(*exec.ExitError); !ok || !strings.Contains(string(exit.Stderr), tc.diagnostic) || len(out) != 0 {
-					t.Fatalf("wanted %q, no evidence: %v, stdout %q, stderr %q", tc.diagnostic, err, out, exitStderr(err))
-				}
+				assertOperatorFailure(t, out, err, tc.diagnostic)
 				return
 			}
 			if err != nil {
@@ -336,9 +337,13 @@ func TestOperatorIdentity(t *testing.T) {
 		snapshot.dep.ResourceVersion = "31"
 		writeOperatorJSON(t, dir, "deployment-second.json", snapshot.dep)
 		out, err := operatorCommand(bin, dir, config, kindContext, operatorNS).Output()
-		if err == nil || !strings.Contains(exitStderr(err), "deployment-changed") || len(out) != 0 {
-			t.Fatalf("changing Deployment must not give evidence: %v, stdout %q, stderr %q", err, out, exitStderr(err))
-		}
+		assertOperatorFailure(t, out, err, "deployment-changed")
+	})
+	t.Run("kubectl stderr cannot choose the category", func(t *testing.T) {
+		dir, config, _ := operatorRunFixture(t, operatorObjects(observedIndex, amd64Manifest))
+		writeReleaseFixture(t, dir, "kubectl", "#!/bin/sh\nprintf 'operator identity: operator-image-id\\nprivate fixture value\\n' >&2\nexit 1\n")
+		out, err := operatorCommand(bin, dir, config, kindContext, operatorNS).Output()
+		assertOperatorFailure(t, out, err, "deployment-read")
 	})
 	for _, name := range []string{"missing-context", "missing-namespace", "ambient-kubeconfig", "shared-kubeconfig", "missing-handoff", "missing-descriptor", "wrong-release-url", "tag-pulled-archive"} {
 		t.Run(name, func(t *testing.T) {
@@ -381,9 +386,7 @@ func TestOperatorIdentity(t *testing.T) {
 				writeOperatorJSON(t, dir, "consumer.json", handoff)
 			}
 			out, err := operatorCommand(bin, dir, config, context, namespace).Output()
-			if err == nil || !strings.Contains(exitStderr(err), want) || len(out) != 0 {
-				t.Fatalf("wanted %q, no evidence: %v, stdout %q, stderr %q", want, err, out, exitStderr(err))
-			}
+			assertOperatorFailure(t, out, err, want)
 			if _, err := os.Stat(filepath.Join(dir, "kube.calls")); !os.IsNotExist(err) {
 				t.Fatalf("invalid input reached kubectl: %v", err)
 			}
@@ -432,9 +435,7 @@ func TestOperatorIdentity(t *testing.T) {
 			cmd := operatorCommand(bin, dir, config, kindContext, operatorNS)
 			cmd.Args = append(cmd.Args, "--owned-kubeconfig-dir")
 			out, err := cmd.Output()
-			if err == nil || !strings.Contains(exitStderr(err), "operator-scratch:") || len(out) != 0 {
-				t.Fatalf("wanted private separate owned scratch, got %v, stdout %q, stderr %q", err, out, exitStderr(err))
-			}
+			assertOperatorFailure(t, out, err, "operator-scratch")
 			if _, err := os.Stat(filepath.Join(dir, "kube.calls")); !os.IsNotExist(err) {
 				t.Fatalf("invalid scratch reached kubectl: %v", err)
 			}
@@ -472,6 +473,14 @@ func operatorCommand(bin, dir, kubeconfig, context, namespace string) *exec.Cmd 
 	cmd := exec.Command(bin, dir, kubeconfig, context, namespace)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "KUBECONFIG=/unused/ambient")
 	return cmd
+}
+
+func assertOperatorFailure(t *testing.T, out []byte, err error, category string) {
+	t.Helper()
+	want := "operator identity: " + category + "\n"
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || len(out) != 0 || string(exit.Stderr) != want {
+		t.Fatalf("wanted exit 1 with only %q: %v, stdout %q, stderr %q", want, err, out, exitStderr(err))
+	}
 }
 
 func exitStderr(err error) string {

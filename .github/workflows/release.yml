@@ -282,7 +282,8 @@ jobs:
 
   record:
     name: record what was published
-    runs-on: ubuntu-latest
+    # Match the verifier and finalizer: the tag fetch requires GNU timeout.
+    runs-on: ubuntu-24.04
     needs: [image, chart]
     permissions:
       contents: read
@@ -314,34 +315,23 @@ jobs:
             echo '::error::release record checkout does not match the workflow SHA'
             exit 1
           fi
-          cancel_tag_lookup() {
-            trap '' INT TERM
-            local pid
-            # The lookup is this step's only background job. Read the job
-            # table even if cancellation lands before the first wait.
-            pid=$(jobs -p)
-            if [ -n "$pid" ]; then
-              # Bash can defer TERM while it is in a command substitution.
-              # Stop only the worker; a curl already in flight stays bounded.
-              kill -KILL "$pid" 2>/dev/null || :
-              wait "$pid" 2>/dev/null || :
-            fi
-            exit "$1"
-          }
-          tag_commit_file='' pending_cancel='' allocation_status=0
-          trap 'if [ -n "$tag_commit_file" ]; then rm -f -- "$tag_commit_file"; fi' EXIT
+          scratch='' pending_cancel='' allocation_status=0
+          umask 077
+          trap 'if [ -n "$scratch" ]; then (trap "" INT TERM; rm -rf -- "$scratch"); fi' EXIT
           # During mktemp, defer cancellation until its path can be cleaned up.
           trap 'pending_cancel=130' INT
           trap 'pending_cancel=143' TERM
-          tag_commit_file=$(mktemp "${TMPDIR:-/tmp}/assayd-release-tag.XXXXXXXX") || allocation_status=$?
-          trap 'cancel_tag_lookup 130' INT
-          trap 'cancel_tag_lookup 143' TERM
+          scratch=$(trap '' INT TERM; mktemp -d "${TMPDIR:-/tmp}/assayd-release-tag.XXXXXXXX") || allocation_status=$?
+          trap '_release_cancel_lookup 130' INT
+          trap '_release_cancel_lookup 143' TERM
           [ -z "$pending_cancel" ] || exit "$pending_cancel"
           [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
-          # Do not run the whole lookup in a command substitution: killing
-          # this step could orphan that shell and let it start another hop.
-          public_tag_commit "$tag" >"$tag_commit_file" &
-          if ! wait "$!" || [ "$(<"$tag_commit_file")" != "$COMMIT" ]; then
+          # Own the lookup shell group even if cancellation interrupts wait.
+          if ! _release_run_lookup public_tag_commit "$tag" "$scratch" >"$scratch/commit"; then
+            echo '::error::release record could not resolve the public Git tag'
+            exit 1
+          fi
+          if [ "$(<"$scratch/commit")" != "$COMMIT" ]; then
             echo '::error::release record public tag does not match the workflow SHA'
             exit 1
           fi
@@ -395,4 +385,4 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          hack/release-finalize.sh "$PRODUCED" "$VERIFIED" "$tag" "$GITHUB_SHA" "$GITHUB_RUN_ID" "docs/release-notes/$tag.md"
+          exec hack/release-finalize.sh "$PRODUCED" "$VERIFIED" "$tag" "$GITHUB_SHA" "$GITHUB_RUN_ID" "docs/release-notes/$tag.md"

@@ -149,8 +149,23 @@ chart: ## render the chart and hold it to the doctrine (pods, stateful deps, RBA
 
 # The full release fixture suite has taken over 10 minutes locally. Keep the
 # package budget separate from the launcher's per-operation deadlines.
+# A stale -run subtest can pass its parent without running the required case.
 release-workflow: ## a dispatch publishes only the tag it was started from; nothing publishes after a refusal
 	go test ./test/release/... -count=1 -timeout=15m
+	@set -euo pipefail; \
+	tmpfile=$$(mktemp); \
+	trap 'rm -f "$$tmpfile"' EXIT; \
+	go test -json ./test/hack/... -count=1 -timeout=5m -run '^TestPublishedFloorInstall$$/^wrong-runtime$$|^TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr$$|^TestPublishedUpgrade$$/^wrong-baseline-runtime$$' \
+		| tee "$$tmpfile" | jq --unbuffered -rj '.Output // empty'; \
+	jq -ers '($$ARGS.positional - [.[] | select(.Action == "pass").Test]) | if length == 0 then "release-workflow: all 8 operator diagnostic cases passed" else error("release-workflow: missing PASS events for " + join(", ") + "; check the focused -run selector and subtest names") end' "$$tmpfile" --args \
+		TestPublishedFloorInstall/wrong-runtime \
+		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/arbitrary_category \
+		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/multiline_stderr \
+		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/unprefixed_category \
+		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/unterminated_category \
+		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/different_exit_status \
+		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/stdout_on_failure \
+		TestPublishedUpgrade/wrong-baseline-runtime
 
 # Vendored CRD schemas for kubeconform (see test/chart/testdata/schemas/README.md).
 # Gateway API v1.6.3 is pinned to match hack/lib.sh GWAPI_VERSION.

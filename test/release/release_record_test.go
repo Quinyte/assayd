@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,7 +15,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 const (
@@ -249,16 +247,7 @@ esac
 			t.Run(tc.name, func(t *testing.T) {
 				dir := releaseFixture(t)
 				scratch := t.TempDir()
-				stubPublicREST(t, dir, modernTag)
-				switch {
-				case tc.wantError == "":
-					writePublicResponse(t, dir, "ref", 200, refResponse(modernTag, "tag", otherCommit))
-					writePublicResponse(t, dir, "object-"+otherCommit, 200, objectResponse(otherCommit, "commit", tc.remote))
-				case tc.remote == "":
-					writePublicResponse(t, dir, "ref", 404, "")
-				default:
-					writePublicResponse(t, dir, "ref", 200, refResponse(modernTag, "commit", tc.remote))
-				}
+				stubTagGit(t, dir, modernTag, tc.remote)
 				got, err := runRecordScript(t, dir, s.Run, "REPOSITORY="+tc.repo, "REF="+tc.ref, "HEAD_COMMIT="+tc.head,
 					"COMMIT="+recordCommit, "VERSION=0.8.0-rc.1", "RUN_ID=42", "CHART_DIGEST="+chartDigest, "IMAGE_DIGEST="+imageDigest, "TMPDIR="+scratch)
 				if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
@@ -328,13 +317,6 @@ func TestReleaseRecordSchema(t *testing.T) {
 func stubPublicREST(t *testing.T, dir, tag string) {
 	t.Helper()
 	writeReleaseFixture(t, dir, "tag", tag)
-	writeReleaseFixture(t, dir, "git", `#!/bin/sh
-if [ "$*" = 'rev-parse --verify HEAD' ] && [ -n "$HEAD_COMMIT" ]; then
-  printf '%s\n' "$HEAD_COMMIT"; exit
-fi
-printf '%s\n' "$*" >> "$(dirname "$0")/git.calls"
-echo 'unexpected public lookup with git' >&2; exit 6
-`)
 	writeReleaseFixture(t, dir, "curl", `#!/bin/sh
 fixture=$(dirname "$0")
 keys=$(env | cut -d= -f1 | grep -Ev '^(PWD|SHLVL|_)$' | sort | tr '\n' ' ')
@@ -352,15 +334,12 @@ printf '%s\n' "$route" >> "$fixture/curl.calls"
 tag=$(cat "$fixture/tag")
 case "$route" in
 "releases/tags/$tag") response=release ;;
-"git/ref/tags/$tag") response=ref ;;
-releases/tags/*|git/ref/tags/*)
+releases/tags/*)
   previous=$(cat "$fixture/previous-tag") || exit 6
   case "$route" in
   "releases/tags/$previous") response=previous-release ;;
-  "git/ref/tags/$previous") response=previous-ref ;;
   *) echo 'unexpected curl route' >&2; exit 6 ;;
   esac ;;
-git/tags/*) response=object-"${route##*/}" ;;
 *) echo 'unexpected curl route' >&2; exit 6 ;;
 esac
 [ -f "$fixture/$response.status" ] || { echo 'unexpected curl response request' >&2; exit 6; }
@@ -384,88 +363,17 @@ func writePublicResponse(t *testing.T, dir, name string, status int, body string
 	writeReleaseFixture(t, dir, name+".status", fmt.Sprint(status))
 }
 
-func refResponse(tag, kind, sha string) string {
-	return fmt.Sprintf(`{"ref":%q,"object":{"type":%q,"sha":%q,"url":"https://sentinel.invalid/ignored"}}`, "refs/tags/"+tag, kind, sha)
-}
-
-func objectResponse(sha, kind, target string) string {
-	return fmt.Sprintf(`{"sha":%q,"object":{"type":%q,"sha":%q,"url":"https://sentinel.invalid/ignored"}}`, sha, kind, target)
-}
-
 func runPublicFixture(t *testing.T, dir, tag, function string, extraEnv ...string) (string, string, error) {
 	t.Helper()
 	writeReleaseFixture(t, dir, ".netrc", "machine api.github.com login sentinel password sentinel\n")
 	writeReleaseFixture(t, dir, ".curlrc", "user = sentinel:sentinel\n")
-	env := []string{"TAG=" + tag, "NETRC=" + filepath.Join(dir, ".netrc"), "CURL_HOME=" + dir,
+	env := []string{"SCRATCH=" + t.TempDir(), "TAG=" + tag, "NETRC=" + filepath.Join(dir, ".netrc"), "CURL_HOME=" + dir,
 		"GH_TOKEN=sentinel", "GITHUB_TOKEN=sentinel", "HTTPS_PROXY=http://sentinel.invalid:1234", "CURL_CA_BUNDLE=sentinel"}
-	cmd := recordScriptCommand(dir, `source hack/release-record.sh; `+function+` "$TAG"`, append(env, extraEnv...)...)
+	cmd := recordScriptCommand(dir, `source hack/release-record.sh; `+function+` "$TAG" "$SCRATCH"`, append(env, extraEnv...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	if _, err := os.Stat(filepath.Join(dir, "git.calls")); !os.IsNotExist(err) {
-		t.Errorf("public path invoked Git (expected curl only): %v", err)
-	}
 	return stdout.String(), stderr.String(), err
-}
-
-func TestPublicTagCommitREST(t *testing.T) {
-	annotated := refResponse(modernTag, "tag", otherCommit)
-	otherTag := strings.Repeat("a", 40)
-	cases := []struct {
-		name, ref, want, diagnostic string
-		status                      int
-		objects                     map[string]string
-		calls                       []string
-	}{
-		{"lightweight", refResponse(modernTag, "commit", recordCommit), recordCommit, "", 200, nil, nil},
-		{"annotated", annotated, recordCommit, "", 200,
-			map[string]string{otherCommit: objectResponse(otherCommit, "commit", recordCommit)}, []string{otherCommit}},
-		{"nested annotated", annotated, recordCommit, "", 200,
-			map[string]string{otherCommit: objectResponse(otherCommit, "tag", otherTag), otherTag: objectResponse(otherTag, "commit", recordCommit)}, []string{otherCommit, otherTag}},
-		{"wrong exact ref", refResponse(modernTag+"0", "commit", recordCommit), "", "exact public tag", 200, nil, nil},
-		{"nested ref", refResponse("x/"+modernTag, "commit", recordCommit), "", "exact public tag", 200, nil, nil},
-		{"multiple ref documents", annotated + "\n" + annotated, "", "exact public tag", 200, nil, nil},
-		{"prefix matches array", "[" + annotated + "]", "", "exact public tag", 200, nil, nil},
-		{"wrong ref object type", refResponse(modernTag, "tree", recordCommit), "", "exact public tag", 200, nil, nil},
-		{"nonhex tag object SHA", refResponse(modernTag, "tag", "../"+otherCommit), "", "exact public tag", 200, nil, nil},
-		{"missing ref", "", "", "exact public tag", 404, nil, nil},
-		{"rate limit", "", "", "exact public tag", 403, nil, nil},
-		{"bounded timeout", refResponse(modernTag, "commit", recordCommit), "", "exact public tag", 28, nil, nil},
-		{"JSON redirect", refResponse(modernTag, "commit", recordCommit), "", "exact public tag", 301, nil, nil},
-		{"wrong annotated object SHA", annotated, "", "invalid annotated public tag object", 200,
-			map[string]string{otherCommit: objectResponse(otherTag, "commit", recordCommit)}, []string{otherCommit}},
-		{"annotated object is not a commit or tag", annotated, "", "invalid annotated public tag object", 200,
-			map[string]string{otherCommit: objectResponse(otherCommit, "blob", recordCommit)}, []string{otherCommit}},
-		{"annotated commit SHA has trailing newline", annotated, "", "invalid annotated public tag object", 200,
-			map[string]string{otherCommit: objectResponse(otherCommit, "commit", recordCommit+"\n")}, []string{otherCommit}},
-		{"annotations stop after four requests", annotated, "", "chain exceeds four objects", 200,
-			map[string]string{otherCommit: objectResponse(otherCommit, "tag", otherCommit)}, []string{otherCommit, otherCommit, otherCommit, otherCommit}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := releaseFixture(t)
-			stubPublicREST(t, dir, modernTag)
-			writePublicResponse(t, dir, "ref", tc.status, tc.ref)
-			for sha, body := range tc.objects {
-				writePublicResponse(t, dir, "object-"+sha, 200, body)
-			}
-			out, stderr, err := runPublicFixture(t, dir, modernTag, "public_tag_commit")
-			if tc.diagnostic != "" {
-				if err == nil || out != "" || !strings.Contains(stderr, tc.diagnostic) || strings.Contains(stderr, "unexpected ") {
-					t.Errorf("want failure naming %q without stdout: %v stdout=%q stderr=%q", tc.diagnostic, err, out, stderr)
-				}
-			} else if err != nil || out != tc.want+"\n" {
-				t.Errorf("expected exact commit %s: %v stdout=%q stderr=%q", tc.want, err, out, stderr)
-			}
-			want := "git/ref/tags/" + modernTag + "\n"
-			for _, sha := range tc.calls {
-				want += "git/tags/" + sha + "\n"
-			}
-			if calls := readReleaseFixture(t, dir, "curl.calls"); calls != want {
-				t.Errorf("unexpected public requests: got %q want %q", calls, want)
-			}
-		})
-	}
 }
 
 func copyReleaseNotesFixture(t *testing.T, dir string) {
@@ -537,6 +445,8 @@ func TestReadPublicReleaseRecord(t *testing.T) {
 		{"stable marked prerelease", old, legacy, "release metadata", 200, func(m map[string]any) { m["prerelease"] = true }},
 		{"404", modernTag, "", "could not read public release", 404, nil},
 		{"403", modernTag, "", "could not read public release", 403, nil},
+		{"redirect with matching metadata", modernTag, body, "could not read public release", 301, nil},
+		{"transport fails after valid metadata", modernTag, body, "could not read public release", 28, nil},
 		{"tag moved", modernTag, block(strings.Replace(record, recordCommit, otherCommit, 1)), "invalid release record", 200, nil},
 		{"invalid tag before any read", "v0.8.0/../latest", "", "invalid release tag", 200, nil},
 	}
@@ -547,11 +457,7 @@ func TestReadPublicReleaseRecord(t *testing.T) {
 			dir := releaseFixture(t)
 			stubPublicREST(t, dir, tc.tag)
 			copyReleaseNotesFixture(t, dir)
-			writePublicResponse(t, dir, "ref", 200, refResponse(tc.tag, "commit", recordCommit))
-			if tc.tag == old {
-				writePublicResponse(t, dir, "ref", 200, refResponse(tc.tag, "tag", otherCommit))
-				writePublicResponse(t, dir, "object-"+otherCommit, 200, objectResponse(otherCommit, "commit", recordCommit))
-			}
+			stubTagGit(t, dir, tc.tag, recordCommit)
 			m := map[string]any{"tag_name": tc.tag, "draft": false, "prerelease": tc.tag == modernTag, "target_commitish": otherCommit, "body": tc.body}
 			if tc.alter != nil {
 				tc.alter(m)
@@ -562,6 +468,18 @@ func TestReadPublicReleaseRecord(t *testing.T) {
 			}
 			writePublicResponse(t, dir, "release", tc.status, string(b))
 			out, stderr, err := runPublicFixture(t, dir, tc.tag, "read_public_release_record", cacheEnv...)
+			wantGit := "refs/tags/" + tc.tag + "\n"
+			if tc.status != 200 || tc.wantError == "release metadata" || tc.wantError == "invalid release tag" {
+				wantGit = ""
+			}
+			if got := readReleaseFixture(t, dir, "tag.calls"); got != wantGit {
+				t.Errorf("Git tag lookups = %q, want %q", got, wantGit)
+			}
+			if tc.wantError != "invalid release tag" {
+				if got := readReleaseFixture(t, dir, "curl.calls"); got != "releases/tags/"+tc.tag+"\n" {
+					t.Errorf("expected only exact Release metadata from REST, got %q", got)
+				}
+			}
 			if tc.wantError != "" {
 				if err == nil || out != "" || !strings.Contains(stderr, tc.wantError) || strings.Contains(stderr, "unexpected ") {
 					t.Errorf("public release did not fail for %q without stdout: %v stdout=%q stderr=%q", tc.wantError, err, out, stderr)
@@ -598,15 +516,14 @@ func TestRecordStepScratchAllocation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := releaseFixture(t)
 			scratch := t.TempDir()
-			stubPublicREST(t, dir, modernTag)
-			writePublicResponse(t, dir, "ref", 200, refResponse(modernTag, "commit", recordCommit))
+			stubTagGit(t, dir, modernTag, recordCommit)
 			writeReleaseFixture(t, dir, "mktemp", `#!/bin/sh
 set -eu
-[ "$#" = 1 ] && [ "$1" = "$TMPDIR/assayd-release-tag.XXXXXXXX" ] || exit 6
+[ "$#" = 2 ] && [ "$1" = -d ] && [ "$2" = "$TMPDIR/assayd-release-tag.XXXXXXXX" ] || exit 6
 touch "$STUB_DIR/mktemp.called"
 if [ -n "$ALLOC_SIGNAL" ]; then
   path="$TMPDIR/assayd-release-tag.fixture"
-  (set -C; : > "$path")
+  mkdir "$path"
   kill -s "$ALLOC_SIGNAL" "$RECORD_STEP_PID"
   sleep 0.1
   printf '%s\n' "$path"
@@ -628,7 +545,10 @@ exit "$ALLOC_STATUS"
 			if got != "" {
 				t.Errorf("interrupted or failed allocation wrote to the step log: %q", got)
 			}
-			for _, name := range []string{"curl.calls", "output", "release-record.json", "summary"} {
+			if got := readReleaseFixture(t, dir, "tag.calls"); got != "" {
+				t.Errorf("interrupted or failed allocation started Git: %q", got)
+			}
+			for _, name := range []string{"output", "release-record.json", "summary"} {
 				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 					t.Errorf("interrupted or failed allocation reached %s: %v", name, err)
 				}
@@ -646,74 +566,14 @@ func TestRecordStepCancelsPublicTagLookup(t *testing.T) {
 		t.Run(signal.String(), func(t *testing.T) {
 			dir := releaseFixture(t)
 			scratch := t.TempDir()
-			stubPublicREST(t, dir, modernTag)
-			writePublicResponse(t, dir, "ref", 200, refResponse(modernTag, "tag", otherCommit))
-			writePublicResponse(t, dir, "object-"+otherCommit, 200, objectResponse(otherCommit, "commit", recordCommit))
-			writeReleaseFixture(t, dir, "hold-ref", "")
-			out, writer, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = out.Close() }()
-			defer func() { _ = writer.Close() }()
+			stubTagGit(t, dir, modernTag, recordCommit)
 			cmd := recordScriptCommand(dir, s.Run, "REPOSITORY=Quinyte/assayd", "REF=refs/tags/"+modernTag, "HEAD_COMMIT="+recordCommit,
 				"COMMIT="+recordCommit, "VERSION=0.8.0-rc.1", "RUN_ID=42", "CHART_DIGEST="+chartDigest, "IMAGE_DIGEST="+imageDigest, "TMPDIR="+scratch)
-			// Pass the pipe directly so Wait observes the step's exit, not
-			// inherited descriptors that an orphaned lookup still holds.
-			cmd.Stdout, cmd.Stderr = writer, writer
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.Close(); err != nil {
-				t.Errorf("close parent copy of step output: %v", err)
-			}
-			waited := make(chan error, 1)
-			go func() { waited <- cmd.Wait() }()
-			resume := filepath.Join(dir, "resume-ref")
-			t.Cleanup(func() { _ = os.WriteFile(resume, nil, 0o600) })
-			deadline := time.Now().Add(4 * time.Second)
-			for {
-				if _, err := os.Stat(filepath.Join(dir, "entered-ref")); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					_ = cmd.Process.Kill()
-					t.Fatal("record step did not initiate the ref lookup")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			if err := cmd.Process.Signal(signal); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case err := <-waited:
-				exit, ok := err.(*exec.ExitError)
-				if !ok || (exit.ExitCode() != 128+int(signal) && exit.Sys().(syscall.WaitStatus).Signal() != signal) {
-					t.Errorf("caller did not preserve %s cancellation: %v", signal, err)
-				}
-			case <-time.After(4 * time.Second):
-				_ = cmd.Process.Kill()
-				t.Error("caller did not exit while its current request was still held")
-			}
-			// Give an in-flight request its normal response *after* the caller
-			// exits, then drain every descendant before counting requests.
-			writeReleaseFixture(t, dir, "resume-ref", "")
-			if err := out.SetReadDeadline(time.Now().Add(4 * time.Second)); err != nil {
-				t.Fatal(err)
-			}
-			if log, err := io.ReadAll(out); err != nil {
-				t.Fatalf("lookup descendants did not drain: %v\n%s", err, log)
-			}
-			if calls := readReleaseFixture(t, dir, "curl.calls"); calls != "git/ref/tags/"+modernTag+"\n" {
-				t.Errorf("cancelled caller started a follow-on request: %q", calls)
-			}
+			cancelHeldTagFetch(t, cmd, dir, scratch, modernTag, signal)
 			for _, name := range []string{"output", "release-record.json", "summary"} {
 				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 					t.Errorf("cancelled caller wrote %s: %v", name, err)
 				}
-			}
-			if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
-				t.Errorf("cancelled caller left lookup scratch: %v, %v", files, err)
 			}
 		})
 	}
@@ -730,7 +590,7 @@ func TestReleaseNotesParserUsesSourcedRoot(t *testing.T) {
 			dir := releaseFixture(t)
 			other := releaseFixture(t)
 			stubPublicREST(t, dir, modernTag)
-			writePublicResponse(t, dir, "ref", 200, refResponse(modernTag, "commit", recordCommit))
+			stubTagGit(t, dir, modernTag, recordCommit)
 			body, err := json.Marshal(map[string]any{"tag_name": modernTag, "draft": false, "prerelease": true,
 				"body": "```assayd-release-record-v1\n" + record + "\n```"})
 			if err != nil {

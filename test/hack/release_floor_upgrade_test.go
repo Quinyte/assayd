@@ -178,6 +178,7 @@ func TestPublishedUpgrade(t *testing.T) {
 		apply, upgrade       bool
 	}{
 		{"complete", "", true, true},
+		{"wrong-baseline-runtime", "verify running upgrade operator for v0.7.0: operator-image-id: exit status 1", false, false},
 		{"history-pending", "latest deployed assayd Helm revision 1", false, false},
 		{"namespace-omitted", "omits stored Namespace extra-owned", false, false},
 		{"empty-stored", "namespace gate stored release", false, false},
@@ -218,6 +219,11 @@ func TestPublishedUpgrade(t *testing.T) {
 			fixture, scratch, checkout, socket, docker := mcpFixtureSetup(t, tc.scenario)
 			target, baseline, targetArchive, oldArchive := upgradeHandoffs(t, fixture, compiled, tc.scenario)
 			upgradeToolStubs(t, fixture, targetArchive, oldArchive, tc.scenario)
+			if tc.scenario == "wrong-baseline-runtime" {
+				path := filepath.Join(fixture, "old-pods.json")
+				pods := readMCPTestFile(t, path)
+				writeFloorFile(t, path, bytes.Replace(pods, []byte(upgradeBaselineAMD64), []byte("sha256:"+strings.Repeat("c", 64)), 1), 0o600)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, filepath.Join(tools, "release-floor"), "upgrade", target, baseline, checkout, socket)

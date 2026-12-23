@@ -158,7 +158,7 @@ func verifyGitFixture(t *testing.T, tag, ref, fetched, tree, doc string) string 
 	t.Helper()
 	dir := t.TempDir()
 	stubPublicREST(t, dir, tag)
-	writePublicResponse(t, dir, "ref", 200, refResponse(tag, "commit", ref))
+	stubTagGit(t, dir, tag, ref)
 	writeReleaseFixture(t, dir, "source.commit", fetched)
 	writeReleaseFixture(t, dir, "source.doc", doc)
 	writeReleaseFixture(t, dir, "git.calls", "")
@@ -204,6 +204,7 @@ func verifyGitFixture(t *testing.T, tag, ref, fetched, tree, doc string) string 
 	writeReleaseFixture(t, dir, "git", `#!/bin/sh
 set -eu
 fixture=$(dirname "$0")
+case "${2:-}" in */tag-lookup/repo) exec "$fixture/tag-git" "$@" ;; esac
 keys=$(env | cut -d= -f1 | grep -Ev '^(PWD|SHLVL|_)$' | sort | tr '\n' ' ')
 [ "$keys" = 'GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_TERMINAL_PROMPT HOME LC_ALL PATH XDG_CONFIG_HOME ' ] &&
   [ "$GIT_CONFIG_GLOBAL" = /dev/null ] && [ "$GIT_CONFIG_NOSYSTEM" = 1 ] && [ "$GIT_TERMINAL_PROMPT" = 0 ] &&
@@ -268,7 +269,7 @@ func TestTaggedFetchHasHardDeadline(t *testing.T) {
 			writeReleaseFixture(t, dir, "gtimeout", `#!/bin/sh
 set -eu
 fixture=$(dirname "$0")
-if [ "$1" != --version ]; then
+if [ "$1" = --verbose ]; then
   printf '%s\n' "$@" > "$fixture/timeout.args"
 fi
 exec "$(cat "$fixture/real-timeout")" "$@"
@@ -301,7 +302,20 @@ exec "$(cat "$fixture/real-timeout")" "$@"
 
 func TestTaggedFetchRequiresGNUDeadline(t *testing.T) {
 	dir := verifyGitFixture(t, modernTag, recordCommit, recordCommit, "file", "install guide")
-	writeReleaseFixture(t, dir, "gtimeout", "#!/bin/sh\nprintf '%s\\n' 'incompatible timeout'\n")
+	// Reject the source timer after the independent public tag lookup.
+	deadline, err := exec.LookPath("gtimeout")
+	if err != nil {
+		deadline, err = exec.LookPath("timeout")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReleaseFixture(t, dir, "gtimeout", `#!/bin/sh
+if [ "$1" = --version ] && [ -f "${0%/*}/tag.validation" ]; then
+  printf '%s\n' 'incompatible timeout'; exit
+fi
+exec "`+deadline+`" "$@"
+`)
 	got, err := runVerifier(t, dir, `source "$VERIFIER"; load_tagged_inputs "$TAG" "$COMMIT" "$PWD/target"`, "TAG="+modernTag, "COMMIT="+recordCommit)
 	if err == nil || !strings.Contains(got, "GNU coreutils timeout is required") {
 		t.Errorf("without a compatible deadline the Git fetch must not start, got %v\n%s", err, got)
@@ -373,9 +387,10 @@ func TestReleaseParsersFailOfflineWithColdModuleCache(t *testing.T) {
 			stubPublicREST(t, dir, modernTag)
 			body := "```assayd-release-record-v1\n" + expectedRecord(modernTag, `"42"`) + "\n```\n"
 			writePublicResponse(t, dir, "release", 200, fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":true,"body":%q}`, modernTag, body))
-			writePublicResponse(t, dir, "ref", 200, refResponse(modernTag, "commit", recordCommit))
+			stubTagGit(t, dir, modernTag, recordCommit)
 			writeReleaseFixture(t, dir, "install.md", pathA+pinMarker+bashFence(pinPull))
 			writeReleaseFixture(t, dir, "git", `#!/bin/sh
+case "${2:-}" in */tag-lookup/repo) exec "${0%/*}/tag-git" "$@" ;; esac
 printf 'Git must not run for an offline parser\n' >> "$(dirname "$0")/git.calls"
 exit 6
 `)

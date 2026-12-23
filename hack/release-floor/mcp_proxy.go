@@ -390,10 +390,20 @@ func (r runner) mcpToolPublication(ctx context.Context, gw controller.GatewayCon
 	wantRoute.Spec.Rules[0].BackendRefs[0].Weight = new(int32(1)) // Gateway API defaults this field.
 	if json.Unmarshal(out, &route) != nil || route.APIVersion != "gateway.networking.k8s.io/v1" || route.Kind != "HTTPRoute" ||
 		!mcpObjectMatches(route.ObjectMeta, gw.Namespace, name, tp.RouteUID) || route.Generation <= 0 ||
-		!maps.Equal(route.Labels, wantRoute.Labels) || !reflect.DeepEqual(route.Spec, wantRoute.Spec) ||
-		len(route.Status.Parents) != 1 || route.Status.Parents[0].ParentRef.SectionName != nil || route.Status.Parents[0].ParentRef.Port != nil ||
-		controller.CheckToolRouteStatus(&route, gw) != controller.ToolRouteConverged {
-		return result, fmt.Errorf("unexpected MCP tool route binding or current status")
+		!maps.Equal(route.Labels, wantRoute.Labels) {
+		return result, fmt.Errorf("MCP tool route: identity-or-labels")
+	}
+	if !reflect.DeepEqual(route.Spec, wantRoute.Spec) {
+		return result, fmt.Errorf("MCP tool route: expected-spec-mismatch")
+	}
+	if len(route.Status.Parents) != 1 {
+		return result, fmt.Errorf("MCP tool route: status-parent-count")
+	}
+	if parent := route.Status.Parents[0].ParentRef; parent.SectionName != nil || parent.Port != nil {
+		return result, fmt.Errorf("MCP tool route: status-parent-scope")
+	}
+	if controller.CheckToolRouteStatus(&route, gw) != controller.ToolRouteConverged {
+		return result, fmt.Errorf("MCP tool route: not-converged")
 	}
 	out, err = r.mcpKube(ctx, gw.Namespace, "read managed MCP ToolPolicy", readTimeout, nil, "get", "agentgatewaypolicies.agentgateway.dev/"+name, "-o", "json")
 	if err != nil {
