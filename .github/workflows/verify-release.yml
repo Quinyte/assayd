@@ -1,17 +1,8 @@
-# Only the reusable gate can return Release authority to release.yml.
-# Manual runs use an already published exact Release and cannot call a writer.
-name: verify release
+# Disposable branch only. New verifier code exercises existing RC artifacts.
+# It cannot be called by the publisher or emit a release gate verdict.
+name: read-only RC row diagnostic
 
 on:
-  workflow_call:
-    inputs:
-      record:
-        required: true
-        type: string
-    outputs:
-      verified_record:
-        description: Exact same-run record, after all required checks
-        value: ${{ jobs.gate.outputs.verified_record }}
   workflow_dispatch:
     inputs:
       tag:
@@ -29,7 +20,8 @@ permissions:
 
 jobs:
   resolve:
-    name: resolve exact release inputs
+    name: resolve exact release inputs (diagnostic)
+    if: github.repository == 'Quinyte/assayd' && github.ref == 'refs/heads/v08-rc1-row-diagnostic' && inputs.tag == 'v0.8.0-rc.1' && inputs.control == 'none'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -75,10 +67,6 @@ jobs:
           cosign version
 
       - id: resolve
-        env:
-          CALL_RECORD: ${{ inputs.record }}
-          INPUT_TAG: ${{ inputs.tag }}
-          CONTROL: ${{ inputs.control }}
         run: |
           set -euo pipefail
           source hack/release-verify.sh
@@ -92,60 +80,13 @@ jobs:
           trap 'exit "${pending_cancel:-143}"' TERM
           [ -z "$pending_cancel" ] || exit "$pending_cancel"
           [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
-          # A workflow_call inherits github.event_name from its caller, which
-          # can itself be a tag-bound dispatch. Only the call declares record.
-          if [ -n "$CALL_RECORD" ]; then
-            if [ -n "$INPUT_TAG$CONTROL" ]; then
-              echo '::error::invalid inputs to reusable resolve'
-              exit 1
-            fi
-            tag=${GITHUB_REF#refs/tags/}
-            if [ "$GITHUB_REPOSITORY" != Quinyte/assayd ] || [ "$GITHUB_REF" != "refs/tags/$tag" ]; then
-              echo '::error::caller repository or ref does not match the release'
-              exit 1
-            fi
-            record=$(validate_release_record "$CALL_RECORD" "$tag" "$GITHUB_SHA")
-            if [ "$record" != "$CALL_RECORD" ]; then
-              echo '::error::call record is not canonical JSON'
-              exit 1
-            fi
-            if [ "$(jq -er '.run_id' <<< "$record")" != "$GITHUB_RUN_ID" ]; then
-              echo '::error::call record does not match caller run ID'
-              exit 1
-            fi
-          elif [ -n "$INPUT_TAG" ]; then
-            tag=$INPUT_TAG
-            if ! release_tag_valid "$tag"; then
-              echo '::error::invalid release tag'
-              exit 1
-            fi
-            if [ "${CONTROL:-none}" != none ]; then
-              # A control can only report its diagnostic; it cannot supply a
-              # record or continue into provenance, cluster rows, or the gate.
-              if _release_run_launcher /bin/bash -p hack/release-controls.sh "$CONTROL" "$tag"; then
-                echo '::error::seeded control unexpectedly exited zero'
-                exit 2
-              else
-                exit "$?"
-              fi
-            fi
-            if [ "$tag" = v0.7.0 ]; then
-              # Independent historical diagnostic: no copied docs or altered record.
-              if _release_run_launcher hack/release-verify.sh preflight "$tag"; then
-                echo '::error::historical control unexpectedly passed'
-                exit 1
-              else
-                exit "$?"
-              fi
-            fi
-            trap '_release_cancel_lookup 130' INT
-            trap '_release_cancel_lookup 143' TERM
-            _release_run_lookup _release_read_public_record "$tag" "$scratch" > "$scratch/public-record"
-            record=$(<"$scratch/public-record")
-          else
-            echo '::error::no release record or exact tag supplied'
-            exit 1
-          fi
+          # Exact canonical bytes from release-record-50732597436-2. The
+          # target commit is the original RC, not this diagnostic checkout.
+          original='{"chart_digest":"sha256:c65df507f96d656640ba3da97f66e61a5aedb2593f7be8763dd734a7a638586b","commit":"fd76867dd54dc24c45c3b5f642f9e5d783d89d1f","image_digest":"sha256:fe3bea744cff5a70649fcd9f62de6138acb52b000631785d43b145cf53b89ca7","repository":"Quinyte/assayd","run_id":"50732597436","schema":1,"tag":"v0.8.0-rc.1"}'
+          tag=v0.8.0-rc.1
+          record=$(validate_release_record "$original" "$tag" fd76867dd54dc24c45c3b5f642f9e5d783d89d1f)
+          [ "$record" = "$original" ]
+          printf '### Diagnostic only (not a Release verdict)\n\nVerifier checkout: %s · original producer run: 50732597436\n\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
           printf '%s\n' "$record" > "$scratch/record.json"
           # The trusted worker checks exact tagged inputs and artifacts without
@@ -220,8 +161,7 @@ jobs:
           - row: upgrade
             kubectl: v1.35.0
     steps:
-      - &require_provenance
-        name: require SLSA provenance
+      - name: require SLSA provenance
         env:
           RECORD: ${{ needs.resolve.outputs.record }}
           PROVENANCE_RECORD: ${{ needs.resolve.outputs.provenance_record }}
@@ -447,24 +387,3 @@ jobs:
           printf '### Row %s (%s): %s\n\nLauncher run %s, attempt %s\n\n    %s\n' \
             "$ROW" "$tag" "$state" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RECORD" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
-
-  gate:
-    name: gate verified release
-    needs: [resolve, exercise]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      verified_record: ${{ steps.verdict.outputs.verified_record }}
-    steps:
-      - *require_provenance
-
-      - id: verdict
-        env:
-          RECORD: ${{ needs.resolve.outputs.record }}
-        run: |
-          set -euo pipefail
-          test -n "$RECORD"
-          printf '### Release gate passed\n\nLauncher run %s, attempt %s\n\n    %s\n' \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RECORD" >> "$GITHUB_STEP_SUMMARY"
-          printf 'verified_record=%s\n' "$RECORD" >> "$GITHUB_OUTPUT"
