@@ -144,6 +144,9 @@ func TestExerciseUpgradeRequiresExactVerifiedTargetAndBaseline(t *testing.T) {
 				}
 			}
 			if tc.status == 0 {
+				if got := readReleaseFixture(t, dir, "input.json"); got != "not the verified target record\n" {
+					t.Errorf("fixture did not replace the caller's record after target verification: %q", got)
+				}
 				root, err := filepath.EvalSymlinks("../..")
 				if err == nil {
 					root, err = filepath.Abs(root)
@@ -152,8 +155,8 @@ func TestExerciseUpgradeRequiresExactVerifiedTargetAndBaseline(t *testing.T) {
 					t.Fatal(err)
 				}
 				args := strings.Split(strings.TrimSuffix(readReleaseFixture(t, dir, "row.args"), "\n"), "\n")
-				if len(args) != 5 || args[0] != "upgrade" || filepath.Dir(args[1]) != scratch ||
-					args[2] != filepath.Join(args[1], "baseline") || args[3] != root || args[4] != readReleaseFixture(t, dir, "expected-buildkit") {
+				if len(args) != 5 || args[0] != "upgrade" || filepath.Base(args[1]) != "verified" || filepath.Dir(filepath.Dir(args[1])) != scratch ||
+					args[2] != filepath.Join(filepath.Dir(args[1]), "baseline") || args[3] != root || args[4] != readReleaseFixture(t, dir, "expected-buildkit") {
 					t.Errorf("unexpected upgrade executor argv: %q", args)
 				}
 			}
@@ -206,7 +209,7 @@ func TestExerciseUpgradeCancellationDuringBaselineLookup(t *testing.T) {
 		case <-poll.C:
 		}
 	}
-	paths, err := filepath.Glob(filepath.Join(scratch, "*", "consumer.json"))
+	paths, err := filepath.Glob(filepath.Join(scratch, "*", "verified", "consumer.json"))
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("baseline lookup started before the target handoff was published: %v, %v", paths, err)
 	}
