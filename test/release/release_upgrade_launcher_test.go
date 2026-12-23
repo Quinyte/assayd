@@ -55,7 +55,7 @@ func seedLauncherUpgrade(t *testing.T, dir, ociFault, fault string) {
 	}
 	body := "```assayd-release-record-v1\n" + baseline + "\n```\n"
 	writePublicResponse(t, dir, "previous-release", status, fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":false,"body":%q}`, upgradePredecessor, body))
-	writePublicResponse(t, dir, "previous-ref", 200, refResponse(upgradePredecessor, "commit", otherCommit))
+	writeReleaseFixture(t, dir, "previous.commit", otherCommit)
 
 	// Route both full OCI checks through the existing isolated tool fixtures.
 	// Their independently pinned tag and digest arguments must both match.
@@ -88,10 +88,10 @@ exec /bin/mv "$@"
 }
 
 func TestExerciseUpgradeRequiresExactVerifiedTargetAndBaseline(t *testing.T) {
-	const targetRef = "git/ref/tags/" + modernTag + "\n"
+	const targetRef = "refs/tags/" + modernTag + "\n"
 	const previousRelease = "releases/tags/" + upgradePredecessor + "\n"
-	const previousRef = "git/ref/tags/" + upgradePredecessor + "\n"
-	const baselineLookups = targetRef + targetRef + previousRelease + previousRef
+	const previousRef = "refs/tags/" + upgradePredecessor + "\n"
+	const baselineLookups = targetRef + targetRef + previousRef
 	for _, tc := range []struct {
 		name, targetOCI, baselineOCI, fault, rowFault, lookups, baselineCalls, diagnostic string
 		status                                                                            int
@@ -99,7 +99,7 @@ func TestExerciseUpgradeRequiresExactVerifiedTargetAndBaseline(t *testing.T) {
 	}{
 		{name: "success", lookups: baselineLookups, baselineCalls: ociCalls, ran: true},
 		{name: "unverified target stops before baseline", targetOCI: "image-sbom", lookups: targetRef, diagnostic: "signature: image SPDX SBOM", status: 1},
-		{name: "missing predecessor never falls back", fault: "missing predecessor", lookups: targetRef + targetRef + previousRelease, diagnostic: "could not read public release " + upgradePredecessor, status: 1},
+		{name: "missing predecessor never falls back", fault: "missing predecessor", lookups: targetRef + targetRef, diagnostic: "could not read public release " + upgradePredecessor, status: 1},
 		{name: "unverified baseline stops before launch", baselineOCI: "image-sbom", lookups: baselineLookups, baselineCalls: ociCalls, diagnostic: "signature: image SPDX SBOM", status: 1},
 		{name: "absent baseline handoff stops before launch", fault: "missing handoff", lookups: baselineLookups, baselineCalls: ociCalls, diagnostic: "missing verified baseline handoff", status: 1},
 		{name: "no success without a marker", rowFault: "absent-marker", lookups: baselineLookups, baselineCalls: ociCalls, diagnostic: "expected exactly one terminal row marker for upgrade", status: 1, ran: true},
@@ -121,8 +121,15 @@ func TestExerciseUpgradeRequiresExactVerifiedTargetAndBaseline(t *testing.T) {
 			} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != tc.status || out != "" || !strings.HasSuffix(stderr, tc.diagnostic+"\n") {
 				t.Errorf("wanted exit %d, no stdout and diagnostic %q: %v\nstdout: %q\nstderr: %q", tc.status, tc.diagnostic, err, out, stderr)
 			}
-			if got := readReleaseFixture(t, dir, "curl.calls"); got != tc.lookups {
-				t.Errorf("public record/ref lookups = %q, want %q", got, tc.lookups)
+			if got := readReleaseFixture(t, dir, "tag.calls"); got != tc.lookups {
+				t.Errorf("public tag lookups = %q, want %q", got, tc.lookups)
+			}
+			if tc.lookups == targetRef {
+				if _, err := os.Stat(filepath.Join(dir, "curl.calls")); !os.IsNotExist(err) {
+					t.Errorf("unverified target reached Release metadata: %v", err)
+				}
+			} else if got := readReleaseFixture(t, dir, "curl.calls"); got != previousRelease {
+				t.Errorf("expected only the predecessor Release metadata, got %q", got)
 			}
 			if got := readReleaseFixture(t, dir, "oci.calls"); got != ociCalls {
 				t.Errorf("target OCI calls = %q, want %q", got, ociCalls)

@@ -5,21 +5,76 @@
 # This is a terminal manual diagnostic, not a sourceable or reusable gate.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 1
 
+_control_signal() {
+  pending_cancel=${pending_cancel:-$1}
+}
+
+_control_cancel() {
+  _control_signal "$1"
+  _control_exit "$pending_cancel"
+}
+
+_control_remove_scratch() {
+  local cleaner status=0 interrupted_wait=false
+  # A synchronous foreground command can defer both traps until removal
+  # returns. Use an owned job and interruptible wait to latch the first one.
+  trap '_control_signal 130; interrupted_wait=true' INT
+  trap '_control_signal 143; interrupted_wait=true' TERM
+  set -m
+  (set +m; trap '' INT TERM; exec rm -rf -- "$scratch") &
+  cleaner=$!
+  set +m
+  while :; do
+    interrupted_wait=false
+    if wait "$cleaner"; then
+      status=0
+      break
+    else
+      status=$?
+    fi
+    [ "$interrupted_wait" = true ] || break
+  done
+  trap '_control_signal 130' INT
+  trap '_control_signal 143' TERM
+  return "$status"
+}
+
 _control_exit() {
-  trap 'interrupted=true' INT TERM
+  trap '_control_signal 130' INT
+  trap '_control_signal 143' TERM
   trap - EXIT
   local status=$1
   # Wait for the owned removal even when the signal targets the whole group.
-  # A failed removal takes precedence over a pending cancellation or verdict.
-  if [ -n "$scratch" ] && ! (trap '' INT TERM; exec rm -rf -- "$scratch"); then
+  # A removal failure takes diagnostic precedence, not the first signal's status.
+  if [ -n "$scratch" ] && ! _control_remove_scratch; then
     result='release controls: control-setup: could not remove private scratch'
     status=2
-  elif [ "$interrupted" = true ]; then
+  elif [ -n "$pending_cancel" ]; then
     result='release controls: control-setup: interrupted'
-    status=2
   fi
   [ -z "$result" ] || builtin printf '%s\n' "$result" >&2
-  exit "$status"
+  exit "${pending_cancel:-$status}"
+}
+
+_control_cancel_preflight() {
+  _control_signal "$1"
+  _release_cancel_lookup "$pending_cancel"
+}
+
+_control_capture() {
+  local log=$1
+  shift
+  "$@" > /dev/null 2> "$log"
+}
+
+_control_preflight() {
+  local status=0
+  trap '_control_cancel_preflight 130' INT
+  trap '_control_cancel_preflight 143' TERM
+  _release_run_lookup _control_capture "$@" || status=$?
+  trap '_control_cancel 130' INT
+  trap '_control_cancel 143' TERM
+  return "$status"
 }
 
 _control_setup() {
@@ -27,7 +82,7 @@ _control_setup() {
   exit 2
 }
 
-scratch='' interrupted=false result=''
+scratch='' pending_cancel='' result=''
 trap '_control_exit "$?"' EXIT
 
 # Only direct execution or explicit /bin/bash -p protects startup. Checking
@@ -108,7 +163,8 @@ parent=${parent%.}
 [[ "$parent" != *[[:cntrl:]]* ]] || _control_setup 'physical scratch parent must not contain control characters'
 umask 077
 allocation_error='' prefix="${parent%/}/assayd-control."
-trap 'interrupted=true' INT TERM
+trap '_control_signal 130' INT
+trap '_control_signal 143' TERM
 # A foreground group signal also reaches mktemp. Protect only the allocator
 # until it can hand off its path; the outer traps still record the signal.
 if candidate=$(trap '' INT TERM; mktemp -d "${prefix}XXXXXXXX"); then
@@ -123,8 +179,9 @@ else
 fi
 # If a signal arrives before the EXIT handler has armed its own deferral,
 # finish cleanup directly rather than exiting from an already-running EXIT trap.
-trap 'interrupted=true; _control_exit 2' INT TERM
-[ "$interrupted" = false ] || exit 2
+trap '_control_cancel 130' INT
+trap '_control_cancel 143' TERM
+[ -z "$pending_cancel" ] || exit "$pending_cancel"
 [ -z "$allocation_error" ] || _control_setup "$allocation_error"
 verified=$scratch/verified seeded=$scratch/seeded
 mkdir -- "$verified" || _control_setup 'could not prepare baseline directory'
@@ -132,7 +189,7 @@ mkdir -- "$verified" || _control_setup 'could not prepare baseline directory'
 # No record argument: the worker itself reads the anonymous exact public
 # Release, fetches its immutable docs, and verifies the unseeded OCI pair.
 status=0
-_release_preflight_worker "$verified" "$tag" > /dev/null 2> "$scratch/baseline.stderr" || status=$?
+_control_preflight "$scratch/baseline.stderr" _release_preflight_worker "$verified" "$tag" || status=$?
 [ "$status" -eq 0 ] || _control_setup "unseeded source/record/OCI preflight failed (exit $status)"
 printf 'release controls: unseeded source/record/OCI preflight passed for %s\n' "$tag" >&2
 
@@ -164,5 +221,6 @@ fi
 
 record=$(cat -- "$seeded/record.json") || _control_setup 'could not read the seeded record'
 status=0
-diagnostic=$(_release_preflight_check "$seeded" "$tag" "$commit" "$record" "$seeded/target" 2>&1 >/dev/null) || status=$?
+_control_preflight "$scratch/seeded.stderr" _release_preflight_check "$seeded" "$tag" "$commit" "$record" "$seeded/target" || status=$?
+diagnostic=$(<"$scratch/seeded.stderr")
 _control_refusal "$status" "$diagnostic" "$expected" "$guard"

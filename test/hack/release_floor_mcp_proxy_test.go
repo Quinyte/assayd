@@ -286,14 +286,31 @@ func TestMCPProxyChild(t *testing.T) {
 		report := obj{"parentRef": parent, "controllerName": gwController, "conditions": []obj{accepted, resolved}}
 		out["status"] = obj{"parents": []obj{report}}
 		switch scenario {
+		case "wrong-route-version":
+			out["apiVersion"] = "gateway.networking.k8s.io/v1beta1"
+		case "wrong-route-kind":
+			out["kind"] = "GRPCRoute"
+		case "unowned-route":
+			labels["assayd.dev/agent-uid"] = "foreign"
+		case "zero-route-generation":
+			out["metadata"].(obj)["generation"] = 0
+			accepted["observedGeneration"], resolved["observedGeneration"] = 0, 0
 		case "wrong-listener":
 			p["sectionName"] = "http"
 		case "wrong-route-backend":
 			back["name"] = "different"
+		case "no-route-status-parents":
+			out["status"] = obj{"parents": []obj{}}
+		case "extra-route-status-parent":
+			out["status"] = obj{"parents": []obj{report, {"parentRef": parent, "controllerName": "other.dev/controller"}}}
+		case "wrong-route-status-listener":
+			parent["sectionName"] = "tools"
+		case "wrong-route-status-port":
+			parent["port"] = 8081
 		case "stale-route":
 			resolved["observedGeneration"] = 1
-		case "wrong-route-status-listener":
-			parent["sectionName"] = "http"
+		case "refused-route":
+			accepted["status"], accepted["reason"] = "False", "UnsupportedValue"
 		case "wrong-route-controller":
 			report["controllerName"] = "other.dev/controller"
 		case "retry-stale-route":
@@ -371,6 +388,9 @@ func TestMCPProxyChild(t *testing.T) {
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 		t.Fatal(err)
+	}
+	if action == "route" && scenario == "malformed-route" {
+		fmt.Print("private-child-output")
 	}
 	os.Exit(0)
 }
@@ -506,7 +526,7 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 		{"initial-route-miss-exec-failed", "initialize: curl exec failed", 5, 1},
 		{"retry-rotated-attestation", "retry-proxy: MCP Backend attestation changed", 5, 1},
 		{"retry-agent-replaced", "retry-proxy: unexpected gated MCP Agent binding", 5, 1},
-		{"retry-stale-route", "retry-proxy: unexpected MCP tool route binding", 5, 1},
+		{"retry-stale-route", "proxied MCP fixture initialize: retry-proxy: MCP tool route: not-converged", 5, 1},
 		{"retry-route-generation", "MCP publication identity changed before proxy retry", 5, 1},
 		{"retry-pod-replaced", "retry-proxy: fixture Pod identity changed", 5, 1},
 		{"post-init-route-miss", "tools/list: expected completed HTTP 200", 5, 3},
@@ -542,11 +562,20 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 		{"policy-stale", "ToolPolicy binding", 5, 0},
 		{"policy-partial", "ToolPolicy binding", 5, 0},
 		{"policy-checksum", "ToolPolicy binding", 5, 0},
-		{"wrong-listener", "tool route binding", 5, 0},
-		{"wrong-route-backend", "tool route binding", 5, 0},
-		{"stale-route", "tool route binding", 5, 0},
-		{"wrong-route-status-listener", "tool route binding", 5, 0},
-		{"wrong-route-controller", "tool route binding", 5, 0},
+		{"malformed-route", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
+		{"wrong-route-version", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
+		{"wrong-route-kind", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
+		{"unowned-route", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
+		{"zero-route-generation", "pre-proxy: MCP tool route: identity-or-labels", 5, 0},
+		{"wrong-listener", "pre-proxy: MCP tool route: expected-spec-mismatch", 5, 0},
+		{"wrong-route-backend", "pre-proxy: MCP tool route: expected-spec-mismatch", 5, 0},
+		{"no-route-status-parents", "pre-proxy: MCP tool route: status-parent-count", 5, 0},
+		{"extra-route-status-parent", "pre-proxy: MCP tool route: status-parent-count", 5, 0},
+		{"wrong-route-status-listener", "pre-proxy: MCP tool route: status-parent-scope", 5, 0},
+		{"wrong-route-status-port", "pre-proxy: MCP tool route: status-parent-scope", 5, 0},
+		{"stale-route", "pre-proxy: MCP tool route: not-converged", 5, 0},
+		{"refused-route", "pre-proxy: MCP tool route: not-converged", 5, 0},
+		{"wrong-route-controller", "pre-proxy: MCP tool route: not-converged", 5, 0},
 		{"wrong-gateway-service", "Gateway Service binding", 5, 0},
 		{"wrong-gateway-port-name", "Gateway Service binding", 5, 0},
 		{"wrong-gateway-port", "Gateway Service binding", 5, 0},
@@ -559,7 +588,7 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 		{"post-proxy-client-replaced", "MCP client Pod binding", 5, 5},
 		{"post-gateway-service", "MCP publication identity changed", 5, 5},
 		{"post-route-generation", "MCP publication identity changed", 5, 5},
-		{"post-route-replaced", "tool route binding", 5, 5},
+		{"post-route-replaced", "post-proxy: MCP tool route: identity-or-labels", 5, 5},
 		{"post-policy-deleting", "ToolPolicy binding", 5, 5},
 		{"pre-pending-attestation", "attestation changed", 5, 0},
 		{"post-rotated-attestation", "attestation changed", 5, 5},
@@ -622,6 +651,9 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 				}
 			} else if err == nil || len(stdout) != 0 || !strings.Contains(stderr.String(), tc.failure) || ctx.Err() != nil {
 				t.Fatalf("expected %q, got %v: %s", tc.failure, err, &stderr)
+			}
+			if strings.Contains(tc.failure, "MCP tool route:") && stderr.String() != "release floor: "+tc.failure+"\n" {
+				t.Fatal("route diagnostic must contain only the fixed category")
 			}
 			if strings.Contains(string(stdout)+stderr.String(), floorBackendToken) || strings.Contains(string(stdout)+stderr.String(), "private-child-output") || strings.Contains(string(stdout)+stderr.String(), "assayd-mcp:") {
 				t.Fatal("private data in diagnostic")
