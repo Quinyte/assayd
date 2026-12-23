@@ -81,7 +81,7 @@ func drainProcessTree(context.Context) (bool, error) { return false, nil }
 		writeReleaseFixture(t, dir, "kernel-overlay.json", string(overlay))
 	}
 	// The Go shim delegates parser and supervisor code to the real pinned
-	// toolchain. Replace only the terminal row and operator executables.
+	// toolchain. Replace the executor and, unless requested, the checker.
 	writeReleaseFixture(t, dir, "go", fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s'\n", fmt.Sprintf(`{"GOVERSION":%q,"GOROOT":%q}`, version, dir)))
 	writeReleaseFixture(t, dir, "bin/go", `#!/bin/sh
 set -eu
@@ -116,19 +116,23 @@ SH
   chmod 700 "${6%/}/release-row" ;;
 esac
 cp "$fixture/row-stub" "${6%/}/release-floor"
-printf '#!/bin/sh\nexit 99\n' > "${6%/}/release-operator"
-chmod 700 "${6%/}/release-operator"
+if [ "$(cat "$fixture/row-fault")" = real-operator ]; then
+  "$real" -C "$2" build -mod=readonly -o "${6%/}/release-operator" ./hack/release-operator
+else
+  printf '#!/bin/sh\nexit 99\n' > "${6%/}/release-operator"
+  chmod 700 "${6%/}/release-operator"
+fi
 `)
 	writeReleaseFixture(t, dir, "row-stub", `#!/bin/sh
 set -eu
 fixture=${PATH#*:}
 fixture=${fixture%%:*}
 printf '%s\n' "$@" > "$fixture/row.args"
-[ "$2" = "$(pwd -P)" ] && [ "$2" = "$TMPDIR" ] && [ "${PATH%%:*}" = "$2/bin" ] &&
+[ "$TMPDIR" = "$(pwd -P)" ] && [ "$2" = "$TMPDIR/verified" ] && [ "${PATH%%:*}" = "$TMPDIR/bin" ] &&
 [ "$DOCKER_HOST" = unix:///launcher-owned.sock ] &&
 [ -z "${KUBECONFIG+x}${GH_TOKEN+x}${GITHUB_TOKEN+x}${HELM_KUBECONTEXT+x}${ASSAYD_RELEASE_BUILDKIT_SOCKET+x}${ASSAYD_RELEASE_CHECKOUT+x}${BUILDKIT_HOST+x}" ] &&
 [ -z "${DOCKER_CONFIG+x}${REGISTRY_AUTH_FILE+x}${HELM_REGISTRY_CONFIG+x}${CURL_HOME+x}${HTTPS_PROXY+x}" ] &&
-[ "$(command -v release-operator)" = "$2/bin/release-operator" ] &&
+[ "$(command -v release-operator)" = "$TMPDIR/bin/release-operator" ] &&
 [ "$(cat "$fixture/oci.calls")" = '`+ociCalls+`' ] || exit 6
 target_record="$fixture/input.json"
 case "$1" in
@@ -136,7 +140,7 @@ floor-smoke)
   [ "$#" -eq 4 ] && [ "$3" = "$(sed -n '2p' "$fixture/build.args")" ] &&
   [ "$4" = "$(cat "$fixture/expected-buildkit")" ] && [ -S "$4" ] || exit 6 ;;
 upgrade)
-  [ "$#" -eq 5 ] && [ "$3" = "$2/baseline" ] && [ "$4" = "$(sed -n '2p' "$fixture/build.args")" ] &&
+  [ "$#" -eq 5 ] && [ "$3" = "$TMPDIR/baseline" ] && [ "$4" = "$(sed -n '2p' "$fixture/build.args")" ] &&
   [ "$5" = "$(cat "$fixture/expected-buildkit")" ] && [ -S "$5" ] || exit 6
   target_record="$fixture/target-record.json" ;;
 *) [ "$#" -eq 2 ] || exit 6 ;;
@@ -402,6 +406,92 @@ func TestHistoricalPreflightRefusesBeforeOCI(t *testing.T) {
 	assertLauncherScratchEmpty(t, scratch)
 }
 
+func TestExerciseRowOperatorScratchIsDisjoint(t *testing.T) {
+	dir, scratch := launcherFixture(t, completeInstallRecipes(t), "success", "real-operator")
+	// Assert an explicit mode even on filesystems where umask alone happens
+	// to work. On Linux a parent default ACL can override umask.
+	writeReleaseFixture(t, dir, "mkdir", `#!/bin/sh
+set -eu
+for path; do :; done
+case "${path:-}" in
+  */assayd-preflight.????????/verified) printf '%s\n' "$@" > "${0%/*}/verified-mkdir.args" ;;
+esac
+exec /bin/mkdir "$@"
+`)
+	// Keep the actual launcher, supervisor and checker. Stand in for the
+	// executor's runtime allocation (newRunner uses TMPDIR) and its cluster.
+	writeReleaseFixture(t, dir, "row-stub", `#!/bin/sh
+set -eu
+trap 'printf "disposed\n" >&3' EXIT
+if [ "$(find "$2" -prune -type d -perm 0700)" != "$2" ]; then
+  printf 'verified directory must have mode 0700\n' >&2
+  exit 1
+fi
+work=$(mktemp -d "$TMPDIR/a3-floor.XXXXXXXX")
+(umask 077; : > "$work/kubeconfig")
+status=0
+operator_err=$(release-operator "$2" "$work/kubeconfig" kind-fixture assayd-system --owned-kubeconfig-dir --track-container 2>&1) || status=$?
+if [ "$status" -ne 1 ] || [ "$operator_err" != 'operator identity: deployment-read' ]; then
+  printf '%s\n' "$operator_err" >&2
+  exit 1
+fi
+printf 'PASS a3:%s\n' "$1"
+`)
+	writeReleaseFixture(t, dir, "kubectl", `#!/bin/sh
+set -eu
+kubeconfig=${1#--kubeconfig=}
+case "$HOME" in
+  "${kubeconfig%/*}"/operator-kube.*) ;;
+  *) exit 6 ;;
+esac
+[ -d "$HOME" ] && [ "$#" -eq 10 ] &&
+[ "${6} ${7} ${8} ${9} ${10}" = 'get -o json deployments.apps assayd-agent-operator' ] || exit 6
+printf 'deployment read\n' > "${0%/*}/operator.calls"
+exit 1
+`)
+	out, stderr, err := runLauncher(t, dir, `exec "$VERIFIER" exercise-row floor-smoke `+modernTag+` input.json`, launcherRowEnv(t, dir, scratch, "floor-smoke")...)
+	if err != nil || out != "PASS a3:floor-smoke\n" || stderr != launcherProvenance(t, dir) {
+		t.Fatalf("checker must reach the deployment read instead of refusing row scratch: %v\nstdout: %q\nstderr: %q", err, out, stderr)
+	}
+	args := strings.Split(strings.TrimSuffix(readReleaseFixture(t, dir, "verified-mkdir.args"), "\n"), "\n")
+	if len(args) != 4 || args[0] != "-m" || args[1] != "0700" || args[2] != "--" {
+		t.Errorf("verified directory must be created with mkdir -m 0700 --: %q", args)
+	}
+	if got := readReleaseFixture(t, dir, "operator.calls"); got != "deployment read\n" {
+		t.Errorf("expected a deployment read from the live directory, got %q", got)
+	}
+	assertLauncherScratchEmpty(t, scratch)
+}
+
+func TestExerciseRowRefusesUnownedVerifiedDirectory(t *testing.T) {
+	dir, scratch := launcherFixture(t, completeInstallRecipes(t), "success", "")
+	writeReleaseFixture(t, dir, "sentinel", "outside the launcher tree\n")
+	writeReleaseFixture(t, dir, "mkdir", `#!/bin/sh
+set -eu
+for path; do :; done
+case "${path:-}" in
+  */assayd-preflight.????????/verified) ln -s "${0%/*}" "$path" ;;
+esac
+exec /bin/mkdir "$@" 2>/dev/null
+`)
+	out, stderr, err := runLauncher(t, dir, `exec "$VERIFIER" exercise-row below-floor `+modernTag+` input.json`, launcherRowEnv(t, dir, scratch, "below-floor")...)
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || out != "" || stderr != "release verify: could not create private verified row directory\n" {
+		t.Errorf("wanted early mkdir refusal: %v\nstdout: %q\nstderr: %q", err, out, stderr)
+	}
+	if got := readReleaseFixture(t, dir, "git.calls"); got != "" {
+		t.Errorf("mkdir refusal reached Git: %q", got)
+	}
+	for _, name := range []string{"target", "consumer.json", "build.args", "row.args"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("mkdir refusal reached %s: %v", name, err)
+		}
+	}
+	if got := readReleaseFixture(t, dir, "sentinel"); got != "outside the launcher tree\n" {
+		t.Errorf("launcher changed unrelated directory: %q", got)
+	}
+	assertLauncherScratchEmpty(t, scratch)
+}
+
 func launcherProvenance(t *testing.T, dir string) string {
 	t.Helper()
 	return fmt.Sprintf("release verify: image index=%s linux/amd64=%s config=%s (manifest bytes=%d, declared config bytes=512)\n",
@@ -494,7 +584,7 @@ func TestExerciseRowRequiresExactEvidenceAndExit(t *testing.T) {
 				}
 			} else {
 				args := strings.Split(strings.TrimSuffix(readReleaseFixture(t, dir, "row.args"), "\n"), "\n")
-				if len(args) < 2 || args[0] != tc.row || !strings.HasPrefix(args[1], scratch+string(os.PathSeparator)) {
+				if len(args) < 2 || args[0] != tc.row || filepath.Base(args[1]) != "verified" || filepath.Dir(filepath.Dir(args[1])) != scratch {
 					t.Fatalf("wrong row or private input directory: %q", args)
 				}
 				if tc.row == "floor-smoke" {
@@ -665,7 +755,7 @@ func TestExerciseRowCancellationWaitsForOwnedCleanup(t *testing.T) {
 				t.Fatalf("expected still-intact verified directory while cleanup waits: %v, %v", entries, err)
 			}
 			run := filepath.Join(scratch, entries[0].Name())
-			if _, err := os.Stat(filepath.Join(run, "consumer.json")); err != nil {
+			if _, err := os.Stat(filepath.Join(run, "verified", "consumer.json")); err != nil {
 				t.Fatalf("cleanup lost verified handoff: %v", err)
 			}
 			wantLog := launcherProvenance(t, dir)
@@ -861,7 +951,7 @@ func TestExerciseRowRetainsScratchWithoutSupervisorProof(t *testing.T) {
 			if exit, ok := launchErr.(*exec.ExitError); !ok || exit.ExitCode() != tc.status || got != "" || stderr != want {
 				t.Errorf("wanted unproved cleanup to fail without evidence, got %v\nstdout: %q\nstderr: %q\nwant stderr: %q", launchErr, got, stderr, want)
 			}
-			for _, path := range []string{"consumer.json", "row-ownership/owner-token"} {
+			for _, path := range []string{"verified/consumer.json", "row-ownership/owner-token"} {
 				if _, err := os.Stat(filepath.Join(owned, path)); err != nil {
 					t.Errorf("lost unproved ownership input %s: %v", path, err)
 				}
@@ -1257,13 +1347,14 @@ func TestExerciseRowProcessExitIsNotDisposalProof(t *testing.T) {
 			}
 			out, stderr, err := runLauncher(t, dir, `exec /bin/bash -p "$VERIFIER" exercise-row `+tc.row+` `+modernTag+` input.json`, launcherRowEnv(t, dir, scratch, tc.row)...)
 
-			paths, globErr := filepath.Glob(filepath.Join(scratch, "*", "consumer.json"))
+			paths, globErr := filepath.Glob(filepath.Join(scratch, "*", "verified", "consumer.json"))
 			if globErr != nil || len(paths) != 1 {
 				t.Fatalf("lost verified handoff: %v, %v", paths, globErr)
 			}
+			owned := filepath.Dir(filepath.Dir(paths[0]))
 			want := launcherProvenance(t, dir)
 			if tc.row == "upgrade" {
-				baseline := filepath.Join(filepath.Dir(paths[0]), "baseline", "consumer.json")
+				baseline := filepath.Join(owned, "baseline", "consumer.json")
 				if _, err := os.Stat(baseline); err != nil {
 					t.Fatalf("lost baseline handoff without disposal proof: %v", err)
 				}
@@ -1271,7 +1362,7 @@ func TestExerciseRowProcessExitIsNotDisposalProof(t *testing.T) {
 			}
 			want += "release row stderr: release row: local row process tree stopped and reaped; Docker daemon-side cleanup unproven: missing or invalid disposal receipt\n" +
 				fmt.Sprintf("release verify: %s exited %d\n", tc.row, tc.status) +
-				"release verify: retaining private row inputs (check cleanup): " + filepath.Dir(paths[0]) + "\n"
+				"release verify: retaining private row inputs (check cleanup): " + owned + "\n"
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != tc.status || out != "" || stderr != want {
 				t.Errorf("an exact row marker and zero exit cannot replace disposal proof: %v\nstdout: %q\nstderr: %q\nwant stderr: %q", err, out, stderr, want)
 			}
@@ -1377,7 +1468,7 @@ func TestExerciseRowGroupSignalAfterDisposalReceiptUnlink(t *testing.T) {
 			if tc.removeError && tc.fault != "" {
 				// An actual removal error during EXIT is diagnosed, not
 				// retried indefinitely or mistaken for successful cleanup.
-				paths, err := filepath.Glob(filepath.Join(scratch, "*", "consumer.json"))
+				paths, err := filepath.Glob(filepath.Join(scratch, "*", "verified", "consumer.json"))
 				if err != nil || len(paths) != 1 {
 					t.Errorf("expected remaining private inputs after EXIT removal error: %v, %v", paths, err)
 				}

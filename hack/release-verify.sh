@@ -729,7 +729,7 @@ _release_verify_buildkit_socket() {
 
 # Run in the actual CLI Bash so signal traps own the worker and allocation.
 _release_verify_cli() {
-  local row="$1" status=0 scratch_parent="${TMPDIR:-/tmp}" prefix candidate socket target_record baseline
+  local row="$1" status=0 scratch_parent="${TMPDIR:-/tmp}" prefix candidate socket verified target_record baseline
   local -a row_args=("$row")
   shift
   if ! release_tag_valid "$1"; then
@@ -784,11 +784,21 @@ _release_verify_cli() {
   set -m
   (
     set +m
-    _release_preflight_worker "$_release_cli_scratch" "$@"
+    verified=$_release_cli_scratch
+    if [ -n "$row" ]; then
+      # Keep the verified handoff beside live row scratch, not above it.
+      verified="$_release_cli_scratch/verified"
+      # A parent default ACL can override umask.
+      if ! mkdir -m 0700 -- "$verified"; then
+        _release_verify_error 'could not create private verified row directory' || :
+        exit 1
+      fi
+    fi
+    _release_preflight_worker "$verified" "$@"
     if [ "$row" = upgrade ]; then
       # The caller's record file is no longer an input. The supervisor derives
       # the baseline path within the same private tree as this target handoff.
-      target_record=$(jq -ce '.record | objects' "$_release_cli_scratch/consumer.json") || exit 1
+      target_record=$(jq -ce '.record | objects' "$verified/consumer.json") || exit 1
       baseline="$_release_cli_scratch/baseline"
       verify_published_baseline "$1" "$target_record" "$baseline" >/dev/null || exit 1
       if [ ! -f "$baseline/consumer.json" ]; then
