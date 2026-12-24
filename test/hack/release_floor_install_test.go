@@ -318,7 +318,7 @@ func TestPublishedFloorInstall(t *testing.T) {
 		{"release-status", "expected one deployed assayd", "list\t--all-namespaces", true, true},
 		{"release-revision", "expected one deployed assayd", "list\t--all-namespaces", true, true},
 		{"operator-read-fail", "read operator readiness", "get\tpods\t-l", true, true},
-		{"wrong-runtime", "verify running operator identity", "nodes\ta3-node", true, true},
+		{"wrong-runtime", "verify running operator identity: operator-image-id: exit status 1", "nodes\ta3-node", true, true},
 		{"delete-fail", "delete owned kind cluster", "nodes\ta3-node", true, true},
 		{"delete-leftover", "owned kind cluster still exists", "nodes\ta3-node", true, true},
 		{"delete-read-fail", "verify cleanup", "nodes\ta3-node", true, true},
@@ -422,6 +422,40 @@ func TestPublishedFloorInstall(t *testing.T) {
 				if !strings.Contains(cleanup, "\ndocker\tcontainer\tls\t") {
 					t.Fatalf("did not confirm absence after deleting the owned node:\n%s", log)
 				}
+			}
+		})
+	}
+}
+
+func TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr(t *testing.T) {
+	bin := t.TempDir()
+	buildFloorTool(t, bin, "release-floor")
+	for _, tc := range []struct {
+		name, script, status string
+	}{
+		{"arbitrary category", `printf 'operator identity: private-fixture-value\n' >&2; exit 1`, "1"},
+		{"multiline stderr", `printf 'operator identity: operator-image-id\nprivate fixture value\n' >&2; exit 1`, "1"},
+		{"unprefixed category", `printf 'operator-image-id\n' >&2; exit 1`, "1"},
+		{"unterminated category", `printf 'operator identity: operator-image-id' >&2; exit 1`, "1"},
+		{"different exit status", `printf 'operator identity: operator-image-id\n' >&2; exit 2`, "2"},
+		{"stdout on failure", `printf 'private fixture evidence'; printf 'operator identity: operator-image-id\n' >&2; exit 1`, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, _ := floorInstallHandoff(t, fixture, tc.name, nil)
+			floorInstallStubs(t, fixture, tc.name)
+			writeFloorFile(t, filepath.Join(fixture, "release-operator"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, filepath.Join(bin, "release-floor"), "floor-install", dir)
+			cmd.Env = []string{"PATH=" + fixture, "TMPDIR=" + fixture, "DOCKER_HOST=unix:///fixture/docker.sock"}
+			out, err := cmd.Output()
+			want := "release floor: verify running operator identity: exit status " + tc.status + "\n"
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || len(out) != 0 || string(exit.Stderr) != want {
+				t.Fatalf("expected only generic identity failure %q, stdout length %d, error %v", want, len(out), err)
 			}
 		})
 	}

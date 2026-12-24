@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/Quinyte/assayd/hack/release-operator/diagnostic"
 	"github.com/Quinyte/assayd/internal/releaserow"
 )
 
@@ -77,30 +78,30 @@ func privateFile(path string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o077 == 0
 }
 
-func readConsumer(dir string) (consumer, error) {
+func readConsumer(dir string) (consumer, diagnostic.Failure) {
 	var c consumer
 	info, err := os.Stat(dir)
 	path := filepath.Join(dir, "consumer.json")
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 || !privateFile(path) {
-		return c, fmt.Errorf("consumer-handoff: missing private verified consumer.json")
+		return c, diagnostic.ConsumerHandoff
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return c, fmt.Errorf("consumer-handoff: read verified consumer.json: %w", err)
+		return c, diagnostic.ConsumerHandoff
 	}
 	if err := json.Unmarshal(data, &c); err != nil {
-		return c, fmt.Errorf("consumer-handoff: invalid JSON: %w", err)
+		return c, diagnostic.ConsumerHandoff
 	}
 	if c.Record.Tag == "" || c.Record.Commit == "" || c.ReleaseURL != releaseURL+c.Record.Tag ||
 		!digest.MatchString(c.Record.ChartDigest) || !digest.MatchString(c.Record.ImageDigest) || !digest.MatchString(c.AMD64Digest) {
-		return c, fmt.Errorf("consumer-handoff: missing verified release provenance or image descriptors")
+		return c, diagnostic.ConsumerHandoff
 	}
 	archive, err := filepath.EvalSymlinks(c.Archive)
 	if err != nil || archive != c.Archive || filepath.Dir(archive) != filepath.Join(dir, "oci", "by-digest") ||
 		filepath.Ext(archive) != ".tgz" || !privateFile(archive) {
-		return c, fmt.Errorf("consumer-handoff: missing verified digest-pulled archive")
+		return c, diagnostic.ConsumerHandoff
 	}
-	return c, nil
+	return c, ""
 }
 
 type cluster struct {
@@ -115,16 +116,9 @@ func (k cluster) get(dst any, resource string, names ...string) error {
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + k.home, "KUBECTL_KUBERC=false", "LC_ALL=C"}
 	data, err := cmd.Output()
 	if err != nil {
-		// Do not echo stderr from cluster tooling; it can include credentials.
-		if k.ctx.Err() != nil {
-			err = k.ctx.Err()
-		}
-		return fmt.Errorf("get %s %q: %w", resource, strings.Join(names, " "), err)
+		return err
 	}
-	if err := json.Unmarshal(data, dst); err != nil {
-		return fmt.Errorf("get %s %q: invalid Kubernetes JSON: %w", resource, strings.Join(names, " "), err)
-	}
-	return nil
+	return json.Unmarshal(data, dst)
 }
 
 func controller(refs []metav1.OwnerReference) (metav1.OwnerReference, bool) {
@@ -144,7 +138,7 @@ func controller(refs []metav1.OwnerReference) (metav1.OwnerReference, bool) {
 
 // Match templates as the Deployment controller does, ignoring only the hash
 // it adds. Revision annotations alone can lag an observed generation.
-func currentReplicaSet(d *appsv1.Deployment, sets []appsv1.ReplicaSet) (*appsv1.ReplicaSet, map[types.UID]string, error) {
+func currentReplicaSet(d *appsv1.Deployment, sets []appsv1.ReplicaSet) (*appsv1.ReplicaSet, map[types.UID]string, diagnostic.Failure) {
 	template := d.Spec.Template.DeepCopy()
 	delete(template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 	owned := make(map[types.UID]string)
@@ -156,7 +150,7 @@ func currentReplicaSet(d *appsv1.Deployment, sets []appsv1.ReplicaSet) (*appsv1.
 			continue
 		}
 		if rs.Namespace != d.Namespace || rs.UID == "" || rs.Name == "" || owned[rs.UID] != "" {
-			return nil, nil, fmt.Errorf("current-replicaset: invalid owned ReplicaSet metadata")
+			return nil, nil, diagnostic.CurrentReplicaSet
 		}
 		owned[rs.UID] = rs.Name
 		candidate := rs.Spec.Template.DeepCopy()
@@ -165,18 +159,18 @@ func currentReplicaSet(d *appsv1.Deployment, sets []appsv1.ReplicaSet) (*appsv1.
 			continue
 		}
 		if current != nil {
-			return nil, nil, fmt.Errorf("current-replicaset: ambiguous matching Pod templates")
+			return nil, nil, diagnostic.CurrentReplicaSet
 		}
 		if rs.DeletionTimestamp == nil {
 			current = rs
 		} else {
-			return nil, nil, fmt.Errorf("current-replicaset: matching ReplicaSet is terminating")
+			return nil, nil, diagnostic.CurrentReplicaSet
 		}
 	}
 	if current == nil {
-		return nil, nil, fmt.Errorf("current-replicaset: no owned ReplicaSet matches the observed Deployment template")
+		return nil, nil, diagnostic.CurrentReplicaSet
 	}
-	return current, owned, nil
+	return current, owned, ""
 }
 
 func exactOperatorSpec(spec corev1.PodSpec, image string) bool {
@@ -192,7 +186,7 @@ func exactOperatorSpec(spec corev1.PodSpec, image string) bool {
 	return count == 1
 }
 
-func namedOperatorStatus(pod *corev1.Pod) (*corev1.ContainerStatus, error) {
+func namedOperatorStatus(pod *corev1.Pod) (*corev1.ContainerStatus, diagnostic.Failure) {
 	var status *corev1.ContainerStatus
 	for i := range pod.Status.ContainerStatuses {
 		c := &pod.Status.ContainerStatuses[i]
@@ -200,72 +194,72 @@ func namedOperatorStatus(pod *corev1.Pod) (*corev1.ContainerStatus, error) {
 			continue
 		}
 		if status != nil {
-			return nil, fmt.Errorf("operator-container-status: ambiguous named status in Pod %q", pod.Name)
+			return nil, diagnostic.ContainerStatus
 		}
 		status = c
 	}
-	return status, nil
+	return status, ""
 }
 
-func podReady(pod *corev1.Pod) (bool, error) {
+func podReady(pod *corev1.Pod) (bool, diagnostic.Failure) {
 	found, ready := false, false
 	for _, c := range pod.Status.Conditions {
 		if c.Type != corev1.PodReady {
 			continue
 		}
 		if found {
-			return false, fmt.Errorf("operator-pod-ready: ambiguous Ready conditions in Pod %q", pod.Name)
+			return false, diagnostic.PodReady
 		}
 		found, ready = true, c.Status == corev1.ConditionTrue
 	}
-	return ready, nil
+	return ready, ""
 }
 
-func checkOperator(k cluster, c consumer, kubeContext, namespace string, trackContainer bool) (*evidence, error) {
+func checkOperator(k cluster, c consumer, kubeContext, namespace string, trackContainer bool) (*evidence, diagnostic.Failure) {
 	wantImage := operatorImage + c.Record.ImageDigest
 	var dep appsv1.Deployment
 	if err := k.get(&dep, deploymentType, operatorName); err != nil {
-		return nil, err
+		return nil, diagnostic.DeploymentRead
 	}
 	if dep.Name != operatorName || dep.Namespace != namespace || dep.UID == "" || dep.ResourceVersion == "" ||
 		dep.DeletionTimestamp != nil || dep.Generation <= 0 || dep.Generation != dep.Status.ObservedGeneration {
-		return nil, fmt.Errorf("deployment-generation: no live operator Deployment with observed current generation")
+		return nil, diagnostic.DeploymentGeneration
 	}
 	if !exactOperatorSpec(dep.Spec.Template.Spec, wantImage) {
-		return nil, fmt.Errorf("deployment-operator-image: expected one named operator pinned to %s", wantImage)
+		return nil, diagnostic.DeploymentImage
 	}
 	if len(dep.Spec.Template.Spec.ImagePullSecrets) != 0 {
-		return nil, fmt.Errorf("operator-pull-secret: Deployment template requests imagePullSecrets")
+		return nil, diagnostic.PullSecret
 	}
 	selector, err := metav1.LabelSelectorAsSelector(dep.Spec.Selector)
 	if err != nil || dep.Spec.Selector == nil || selector.Empty() || !selector.Matches(labels.Set(dep.Spec.Template.Labels)) {
-		return nil, fmt.Errorf("deployment-selector: missing, empty or invalid operator selector")
+		return nil, diagnostic.DeploymentSelector
 	}
 	var sets appsv1.ReplicaSetList
 	if err := k.get(&sets, "replicasets.apps"); err != nil {
-		return nil, err
+		return nil, diagnostic.ReplicaSetsRead
 	}
-	current, owned, err := currentReplicaSet(&dep, sets.Items)
-	if err != nil {
-		return nil, err
+	current, owned, failure := currentReplicaSet(&dep, sets.Items)
+	if failure != "" {
+		return nil, failure
 	}
 	rsSelector, err := metav1.LabelSelectorAsSelector(current.Spec.Selector)
 	if err != nil || current.Spec.Selector == nil || rsSelector.Empty() {
-		return nil, fmt.Errorf("current-replicaset-selector: missing, empty or invalid selector in ReplicaSet %q", current.Name)
+		return nil, diagnostic.ReplicaSetSelector
 	}
 	// The Deployment controller adds this equality to the child selector.
 	// Owner UID and Deployment-wide labels alone don't prove membership.
 	hashKey := appsv1.DefaultDeploymentUniqueLabelKey
 	hash := current.Spec.Template.Labels[hashKey]
 	if hash == "" || current.Spec.Selector.MatchLabels[hashKey] != hash {
-		return nil, fmt.Errorf("current-replicaset-hash: ReplicaSet %q selector must bind its template's pod-template-hash", current.Name)
+		return nil, diagnostic.ReplicaSetHash
 	}
 	if !rsSelector.Matches(labels.Set(current.Spec.Template.Labels)) {
-		return nil, fmt.Errorf("current-replicaset-selector: selector in ReplicaSet %q does not match its template", current.Name)
+		return nil, diagnostic.ReplicaSetSelector
 	}
 	var pods corev1.PodList
 	if err := k.get(&pods, "pods"); err != nil {
-		return nil, err
+		return nil, diagnostic.PodsRead
 	}
 	result := &evidence{releaseRecord: c.Record, Context: kubeContext, Namespace: namespace,
 		DeploymentUID: dep.UID, Generation: dep.Generation, ReplicaSetUID: current.UID}
@@ -284,11 +278,11 @@ func checkOperator(k cluster, c consumer, kubeContext, namespace string, trackCo
 			continue
 		}
 		if pod.Namespace != namespace || pod.UID == "" || pod.Name == "" || seen[pod.UID] {
-			return nil, fmt.Errorf("operator-pod-metadata: missing or ambiguous namespace, name or UID")
+			return nil, diagnostic.PodMetadata
 		}
 		seen[pod.UID] = true
-		if err := checkPullSecrets(k, pod, accounts); err != nil {
-			return nil, err
+		if failure := checkPullSecrets(k, pod, accounts); failure != "" {
+			return nil, failure
 		}
 		// Terminating old Pods are not evidence, but a surviving old Pod is
 		// a failure even if it is Pending or happens to report the right ID.
@@ -297,35 +291,35 @@ func checkOperator(k cluster, c consumer, kubeContext, namespace string, trackCo
 			continue
 		}
 		if !ownedPod {
-			return nil, fmt.Errorf("operator-pod-owner: Pod %q has no unambiguous controller ReplicaSet UID in this Deployment", pod.Name)
+			return nil, diagnostic.PodOwner
 		}
 		if owner.UID != current.UID {
-			return nil, fmt.Errorf("stale-operator-pod: Pod %q still belongs to ReplicaSet %q (%s)", pod.Name, owner.Name, owner.UID)
+			return nil, diagnostic.StalePod
 		}
 		if !selected {
-			return nil, fmt.Errorf("operator-pod-selector: current Pod %q does not match the Deployment selector", pod.Name)
+			return nil, diagnostic.PodSelector
 		}
 		if !rsSelector.Matches(labels.Set(pod.Labels)) {
-			return nil, fmt.Errorf("operator-pod-selector: current Pod %q does not match the current ReplicaSet selector", pod.Name)
+			return nil, diagnostic.PodReplicaSetSelector
 		}
 		if !exactOperatorSpec(pod.Spec, wantImage) {
-			return nil, fmt.Errorf("pod-operator-image: Pod %q must have one named operator pinned to %s", pod.Name, wantImage)
+			return nil, diagnostic.PodImage
 		}
-		if err := checkNode(k, pod, nodes); err != nil {
-			return nil, err
+		if failure := checkNode(k, pod, nodes); failure != "" {
+			return nil, failure
 		}
-		status, err := namedOperatorStatus(pod)
-		if err != nil {
-			return nil, err
+		status, failure := namedOperatorStatus(pod)
+		if failure != "" {
+			return nil, failure
 		}
 		if pod.Status.Phase != corev1.PodRunning {
 			if status != nil && status.State.Running != nil {
-				return nil, fmt.Errorf("operator-container-status: non-Running Pod %q reports a running operator", pod.Name)
+				return nil, diagnostic.ContainerStatus
 			}
 			continue
 		}
 		if status == nil {
-			return nil, fmt.Errorf("operator-container-status: missing named status in Running Pod %q", pod.Name)
+			return nil, diagnostic.ContainerStatus
 		}
 		running, waiting, terminated := status.State.Running != nil, status.State.Waiting != nil, status.State.Terminated != nil
 		switch {
@@ -333,16 +327,16 @@ func checkOperator(k cluster, c consumer, kubeContext, namespace string, trackCo
 		case !running && waiting != terminated:
 			continue
 		default:
-			return nil, fmt.Errorf("operator-container-status: missing or ambiguous operator state in Running Pod %q", pod.Name)
+			return nil, diagnostic.ContainerStatus
 		}
 		// The measured runtime reports repository@digest. The only permitted
 		// digests are the signed index and its verified linux/amd64 manifest.
 		if status.ImageID != wantImage && status.ImageID != operatorImage+c.AMD64Digest {
-			return nil, fmt.Errorf("operator-image-id: Pod %q reports %q, expected %s or %s", pod.Name, status.ImageID, wantImage, operatorImage+c.AMD64Digest)
+			return nil, diagnostic.ImageID
 		}
-		isReady, err := podReady(pod)
-		if err != nil {
-			return nil, err
+		isReady, failure := podReady(pod)
+		if failure != "" {
+			return nil, failure
 		}
 		isReady = isReady && status.Ready
 		ready = ready || (isReady && !terminating)
@@ -351,80 +345,80 @@ func checkOperator(k cluster, c consumer, kubeContext, namespace string, trackCo
 		if trackContainer && isReady && !terminating {
 			actual, ok := releaserow.ReadyOperatorContainer(status)
 			if !ok {
-				return nil, fmt.Errorf("operator-container-identity: missing current container instance")
+				return nil, diagnostic.ContainerIdentity
 			}
 			observed.Container = &actual
 		}
 		result.Pods = append(result.Pods, observed)
 	}
 	if !ready {
-		return nil, fmt.Errorf("no-ready-operator: expected a nonterminating current Running Pod with a Ready running operator")
+		return nil, diagnostic.NoReadyOperator
 	}
 	// These API reads are not a cross-resource transaction. Reject a rollout
 	// that changed the Deployment while we gathered the scoped evidence.
 	var after appsv1.Deployment
 	if err := k.get(&after, deploymentType, operatorName); err != nil {
-		return nil, err
+		return nil, diagnostic.DeploymentRead
 	}
 	if after.UID != dep.UID || after.ResourceVersion != dep.ResourceVersion {
-		return nil, fmt.Errorf("deployment-changed: Deployment changed during operator identity observation")
+		return nil, diagnostic.DeploymentChanged
 	}
-	return result, nil
+	return result, ""
 }
 
-func checkPullSecrets(k cluster, pod *corev1.Pod, accounts map[string]bool) error {
+func checkPullSecrets(k cluster, pod *corev1.Pod, accounts map[string]bool) diagnostic.Failure {
 	if len(pod.Spec.ImagePullSecrets) != 0 {
-		return fmt.Errorf("operator-pull-secret: Pod %q uses imagePullSecrets", pod.Name)
+		return diagnostic.PullSecret
 	}
 	name := pod.Spec.ServiceAccountName
 	if len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return fmt.Errorf("operator-service-account: missing or invalid ServiceAccount in Pod %q", pod.Name)
+		return diagnostic.ServiceAccount
 	}
 	if accounts[name] {
-		return nil
+		return ""
 	}
 	var account corev1.ServiceAccount
 	if err := k.get(&account, "serviceaccounts", name); err != nil {
-		return err
+		return diagnostic.ServiceAccountRead
 	}
 	if account.Name != name || account.Namespace != pod.Namespace || account.UID == "" || account.DeletionTimestamp != nil {
-		return fmt.Errorf("operator-service-account: no live ServiceAccount %q for Pod %q", name, pod.Name)
+		return diagnostic.ServiceAccount
 	}
 	if len(account.ImagePullSecrets) != 0 {
-		return fmt.Errorf("operator-pull-secret: ServiceAccount %q uses imagePullSecrets", name)
+		return diagnostic.PullSecret
 	}
 	accounts[name] = true
-	return nil
+	return ""
 }
 
-func checkNode(k cluster, pod *corev1.Pod, nodes map[string]bool) error {
+func checkNode(k cluster, pod *corev1.Pod, nodes map[string]bool) diagnostic.Failure {
 	name := pod.Spec.NodeName
 	if name == "" && pod.Status.Phase == corev1.PodPending {
-		return nil
+		return ""
 	}
 	if len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return fmt.Errorf("operator-node: missing or invalid node for Pod %q", pod.Name)
+		return diagnostic.Node
 	}
 	if nodes[name] {
-		return nil
+		return ""
 	}
 	var node corev1.Node
 	if err := k.get(&node, "nodes", name); err != nil {
-		return err
+		return diagnostic.NodeRead
 	}
 	if node.Name != name || node.UID == "" || node.DeletionTimestamp != nil {
-		return fmt.Errorf("operator-node: no live node %q for Pod %q", name, pod.Name)
+		return diagnostic.Node
 	}
 	if node.Status.NodeInfo.OperatingSystem != "linux" || node.Status.NodeInfo.Architecture != "amd64" {
-		return fmt.Errorf("operator-node-platform: node %q reports %q/%q, expected linux/amd64", name, node.Status.NodeInfo.OperatingSystem, node.Status.NodeInfo.Architecture)
+		return diagnostic.NodePlatform
 	}
 	nodes[name] = true
-	return nil
+	return ""
 }
 
 // The positive floor runner owns and removes this directory even if it has
 // to kill the checker and kubectl. Never reuse ambient or verified scratch.
-func ownedKubeconfigDir(verified, kubeconfig string) (string, error) {
+func ownedKubeconfigDir(verified, kubeconfig string) (string, diagnostic.Failure) {
 	scratch := filepath.Dir(kubeconfig)
 	canonical, err := filepath.EvalSymlinks(scratch)
 	info, statErr := os.Lstat(scratch)
@@ -432,45 +426,48 @@ func ownedKubeconfigDir(verified, kubeconfig string) (string, error) {
 	if err != nil || statErr != nil || canonical != scratch || filepath.Clean(kubeconfig) != kubeconfig ||
 		!info.IsDir() || info.Mode().Perm()&0o077 != 0 ||
 		strings.HasPrefix(scratch+sep, verified+sep) || strings.HasPrefix(verified+sep, scratch+sep) {
-		return "", fmt.Errorf("operator-scratch: require a private canonical kubeconfig directory separate from verified inputs")
+		return "", diagnostic.Scratch
 	}
-	return scratch, nil
+	return scratch, ""
 }
 
-func run(dir, kubeconfig, kubeContext, namespace string, ownedScratch, trackContainer bool) error {
+func run(dir, kubeconfig, kubeContext, namespace string, ownedScratch, trackContainer bool) diagnostic.Failure {
 	if !filepath.IsAbs(dir) || !filepath.IsAbs(kubeconfig) || !privateFile(kubeconfig) ||
 		strings.TrimSpace(kubeContext) == "" || len(validation.IsDNS1123Label(namespace)) != 0 {
-		return fmt.Errorf("operator-target: require a private kubeconfig, explicit context and valid namespace")
+		return diagnostic.Target
 	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return fmt.Errorf("consumer-handoff: resolve private run directory: %w", err)
+		return diagnostic.ConsumerHandoff
 	}
-	c, err := readConsumer(dir)
-	if err != nil {
-		return err
+	c, failure := readConsumer(dir)
+	if failure != "" {
+		return failure
 	}
 	scratch := dir
 	if ownedScratch {
-		scratch, err = ownedKubeconfigDir(dir, kubeconfig)
-		if err != nil {
-			return err
+		scratch, failure = ownedKubeconfigDir(dir, kubeconfig)
+		if failure != "" {
+			return failure
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	home, err := os.MkdirTemp(scratch, "operator-kube.")
 	if err != nil {
-		return err
+		return diagnostic.Scratch
 	}
 	defer func() { _ = os.RemoveAll(home) }()
 	k := cluster{ctx: ctx, home: home, args: []string{"--kubeconfig=" + kubeconfig, "--context=" + kubeContext,
 		"--namespace=" + namespace, "--request-timeout=10s", "--cache-dir=" + filepath.Join(home, "cache")}}
-	result, err := checkOperator(k, c, kubeContext, namespace, trackContainer)
-	if err != nil {
-		return err
+	result, failure := checkOperator(k, c, kubeContext, namespace, trackContainer)
+	if failure != "" {
+		return failure
 	}
-	return json.MarshalWrite(os.Stdout, result)
+	if err := json.MarshalWrite(os.Stdout, result); err != nil {
+		return diagnostic.EvidenceWrite
+	}
+	return ""
 }
 
 func main() {
@@ -480,8 +477,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: release-operator VERIFIED_DIR KUBECONFIG CONTEXT OPERATOR_NAMESPACE [--owned-kubeconfig-dir [--track-container]]")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1], os.Args[2], os.Args[3], os.Args[4], ownedScratch, trackContainer); err != nil {
-		fmt.Fprintln(os.Stderr, "operator identity:", err)
+	if failure := run(os.Args[1], os.Args[2], os.Args[3], os.Args[4], ownedScratch, trackContainer); failure != "" {
+		fmt.Fprintln(os.Stderr, diagnostic.Prefix+string(failure))
 		os.Exit(1)
 	}
 }

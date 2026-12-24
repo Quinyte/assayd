@@ -7,16 +7,19 @@ import (
 	"bytes"
 	"context"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/Quinyte/assayd/hack/release-operator/diagnostic"
 	"github.com/Quinyte/assayd/internal/releaserow"
 )
 
@@ -213,15 +216,28 @@ func (r runner) installVerifiedOperator(ctx context.Context, c consumer, p pathA
 	if err := r.waitOperator(ctx, p.OperatorReady); err != nil {
 		return nil, err
 	}
-	identityArgs := []string{c.dir, r.kubeconfig, "kind-" + r.name, p.OperatorReady.Namespace, "--owned-kubeconfig-dir"}
-	if trackContainer {
-		identityArgs = append(identityArgs, "--track-container")
-	}
-	result, err := r.command(ctx, 65*time.Second, identity, identityArgs...)
+	result, err := r.readOperatorIdentity(ctx, identity, c.dir, p.OperatorReady.Namespace, trackContainer)
 	if err != nil {
 		return nil, fmt.Errorf("verify running operator identity: %w", err)
 	}
 	return result, nil
+}
+
+func (r runner) readOperatorIdentity(ctx context.Context, identity, dir, namespace string, trackContainer bool) ([]byte, error) {
+	args := []string{dir, r.kubeconfig, "kind-" + r.name, namespace, "--owned-kubeconfig-dir"}
+	if trackContainer {
+		args = append(args, "--track-container")
+	}
+	out, err := r.command(ctx, 65*time.Second, identity, args...)
+	// Only this launcher-built helper uses the failure line. Never forward
+	// raw stderr, including when the helper fails outside its identity checks.
+	var exit *exec.ExitError
+	if len(out) == 0 && errors.As(err, &exit) && exit.ExitCode() == 1 {
+		if category, ok := diagnostic.ParseStderr(exit.Stderr); ok {
+			err = fmt.Errorf("%s: %w", category, err)
+		}
+	}
+	return out, err
 }
 
 func (r runner) checkDeployed(ctx context.Context, c consumer, ns string) error {
