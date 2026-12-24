@@ -49,10 +49,10 @@ type mcpBuildInput struct {
 // Exact reviewed checkout bytes, not pins obtained from the tag, builder or
 // caller. Dockerfile changes (including the two base digests) need review too.
 var mcpInputs = [...]mcpBuildInput{
-	{"go.mod", "sha256:6858bb2096292c1e300dd67f211bc20e2450d3a26c0613c528de8c105ea8523d"},
-	{"go.sum", "sha256:9e01cf8eb03d1299e67d15deace78a4254ec80aba591e1958765954ca6f90fe4"},
+	{"go.mod", "sha256:28f4155f868123214f2134f9a8259f4950d2e6b90dec5b29206db359b14b6f96"},
+	{"go.sum", "sha256:12cc09f226ed59076b44a5e358fe586c67642fc4152ddc29e6c939445b2d4505"},
 	{mcpDockerfile, "sha256:ea13992c111702996ca9d5124cd9dd2d00b65251fc08d68f166d431448b767b8"},
-	{"test/mcpserver/main.go", "sha256:1aee865ab8f348f6b25f9a2ad2167a19aa686ffad1bec6f26f8a479a2638d90a"},
+	{"test/mcpserver/main.go", "sha256:c1e44295f99baedd7d2b2f19d89eb10cfd89367b7fbf83e8b909c13b181355d0"},
 }
 
 func mcpDigest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }

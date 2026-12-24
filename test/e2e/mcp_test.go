@@ -36,6 +36,7 @@ import (
 // - tools/call on denied tool is refused with -32602
 // - tools/call on allowed tool succeeds
 // - 6th call within the minute is throttled (HTTP 200, result.isError: true)
+// - the same list, refusal and throttle hold for a 2026-07-28 client
 // - A2A through the serving route still answers
 func TestOperatorEmittedToolPolicyWithSpecTools(t *testing.T) {
 	requireCluster(t)
@@ -148,6 +149,16 @@ policyApplied:
 	})
 	probe := startProbePod(t, ctx, rateProbe)
 
+	// Two more sources for the 2026-07-28 client: one for its own burst, one for
+	// everything else it sends.
+	const modernRateProbe, modernProbe = "probe-tool-modern-rate", "probe-tool-modern"
+	t.Cleanup(func() {
+		for _, n := range []string{modernRateProbe, modernProbe} {
+			_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "assayd-e2e", Name: n}})
+		}
+	})
+	modernLimited, modernOther := startProbePod(t, ctx, modernRateProbe), startProbePod(t, ctx, modernProbe)
+
 	// Initialize the MCP session.
 	var initRes map[string]any
 	deadline = time.Now().Add(2 * time.Minute)
@@ -235,6 +246,9 @@ policyApplied:
 		}
 	}
 
+	// The same policy, for a client on MCP 2026-07-28 (design 30 A2).
+	assertModernToolPolicy(t, ctx, modernLimited.exec, modernOther.exec, mcpURL, toolHost)
+
 	// A2A through the serving route should still work.
 	assertRouteAccepted(t, ctx, waitForPublishedRoute(t, ctx, name, 3*time.Minute), wl)
 	ensureAPIKeys(t, ctx)
@@ -306,6 +320,15 @@ func TestMCPToolRouteWritersPositiveControl(t *testing.T) {
 	if got := mcpText(t, out); got != "echo: hand-authored route" {
 		t.Fatalf("the MCP tool call did not return the tool's answer: %q (%+v)", got, out)
 	}
+
+	// The control for assertModernToolPolicy: with no policy, a 2026-07-28 client
+	// lists both tools and calls the one the policy refuses.
+	const modernControl = "probe-tool-modern-control"
+	t.Cleanup(func() {
+		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "assayd-e2e", Name: modernControl}})
+	})
+	ensureNamespace(t, ctx, "assayd-e2e")
+	assertModernWithoutPolicy(t, ctx, startProbePod(t, ctx, modernControl).exec, url, mcpHost)
 }
 
 // ADR-0030's clause WITH its subject: "one **agent** completes one A2A task and

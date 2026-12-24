@@ -40,7 +40,7 @@ CLUSTER="${CONF_CLUSTER:-assayd-cf-${RUN_ID}}"
 SLICE_CLUSTER="${CLUSTER}-slice"
 AGW_VERSION="${AGW_VERSION:-1.4.1}"
 SLICE_AGW_VERSION="${SLICE_AGW_VERSION:-1.8.1}"
-GWAPI_VERSION="${GWAPI_VERSION:-v1.6.3}"
+GWAPI_VERSION="${GWAPI_VERSION:-v1.7.1}"
 KEEP="${KEEP:-0}"
 
 # k3d refuses a cluster name over 32 characters, and a CONF_CLUSTER long
@@ -167,7 +167,13 @@ provision() {
   # Recorded before the create, so a create that fails half-way is still
   # deleted on exit.
   CREATED+=("$cluster")
+  # k3s's bundled Traefik installs its own copy of the Gateway API CRDs, in the
+  # background and after k3d returns. Left on, it raced the `kubectl apply`
+  # below: PR #336's run failed AlreadyExists on two CRDs k3s had just created.
+  # Nothing here uses Traefik, so it is off, and the only Gateway API CRDs in
+  # the cluster are the pinned ones.
   k3d cluster create "$cluster" --agents 0 --wait --timeout 180s \
+    --k3s-arg '--disable=traefik@server:0' \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false >/dev/null
   # Into a file of THIS run's, one per cluster, never
   # ~/.config/k3d/kubeconfig-<name>.yaml, which is keyed by the cluster name

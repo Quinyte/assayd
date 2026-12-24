@@ -726,18 +726,19 @@ func (r *EvalReconciler) runStartCard(ctx context.Context, run *evalRun, addr st
 // checkEndpointPath refuses, under EvalBindingUnsupported, an endpoint path
 // the eval would record and send to but should not (#105 item 9): longer than
 // MaxEndpointPathLength, or with no leading "/", which a relative card URL
-// gives. The bound is on the endpoint, the trimmed path with "/message:send"
-// appended. A path written with a percent-escape or a byte outside
-// evalclient's allowlist is refused before this, by evalclient.EndpointPath,
-// which has the URL as the card wrote it.
+// gives. The bound is on the endpoint: for an HTTP+JSON interface the trimmed
+// path with "/message:send" appended, for a JSON-RPC one the path itself. A
+// path written with a percent-escape or a byte outside evalclient's allowlist
+// is refused before this, by evalclient.EndpointPath, which has the URL as the
+// card wrote it.
 func checkEndpointPath(path string) error {
 	switch {
 	case utf8.RuneCountInString(path) > MaxEndpointPathLength:
-		return bindingRefusal(fmt.Sprintf("the endpoint path its first HTTP+JSON 1.0 interface names is "+
+		return bindingRefusal(fmt.Sprintf("the endpoint path its first %s 1.0 interface names is "+
 			"%d characters long, and the eval records and sends to one of at most %d. Serve the "+
-			"interface at a shorter path", utf8.RuneCountInString(path), MaxEndpointPathLength))
+			"interface at a shorter path", evalclient.BindingOf(path), utf8.RuneCountInString(path), MaxEndpointPathLength))
 	case !strings.HasPrefix(path, "/"):
-		return bindingRefusal("its first HTTP+JSON 1.0 interface's url is not an absolute URL with a " +
+		return bindingRefusal("its first " + evalclient.BindingOf(path) + " 1.0 interface's url is not an absolute URL with a " +
 			"path, so the endpoint the eval would take from it does not begin with \"/\". Serve the " +
 			"interface at an absolute URL")
 	}

@@ -17,7 +17,7 @@ func TestPublishedPathAPrerequisites(t *testing.T) {
 	const programmed = `kubectl --context "${CONTEXT:?}" -n assayd-gateway wait --for=condition=Programmed gateway/assayd --timeout=180s &&` + "\n"
 	const creation = `kubectl --context "${CONTEXT:?}" -n assayd-gateway wait --for=create deploy/assayd --timeout=120s &&` + "\n"
 	for _, tc := range []struct{ name, old, replacement, diagnostic string }{
-		{"Gateway CRD pin", "/v1.6.3/standard-install.yaml", "/v1.6.2/standard-install.yaml", "gateway-api: recipe differs"},
+		{"Gateway CRD pin", "/v1.7.1/standard-install.yaml", "/v1.7.0/standard-install.yaml", "gateway-api: recipe differs"},
 		{"Gateway CRD channel", "/standard-install.yaml", "/experimental-install.yaml", "gateway-api: recipe differs"},
 		{"agentgateway CRD pin", "--version 1.8.1 -n agentgateway --create-namespace", "--version 1.8.0 -n agentgateway --create-namespace", "agentgateway: recipe differs"},
 		{"agentgateway controller pin", "--version 1.8.1 -n agentgateway --wait", "--version 1.8.0 -n agentgateway --wait", "agentgateway: recipe differs"},
@@ -128,7 +128,7 @@ spec:
 	}
 	const ctx = "{CONTEXT}"
 	want := [][]string{
-		{"kubectl", "--context", ctx, "apply", "-f", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml"},
+		{"kubectl", "--context", ctx, "apply", "-f", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml"},
 		{"helm", "--kube-context", ctx, "upgrade", "--install", "agentgateway-crds", "oci://ghcr.io/agentgateway/charts/agentgateway-crds", "--version", "1.8.1", "-n", "agentgateway", "--create-namespace"},
 		{"helm", "--kube-context", ctx, "upgrade", "--install", "agentgateway", "oci://ghcr.io/agentgateway/charts/agentgateway", "--version", "1.8.1", "-n", "agentgateway", "--wait", "--timeout", "5m"},
 		{"kubectl", "--context", ctx, "create", "namespace", "assayd-gateway"},

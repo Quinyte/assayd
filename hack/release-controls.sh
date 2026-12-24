@@ -67,11 +67,17 @@ _control_capture() {
   "$@" > /dev/null 2> "$log"
 }
 
+# Relay only the public reader's own account of its attempts, which can take
+# over an hour. Other tool output is no witness, so it goes nowhere.
+_control_baseline() {
+  "$@" 2>&1 > /dev/null | { grep --line-buffered '^release record: attempt [1-3] of 3 to read releases/tags/' >&2 || :; }
+}
+
 _control_preflight() {
   local status=0
   trap '_control_cancel_preflight 130' INT
   trap '_control_cancel_preflight 143' TERM
-  _release_run_lookup _control_capture "$@" || status=$?
+  _release_run_lookup "$@" || status=$?
   trap '_control_cancel 130' INT
   trap '_control_cancel 143' TERM
   return "$status"
@@ -189,7 +195,7 @@ mkdir -- "$verified" || _control_setup 'could not prepare baseline directory'
 # No record argument: the worker itself reads the anonymous exact public
 # Release, fetches its immutable docs, and verifies the unseeded OCI pair.
 status=0
-_control_preflight "$scratch/baseline.stderr" _release_preflight_worker "$verified" "$tag" || status=$?
+_control_preflight _control_baseline _release_preflight_worker "$verified" "$tag" || status=$?
 [ "$status" -eq 0 ] || _control_setup "unseeded source/record/OCI preflight failed (exit $status)"
 printf 'release controls: unseeded source/record/OCI preflight passed for %s\n' "$tag" >&2
 
@@ -221,6 +227,6 @@ fi
 
 record=$(cat -- "$seeded/record.json") || _control_setup 'could not read the seeded record'
 status=0
-_control_preflight "$scratch/seeded.stderr" _release_preflight_check "$seeded" "$tag" "$commit" "$record" "$seeded/target" || status=$?
+_control_preflight _control_capture "$scratch/seeded.stderr" _release_preflight_check "$seeded" "$tag" "$commit" "$record" "$seeded/target" || status=$?
 diagnostic=$(<"$scratch/seeded.stderr")
 _control_refusal "$status" "$diagnostic" "$expected" "$guard"
