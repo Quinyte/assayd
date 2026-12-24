@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# TEMPORARY. Runs docs/guides/kagent.md, block by block, against real kagent on
+# a disposable kind cluster. It lives only on the measure/kagent-1.1.1 branch
+# and is not meant to merge.
+name: measure kagent guide
+on:
+  push:
+    branches: ["measure/kagent-1.1.1"]
+permissions:
+  contents: read
+concurrency:
+  group: measure-kagent
+  cancel-in-progress: true
+jobs:
+  measure:
+    name: ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: k8s-1.35-gates
+            image: kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
+            config: gates
+          - lane: k8s-1.35-plain
+            image: kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
+            config: plain
+          - lane: k8s-1.37-plain
+            image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+            config: plain
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.31.0
+          install_only: true
+      - name: Tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/helm"; cd "$RUNNER_TEMP/helm"
+          curl -sSfLO https://get.helm.sh/helm-v3.18.0-linux-amd64.tar.gz
+          curl -sSfLO https://get.helm.sh/helm-v3.18.0-linux-amd64.tar.gz.sha256sum
+          sha256sum -c helm-v3.18.0-linux-amd64.tar.gz.sha256sum
+          tar xzf helm-v3.18.0-linux-amd64.tar.gz
+          install linux-amd64/helm "$RUNNER_TEMP/bin/helm"
+          curl -sSfL -o "$RUNNER_TEMP/bin/kagent" https://github.com/kagent-dev/kagent/releases/download/v1.1.1/kagent-linux-amd64
+          echo "62390a7f92d5bcb7ac4f803dfe2fa71753a27879702845c1b37b09757d7e5829  $RUNNER_TEMP/bin/kagent" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/bin/kagent"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Measure
+        env:
+          NODE_IMAGE: ${{ matrix.image }}
+          KIND_CONFIG: ${{ matrix.config }}
+        run: bash hack/measure-kagent.sh
