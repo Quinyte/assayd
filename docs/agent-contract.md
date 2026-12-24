@@ -2,7 +2,7 @@
 
 What a container must do to run as an assayd Agent, and what the operator gives it. Each rule below is read from the operator's code or the Agent CRD, and each says what happens when it is broken.
 
-The reference implementation is `test/responder`, the e2e's agent. It is a test fixture, not design 09's SDK template. It is the only agent any test here runs, so it is the only one this contract has been measured against.
+The reference implementation is `test/responder`, the e2e's agent. It is a test fixture, not design 09's SDK template. The e2e also runs an agent built with Google's ADK, from [examples/google-adk](../examples/google-adk/README.md). Those two are what this contract has been measured against.
 
 See [Calling an MCP tool](#calling-an-mcp-tool) for the agent side and [Approving a tool Backend](install.md#approving-a-tool-backend) for the administrator side.
 
@@ -47,7 +47,7 @@ A card that passes is `Registered=True`, reason `CardValidated`, and its SHA-256
 
 ## The A2A binding
 
-The operator does not speak A2A on the serving path. It does not inspect requests: the route forwards every path on the Agent's hostname to the agent. So the binding is the agent's choice, and only one has been measured end to end through the gateway: HTTP+JSON, the responder's default.
+The operator does not speak A2A on the serving path. It does not inspect requests: the route forwards every path on the Agent's hostname to the agent. So the binding is the agent's choice. Two have been measured end to end through the gateway: HTTP+JSON, the responder's default, and JSON-RPC, from the [Google ADK example](../examples/google-adk/README.md).
 
 The responder implements one method of A2A 1.0's HTTP+JSON binding, `SendMessage`:
 
@@ -86,7 +86,7 @@ Design 02 §11 names two more variables, `ASSAYD_KG_ENDPOINTS` and `ASSAYD_NATS_
 
 ## Calling an MCP tool
 
-Only one agent's MCP client has been measured through the gateway: the responder's `callTool` (`test/responder/main.go`), in `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`. What follows is what it does and what the gateway answered.
+Two agents' MCP clients have been measured through the gateway: the responder's `callTool` (`test/responder/main.go`), in `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`, and Google ADK's, in `TestTheGoogleADKExampleIsGatedPublishedAndHeldToItsTools`. What follows is what the responder does and what the gateway answered.
 
 The responder speaks MCP 2025-06-18. The tool policy was also measured with test clients on agentgateway 1.8.1 ([evidence](research/mcp-2026-07-28-tool-policy-2026-12.md)):
 

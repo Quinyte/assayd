@@ -66,3 +66,13 @@ updates:
       day: "monday"
     commit-message:
       prefix: "build(deps)"
+
+  # The Python packages in examples/google-adk/requirements.txt are not updated
+  # here: its README says how to resolve them again.
+  - package-ecosystem: "docker"
+    directory: "/examples/google-adk"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "build(deps)"
