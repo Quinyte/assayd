@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The kagent guide's wrong-group check sent no key, so it returned `401` where the guide expects `403`. It now sends the wrong group's key.
+- **A release run no longer stops at the first refused read of public Release metadata.** Both checks that read it anonymously ask again after a timeout, an HTTP 403 or 429, or a server error. They wait a minute, or until GitHub's hourly limit resets or for the seconds it asks if that is longer, with at most three attempts and 65 minutes of waiting. Every attempt that is retried or given up on is logged with GitHub's status and rate-limit headers, or as a timeout. Every other answer still fails at once, and a tag or digest mismatch is never retried. See [supply chain](docs/supply-chain.md). ([#341](https://github.com/Quinyte/assayd/issues/341))
 
 ## [0.8.0]
 

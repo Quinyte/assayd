@@ -90,6 +90,7 @@ type job struct {
 	With            map[string]string
 	Secrets         yaml.Node
 	RunsOn          string
+	TimeoutMinutes  int
 	Strategy        struct {
 		FailFast *bool `yaml:"fail-fast"`
 		Matrix   struct {
@@ -112,6 +113,7 @@ func (j *job) UnmarshalYAML(n *yaml.Node) error {
 		With            map[string]string `yaml:"with"`
 		Secrets         yaml.Node         `yaml:"secrets"`
 		RunsOn          string            `yaml:"runs-on"`
+		TimeoutMinutes  int               `yaml:"timeout-minutes"`
 		Strategy        yaml.Node         `yaml:"strategy"`
 	}
 	if err := n.Decode(&raw); err != nil {
@@ -119,7 +121,7 @@ func (j *job) UnmarshalYAML(n *yaml.Node) error {
 	}
 	j.If, j.Steps, j.Defaults, j.ContinueOnError = raw.If, raw.Steps, raw.Defaults, raw.ContinueOnError
 	j.Outputs, j.Permissions = raw.Outputs, raw.Permissions
-	j.Uses, j.With, j.Secrets, j.RunsOn = raw.Uses, raw.With, raw.Secrets, raw.RunsOn
+	j.Uses, j.With, j.Secrets, j.RunsOn, j.TimeoutMinutes = raw.Uses, raw.With, raw.Secrets, raw.RunsOn, raw.TimeoutMinutes
 	if raw.Strategy.Kind != 0 {
 		if err := raw.Strategy.Decode(&j.Strategy); err != nil {
 			return err
