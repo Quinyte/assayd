@@ -15,11 +15,13 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 | Component | Version | Source |
 |-----------|---------|--------|
 | Kubernetes | `>=1.33.0-0` (chart 0.8.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
-| Gateway API CRDs | `v1.6.3`, standard channel | `hack/lib.sh` |
+| Gateway API CRDs | `v1.7.1`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-Chart 0.8.0 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.6.3 standard CRDs in this guide have the same schema.
+Chart 0.8.0 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.7.1 standard CRDs in this guide keep that rule.
+
+Gateway API CRDs are shared by every Gateway API controller in the cluster, so agree the version with their owners first. The standard bundle also installs the `safe-upgrades.gateway.networking.k8s.io` ValidatingAdmissionPolicy. From v1.7.0 it refuses Gateway API CRDs older than v1.7.0, so going back to an earlier bundle means removing that policy first.
 
 **CI lanes** (skipped on docs-only PRs):
 
@@ -37,7 +39,7 @@ Set `CONTEXT` to the intended kube context before setup. Keep that same kubeconf
 
 <!-- assayd-release:gateway-api -->
 ```bash
-kubectl --context "${CONTEXT:?}" apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
+kubectl --context "${CONTEXT:?}" apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml
 ```
 
 ## 2. Install agentgateway
