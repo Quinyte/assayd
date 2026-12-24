@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Changed
+
+- **The tested Gateway API version is v1.7.1**, from v1.6.3, still the standard channel and with agentgateway 1.8.1 unchanged. The e2e, the quickstart, the conformance clusters and the install guide all install it. The v1.7.1 bundle's own admission policy refuses Gateway API CRDs older than v1.7.0, so returning to an earlier bundle means removing that policy first. Its HTTPRoute and GRPCRoute schemas also refuse two rules with the same `name` in one route. Upstream v1.7.1 fixes a security issue in the experimental `ExternalAuth` route filter, which assayd neither installs nor writes.
 
 ## [0.8.0]
 
