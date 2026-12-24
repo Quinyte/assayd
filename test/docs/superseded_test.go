@@ -233,6 +233,19 @@ var rules = []rule{
 		why:    "no design is approved whole; the parts the human has approved are " + grantList(humanApprovedParts) + " (docs/designs/README.md, ADR-0030 Amendment 1)",
 	},
 	{
+		// A REGRESSION PIN for two historical sentences. ADR-0006 withdrew the
+		// first-mover claim on 2026-08-22, and a prior-art scan of the same day
+		// found the knowledge contract's mechanism in earlier systems. Even so,
+		// architecture.md §04 and its page went on saying "three properties
+		// nobody else has", and the page's §08 "nobody in the kagent /
+		// Rossoctl / Dapr set does eval-as-admission", until 2026-12-24. Other
+		// wordings of the same claim pass. No rescue: a retraction has no need to
+		// repeat either sentence.
+		name:   "nobody-else-has",
+		banned: regexp.MustCompile(`(?i)properties nobody else has|nobody in the kagent`),
+		why:    "eval gating is not a differentiator (ADR-0006), and the knowledge contract's mechanism has prior art (docs/research/paper/03-versioned-kg-contract.md)",
+	},
+	{
 		name:    "superseded-research-note",
 		banned:  regexp.MustCompile(regexp.QuoteMeta(supersededNote)),
 		allowed: regexp.MustCompile(`(?i)supersedes|superseded[ -]by|superseding|the superseded note|no such|replaces|written against`),
@@ -1047,6 +1060,7 @@ var ruleFixtures = map[string]string{
 	"referent-drift-refusal":    "If the referent's content has moved, rollback is refused naming both digests.",
 	"verifier-undecided":        "Ship a Sigstore policy-controller or a Kyverno verifyImages binding.",
 	"inert-tightening":          "A tightening update must make the dependent routes inert first.",
+	"nobody-else-has":           "The contract has two properties nobody else has.",
 	"design-03-never-passed":    "Designs 02 and 03 are critique pending and not approved.",
 	"already-approved-design":   "Where a design amended an already approved one, the amendment is numbered.",
 }
@@ -1231,6 +1245,9 @@ var htmlFixtures = map[string]string{
 	"overshoot-bound":      "<p>Status publishes a measured\novershoot bound per replica.</p>",
 	"exact-usd-tier":       `<p>The <code>exact</code> <em>tier</em> &mdash; the receipt backstop.</p>`,
 	"superseded-adr":       `<td><a href="decisions/0020-policy-compiler.md">ADR</a>-0020 governs compilation order</td>`,
+	// docs/architecture.html's §08 sentence, which read on main until
+	// 2026-12-24, with a tag set inside the phrase.
+	"nobody-else-has": `<p>This is the headline feature — <b>nobody</b> in the kagent / Rossoctl / Dapr set does eval-as-admission.</p>`,
 	// docs/architecture.html's §20 sentence, as it read on main until 2026-09-23.
 	"already-approved-design": `<p>Where one design amended an already-approved one, the delta is recorded as a numbered amendment in the amended design — design 02 carries <b>seventy-six</b>, A1–A76, the tip dated 2026-09-16. This sentence read “eight”.</p>`,
 	// docs/architecture.html's §18 note, as it read on main until 2026-09-23.

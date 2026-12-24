@@ -167,6 +167,11 @@ func (s *candidateStub) total() int {
 const evalCard = `{"name":"gated","supportedInterfaces":[{"url":"http://agent.example/a2a/",` +
 	`"protocolBinding":"HTTP+JSON","protocolVersion":"1.0"}]}`
 
+// jsonrpcEvalCard is evalCard for a candidate that speaks only A2A's JSON-RPC
+// binding.
+const jsonrpcEvalCard = `{"name":"gated","supportedInterfaces":[{"url":"http://agent.example/rpc",` +
+	`"protocolBinding":"JSONRPC","protocolVersion":"1.0"}]}`
+
 func digestOfCard(card string) string {
 	sum := sha256.Sum256([]byte(card))
 	return hex.EncodeToString(sum[:])
@@ -342,7 +347,7 @@ func TestEachWaitingPassReturnsItsInterval(t *testing.T) {
 		// The recorded digest is this body's, so only a validity check made
 		// before the digest compare tells it from a card that decodes badly.
 		"a body that does not parse": {card: "not json", want: CardRetryInterval},
-		"a refusal that read a card": {card: strings.Replace(evalCard, "HTTP+JSON", "JSONRPC", 1),
+		"a refusal that read a card": {card: strings.Replace(evalCard, "HTTP+JSON", "GRPC", 1),
 			want: CardDriftInterval},
 		// A card that does not match the one status.cards[] records is a
 		// refusal that read a card too, not a failed fetch.
@@ -650,12 +655,25 @@ func TestTheEndpointPathIsBounded(t *testing.T) {
 	if err := checkEndpointPath("/" + strings.Repeat("é", MaxEndpointPathLength-1)); err != nil {
 		t.Errorf("a path of %d two-byte characters is refused: %v", MaxEndpointPathLength, err)
 	}
-	for name, path := range map[string]string{
-		"too long":         ok + "a",
-		"no leading slash": "a2a/message:send",
+	for name, tc := range map[string]struct{ path, binding string }{
+		"too long":                    {ok + "a", evalclient.BindingJSONRPC},
+		"too long, HTTP+JSON":         {ok + "/message:send", evalclient.BindingHTTPJSON},
+		"no leading slash":            {"rpc", evalclient.BindingJSONRPC},
+		"no leading slash, HTTP+JSON": {"a2a/message:send", evalclient.BindingHTTPJSON},
 	} {
-		if err := checkEndpointPath(path); err == nil {
-			t.Errorf("%s: %q is admitted", name, path)
+		err := checkEndpointPath(tc.path)
+		if err == nil {
+			t.Errorf("%s: %q is admitted", name, tc.path)
+			continue
+		}
+		// The refusal names the binding of the entry it refused, and not the
+		// other one: a reader goes to that entry of the card.
+		other := evalclient.BindingHTTPJSON
+		if tc.binding == other {
+			other = evalclient.BindingJSONRPC
+		}
+		if m := err.Error(); !strings.Contains(m, tc.binding+" 1.0 interface") || strings.Contains(m, other) {
+			t.Errorf("%s: the refusal does not name the %s interface alone: %s", name, tc.binding, m)
 		}
 	}
 }
@@ -663,7 +681,8 @@ func TestTheEndpointPathIsBounded(t *testing.T) {
 // The run-start refusals through Reconcile: a tenanted interface (#108), a
 // relative card URL whose path has no leading "/" (#105 item 9), a path that
 // is too long, not UTF-8, or holds an escaped slash, and a wrongly typed
-// interface field (#115 item 1) each write
+// interface field (#115 item 1) each write, and so does a JSON-RPC interface
+// refused for its path (design 33 §2),
 // EvalBindingUnsupported to blocked, start no run, and requeue at
 // CardDriftInterval, as a run-start refusal that read a card does (§1.1,
 // "What wakes the eval controller while it waits").
@@ -690,6 +709,15 @@ func TestARunStartRefusalIsWrittenToBlocked(t *testing.T) {
 		// a path the card never declared.
 		"an escaped slash": strings.Replace(evalCard, "http://agent.example/a2a/",
 			"http://agent.example/a%2Fb/", 1),
+		"no binding the client speaks": strings.Replace(evalCard, "HTTP+JSON", "GRPC", 1),
+		// Admitted by evalclient.EndpointPath, and refused by the controller's
+		// own bound: a JSON-RPC path is held to it as an HTTP+JSON one is.
+		"a long JSON-RPC path": strings.Replace(jsonrpcEvalCard, "/rpc",
+			"/"+strings.Repeat("p", MaxEndpointPathLength), 1),
+		// The recorded path is what tells the binding, so this one would be
+		// read back as HTTP+JSON (design 33 §2).
+		"a JSON-RPC path that reads as HTTP+JSON": strings.Replace(jsonrpcEvalCard, "/rpc",
+			"/message:send", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newEvalFixture(t, nil, echoCase("a", "one"))
