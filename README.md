@@ -35,7 +35,7 @@ An agent framework or LLM runtime, a sandbox, an identity system, or an agent re
 - budget enforcement (`spec.budget` is refused at admission);
 - restricting an agent's direct egress, so a tool call that bypasses the gateway is not governed.
 
-More exclusions are in [docs/roadmap/v0.7.md §5](docs/roadmap/v0.7.md#5-out-of-scope-for-v07). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
+More exclusions are in [docs/roadmap/v0.8.md §5](docs/roadmap/v0.8.md#5-out-of-scope-for-v08). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
 
 ## Links
 

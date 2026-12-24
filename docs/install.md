@@ -1,6 +1,5 @@
 # Installing assayd
 
-This is the release-candidate guide. For a stable installation, follow the [v0.7.0 release notes](https://github.com/Quinyte/assayd/blob/v0.7.0/docs/release-notes/v0.7.0.md#before-you-upgrade) and use the verified artifact digests from the v0.7.0 entry on [GitHub Releases](https://github.com/Quinyte/assayd/releases). The install and upgrade commands in the v0.7.0 tagged guide still pin chart 0.6.0; do not use those commands as written.
 This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
 **What you get:** authentication, the eval gate and, optionally, native tool policy. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
@@ -15,12 +14,12 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.33.0-0` (chart 0.8.0-rc.2 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0-0` (chart 0.8.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.6.3`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-Chart 0.8.0-rc.2 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.6.3 standard CRDs in this guide have the same schema.
+Chart 0.8.0 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.6.3 standard CRDs in this guide have the same schema.
 
 **CI lanes** (skipped on docs-only PRs):
 
@@ -124,7 +123,7 @@ gateway:
 
 On kind, include `kubeadm:cluster-admins` in `admission.apiKeyWriters.groups` alongside `system:masters`. On other clusters, use the identities described in [Admission identities](#admission-identities). Do not override the chart's pinned operator image. If this install will use tool Backends, [select a Backend writer](#backend-approval-procedure) before installing.
 
-### Path A: Published chart 0.8.0-rc.2 (bring-your-own Gateway)
+### Path A: Published chart 0.8.0 (bring-your-own Gateway)
 
 For the published chart, [prepare the Gateway and your values](#prepare-the-gateway-for-path-a) first. Use the same explicit `CONTEXT` here.
 
@@ -134,7 +133,7 @@ Pull the published version in an empty scratch directory. Stop unless Helm repor
 
 <!-- assayd-release:chart-pin -->
 ```bash
-helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.8.0-rc.2
+helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.8.0
 ```
 
 #### Install this version
@@ -514,7 +513,7 @@ EOF
 
 **`helm upgrade` never updates `crds/`.** Apply them before every upgrade, after confirming the release below.
 
-**Check the cluster version first.** Chart 0.8.0-rc.2 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check the cluster version first.** Chart 0.8.0 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
 ```bash
 CONTEXT=my-cluster   # your kube context
@@ -559,7 +558,7 @@ fi
 
 ### Path A: Upgrading from the published chart
 
-This example upgrades a published 0.7.0 release with a bring-your-own Gateway to 0.8.0-rc.2. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
+This example upgrades a published 0.7.0 release with a bring-your-own Gateway to 0.8.0. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
 
 #### Render and read the stored manifest
 
@@ -594,7 +593,7 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd "${ASSAYD_CHART_FILE:?}" \
 
 The upgrade does not change a bring-your-own Gateway. If you already use native tool policy, keep its configuration and approved Backends. Otherwise, check these requirements before enabling it:
 
-- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-080-rc2-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. From 0.8.0 the delete is reserved: delete a route as an identity in `admission.toolRouteWriters` and a Backend as one in `admission.backendWriters`, or as the operator. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
+- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-080-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. From 0.8.0 the delete is reserved: delete a route as an identity in `admission.toolRouteWriters` and a Backend as one in `admission.backendWriters`, or as the operator. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
 - **`gateway.url`** in your reviewed Helm overrides, set to that listener's in-cluster URL.
 - **An approved Backend** for each MCP server, written by an operator or a trusted identity listed in `admission.backendWriters`. The writer also needs RBAC. `admission.toolRouteWriters` is not needed for the operator's routes. See [Admission identities](#admission-identities) and [Approving a tool Backend](#approving-a-tool-backend).
 
@@ -958,7 +957,7 @@ CRDs remain after `helm uninstall`. To remove them:
 
 Use Helm 3.19.4 and cosign 3.1.5.
 
-Set `TAG` to `v0.8.0-rc.2` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.8.0-rc.2), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
+Set `TAG` to `v0.8.0` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.8.0), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
 
 <!-- assayd-release:chart-verify -->
 ```bash
