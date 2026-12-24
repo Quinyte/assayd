@@ -31,10 +31,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -95,9 +99,51 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("responder listening on :%s", port)
-	if err := srv.ListenAndServe(); err != nil {
+
+	// SIGTERM, which the kubelet sends when design 02 §3.7's drain deletes the
+	// Deployment (A88). By default the responder drains like an agent should:
+	// it stops accepting and finishes what it already holds, so a held task
+	// sent before the deletion still returns its whole answer. With
+	// RESPONDER_IGNORE_SIGTERM=true it ignores the signal and keeps accepting
+	// until the kubelet kills it at its grace, so an e2e can tell "the route
+	// was withdrawn" from "the Pod stopped listening", and can make a drain
+	// run to its deadline.
+	var term chan os.Signal
+	if os.Getenv("RESPONDER_IGNORE_SIGTERM") == "true" {
+		signal.Ignore(syscall.SIGTERM)
+		log.Printf("ignoring SIGTERM")
+	} else {
+		term = make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+	}
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		log.Fatalf("listen: %v", err)
+	}
+	if err := serve(srv, ln, term); err != nil {
 		log.Fatalf("serve: %v", err)
 	}
+	log.Printf("drained")
+}
+
+// serve runs srv on ln until term delivers, then drains: Shutdown stops
+// accepting and waits for every request in flight. A nil term never delivers,
+// which is the ignore-SIGTERM mode. Separated from main so a unit test can
+// send the signal.
+func serve(srv *http.Server, ln net.Listener, term <-chan os.Signal) error {
+	drained := make(chan error, 1)
+	go func() {
+		<-term
+		log.Printf("SIGTERM: draining")
+		drained <- srv.Shutdown(context.Background())
+	}()
+	if err := srv.Serve(ln); err != http.ErrServerClosed {
+		return err
+	}
+	// Serve returns as soon as Shutdown starts; Shutdown itself waits for the
+	// requests in flight. Return only once it has, or the process would exit
+	// with them unanswered.
+	return <-drained
 }
 
 // handler builds the mux. Separated from main so the contract can be tested
@@ -188,6 +234,15 @@ func handler() http.Handler {
 
 	mux := http.NewServeMux()
 
+	// received counts every SendMessage that reached this process, refused or
+	// not, and GET /received reports it. Design 02 §8's drain row 1 reads it
+	// from the Pod after the route is withdrawn: a request through the Gateway
+	// that reached the Pod anyway would raise it, whatever the client saw.
+	var received atomic.Int64
+	mux.HandleFunc("GET /received", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintln(w, received.Load())
+	})
+
 	mux.HandleFunc(cardPath, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		// Deterministic bytes: design 02 §3.4 digests the card and re-fetches on
@@ -221,6 +276,7 @@ func handler() http.Handler {
 	// for the shape. Every task this returns is already TASK_STATE_COMPLETED,
 	// because echoing is synchronous; a caller asking GetTask for it gets a 404.
 	mux.HandleFunc("POST /message:send", func(w http.ResponseWriter, r *http.Request) {
+		received.Add(1)
 		// Version negotiation, which the first version of this handler did not
 		// do — so every request the e2e sent was, by the spec's own rule, a v0.3
 		// request answered with v1.0 shapes. Spec §3.6: a client MUST send

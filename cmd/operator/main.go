@@ -78,6 +78,7 @@ func run() error {
 		probeAddr         string
 		leaderElect       bool
 		gateCheckTTL      time.Duration
+		drainDeadline     time.Duration
 		operatorNamespace string
 		gateway           controller.GatewayConfig
 		ingressPolicy     controller.IngressPolicyConfig
@@ -146,10 +147,18 @@ func run() error {
 			"agent: an Agent nobody touches is not re-reconciled when the answer flips, "+
 			"so use `kubectl annotate` or wait for the resync period to pick it up.")
 
+	flag.DurationVar(&drainDeadline, "drain-deadline", controller.DefaultDrainDeadline,
+		"how long teardown waits for a deleted Agent's served revisions to drain after the Gateway "+
+			"confirms its route withdrawn (design 02 §3.7), from 0 to 1h; 0 turns the wait off. Agent "+
+			"Pods get this plus 30 seconds of termination grace")
+
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	if err := controller.ValidateDrainDeadline(drainDeadline); err != nil {
+		return err
+	}
 	if operatorNamespace == "" {
 		return fmt.Errorf("--operator-namespace is unset and no ServiceAccount namespace file is mounted; " +
 			"the run-namespace binding records (design 02 A60) need a home and there is no safe default")
@@ -210,6 +219,8 @@ func run() error {
 	}
 	// Design 07 A10: wire ingress policy configuration.
 	agents.IngressPolicy = ingressPolicy
+	agents.DrainDeadline = drainDeadline
+	agents.Recorder = mgr.GetEventRecorder("assayd-operator")
 	// The startup half of "at startup and before every run-namespace creation"
 	// (design 07 A5.9). Not fatal: the policies can arrive after the operator,
 	// and every reconcile re-checks; but a fleet that cannot place a single
@@ -273,7 +284,7 @@ func run() error {
 	}
 
 	ctrl.Log.Info("starting agent-operator",
-		"leaderElection", leaderElect, "evalSuiteCheckInterval", gateCheckTTL,
+		"leaderElection", leaderElect, "evalSuiteCheckInterval", gateCheckTTL, "drainDeadline", drainDeadline,
 		"gatewayEnabled", gateway.Enabled, "gateway", gateway.Namespace+"/"+gateway.Name)
 	if err := mgr.Start(ctx); err != nil {
 		return fmt.Errorf("manager exited: %w", err)

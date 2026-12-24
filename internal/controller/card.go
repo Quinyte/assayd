@@ -46,7 +46,7 @@ import (
 //     nothing counts it down and that it is neither a spec field nor an
 //     operator constant.
 //   - **The directory update and the drift event.** Design 05 owns the first
-//     and no `EventRecorder` is wired for the second (§5).
+//     and the `EventRecorder` (A88) emits nothing for the second (§5).
 //
 // A failed fetch does NOT withhold traffic. §3.4 makes an unregistrable card a
 // registration failure, not a serving one, and the deadline that would

@@ -541,11 +541,15 @@ echo "==> installing the chart"
 # the Gateway would occupy, rather than defaulting to the operator's.
 # admission.toolRouteWriters is set on every distro too, because the policy it
 # widens renders on every install.
+# operator.drainDeadline is 60s rather than the 5m default so the drain rows
+# (design 02 §8, A88) can run a drain to its deadline inside the suite; every
+# other test's teardown is bounded by it too.
 helm upgrade --install assayd charts/assayd \
   -f charts/assayd/values-local.yaml \
   --set operator.image.repository=assayd-operator \
   --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
+  --set operator.drainDeadline=60s \
   --set gateway.namespace="${GATEWAY_NS}" \
   --set "admission.toolRouteWriters.users={${TOOL_ROUTE_WRITER}}" \
   ${GATEWAY_SETTINGS[@]+"${GATEWAY_SETTINGS[@]}"} \

@@ -934,6 +934,7 @@ func TestToolTeardownWaitsForRouteThenPolicyAbsence(t *testing.T) {
 	if err := k8s.Delete(ctx, liveAgent(t, a)); err != nil {
 		t.Fatal(err)
 	}
+	confirmWithdrawal(t, r, a)
 	reconcileOnce(t, r, a)
 	route = toolRouteExists(t, a.Namespace, name)
 	policy = toolPolicyExists(t, a.Namespace, name)

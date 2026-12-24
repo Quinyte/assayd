@@ -42,6 +42,7 @@ The file opens by saying:
 | [`operator.replicas`](#operatorreplicas) | `2` |
 | [`operator.leaderElection`](#operatorleaderelection) | `true` |
 | [`operator.evalSuiteCheckInterval`](#operatorevalsuitecheckinterval) | `30s` |
+| [`operator.drainDeadline`](#operatordraindeadline) | `5m` |
 | [`operator.resources.requests.cpu`](#operatorresourcesrequestscpu) | `100m` |
 | [`operator.resources.requests.memory`](#operatorresourcesrequestsmemory) | `128Mi` |
 | [`operator.resources.limits.memory`](#operatorresourceslimitsmemory) | `512Mi` |
@@ -89,7 +90,7 @@ profile: prod | local. prod adds replicas, anti-affinity, PDBs.
 
 ## `operator`
 
-A group of 10 key(s).
+A group of 11 key(s).
 
 ### `operator.image`
 
@@ -132,6 +133,12 @@ On by default. The chart grants leases permission; without it the operator retri
 **Default:** `30s`
 
 Cache TTL for "is the EvalSuite CRD installed?" check.
+
+### `operator.drainDeadline`
+
+**Default:** `5m`
+
+How long teardown waits for a deleted Agent's in-flight tasks after the Gateway confirms its route withdrawn (design 02 §3.7). A Go duration from 0 to 1h; 0 turns the wait off. Agent Pods get this plus 30 seconds of termination grace, so changing it restarts every Agent's Pods once, and node drains and evictions wait that long for an Agent Pod too.
 
 ### `operator.resources`
 

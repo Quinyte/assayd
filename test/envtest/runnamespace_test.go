@@ -391,8 +391,12 @@ func TestTheLastAgentTearsDownTheRunNamespaceAndAnotherKeepsIt(t *testing.T) {
 	}
 	var d appsv1.Deployment
 	if err := k8s.Get(context.Background(),
-		types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("first", rev)}, &d); err == nil {
-		t.Error("the deleted Agent's workload outlived it: nothing but the finalizer collects it")
+		types.NamespacedName{Namespace: runNS(ns), Name: controller.WorkloadName("first", rev)}, &d); err == nil &&
+		d.DeletionTimestamp.IsZero() {
+		// Deleted, not gone: teardown deletes a revision Deployment with
+		// foreground propagation (design 02 A88), and envtest runs no garbage
+		// collector to finish that delete. A deletionTimestamp is the delete.
+		t.Error("the deleted Agent's workload was never deleted: nothing but the finalizer deletes it")
 	}
 
 	if err := k8s.Delete(context.Background(), b2); err != nil {
