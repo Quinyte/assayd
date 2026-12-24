@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const verifierWorkflowPath = "../../.github/workflows/verify-release.yml"
@@ -31,6 +32,7 @@ func TestPublishedReleaseGraph(t *testing.T) {
 	pubJobs := map[string][]string{
 		"image": nil, "chart": {"image"}, "record": {"image", "chart"},
 		"verify": {"image", "chart", "record"}, "finalize": {"image", "chart", "record", "verify"},
+		"listing": {"image", "finalize"},
 	}
 	verifyJobs := map[string][]string{"resolve": nil, "exercise": {"resolve"}, "gate": {"resolve", "exercise"}}
 	for _, wf := range []struct {
@@ -64,6 +66,10 @@ func TestPublishedReleaseGraph(t *testing.T) {
 			case "resolve", "exercise", "gate", "verify", "record":
 				if !maps.Equal(j.Permissions, read) {
 					t.Errorf("%s must have contents: read and no other grant: %v", name, j.Permissions)
+				}
+			case "listing":
+				if !maps.Equal(j.Permissions, map[string]string{"contents": "read", "packages": "write"}) {
+					t.Errorf("the listing job may write packages and nothing else: %v", j.Permissions)
 				}
 			default:
 				if j.Permissions["contents"] == "write" {
@@ -192,11 +198,11 @@ fixture=$(dirname "$0")
 case "${*: -1}" in
   https://api.github.com/repos/Quinyte/assayd/releases/tags/*)
     [ "${*: -1}" = "https://api.github.com/repos/Quinyte/assayd/releases/tags/$(cat "$fixture/tag")" ] || exit 6
-    case "$*" in *" --output /dev/null "*) ;; *) exit 6 ;; esac
+    [ "$*" = "`+strings.ReplaceAll(publicRESTArgs, `\`, `\\`)+` ${*: -1}" ] || exit 6
     printf 'check-release\n' >> "$fixture/reads"
-    status=$(cat "$fixture/release.status")
-    if [ "$status" = 28 ]; then printf 404; exit 28; fi
-    printf %s "$status"
+    route=releases/tags/$(cat "$fixture/tag") response=release
+    printf '%s\n' "$route" >> "$fixture/curl.calls"
+    `+publicRESTAnswer+`
     ;;
   https://ghcr.io/*)
     printf 'ghcr\n' >> "$fixture/ghcr.calls"
@@ -248,8 +254,12 @@ func TestPublishedReleasePrePushGuard(t *testing.T) {
 			} else if err == nil || !os.IsNotExist(touched) || !strings.Contains(out, "exact-tag Release") {
 				t.Fatalf("HTTP %d must stop before a push: %v, %v\n%s", status, err, touched, out)
 			}
-			if got := readReleaseFixture(t, dir, "reads"); got != "check-release\n" {
-				t.Fatalf("guard did not query the exact-tag release: %q", got)
+			attempts := 1
+			if status == 403 || status == 429 || status == 500 || status == 28 {
+				attempts = 3
+			}
+			if got := readReleaseFixture(t, dir, "reads"); got != strings.Repeat("check-release\n", attempts) {
+				t.Fatalf("guard did not query the exact-tag release %d times: %q", attempts, got)
 			}
 		})
 	}
@@ -264,6 +274,7 @@ func TestFinalizeRequiresExactlyTheVerifiedRecord(t *testing.T) {
 	}{
 		{"stable", "", ""}, {"RC", "rc", ""},
 		{"TERM cancels held tag lookup", "cancel-tag-term", ""}, {"INT cancels held tag lookup", "cancel-tag-int", ""},
+		{"TERM cancels a rate-limit wait", "cancel-wait", ""},
 		{"empty record", "empty", "exactly match"}, {"empty verdict", "no-verdict", "exactly match"},
 		{"RC verdict for stable", "wrong-verdict", "exactly match"},
 		{"equal but noncanonical", "noncanonical", "canonical"}, {"record or verdict newline", "newline", "exactly match"},
@@ -399,10 +410,39 @@ esac
 				if log := cancelHeldTagFetch(t, hostedStepCommand(t, dir, createRelease, env...), dir, scratch, tag, sig); log != "" {
 					t.Errorf("cancelled create step reported output: %q", log)
 				}
-				for _, name := range []string{"reads", "ghcr.calls", "gh.calls", "output", "summary"} {
+				if reads := readReleaseFixture(t, dir, "reads"); reads != "check-release\n" {
+					t.Errorf("cancellation reached checks past the absence read: %q", reads)
+				}
+				for _, name := range []string{"ghcr.calls", "gh.calls", "output", "summary"} {
 					if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 						t.Errorf("cancellation reached %s: %v", name, err)
 					}
+				}
+				return
+			}
+			if tc.issue == "cancel-wait" {
+				writeReleaseFixture(t, dir, "hold-wait", "")
+				writeReleaseFixture(t, dir, "release.status", "403@800\n")
+				cmd := recordScriptCommand(dir, finalize, env...)
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				for deadline := time.Now().Add(10 * time.Second); releaseWaits(t, dir) == ""; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						_ = cmd.Process.Kill()
+						t.Fatal("finalizer did not wait for the rate limit")
+					}
+				}
+				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				kill := time.AfterFunc(4*time.Second, func() { _ = cmd.Process.Kill() })
+				err := cmd.Wait()
+				if exit, ok := err.(*exec.ExitError); !kill.Stop() || !ok || exit.ExitCode() != 143 {
+					t.Errorf("TERM did not stop the wait at once: %v", err)
+				}
+				if reads := readReleaseFixture(t, dir, "reads"); reads != "check-release\n" {
+					t.Errorf("cancelled finalizer went on: %q", reads)
 				}
 				return
 			}
@@ -412,6 +452,13 @@ esac
 			}
 			if tc.diagnostic != "" && (err == nil || !strings.Contains(out, tc.diagnostic)) {
 				t.Fatalf("want refusal naming %q: %v\n%s", tc.diagnostic, err, out)
+			}
+			wantWaits := ""
+			if tc.issue == "http" || tc.issue == "timeout" {
+				wantWaits = "60\n60\n"
+			}
+			if got := releaseWaits(t, dir); got != wantWaits {
+				t.Errorf("waited %q before finishing, want %q", got, wantWaits)
 			}
 			if tc.diagnostic != "" && !strings.HasPrefix(tc.issue, "create") {
 				if _, err := os.Stat(filepath.Join(dir, "gh.calls")); !os.IsNotExist(err) {
@@ -444,8 +491,8 @@ esac
 				!strings.HasPrefix(sent, wantNotes) {
 				t.Errorf("posted notes must carry the original vetted notes and exact verified JSON:\n%s", sent)
 			}
-			if reads := readReleaseFixture(t, dir, "reads"); reads != "check-tag\ncheck-chart\ncheck-image\ncheck-release\n" {
-				t.Errorf("create was not preceded by all live checks and a final absence check: %q", reads)
+			if reads := readReleaseFixture(t, dir, "reads"); reads != "check-release\ncheck-tag\ncheck-chart\ncheck-image\n" {
+				t.Errorf("create was not preceded by an absence check, then all live checks: %q", reads)
 			}
 			if got := readReleaseFixture(t, dir, "tag.calls"); got != "refs/tags/"+tag+"\n" {
 				t.Errorf("expected one fetch of the exact public tag before creation, got %q", got)

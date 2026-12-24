@@ -4,7 +4,7 @@ Use this pattern to put API-key authentication and group authorization on one ka
 
 ## What was measured
 
-On 2026-12-10 UTC, a disposable kind cluster ran Kubernetes v1.35.0, kagent v1.0.1 with Substrate v1.0.0, agentgateway 1.8.1, and Gateway API v1.6.0. The assayd checkout used the chart-managed `tools` listener. A direct task completed against kagent with a local deterministic model, with no external model credential. The gateway requests used the JSON-RPC 2.0 envelope for A2A 1.0, verified against `a2a-go` v2.7.0.
+On 2026-12-24 UTC, [one GitHub Actions run](https://github.com/Quinyte/assayd/actions/runs/51648536802) ran this guide's commands on two disposable kind clusters, Kubernetes v1.35.0 and v1.37.0. Both ran kagent v1.1.1 with Substrate v1.1.0, agentgateway 1.8.1, and Gateway API v1.7.1. The assayd checkout used the chart-managed `tools` listener. A direct task completed against kagent with a local deterministic model, with no external model credential. The gateway requests used the JSON-RPC 2.0 envelope for A2A 1.0. Every row below had the same result on both clusters.
 
 | Route policy | Gateway credential | Observed |
 |---|---|---|
@@ -15,14 +15,31 @@ On 2026-12-10 UTC, a disposable kind cluster ran Kubernetes v1.35.0, kagent v1.0
 | Authentication only | No key | `401` |
 | Remaining policy removed | No key | `200`, completed task with marker |
 
-In all rows, kagent's lab identity stayed fixed. This is not a public deployment recipe: kagent's default insecure mode trusts `X-User-Id`, and the lab uses plain HTTP. This test did not verify production upstream authentication, TLS, HA, gRPC, or edge exposure. The exact route does not serve the card at `/agents/kagent/test-agent/.well-known/agent-card.json`.
+In all rows, kagent's lab identity stayed fixed. This is not a public deployment recipe: kagent's default insecure mode trusts `X-User-Id`, and the lab uses plain HTTP. This test did not verify production upstream authentication, TLS, HA, gRPC, or edge exposure. The exact route does not serve the card at `/agents/kagent/test-agent/.well-known/agent-card.json`: with a valid key, that path returned `404`.
+
+The first measurement, on 2026-12-10, used kagent v1.0.1, Substrate v1.0.0 and Gateway API v1.6.0, and had the same six results.
 
 ## Prepare a disposable lab
 
 Use a dedicated Bash shell and a kubeconfig containing **only** the disposable cluster you created. Do not bind a public listener or use real user identities or API keys. The policy-removal steps below deliberately disable controls.
 
-1. Use the certificate feature gates and runtime API settings from the [kagent v1.0.1 kind configuration](https://github.com/kagent-dev/kagent/blob/v1.0.1/scripts/kind/kind-config.yaml) when creating the lab. Use that configuration as a reference rather than running its setup script against an existing cluster. Give `kind create cluster` a unique `--name` and an explicit `--kubeconfig` pointing to a new private file.
-2. Use the [v1.0.1 kagent CLI](https://github.com/kagent-dev/kagent/releases/tag/v1.0.1) to provision Substrate, development PostgreSQL, and kagent together. The Helm chart alone does not provision Substrate or PostgreSQL (see the [tagged installation notes](https://github.com/kagent-dev/kagent/blob/v1.0.1/helm/README.md#postgresql)). Put Helm 3.18.0 on this shell's `PATH` under the name `helm`; Helm 4.2.3 failed to resolve the rendered controller's ServiceAccount in this lab. Replace the path and name below with the ones you passed to kind. The installer reads `KUBECONFIG` and resolves `helm` from `PATH`, so a flag on a separate `kubectl` command is not enough.
+1. Create the lab with `kind create cluster`. Give it a unique `--name` and an explicit `--kubeconfig` pointing to a new private file.
+
+   - **Kubernetes v1.37.0** needs no extra settings. It was measured with kind v0.33.0; kind v0.31.0 could not start that node image.
+   - **Kubernetes v1.35.0** needs the certificate settings below, passed with `--config`. Without them `kagent install` timed out, because Substrate's certificate controller kept crashing. It was measured with kind v0.31.0. kagent v1.1.1's own [kind configuration](https://github.com/kagent-dev/kagent/blob/v1.1.1/scripts/kind/kind-config.yaml) no longer carries these settings, because it defaults to v1.37.0.
+
+   ```yaml
+   kind: Cluster
+   apiVersion: kind.x-k8s.io/v1alpha4
+   featureGates:
+     ClusterTrustBundle: true
+     ClusterTrustBundleProjection: true
+     PodCertificateRequest: true
+   runtimeConfig:
+     "api/alpha": "false"
+     "certificates.k8s.io/v1beta1": "true"
+   ```
+2. Use the [v1.1.1 kagent CLI](https://github.com/kagent-dev/kagent/releases/tag/v1.1.1) to provision Substrate, development PostgreSQL, and kagent together. The Helm chart alone does not provision Substrate or PostgreSQL (see the [tagged installation notes](https://github.com/kagent-dev/kagent/blob/v1.1.1/helm/README.md#postgresql)). Put Helm 3.18.0 on this shell's `PATH` under the name `helm`; Helm 4.2.3 failed to resolve the rendered controller's ServiceAccount with kagent v1.0.1, and was not tried again with v1.1.1. Replace the path and name below with the ones you passed to kind. The installer reads `KUBECONFIG` and resolves `helm` from `PATH`, so a flag on a separate `kubectl` command is not enough.
 
    ```bash
    export KUBECONFIG=/absolute/private/path/to/lab.kubeconfig
@@ -33,7 +50,7 @@ Use a dedicated Bash shell and a kubeconfig containing **only** the disposable c
    ```
 
    The placeholder is required by the installer; the fixture uses a separate `ModelConfig` pointing to an in-cluster Service. Do not invoke the default model.
-3. Install [Gateway API v1.6.0](../install.md#1-install-gateway-api-crds) and [agentgateway 1.8.1](../install.md#2-install-agentgateway) separately. Then follow the **“On any cluster”** steps in [install Path B](../install.md#path-b-from-a-checkout-managed-gateway) **on this same lab cluster**. Do not run `make quickstart`, which creates another cluster. Store the Helm release in `default` (`-n default`), and let the chart create `assayd-system` and `assayd-gateway`; do not precreate either namespace. Keep the `assayd` Gateway and its `tools` listener, and add `--set 'admission.toolRouteWriters.users={kagent-route-author}'` to the install command. This is an admission allowlist, not RBAC. The lab below grants separate namespaced RBAC and creates the route using admin-authorized impersonation.
+3. Install [Gateway API v1.7.1](../install.md#1-install-gateway-api-crds) and [agentgateway 1.8.1](../install.md#2-install-agentgateway) separately. Then follow the **“On any cluster”** steps in [install Path B](../install.md#path-b-from-a-checkout-managed-gateway) **on this same lab cluster**. Do not run `make quickstart`, which creates another cluster. Store the Helm release in `default` (`-n default`), and let the chart create `assayd-system` and `assayd-gateway`; do not precreate either namespace. Keep the `assayd` Gateway and its `tools` listener, and add `--set 'admission.toolRouteWriters.users={kagent-route-author}'` to the install command. This is an admission allowlist, not RBAC. The lab below grants separate namespaced RBAC and creates the route using admin-authorized impersonation.
 4. From the repository root, deploy the [local model and agent fixture](fixtures/kagent-model.yaml):
 
    ```bash
@@ -164,7 +181,7 @@ In a second shell with the same private kubeconfig, run this loopback-only port-
 kubectl -n assayd-gateway port-forward --address 127.0.0.1 svc/assayd 19081:8081
 ```
 
-In the original shell, use a Bash helper that sends a fresh message ID on every call. `X-User-Id` is a fixed **lab-only** kagent identity. “No key” means no gateway credential, not an unauthenticated kagent identity.
+In the original shell, use a Bash helper that sends a fresh message ID on every call. Keep the `A2A-Version: 1.0` header: without it kagent reads the request as A2A 0.3 and answers `200` with JSON-RPC error `-32009`. `X-User-Id` is a fixed **lab-only** kagent identity. “No key” means no gateway credential, not an unauthenticated kagent identity.
 
 ```bash
 umask 077
@@ -206,7 +223,7 @@ expect() {
 
 expect 'allowed group' 200 "$valid_key" &&
   expect 'no key' 401 &&
-  expect 'wrong group' 403
+  expect 'wrong group' 403 "$wrong_key"
 ```
 
 Continue only if this block exits successfully. A JSON-RPC error can have HTTP status `200`; only `completed` proves that kagent returned the expected task. If status is still converging, rerun the checks rather than treating an initial result as proof.

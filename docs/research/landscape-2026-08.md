@@ -22,7 +22,7 @@
 - Graphiti (bitemporal, MCP server), cognee (top of 2026 memory benchmarks), LightRAG (cheap ingestion), TrustGraph (ontology-driven "Context OS"), Neo4j GraphRAG (scale). All expose MCP → provider-slot design. https://cognee.ai/blog/deep-dives/knowledge-graph-memory-benchmarks · https://trustgraph.ai/
 
 ## Evals / drift
-- Eval-gated canary is 2026 best-practice as SaaS/CI/gateway hooks — NOT as k8s primitives (assayd's window, est. 12–18mo). https://futureagi.com/blog/agent-rollout-strategies-2026/
+- Eval-gated canary is 2026 best-practice as SaaS/CI/gateway hooks — NOT as k8s primitives (assayd's window, est. 12–18mo). https://futureagi.com/blog/agent-rollout-strategies-2026/ **"NOT as k8s primitives" and the window are both wrong, and are superseded by ADR-0006's context correction of 2026-08-22 and `paper/01-eval-as-admission.md`**: Flagger and Argo Rollouts already hold a new version until a check passes, and that check can be an eval suite. Two projects document eval gates for agents on Kubernetes in their READMEs, read 2026-12-24: awslabs/open-agentic-platform (README last changed 2026-12-14) scores each new agent revision through an Argo Rollouts analysis and can abort it, off by default; AgentRoll (README last changed 2026-04-08, "early alpha") can run evals at its canary steps and roll back. assayd claims no window. https://github.com/awslabs/open-agentic-platform · https://github.com/ywc668/agentroll
 - Market moves: OpenAI acquired Promptfoo; Braintrust $80M B. OSS: DeepEval, Inspect AI, Phoenix (OTel-native, embedding drift). https://www.braintrust.dev/articles/deepeval-alternatives-2026
 
 ## Identity / authz / tenancy / compliance

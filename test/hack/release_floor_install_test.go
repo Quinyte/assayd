@@ -47,7 +47,7 @@ func floorSetup() []map[string]any {
 	const ctx = "{CONTEXT}"
 	steps := []map[string]any{}
 	for _, argv := range [][]string{
-		{"kubectl", "--context", ctx, "apply", "-f", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml"},
+		{"kubectl", "--context", ctx, "apply", "-f", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml"},
 		{"helm", "--kube-context", ctx, "upgrade", "--install", "agentgateway-crds", "oci://ghcr.io/agentgateway/charts/agentgateway-crds", "--version", "1.8.1", "-n", "agentgateway", "--create-namespace"},
 		{"helm", "--kube-context", ctx, "upgrade", "--install", "agentgateway", "oci://ghcr.io/agentgateway/charts/agentgateway", "--version", "1.8.1", "-n", "agentgateway", "--wait", "--timeout", "5m"},
 		{"kubectl", "--context", ctx, "create", "namespace", "assayd-gateway"},
