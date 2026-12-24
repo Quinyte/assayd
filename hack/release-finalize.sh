@@ -84,15 +84,20 @@ finalize_release() {
   # shellcheck source=hack/release-verify.sh
   source "$_release_record_root/hack/release-verify.sh"
   umask 077
-  local scratch='' pending_cancel='' allocation_status=0 notes parsed chart image
-  trap 'if [ -n "$scratch" ]; then (trap "" INT TERM; rm -rf -- "$scratch"); fi' EXIT
+  # The scratch path is deliberately not local. An errexit exit unwinds this
+  # function's locals before the EXIT trap runs, and the trap must still see
+  # the path to remove it.
+  _release_finalize_scratch=''
+  local pending_cancel='' allocation_status=0 scratch notes parsed chart image
+  trap 'if [ -n "$_release_finalize_scratch" ]; then (trap "" INT TERM; rm -rf -- "$_release_finalize_scratch"); fi' EXIT
   trap 'pending_cancel=130' INT
   trap 'pending_cancel=143' TERM
-  scratch=$(trap '' INT TERM; mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/assayd-finalize.XXXXXXXX") || allocation_status=$?
+  _release_finalize_scratch=$(trap '' INT TERM; mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/assayd-finalize.XXXXXXXX") || allocation_status=$?
   trap 'exit 130' INT
   trap 'exit 143' TERM
   [ -z "$pending_cancel" ] || exit "$pending_cancel"
   [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
+  scratch=$_release_finalize_scratch
   notes="$scratch/notes.md"
   local -a latest=(--latest)
   if [[ "$tag" == *-rc.* ]]; then
