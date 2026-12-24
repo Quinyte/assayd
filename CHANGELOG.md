@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The tool allowlist and rate limit are tested on MCP 2026-07-28.** The e2e lists, calls and is refused tools as a client on that version, through the policy the operator emits. The operator and the policy did not change. See [design 30 A2](docs/designs/30-native-tool-policy.md). ([#339](https://github.com/Quinyte/assayd/issues/339))
+- **An eval gate can evaluate an agent that speaks only A2A's JSON-RPC binding.** The eval takes the card's first `HTTP+JSON` 1.0 interface, as before, and the first `JSONRPC` 1.0 one where the card has none. A JSON-RPC error, a response to another request and a task that did not complete each fail the case. Requests to agents with an `HTTP+JSON` 1.0 interface are unchanged. **On upgrade**, a candidate held with `EvalBindingUnsupported` for having only a JSON-RPC interface is sent its suite: it is promoted if it passes, and held with `EvalFailed` if it does not, which is final for that revision and suite. An agent that answers with a task still running is held, because the eval does not poll. See [design 33](docs/designs/33-jsonrpc-eval-binding.md) and the [agent contract](docs/agent-contract.md#the-a2a-binding). ([#337](https://github.com/Quinyte/assayd/issues/337))
 
 ### Changed
 

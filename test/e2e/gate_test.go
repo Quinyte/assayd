@@ -29,20 +29,21 @@ import (
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// Design 16 §1.1's two e2e rows, on k3d against a real agentgateway. Every
-// other row of §1.1 runs on envtest, where no kubelet runs, no card is served
-// by a container and no request crosses a gateway; these two are the only
-// place the gate is measured with a real candidate answering a real A2A task
-// and a real proxy deciding which revision a caller reaches.
+// Design 16 §1.1's two e2e rows and design 33's one, on k3d against a real
+// agentgateway. Every other row of the two designs runs on envtest, where no
+// kubelet runs, no card is served by a container and no request crosses a
+// gateway; these are the only place the gate is measured with a real candidate
+// answering a real A2A task and a real proxy deciding which revision a caller
+// reaches.
 //
 // The eval's own requests do not cross the gateway: the operator sends each
 // case to the candidate's revision Service (§1.1, "What the slice is"). What
 // crosses the gateway here is the caller's traffic, which is what the gate
 // protects.
 
-// gateSuiteCase is the suite both rows gate on: one case that sends `hello`
-// and expects `echo: hello`, which test/responder answers with its default
-// ANSWER_PREFIX and no other prefix does.
+// gateSuiteCase is the suite every row here gates on: one case that sends
+// `hello` and expects `echo: hello`, which test/responder answers with its
+// default ANSWER_PREFIX and no other prefix does.
 var gateSuiteCase = assaydv1alpha1.EvalCase{ID: "hello", Message: "hello",
 	Expect: assaydv1alpha1.EvalExpect{Contains: "echo: hello"}}
 
@@ -360,7 +361,58 @@ func TestAGatewayLevelPolicyHoldsTheCreateAfterTheGateHasPassed(t *testing.T) {
 	waitForMarker(t, ctx, "gwgated", url, host, "gwgated")
 }
 
-// applyGateSuite writes the one-case suite both rows gate on, as the
+// Design 33. An Agent whose container speaks only A2A's JSON-RPC binding is
+// gated like any other: its first revision answers the suite and is promoted,
+// and a revision whose answer is wrong is held, EvalFailed, with the first one
+// still active. The responder in this mode answers 404 at /message:send, so
+// neither verdict can come from an HTTP+JSON request, and the held case is
+// recorded as Mismatch: the answer was read, and it was the wrong one.
+func TestAJSONRPCAgentIsGatedOnItsAnswers(t *testing.T) {
+	requireCluster(t)
+	requireOperator(t)
+	img := responderImage(t)
+	requireGateway(t)
+	ctx := context.Background()
+	ensureRunNamespace(t, ctx)
+	ensureAPIKeys(t, ctx)
+
+	const name = "rpcgated"
+	applyGateSuite(t, ctx, name+"-suite")
+	a := gatedAgent(name, img, name+"-suite", corev1.EnvVar{Name: "A2A_BINDING", Value: "JSONRPC"})
+	createAgent(t, ctx, a)
+
+	r1 := a.Spec
+	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r1)), 4*time.Minute)
+	passed := waitForVerdict(t, ctx, name, r1, assaydv1alpha1.EvalVerdictPassed, 4*time.Minute)
+	if got := passed.Status.Eval.EndpointPath; got != "/rpc" {
+		t.Errorf("the eval sent to %q, want the JSON-RPC path the card declares, /rpc", got)
+	}
+	waitForAgent(t, ctx, name, 3*time.Minute, "the first revision promoted with EvalPassed", func(a *assaydv1alpha1.Agent) bool {
+		return a.Status.ActiveRevision == revision.MustHash(r1) && gatesPassed(a, metav1.ConditionTrue, "EvalPassed")
+	})
+	waitForPublishedRoute(t, ctx, name, 3*time.Minute)
+
+	r2 := editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
+		s.Runtime.Env = append(s.Runtime.Env, corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
+	})
+	waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(r2)), 4*time.Minute)
+	failed := waitForVerdict(t, ctx, name, r2, assaydv1alpha1.EvalVerdictFailed, 4*time.Minute)
+	for _, c := range failed.Status.Eval.Cases {
+		if c.Outcome != assaydv1alpha1.EvalCaseFailed || c.Reason != "Mismatch" {
+			t.Errorf("case %s is %s/%s, want Failed/Mismatch", c.ID, c.Outcome, c.Reason)
+		}
+	}
+	held := waitForAgent(t, ctx, name, 2*time.Minute, "the failed candidate held with EvalFailed", func(a *assaydv1alpha1.Agent) bool {
+		return gatesPassed(a, metav1.ConditionFalse, "EvalFailed")
+	})
+	if held.Status.ActiveRevision != revision.MustHash(r1) || held.Status.Phase != assaydv1alpha1.PhaseHeld {
+		t.Errorf("active=%s phase=%s after the failure, want %s, Held", held.Status.ActiveRevision,
+			held.Status.Phase, revision.MustHash(r1))
+	}
+	assertRouteNames(t, ctx, name, r1)
+}
+
+// applyGateSuite writes the one-case suite every row here gates on, as the
 // cluster's administrator, who passes assayd-evalsuite-writers.
 func applyGateSuite(t *testing.T, ctx context.Context, name string) {
 	t.Helper()
@@ -455,7 +507,7 @@ func waitForAgent(t *testing.T, ctx context.Context, name string, d time.Duratio
 	return nil
 }
 
-// gateSuiteSpec is the spec of the suite both rows gate on, used to compute
+// gateSuiteSpec is the spec of the suite every row here gates on, used to compute
 // the expected digest.
 var gateSuiteSpec = assaydv1alpha1.EvalSuiteSpec{Dataset: assaydv1alpha1.EvalDataset{
 	Cases: []assaydv1alpha1.EvalCase{gateSuiteCase}}}
