@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- Nothing yet. -->
+
+## [0.8.0-rc.2]
+
+The second release candidate for v0.8.0. It carries the two remaining in-scope security fixes and the release gate fix, so the gate runs on a real tag before the stable release. See [release notes](docs/release-notes/v0.8.0-rc.2.md). This is not the stable v0.8.0 release.
+
 ### Changed
 
 - **Breaking: the run-namespace reservations also cover `DELETE`.** Each of the chart's six reservation policies holds a delete to the same writers as a create or update. Objects in a terminating namespace, and the garbage collector deleting an owned dependent, stay admitted. An `UPDATE` that brings an object into a reservation while it keeps an existing ownerReference is refused. See [design 07 A11](docs/designs/07-umbrella-chart-ci.md) and the [newly refused operations](docs/compatibility.md#admission). ([#177](https://github.com/Quinyte/assayd/issues/177))
@@ -15,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.8.0-rc.1]
 
-A release candidate for the published-artifact verification gate. See [release notes](docs/release-notes/v0.8.0-rc.1.md). This is not the stable v0.8.0 release.
+A release candidate for the published-artifact verification gate. See [release notes](docs/release-notes/v0.8.0-rc.1.md). This is not the stable v0.8.0 release. The tag exists, but its release run stopped at the gate, so no rc.1 prerelease or artifacts were published.
 
 ### Changed
 
@@ -228,7 +234,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.8.0-rc.1...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.8.0-rc.2...HEAD
+[0.8.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.2
 [0.8.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.1
 [0.7.0]: https://github.com/Quinyte/assayd/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Quinyte/assayd/compare/v0.5.0...v0.6.0

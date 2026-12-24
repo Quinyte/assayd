@@ -12,7 +12,7 @@ So read what follows as a claim about **assayd's own released artifacts**, which
 
 Use cosign 3.1.5 to check the signing bundle and the separate software bill of materials (SBOM) attestation.
 
-Set `TAG` to `v0.8.0-rc.1` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `IMAGE_DIGEST` to the operator image digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.8.0-rc.1), not the chart digest. Stop if it differs from `operator.image.digest` in the [verified chart](install.md#8-verifying-artifacts).
+Set `TAG` to `v0.8.0-rc.2` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `IMAGE_DIGEST` to the operator image digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.8.0-rc.2), not the chart digest. Stop if it differs from `operator.image.digest` in the [verified chart](install.md#8-verifying-artifacts).
 
 <!-- assayd-release:image-verify -->
 ```bash
@@ -144,7 +144,7 @@ The SBOM is attached as a signed attestation rather than a release file, because
 
 The chart takes `operator.image.digest`, and **the digest wins over the tag when both are set** — the tag is dropped from the rendered reference rather than carried alongside it, because `repo:tag@digest` resolves by digest and the tag then reads as though it mattered.
 
-A tag can be repointed at other content after it was signed. A digest names the content. The release workflow pins the published chart to the image digest it just published and verified. Follow the [published chart install](install.md#path-a-published-chart-080-rc1-bring-your-own-gateway) to install from the verified chart archive without overriding that pin.
+A tag can be repointed at other content after it was signed. A digest names the content. The release workflow pins the published chart to the image digest it just published and verified. Follow the [published chart install](install.md#path-a-published-chart-080-rc2-bring-your-own-gateway) to install from the verified chart archive without overriding that pin.
 
 The chart **in the repository** carries an empty `digest`, because only a release knows it. Installing from a checkout therefore resolves by tag, unless you pass `--set operator.image.digest=sha256:...`.
 

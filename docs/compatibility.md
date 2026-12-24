@@ -1,6 +1,6 @@
-# Compatibility in v0.8.0-rc.1
+# Compatibility in v0.8.0-rc.2
 
-This prerelease exercises the release verification gate. The API schemas, Kubernetes floor, and supported integration scope are unchanged from v0.7.0. See the [candidate release notes](release-notes/v0.8.0-rc.1.md).
+This prerelease carries the v0.8.0 changes and exercises the release verification gate on a real tag. The API schemas and Kubernetes floor are unchanged from v0.7.0. Admission now also holds `DELETE` on the reserved objects (see [Admission](#admission)), and deleting an Agent drains its Pods before teardown. See the [candidate release notes](release-notes/v0.8.0-rc.2.md).
 
 ## API
 
@@ -31,9 +31,9 @@ v0.8.0 refuses operations that v0.7.0 admitted. Check any automation that perfor
 
 ## Upgrading
 
-Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.8.0-rc.1, check the published chart with the `--version 0.8.0-rc.1` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
+Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.8.0-rc.2, check the published chart with the `--version 0.8.0-rc.2` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
 
-**Check your cluster version first.** Chart 0.8.0-rc.1 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check your cluster version first.** Chart 0.8.0-rc.2 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
 Render the target chart with your overrides and compare its Namespaces with the stored manifest of the deployed revision. Stop before applying CRDs or upgrading if the render omits any stored Namespace. Use [the namespace preservation procedure](install.md#changing-namespace-settings-on-an-existing-release) to plan a separate migration; otherwise Helm can delete that Namespace and its contents. Apply the new CRDs explicitly before `helm upgrade`, because Helm does not update the CRDs in `crds/`. The candidate's CRDs are unchanged from v0.7.0, but the step is the procedure for every release. The prerelease verification gate exercises the upgrade from the published v0.7.0 chart.
 
