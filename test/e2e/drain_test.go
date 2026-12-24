@@ -41,7 +41,10 @@ func drainAgent(t *testing.T, ctx context.Context, name string, env ...corev1.En
 	t.Helper()
 	img := responderImage(t)
 	gwNS, gwName := requireGateway(t)
-	ensureNamespace(t, ctx, "assayd-e2e")
+	// The run namespace, not just the source one: the previous drain row
+	// deleted the last Agent, so its run namespace may still be terminating,
+	// and the key set can only be written once the operator has made a new one.
+	ensureRunNamespace(t, ctx)
 	ensureAPIKeys(t, ctx)
 
 	a = &assaydv1alpha1.Agent{
