@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Quinyte/assayd/internal/controller"
 )
@@ -472,6 +473,41 @@ func TestAuthorityMatchConditionsAddedNotEffective(t *testing.T) {
 	}
 }
 
+// removeRenderedReservations deletes the chart's policies and returns once the
+// API server has stopped enforcing assayd-tool-objects. That policy covers the
+// suite's Gateway namespace and refuses the suite's own client, and the API
+// server drops a deleted policy up to a second late, so the next test's tool
+// route would be refused. (assayd-gateway-backends admits that client.)
+// It waits for a refusal before it deletes: without one, a request that passes
+// may only mean the policy has not been enforced yet.
+func removeRenderedReservations(t *testing.T, installed []*unstructured.Unstructured) {
+	t.Helper()
+	await := func(refused bool) {
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			probe := toolRoute(suiteGatewayNamespace, "reservation-probe", []string{"probe.tools.assayd.internal"})
+			err := k8s.Create(context.Background(), probe, client.DryRunAll)
+			if refusedBy(err, controller.ToolObjectsPolicyName) == refused {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("%s: waited 30s for refused=%t, last answer: %v", controller.ToolObjectsPolicyName, refused, err)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if len(installed) == 4 { // both policies and both bindings
+		await(true)
+	}
+	for _, o := range installed {
+		if err := k8s.Delete(context.Background(), o); err != nil {
+			t.Errorf("delete %s %s: %v", o.GetKind(), o.GetName(), err)
+		}
+	}
+	await(false)
+}
+
 // TestAuthorityWithRenderedObjects uses the chart's RENDERED objects to verify
 // authority. P1-7: start from rendered objects, verify effective first, each
 // negative case changes exactly one field.
@@ -487,20 +523,20 @@ func TestAuthorityWithRenderedObjects(t *testing.T) {
 		"--set", "gateway.servingUrl=http://"+suiteGatewayName+"."+suiteGatewayNamespace+".svc")
 
 	// Apply the policies and bindings.
+	var installed []*unstructured.Unstructured
+	t.Cleanup(func() { removeRenderedReservations(t, installed) })
 	for _, name := range []string{controller.BackendsPolicyName, controller.ToolObjectsPolicyName} {
 		pol := docs["ValidatingAdmissionPolicy/"+name]
 		bind := docs["ValidatingAdmissionPolicyBinding/"+name]
 		if pol == nil || bind == nil {
 			t.Fatalf("chart does not render policy and binding %s", name)
 		}
-		if err := k8s.Create(ctx, pol); err != nil {
-			t.Fatalf("create policy %s: %v", name, err)
+		for _, o := range []*unstructured.Unstructured{pol, bind} {
+			if err := k8s.Create(ctx, o); err != nil {
+				t.Fatalf("create %s %s: %v", o.GetKind(), name, err)
+			}
+			installed = append(installed, o)
 		}
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pol) })
-		if err := k8s.Create(ctx, bind); err != nil {
-			t.Fatalf("create binding %s: %v", name, err)
-		}
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), bind) })
 	}
 
 	// Create the expected ConfigMap from rendered chart too.
