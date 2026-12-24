@@ -186,11 +186,14 @@ func TestAnOptedInAgentRunsAsItsOwnAccountAndIsTheOnlyCaller(t *testing.T) {
 		t.Errorf("message %q does not say %q", c.Message, want)
 	}
 
-	// Another pass finds nothing to change: a field left to defaulting would
-	// make every pass write the Deployment again.
+	// A settled Agent writes nothing: a field left to defaulting would make every
+	// pass write the Deployment again.
 	reconcileOnce(t, r, a)
-	if again := workloadOf(t, a); again.Generation != d.Generation {
-		t.Errorf("an unchanged Agent's Deployment went from generation %d to %d", d.Generation, again.Generation)
+	counter := &countingClient{Client: r.Client}
+	r.Client = counter
+	reconcileOnce(t, r, a)
+	if n := counter.count(); n != 0 {
+		t.Errorf("a pass over an unchanged Agent made %d writes", n)
 	}
 	if !toolsForward(t, a) {
 		t.Error("an unchanged Agent lost its tool route")
@@ -537,8 +540,8 @@ func TestAnotherTokenCheckOnTheRouteIsReported(t *testing.T) {
 	}
 }
 
-// The manager wakes an opted-in Agent for new keys and for a policy that sets
-// only authorization. The waits are shorter than the 15-second card recheck, so
+// The manager wakes an opted-in Agent for new keys, and for a policy that sets
+// only a token check or only authorization. The waits are shorter than the 15-second card recheck, so
 // a periodic pass cannot stand in for either.
 func TestKeyChangesAndAuthorizationPoliciesReachTheAgent(t *testing.T) {
 	ctx := context.Background()
@@ -605,6 +608,21 @@ func TestKeyChangesAndAuthorizationPoliciesReachTheAgent(t *testing.T) {
 	acceptToolRoute(t, a.Namespace, a.Name)
 	within("the route did not come back after the key change", func() bool { return toolsForward(t, a) })
 	acceptToolRoute(t, a.Namespace, a.Name)
+	waitQuiet(t, reads, key)
+
+	tokenCheck := foreignTraffic("test-caller-events-token", toolRouteExists(t, a.Namespace, a.Name).Name, "", map[string]any{
+		"jwtAuthentication": map[string]any{"mode": "Strict", "providers": []any{map[string]any{
+			"issuer": "https://other.example", "jwks": map[string]any{"inline": callerKeys("other").keys.JWKS},
+		}}},
+	})
+	if err := k8s.Create(ctx, tokenCheck); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), tokenCheck) })
+	within("another token check on the route was not reported", func() bool {
+		c := condition(liveAgent(t, a), assaydv1alpha1.CondToolPolicyApplied)
+		return c != nil && strings.Contains(c.Message, tokenCheck.GetName())
+	})
 	waitQuiet(t, reads, key)
 
 	foreign := foreignTraffic("test-caller-events", "", "Override", allowEveryone())
