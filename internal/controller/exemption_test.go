@@ -560,7 +560,7 @@ func TestClauseFiveHoldsAndReleasesThroughReconcile(t *testing.T) {
 // a case, the hold is recorded and the card is not fetched; once the hold
 // clears, the refusal is, and it stands without a rewrite.
 func TestARunStartRefusalAndClauseFiveShareOneSlot(t *testing.T) {
-	bad := strings.Replace(evalCard, "HTTP+JSON", "JSONRPC", 1)
+	bad := strings.Replace(evalCard, "HTTP+JSON", "GRPC", 1)
 	f := clause5Fixture(t, &clause5Reads{listenerSets: true}, bad)
 	if _, err := f.pass(t); err != nil {
 		t.Fatal(err)

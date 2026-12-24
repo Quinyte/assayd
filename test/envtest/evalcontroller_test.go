@@ -53,6 +53,8 @@ type a2aStub struct {
 	cardGets map[string]int
 	// hits counts the messages a revision was sent: "<agent>/<revision>/<text>".
 	hits map[string]int
+	// paths is the path of each message an Agent answered, in order.
+	paths map[string][]string
 	// holds parks a message with this text until it is released.
 	holds map[string]*held
 	// posts counts every POST, to any path, by Agent name.
@@ -70,7 +72,7 @@ type held struct {
 func newA2AStub() *a2aStub {
 	return &a2aStub{byIP: map[string]map[string]string{}, cards: map[string]string{},
 		cardRefused: map[string]bool{}, cardGets: map[string]int{}, hits: map[string]int{},
-		holds: map[string]*held{}, posts: map[string]int{}}
+		paths: map[string][]string{}, holds: map[string]*held{}, posts: map[string]int{}}
 }
 
 // stubCard is a valid A2A 1.0 card naming the Agent, with one HTTP+JSON 1.0
@@ -79,6 +81,13 @@ func stubCard(agent string) string {
 	return `{"name":"` + agent + `","description":"d","version":"1",` +
 		`"supportedInterfaces":[{"url":"http://agent.example/a2a/","protocolBinding":"HTTP+JSON",` +
 		`"protocolVersion":"1.0"}],"capabilities":{},"skills":[{"id":"echo"}]}`
+}
+
+// stubRPCCard is stubCard for an Agent that speaks only A2A's JSON-RPC
+// binding, at /rpc.
+func stubRPCCard(agent string) string {
+	return strings.NewReplacer("http://agent.example/a2a/", "http://agent.example/rpc",
+		"HTTP+JSON", "JSONRPC").Replace(stubCard(agent))
 }
 
 func (s *a2aStub) labelsOf(ip string) map[string]string {
@@ -132,7 +141,24 @@ func (s *a2aStub) Do(req *http.Request) (*http.Response, error) {
 	s.mu.Lock()
 	s.posts[agent]++
 	s.mu.Unlock()
-	if req.URL.Path != "/a2a/message:send" {
+	b, _ := io.ReadAll(req.Body)
+	// rpc is the JSON-RPC request this message came in, and nil at the
+	// HTTP+JSON path.
+	var rpc *struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      string          `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	switch req.URL.Path {
+	case "/a2a/message:send":
+	case "/rpc":
+		if err := json.Unmarshal(b, &rpc); err != nil || rpc == nil || rpc.JSONRPC != "2.0" ||
+			rpc.ID == "" || rpc.Method != "SendMessage" {
+			return answer(http.StatusBadRequest, "")
+		}
+		b = rpc.Params
+	default:
 		return answer(http.StatusNotFound, "")
 	}
 	var m struct {
@@ -142,13 +168,13 @@ func (s *a2aStub) Do(req *http.Request) (*http.Response, error) {
 			} `json:"parts"`
 		} `json:"message"`
 	}
-	b, _ := io.ReadAll(req.Body)
 	if err := json.Unmarshal(b, &m); err != nil || len(m.Message.Parts) != 1 {
 		return answer(http.StatusBadRequest, "")
 	}
 	text := m.Message.Parts[0].Text
 	s.mu.Lock()
 	s.hits[agent+"/"+rev+"/"+text]++
+	s.paths[agent] = append(s.paths[agent], req.URL.Path)
 	h := s.holds[text]
 	s.mu.Unlock()
 	if h != nil {
@@ -167,10 +193,25 @@ func (s *a2aStub) Do(req *http.Request) (*http.Response, error) {
 	if text == "unreachable" {
 		return nil, errors.New("connection refused")
 	}
-	out, _ := json.Marshal(map[string]any{"task": map[string]any{"id": "t",
-		"status": map[string]any{"state": "TASK_STATE_COMPLETED"},
+	state := "TASK_STATE_COMPLETED"
+	if text == "failed-task" {
+		state = "TASK_STATE_FAILED"
+	}
+	result := map[string]any{"task": map[string]any{"id": "t",
+		"status": map[string]any{"state": state},
 		"artifacts": []any{map[string]any{"artifactId": "a",
-			"parts": []any{map[string]any{"text": "echo: " + text}}}}}})
+			"parts": []any{map[string]any{"text": "echo: " + text}}}}}}
+	if rpc != nil {
+		// A JSON-RPC error arrives with status 200, as a2a-sdk sends one.
+		body := map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result}
+		if text == "rpc-error" {
+			body = map[string]any{"jsonrpc": "2.0", "id": rpc.ID,
+				"error": map[string]any{"code": -32603, "message": "echo: " + text}}
+		}
+		out, _ := json.Marshal(body)
+		return answer(http.StatusOK, string(out))
+	}
+	out, _ := json.Marshal(result)
 	return answer(http.StatusOK, string(out))
 }
 
@@ -188,6 +229,13 @@ func (s *a2aStub) sent(agent, rev, text string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hits[agent+"/"+rev+"/"+text]
+}
+
+// pathsTo is the path of each message an Agent answered, in order.
+func (s *a2aStub) pathsTo(agent string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.paths[agent]...)
 }
 
 // sentTo is how many messages of any text a revision was sent.
@@ -415,6 +463,69 @@ func TestAFailingCaseHoldsTheCandidate(t *testing.T) {
 		if n := g.stub.sent(g.name, g.rev, text); n != 1 {
 			t.Errorf("case %q was sent %d times", text, n)
 		}
+	}
+}
+
+// newRPCEvalRig is newEvalRig with a candidate whose card declares only A2A's
+// JSON-RPC binding.
+func newRPCEvalRig(t *testing.T, name string, cases ...assaydv1alpha1.EvalCase) *evalRig {
+	t.Helper()
+	g := newEvalRig(t, name, cases...)
+	g.stub.setCard(g.name, stubRPCCard(g.name))
+	recordServedCard(t, g, stubRPCCard(g.name))
+	return g
+}
+
+// Design 33: a candidate that speaks only JSON-RPC is promoted on good
+// answers. Every case goes to the path its card declares, and none to
+// HTTP+JSON's.
+func TestAJSONRPCCandidatePromotesOnGoodAnswers(t *testing.T) {
+	g := newRPCEvalRig(t, "rpcpromotes", echo("a", "one"), echo("b", "two"))
+	g.both(t, 1)
+	if e := g.eval(t); e == nil || e.EndpointPath != "/rpc" {
+		t.Fatalf("status.eval is %+v; want the card's path, /rpc", e)
+	}
+	if got := liveAgent(t, g.a); got.Status.ActiveRevisionDigest != g.active {
+		t.Fatal("the candidate was promoted after 1 of 2 cases")
+	}
+	g.both(t, 1)
+	if got := liveAgent(t, g.a); got.Status.ActiveRevisionDigest != g.dgst {
+		t.Fatalf("a JSON-RPC candidate did not promote on good answers: %+v", got.Status.Eval)
+	}
+	condIs(t, g.a, assaydv1alpha1.CondGatesPassed, metav1.ConditionTrue, controller.ReasonEvalPassed)
+	if got := strings.Join(g.stub.pathsTo(g.name), " "); got != "/rpc /rpc" {
+		t.Errorf("the cases went to %q, want /rpc twice", got)
+	}
+}
+
+// Design 33: a JSON-RPC candidate is held on a wrong answer, on a JSON-RPC
+// error and on a failed task, each a failed case with its own reason. The
+// error and the failed task carry the text the case expects, so a client that
+// read text wherever it stood would pass them.
+func TestAJSONRPCCandidateIsHeldOnBadAnswers(t *testing.T) {
+	for _, tc := range []struct{ name, text, contains, reason string }{
+		{"rpcwrong", "one", "nope", "Mismatch"},
+		{"rpcerror", "rpc-error", "echo: rpc-error", "ProtocolError"},
+		{"rpcfailed", "failed-task", "echo: failed-task", "TaskNotCompleted"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			g := newRPCEvalRig(t, tc.name, evalCase("a", tc.text, tc.contains, ""))
+			g.both(t, 3)
+			e := g.eval(t)
+			if e == nil || e.Verdict != assaydv1alpha1.EvalVerdictFailed {
+				t.Fatalf("status.eval is %+v; want Failed", e)
+			}
+			if c := caseOf(e, "a"); c == nil || c.Outcome != assaydv1alpha1.EvalCaseFailed || c.Reason != tc.reason {
+				t.Errorf("the case is %+v, want Failed/%s", c, tc.reason)
+			}
+			condIs(t, g.a, assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, controller.ReasonEvalFailed)
+			if got := liveAgent(t, g.a); got.Status.ActiveRevisionDigest != g.active {
+				t.Error("the candidate was promoted on a failed suite")
+			}
+			if n := g.stub.sent(g.name, g.rev, tc.text); n != 1 {
+				t.Errorf("the case was sent %d times", n)
+			}
+		})
 	}
 }
 
@@ -646,6 +757,39 @@ func TestARestartedControllerSendsOnlyTheRest(t *testing.T) {
 	}
 }
 
+// Design 33: a run keeps the binding it started with. The path is recorded at
+// run start and tells the binding, so a restarted operator goes on with it
+// though the card the candidate now serves declares the other one.
+func TestARestartKeepsTheBindingTheRunStartedWith(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		card, then func(string) string
+	}{
+		{"keepsrpc", "/rpc", stubRPCCard, stubCard},
+		{"keepshttp", "/a2a/message:send", stubCard, stubRPCCard},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newEvalRig(t, tc.name, echo("a", "one"), echo("b", "two"))
+			g.stub.setCard(g.name, tc.card(g.name))
+			recordServedCard(t, g, tc.card(g.name))
+			g.evalPass(t)
+			if n := g.stub.sent(g.name, g.rev, "one"); n != 1 {
+				t.Fatalf("setup: the first case was sent %d times", n)
+			}
+			g.stub.setCard(g.name, tc.then(g.name))
+			recordServedCard(t, g, tc.then(g.name))
+			g.e = newEvalController(t, g.stub)
+			g.evalPass(t)
+			if e := g.eval(t); e == nil || e.Verdict != assaydv1alpha1.EvalVerdictPassed || e.EndpointPath != tc.path {
+				t.Errorf("status.eval is %+v; want Passed at %s", e, tc.path)
+			}
+			if got, want := strings.Join(g.stub.pathsTo(g.name), " "), tc.path+" "+tc.path; got != want {
+				t.Errorf("the cases went to %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // A20.28: a waiting pass without a status write needs its fallback timer.
 func evalWaitWithoutWrite(t *testing.T, e *controller.EvalReconciler, a *assaydv1alpha1.Agent) {
 	t.Helper()
@@ -690,13 +834,13 @@ func TestTheCardPreconditionHoldsTheRun(t *testing.T) {
 	if e.Blocked == nil || e.Blocked.Reason != controller.ReasonEvalAwaitingCard {
 		t.Errorf("blocked is %+v, want EvalAwaitingCard", e.Blocked)
 	}
-	jsonrpc := strings.Replace(stubCard(g.name), "HTTP+JSON", "JSONRPC", 1)
-	g.stub.setCard(g.name, jsonrpc)
-	recordServedCard(t, g, jsonrpc)
+	grpc := strings.Replace(stubCard(g.name), "HTTP+JSON", "GRPC", 1)
+	g.stub.setCard(g.name, grpc)
+	recordServedCard(t, g, grpc)
 	g.evalPass(t)
 	g.agentPass(t)
 	if g.stub.sentTo(g.name, g.rev) != 0 {
-		t.Fatal("a card with no HTTP+JSON 1.0 interface was sent a case")
+		t.Fatal("a card with neither an HTTP+JSON nor a JSON-RPC 1.0 interface was sent a case")
 	}
 	condIs(t, g.a, assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, controller.ReasonEvalBindingUnsupported)
 }
