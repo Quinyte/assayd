@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Added
+
+- **The tool allowlist and rate limit are tested on MCP 2026-07-28.** The e2e lists, calls and is refused tools as a client on that version, through the policy the operator emits. The operator and the policy did not change. See [design 30 A2](docs/designs/30-native-tool-policy.md). ([#339](https://github.com/Quinyte/assayd/issues/339))
 
 ## [0.8.0]
 
