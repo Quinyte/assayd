@@ -777,6 +777,8 @@ func TestUpgrade060Assertions(t *testing.T) {
 		{"after: tool policy not True", "assert_060_after_upgrade", "Unknown", "401", "ToolPolicyApplied did not reach True after upgrade", true, ""},
 		{"after: digest changed", "assert_060_after_upgrade", "True", "401", "activeRevisionDigest changed after upgrade", true, "PRE_UPGRADE_DIGEST=other-digest"},
 		{"after: old operator image", "assert_060_after_upgrade", "True", "401", "HEAD operator image not running after upgrade", true, "IMAGE=assayd-operator:other"},
+		{"after: active revision kept its old pod grace", "assert_060_after_upgrade", "True", "401", "the active revision did not roll out with HEAD's pod grace after upgrade", true, "ROLLOUT_GRACE=30"},
+		{"after: active revision still rolling out", "assert_060_after_upgrade", "True", "401", "the active revision did not roll out with HEAD's pod grace after upgrade", true, "ROLLOUT_UPDATED=0"},
 		{"after: not served", "assert_060_after_upgrade", "True", "401", "did not report Ready under API keys with its gate passed after upgrade", true, "SERVED=Degraded/False/apikey/True"},
 		{"after: keyed request refused", "assert_060_after_upgrade", "True", "401", "Keyed HTTP 503 body", true, "KEYED_STATUS=503"},
 		{"after: keyed 200 without a completed task", "assert_060_after_upgrade", "True", "401", "Gateway probe after upgrade", true, `KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_FAILED"}}}'`},
@@ -797,6 +799,8 @@ SERVED='Ready/True/apikey/True'
 KEYED_STATUS=200
 KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-test"},"artifacts":[{"parts":[{"text":"echo: probe"}]}]}}'
 OPERATOR_IMAGE=assayd-operator:upgrade-test
+ROLLOUT_GRACE=330
+ROLLOUT_UPDATED=1
 [ -z "$5" ] || eval "$5"
 sleep() { SECONDS=$((SECONDS + 301)); }
 kubectl() {
@@ -804,6 +808,9 @@ kubectl() {
   case "$*" in
     *"get agent upgrade-test"*"status.phase"*) echo "$SERVED" ;;
     *"get agent upgrade-test"*"status.activeRevisionDigest"*) echo 'baseline-digest' ;;
+    *"get agent upgrade-test"*"{.status.activeRevision}"*) echo 'rev-active' ;;
+    *"get deploy -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
+      echo '{"items":[{"metadata":{"generation":2},"spec":{"replicas":1,"template":{"spec":{"terminationGracePeriodSeconds":'"$ROLLOUT_GRACE"'}}},"status":{"observedGeneration":2,"replicas":1,"updatedReplicas":'"$ROLLOUT_UPDATED"',"availableReplicas":1}}]}' ;;
     *"get agent upgrade-test"*"ToolPolicyApplied')].status"*) echo "$TOOL_STATUS" ;;
     *"get agent upgrade-test"*"ToolPolicyApplied')].reason"*) echo 'PolicyReason' ;;
     *"get agent upgrade-test"*"ToolPolicyApplied')].message"*) echo 'the full condition message' ;;

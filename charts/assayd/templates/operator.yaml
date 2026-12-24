@@ -86,6 +86,13 @@ spec:
             - --leader-elect={{ .Values.operator.leaderElection }}
             - --operator-namespace=$(POD_NAMESPACE)
             - --eval-suite-check-interval={{ .Values.operator.evalSuiteCheckInterval }}
+            {{- /* An install upgraded with --reuse-values from a chart
+                 before 0.8 has no operator.drainDeadline: leave the flag
+                 out, so the operator's own 5m default applies. `default`
+                 would turn an explicit 0 into 5m. */}}
+            {{- if not (kindIs "invalid" .Values.operator.drainDeadline) }}
+            - --drain-deadline={{ .Values.operator.drainDeadline }}
+            {{- end }}
             # Design 03 3.1: whether anything is emitted at the gateway is
             # DECLARED, never discovered. gateway.namespace defaults to the
             # operator's exactly as admission.yaml's $gwNS does, so the route the

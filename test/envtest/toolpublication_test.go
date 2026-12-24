@@ -316,6 +316,7 @@ func TestToolTeardownDoesNotMistakeAMissedOrForbiddenReadForAbsence(t *testing.T
 			if err := k8s.Delete(ctx, liveAgent(t, a)); err != nil {
 				t.Fatal(err)
 			}
+			confirmWithdrawal(t, r, a)
 			resource := schema.GroupResource{Group: gatewayv1.GroupName, Resource: "httproutes"}
 			key := client.ObjectKeyFromObject(route)
 			r.Reader = k8s

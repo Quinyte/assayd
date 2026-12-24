@@ -625,6 +625,8 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-o
 
 Stop if either command fails or the image is not the one you expected.
 
+**Agent Pods restart once on the upgrade to 0.8.0.** Their pod template's `terminationGracePeriodSeconds` is now `operator.drainDeadline` plus 30 seconds (330 at the default), so each Agent's desired revision rolls out again, and again whenever you change `operator.drainDeadline`. A revision kept only for rollback is not re-rendered. The operator also needs `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events, which the chart's ClusterRole grants. An upgrade with `--reuse-values` from an older chart has no `operator.drainDeadline`, so the chart leaves the flag out and the operator uses its own default of `5m`.
+
 ### Changing namespace settings on an existing release
 
 On an upgrade, Helm deletes every object the previous release revision rendered and the new revision does not, unless the **live** object carries `helm.sh/resource-policy: keep`. That includes Namespaces. (On uninstall, Helm reads `keep` from the stored manifest instead.) Chart 0.6.0 and later render the operator Namespace and the managed Gateway Namespace with `keep`. A Namespace from an older chart may not have it, and **the chart does not check** the live annotation.
@@ -875,6 +877,8 @@ kubectl --context "${CONTEXT:?set CONTEXT to your kube context}" get agents,eval
 If this command fails, stop: you do not have an inventory.
 
 If any Agent or EvalSuite you are **not** deleting still needs this operator, stop: its workloads will lose reconciliation, its finalizer will block the CRD purge, and leftover run namespaces will stay orphaned. Uninstall only after every resource you intend to remove is deleted **and gone** (no finalizers pending).
+
+**Deleting an Agent takes up to the drain deadline.** Since 0.8.0 the operator first withdraws the Agent's route at the Gateway and waits for the Gateway to confirm it, then deletes the workload and lets its Pods finish what they hold for up to `operator.drainDeadline` (default `5m`, `0` to `1h`; `0` skips the wait). Only then does it remove the rest and release the finalizer, so `kubectl delete agent` can take that long to return. If the Gateway never confirms the withdrawal, the Agent stays, reports `Degraded=True` with reason `FinalizationStalled` after 2 minutes, and keeps its finalizer and Pods until it does; see the [condition reference](reference/conditions.md). Deletion does not cut an Agent's access at once. Its Pods and tool route stay through the drain ([design 02 §3.7](designs/02-agent-crd-operator.md)).
 
 **Choose exactly ONE option below.** After a scoped deletion, skip to [Before uninstalling](#before-uninstalling-check-which-namespaces-will-survive).
 
