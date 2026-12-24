@@ -242,7 +242,8 @@ The operator writes the tool route and policy for the serving revision, not the 
 |---|---|
 | `401` | No token, an expired one, or one for another audience. The agent must read `ASSAYD_TOOL_TOKEN_FILE` for each request and send `Authorization: Bearer <token>`. If the variable is missing from the Pod, check that the chart sets `gateway.url`. |
 | `403` | The token is valid but belongs to another ServiceAccount. Each Agent can use only its own tool host. |
-| `404` | The operator has withdrawn the tool route. Read `ToolPolicyApplied` on the Agent. |
+| `500` | The operator has withdrawn the tool route, which then has no backend. Read `ToolPolicyApplied` on the Agent. |
+| `404` | The operator has not made a tool route for this Agent, or the request names another host. Read `ToolPolicyApplied`, and send `ASSAYD_TOOL_HOST` as the `Host`. |
 
 Start with the condition:
 

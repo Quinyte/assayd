@@ -109,16 +109,19 @@ func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
 		a := callerAgent(name, img)
 		_ = k8s.Delete(ctx, a)
 	}
+	workloads := map[string]string{}
 	for _, name := range []string{callerA, callerB, callerC} {
 		waitAgentGone(t, ctx, callerNS, name)
 		a := callerAgent(name, img)
 		if err := k8s.Create(ctx, a); err != nil {
 			t.Fatalf("create agent %s: %v", name, err)
 		}
+		// Hashed as the API server returned it: its defaults are in the revision.
+		workloads[name] = controller.WorkloadName(name, revision.MustHash(a.Spec))
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), a) })
 	}
 	for _, name := range []string{callerA, callerB, callerC} {
-		waitAvailable(t, ctx, controller.WorkloadName(name, revision.MustHash(callerAgent(name, img).Spec)), 4*time.Minute)
+		waitAvailable(t, ctx, workloads[name], 4*time.Minute)
 		got := f.waitApplied(t, ctx, name)
 		if want := "only ServiceAccount " + f.runNS + "/" + controller.ToolCallerAccountName(name) + " may call"; !strings.Contains(got.Message, want) {
 			t.Errorf("%s: ToolPolicyApplied does not say who may call: %q", name, got.Message)
@@ -222,7 +225,9 @@ func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
 			if c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, f.gwNS+"/"+p.GetName()) {
 				t.Errorf("ToolPolicyApplied does not name %s: %s %q", p.GetName(), c.Status, c.Message)
 			}
-			f.settles(t, ctx, callerA, own(callerA), 404, "with "+p.GetName()+", the route is withdrawn from everyone")
+			// 500: a withdrawn route has no backend, and the gateway says so to a
+			// caller its remaining policies admit.
+			f.settles(t, ctx, callerA, own(callerA), 500, "with "+p.GetName()+", the route is withdrawn from everyone")
 			remove()
 			f.waitApplied(t, ctx, callerA)
 			f.settles(t, ctx, callerA, own(callerA), 200, "with "+p.GetName()+" gone, the route is back")
