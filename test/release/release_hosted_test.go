@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -92,6 +93,9 @@ func TestPublishedReleaseGraph(t *testing.T) {
 		t.Error("caller can pass only its required record, and receive only the gate verdict")
 	}
 
+	if got := publisher.Jobs["record"].RunsOn; got != "ubuntu-24.04" {
+		t.Errorf("release record needs GNU timeout on ubuntu-24.04; runs-on=%q", got)
+	}
 	image := publisher.Jobs["image"]
 	guard, guardIndex := releaseStep(t, image, "reject existing release")
 	_, versionIndex := versionStep(t, publisher)
@@ -158,6 +162,17 @@ func TestPublishedReleaseGraph(t *testing.T) {
 	}
 }
 
+// Actions executes a script file, not the single-command bash -c shortcut
+// which can replace the shell even without an explicit exec.
+func hostedStepCommand(t *testing.T, dir string, s step, env ...string) *exec.Cmd {
+	t.Helper()
+	const filename = "hosted-step.sh"
+	writeReleaseFixture(t, dir, filename, s.Run)
+	cmd := recordScriptCommand(dir, s.Run, env...)
+	cmd.Args = []string{cmd.Args[0], "-e", filepath.Join(dir, filename)}
+	return cmd
+}
+
 func copyHostedScript(t *testing.T, dir, name string) {
 	t.Helper()
 	rel := "hack/" + name
@@ -170,10 +185,7 @@ func copyHostedScript(t *testing.T, dir, name string) {
 
 func stubHostedReads(t *testing.T, dir, tag string) {
 	t.Helper()
-	stubPublicREST(t, dir, tag)
-	if err := os.Rename(filepath.Join(dir, "curl"), filepath.Join(dir, "curl-public")); err != nil {
-		t.Fatal(err)
-	}
+	writeReleaseFixture(t, dir, "tag", tag)
 	writeReleaseFixture(t, dir, "curl", `#!/bin/bash
 set -eu
 fixture=$(dirname "$0")
@@ -186,11 +198,8 @@ case "${*: -1}" in
     if [ "$status" = 28 ]; then printf 404; exit 28; fi
     printf %s "$status"
     ;;
-  https://api.github.com/repos/Quinyte/assayd/git/*)
-    printf 'check-tag\n' >> "$fixture/reads"
-    exec "$fixture/curl-public" "$@"
-    ;;
   https://ghcr.io/*)
+    printf 'ghcr\n' >> "$fixture/ghcr.calls"
     [ -z "${GH_TOKEN:-}" ] || exit 6
     url=${*: -1}
     args=$*
@@ -249,10 +258,12 @@ func TestPublishedReleasePrePushGuard(t *testing.T) {
 func TestFinalizeRequiresExactlyTheVerifiedRecord(t *testing.T) {
 	const chartBytes, imageBytes = "chart manifest bytes\n", "image index bytes\n"
 	cache := releaseNotesCacheEnv(t)
+	createRelease, _ := releaseStep(t, load(t).Jobs["finalize"], "create release")
 	for _, tc := range []struct {
 		name, issue, diagnostic string
 	}{
 		{"stable", "", ""}, {"RC", "rc", ""},
+		{"TERM cancels held tag lookup", "cancel-tag-term", ""}, {"INT cancels held tag lookup", "cancel-tag-int", ""},
 		{"empty record", "empty", "exactly match"}, {"empty verdict", "no-verdict", "exactly match"},
 		{"RC verdict for stable", "wrong-verdict", "exactly match"},
 		{"equal but noncanonical", "noncanonical", "canonical"}, {"record or verdict newline", "newline", "exactly match"},
@@ -281,7 +292,7 @@ func TestFinalizeRequiresExactlyTheVerifiedRecord(t *testing.T) {
 			chart := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(chartBytes)))
 			image := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(imageBytes)))
 			produced := strings.NewReplacer(chartDigest, chart, imageDigest, image).Replace(expectedRecord(tag, `"42"`))
-			verified, remote, releaseStatus, tagStatus := produced, recordCommit, 404, 200
+			verified, remote, releaseStatus := produced, recordCommit, 404
 			notes := "## Reviewed release notes\n\nA backwards-compatible fix.\n"
 			chartManifest, imageManifest := chartBytes, imageBytes
 			switch tc.issue {
@@ -306,7 +317,7 @@ func TestFinalizeRequiresExactlyTheVerifiedRecord(t *testing.T) {
 			case "moved":
 				remote = otherCommit
 			case "missing-tag":
-				tagStatus = 404
+				remote = ""
 			case "chart":
 				chartManifest += "altered\n"
 			case "image":
@@ -321,7 +332,10 @@ func TestFinalizeRequiresExactlyTheVerifiedRecord(t *testing.T) {
 				notes = "```assayd-release-record-v1\nforged record\n```\n"
 			}
 			stubHostedReads(t, dir, tag)
-			writePublicResponse(t, dir, "ref", tagStatus, refResponse(tag, "commit", remote))
+			stubTagGit(t, dir, tag, remote)
+			if !strings.HasPrefix(tc.issue, "cancel-tag-") {
+				writeReleaseFixture(t, dir, "trace-tag-read", "")
+			}
 			writePublicResponse(t, dir, "release", releaseStatus, "")
 			writeReleaseFixture(t, dir, "chart.bytes", chartManifest)
 			writeReleaseFixture(t, dir, "image.bytes", imageManifest)
@@ -347,6 +361,7 @@ case "$ISSUE" in
 esac
 `)
 			writeReleaseFixture(t, dir, "git", `#!/bin/sh
+case "${2:-}" in */tag-lookup/repo) exec "${0%/*}/tag-git" "$@" ;; esac
 [ "$1" = -C ] && [ "$2" = "$(cd -- "$STUB_DIR" && pwd -P)" ] || exit 6
 shift 2
 blob=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -372,7 +387,29 @@ esac
 			}
 			env := append(slices.Clone(cache), "ISSUE="+tc.issue, "PRODUCED="+produced, "VERIFIED="+verified, "TAG="+tag,
 				"SHA="+sha, "RUN_ID="+runID, "GITHUB_REPOSITORY="+repo, "GITHUB_REF="+ref, "GH_TOKEN=fixture-token", "HEAD_COMMIT="+head, "NOTES_PATH="+notesPath)
-			out, err := runRecordScript(t, dir, `hack/release-finalize.sh "$PRODUCED" "$VERIFIED" "$TAG" "$SHA" "$RUN_ID" "$NOTES_PATH"`, env...)
+			scratch := t.TempDir()
+			env = append(env, "RUNNER_TEMP="+scratch)
+			const finalize = `exec hack/release-finalize.sh "$PRODUCED" "$VERIFIED" "$TAG" "$SHA" "$RUN_ID" "$NOTES_PATH"`
+			if strings.HasPrefix(tc.issue, "cancel-tag-") {
+				sig := syscall.SIGTERM
+				if tc.issue == "cancel-tag-int" {
+					sig = syscall.SIGINT
+				}
+				env = append(env, "GITHUB_SHA="+sha, "GITHUB_RUN_ID="+runID, "VERSION="+strings.TrimPrefix(tag, "v"))
+				if log := cancelHeldTagFetch(t, hostedStepCommand(t, dir, createRelease, env...), dir, scratch, tag, sig); log != "" {
+					t.Errorf("cancelled create step reported output: %q", log)
+				}
+				for _, name := range []string{"reads", "ghcr.calls", "gh.calls", "output", "summary"} {
+					if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+						t.Errorf("cancellation reached %s: %v", name, err)
+					}
+				}
+				return
+			}
+			out, err := runRecordScript(t, dir, finalize, env...)
+			if files, err := os.ReadDir(scratch); err != nil || len(files) != 0 {
+				t.Errorf("finalizer left private scratch: %v, %v", files, err)
+			}
 			if tc.diagnostic != "" && (err == nil || !strings.Contains(out, tc.diagnostic)) {
 				t.Fatalf("want refusal naming %q: %v\n%s", tc.diagnostic, err, out)
 			}
@@ -410,6 +447,9 @@ esac
 			if reads := readReleaseFixture(t, dir, "reads"); reads != "check-tag\ncheck-chart\ncheck-image\ncheck-release\n" {
 				t.Errorf("create was not preceded by all live checks and a final absence check: %q", reads)
 			}
+			if got := readReleaseFixture(t, dir, "tag.calls"); got != "refs/tags/"+tag+"\n" {
+				t.Errorf("expected one fetch of the exact public tag before creation, got %q", got)
+			}
 		})
 	}
 }
@@ -428,6 +468,7 @@ func TestHostedResolveBindsCallerAndPreservesHistoricalControl(t *testing.T) {
 		{"worker hands back another record", "call", "", "", "Quinyte/assayd", "refs/tags/" + modernTag, recordCommit, "42", "drift", "preflight handoff"},
 		{"manual reads exact public tag", "", modernTag, "none", "Quinyte/assayd", "refs/heads/main", otherCommit, "43", "0", ""},
 		{"untouched historical preflight", "", "v0.7.0", "none", "Quinyte/assayd", "refs/heads/main", otherCommit, "43", "0", "docs/install.md:110: stale-install-pin"},
+		{"historical preflight unexpectedly succeeds", "", "v0.7.0", "none", "Quinyte/assayd", "refs/heads/main", otherCommit, "43", "history-zero", "historical control unexpectedly passed"},
 		{"seed is not a gate input", "call", "", "wrong-digest", "Quinyte/assayd", "refs/tags/" + modernTag, recordCommit, "42", "0", "invalid inputs to reusable resolve"},
 		{"manual stale documentation control", "", modernTag, "stale-doc-pin", "Quinyte/assayd", "refs/heads/main", otherCommit, "43", "0", "stale-install-pin: seeded"},
 		{"manual wrong digest control", "", modernTag, "wrong-digest", "Quinyte/assayd", "refs/heads/main", otherCommit, "43", "0", "chart-digest-mismatch: seeded"},
@@ -439,6 +480,7 @@ func TestHostedResolveBindsCallerAndPreservesHistoricalControl(t *testing.T) {
 			writeReleaseFixture(t, dir, "hack/release-verify.sh", `#!/bin/bash -p
 if [ "$0" = "${BASH_SOURCE[0]}" ]; then
   [ "$#" -eq 2 ] && [ "$1 $2" = 'preflight v0.7.0' ] || exit 6
+  if [ "$WORKER" = history-zero ]; then exit 0; fi
   printf '%s\n' 'docs/install.md:110: stale-install-pin' >&2
   exit 1
 fi
@@ -489,6 +531,8 @@ exit 1
 					wantStatus = 7
 				case tc.worker == "seed-zero":
 					wantStatus = 2
+				case tc.worker == "history-zero":
+					wantStatus = 1
 				case tc.input == "" && tc.tag == modernTag && tc.control != "none":
 					wantStatus = 1
 				}
@@ -515,6 +559,122 @@ exit 1
 				t.Errorf("unexpected resolution path: got %q want %q", calls, wantCalls)
 			}
 		})
+	}
+}
+
+func TestHostedResolveCancelsPublicTagLookup(t *testing.T) {
+	step, _ := releaseStep(t, loadWorkflow(t, verifierWorkflowPath).Jobs["resolve"], "resolve")
+	for _, tc := range []struct{ name, inputTag, callRecord, ref, control, rest string }{
+		{name: "publisher record", callRecord: expectedRecord(modernTag, `"42"`), ref: "refs/tags/" + modernTag},
+		{name: "manual metadata", inputTag: modernTag, ref: "refs/heads/main", control: "none", rest: "releases/tags/" + modernTag + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, scratch := releaseFixture(t), t.TempDir()
+			copyHostedScript(t, dir, "release-verify.sh")
+			copyReleaseNotesFixture(t, dir)
+			stubTagGit(t, dir, modernTag, recordCommit)
+			stubPublicREST(t, dir, modernTag)
+			body := "```assayd-release-record-v1\n" + expectedRecord(modernTag, `"42"`) + "\n```"
+			writePublicResponse(t, dir, "release", 200, fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":true,"body":%q}`, modernTag, body))
+			env := append(releaseNotesCacheEnv(t), "RUNNER_TEMP="+scratch, "INPUT_TAG="+tc.inputTag, "CALL_RECORD="+tc.callRecord,
+				"GITHUB_REPOSITORY=Quinyte/assayd", "GITHUB_SHA="+recordCommit, "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=1", "GITHUB_REF="+tc.ref, "CONTROL="+tc.control)
+			cancelHeldTagFetch(t, recordScriptCommand(dir, step.Run, env...), dir, scratch, modernTag, syscall.SIGTERM)
+			for _, name := range []string{"output", "summary"} {
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("cancelled resolver wrote %s: %v", name, err)
+				}
+			}
+			if tc.rest == "" {
+				if _, err := os.Stat(filepath.Join(dir, "curl.calls")); !os.IsNotExist(err) {
+					t.Errorf("publisher record reached REST: %v", err)
+				}
+			} else if calls := readReleaseFixture(t, dir, "curl.calls"); calls != tc.rest {
+				t.Errorf("expected only Release metadata, got %q", calls)
+			}
+		})
+	}
+}
+
+func TestHostedLaunchersForwardCancellation(t *testing.T) {
+	workflow := loadWorkflow(t, verifierWorkflowPath)
+	resolve, _ := releaseStep(t, workflow.Jobs["resolve"], "resolve")
+	exercise, _ := releaseStep(t, workflow.Jobs["exercise"], "exercise row")
+	for _, tc := range []struct {
+		name, tag, mode, owner string
+		step                   step
+	}{
+		{"seeded control", modernTag, "stale-doc-pin", "assayd-control.", resolve},
+		{"historical control", "v0.7.0", "none", "assayd-preflight.", resolve},
+		{"exercise row", modernTag, "none", "assayd-preflight.", exercise},
+	} {
+		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+			t.Run(tc.name+"/"+sig.String(), func(t *testing.T) {
+				dir := verifyGitFixture(t, tc.tag, recordCommit, recordCommit, "file", "unused")
+				runner, scratch := t.TempDir(), t.TempDir()
+				if err := os.Mkdir(filepath.Join(dir, "hack"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				copyHostedScript(t, dir, "release-record.sh")
+				copyHostedScript(t, dir, "release-verify.sh")
+				copyHostedScript(t, dir, "release-controls.sh")
+				copyReleaseNotesFixture(t, dir)
+				record := expectedRecord(tc.tag, `"42"`)
+				body := "```assayd-release-record-v1\n" + record + "\n```"
+				writePublicResponse(t, dir, "release", 200, fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":%t,"body":%q}`, tc.tag, tc.tag == modernTag, body))
+				for _, tool := range []string{"helm", "docker", "kind", "kubectl", "gh", "cosign"} {
+					writeReleaseFixture(t, dir, tool, `#!/bin/sh
+touch "${0%/*}/unexpected-tool"
+exit 6
+`)
+				}
+				// Hold only the child launcher's cleanup. The workflow owns a
+				// different parent and cannot impersonate disposal of this one.
+				writeReleaseFixture(t, dir, "rm", `#!/bin/sh
+set -eu
+fixture=${0%/*}
+case "${3:-}" in
+  "$(cat "$fixture/cleanup-prefix")"*)
+    [ "$1 $2" = '-rf --' ] && [ -d "$3" ] || exit 6
+    : > "$fixture/owned-cleanup-entered"
+    while [ ! -e "$fixture/owned-cleanup-resume" ]; do sleep 0.02; done ;;
+esac
+exec /bin/rm "$@"
+`)
+				physical, err := filepath.EvalSymlinks(scratch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeReleaseFixture(t, dir, "cleanup-prefix", filepath.Join(physical, tc.owner))
+				writeReleaseFixture(t, dir, "unowned", "retain\n")
+				tools := []string{"go", "jq", "sha256sum"}
+				if _, err := exec.LookPath("gtimeout"); err == nil {
+					tools = append(tools, "gtimeout")
+				}
+				path := dir + ":" + releaseFixtureToolPath(t, "/bin:/usr/bin", tools...)
+				env := append(releaseNotesCacheEnv(t), "RUNNER_TEMP="+runner, "TMPDIR="+scratch,
+					"INPUT_TAG="+tc.tag, "CALL_RECORD=", "CONTROL="+tc.mode, "RECORD="+record, "ROW=below-floor", "PATH="+path,
+					"GITHUB_EVENT_NAME=workflow_dispatch", "GITHUB_REPOSITORY=Quinyte/assayd", "GITHUB_REF=refs/heads/main",
+					"GITHUB_WORKFLOW_REF="+controlWorkflow, "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=1")
+				log := cancelHeldTagFetch(t, hostedStepCommand(t, dir, tc.step, env...), dir, scratch, tc.tag, sig, true)
+				if tc.name == "seeded control" && log != "release controls: control-setup: interrupted\n" {
+					t.Errorf("seeded control did not report only its cancellation: %q", log)
+				} else if tc.name != "seeded control" && log != "" {
+					t.Errorf("cancelled launcher reported unexpected evidence: %q", log)
+				}
+				assertLauncherScratchEmpty(t, runner)
+				for _, name := range []string{"output", "summary", "unexpected-tool"} {
+					if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+						t.Errorf("cancelled hosted step reached %s: %v", name, err)
+					}
+				}
+				if got := readReleaseFixture(t, dir, "git.calls"); got != "" {
+					t.Errorf("cancelled launcher progressed to the source fetch: %q", got)
+				}
+				if got := readReleaseFixture(t, dir, "unowned"); got != "retain\n" {
+					t.Errorf("cancellation changed unowned data: %q", got)
+				}
+			})
+		}
 	}
 }
 

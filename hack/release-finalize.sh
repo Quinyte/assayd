@@ -49,7 +49,7 @@ finalize_digest() {
   fi
 }
 
-finalize_release() (
+finalize_release() {
   set -euo pipefail
   if [ "$#" -ne 6 ]; then
     release_record_error 'usage: release-finalize.sh PRODUCED_JSON VERIFIED_JSON EXPECTED_TAG EXPECTED_SHA RUN_ID NOTES_PATH'
@@ -84,9 +84,20 @@ finalize_release() (
   # shellcheck source=hack/release-verify.sh
   source "$_release_record_root/hack/release-verify.sh"
   umask 077
-  local scratch notes parsed chart image
-  scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/assayd-finalize.XXXXXXXX")
-  trap 'rm -rf -- "$scratch"' EXIT
+  # The scratch path is deliberately not local. An errexit exit unwinds this
+  # function's locals before the EXIT trap runs, and the trap must still see
+  # the path to remove it.
+  _release_finalize_scratch=''
+  local pending_cancel='' allocation_status=0 scratch notes parsed chart image
+  trap 'if [ -n "$_release_finalize_scratch" ]; then (trap "" INT TERM; rm -rf -- "$_release_finalize_scratch"); fi' EXIT
+  trap 'pending_cancel=130' INT
+  trap 'pending_cancel=143' TERM
+  _release_finalize_scratch=$(trap '' INT TERM; mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/assayd-finalize.XXXXXXXX") || allocation_status=$?
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [ -z "$pending_cancel" ] || exit "$pending_cancel"
+  [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
+  scratch=$_release_finalize_scratch
   notes="$scratch/notes.md"
   local -a latest=(--latest)
   if [[ "$tag" == *-rc.* ]]; then
@@ -126,10 +137,18 @@ finalize_release() (
     exit 1
   fi
 
-  if [ "$(public_tag_commit "$tag")" != "$sha" ]; then
+  trap '_release_cancel_lookup 130' INT
+  trap '_release_cancel_lookup 143' TERM
+  if ! _release_run_lookup public_tag_commit "$tag" "$scratch" > "$scratch/public-commit"; then
+    release_record_error 'could not resolve live public tag'
+    exit 1
+  fi
+  if [ "$(<"$scratch/public-commit")" != "$sha" ]; then
     release_record_error 'live public tag does not match the verified commit'
     exit 1
   fi
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   finalize_digest chart quinyte/charts/assayd "${tag#v}" "$chart" application/vnd.oci.image.manifest.v1+json "$scratch"
   finalize_digest image quinyte/assayd-operator "${tag#v}" "$image" application/vnd.oci.image.index.v1+json "$scratch"
   require_no_published_release "$tag"
@@ -144,6 +163,7 @@ finalize_release() (
     exit 1
   fi
   printf '%s\n' "$created"
-)
+  exit 0
+}
 
 finalize_release "$@"

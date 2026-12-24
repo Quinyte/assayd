@@ -76,7 +76,7 @@ func TestPublishedBaselineSelection(t *testing.T) {
 }
 
 func TestVerifyPublishedBaseline(t *testing.T) {
-	const targetRead = "git/ref/tags/" + modernTag + "\n"
+	const targetRead = "refs/tags/" + modernTag + "\n"
 	const changelogRead = "init fetch rev-parse ls-tree cat-file "
 	for _, tc := range []struct {
 		name, previous, doc, tree, targetRef, fetched, fault, diagnostic string
@@ -127,7 +127,7 @@ func TestVerifyPublishedBaseline(t *testing.T) {
 			// A tempting checkout candidate cannot substitute for the tagged blob.
 			writeReleaseFixture(t, dir, "CHANGELOG.md", "## [0.7.99]\n")
 			writeReleaseFixture(t, dir, "oci.calls", "")
-			calls := targetRead
+			calls, tagCalls := "", targetRead
 			var expected, image, child string
 			if tc.previous != "" {
 				writeReleaseFixture(t, dir, "previous-tag", tc.previous)
@@ -157,22 +157,22 @@ func TestVerifyPublishedBaseline(t *testing.T) {
 						"| Operator image `ghcr.io/quinyte/assayd-operator` (pinned by the chart) | `" + image + "` |\n"
 				}
 				writePublicResponse(t, dir, "previous-release", status, fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":false,"body":%q}`, metadataTag, body))
-				writePublicResponse(t, dir, "previous-ref", 200, refResponse(tc.previous, "commit", otherCommit))
+				writeReleaseFixture(t, dir, "previous.commit", otherCommit)
 				if status == 200 && metadataTag == tc.previous {
-					calls += "git/ref/tags/" + tc.previous + "\n"
+					tagCalls += "refs/tags/" + tc.previous + "\n"
 				}
 			}
 			tag, record := modernTag, expectedRecord(modernTag, `"88"`)
 			switch tc.fault {
 			case "bad-target-tag":
-				tag, calls = "v0.8.0-rc.01", ""
+				tag, tagCalls = "v0.8.0-rc.01", ""
 				record = expectedRecord(tag, `"88"`)
 			case "bad-target-commit":
-				record, calls = strings.Replace(record, recordCommit, "HEAD", 1), ""
+				record, tagCalls = strings.Replace(record, recordCommit, "HEAD", 1), ""
 			case "newline-target-commit":
-				record, calls = strings.Replace(record, recordCommit, recordCommit+`\n`, 1), ""
+				record, tagCalls = strings.Replace(record, recordCommit, recordCommit+`\n`, 1), ""
 			case "bad-target-record":
-				record, calls = expectedRecord("v0.8.0", `"88"`), ""
+				record, tagCalls = expectedRecord("v0.8.0", `"88"`), ""
 			}
 			output := "baseline"
 			if tc.name == "modern baseline" {
@@ -205,6 +205,9 @@ func TestVerifyPublishedBaseline(t *testing.T) {
 				}
 			} else if seen := readReleaseFixture(t, dir, "curl.calls"); seen != calls {
 				t.Fatalf("public routes=%q, want exact %q", seen, calls)
+			}
+			if seen := readReleaseFixture(t, dir, "tag.calls"); seen != tagCalls {
+				t.Fatalf("public Git tag fetches=%q, want exact %q", seen, tagCalls)
 			}
 			if seen := readReleaseFixture(t, dir, "git.calls"); seen != tc.gitCalls {
 				t.Fatalf("Git calls=%q, want exact %q", seen, tc.gitCalls)

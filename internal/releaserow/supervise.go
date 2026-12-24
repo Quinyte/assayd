@@ -33,7 +33,7 @@ type limits struct {
 func Run(row string, rowArgs ...string) int {
 	dir, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "release row: determine verified directory: %v\n", err)
+		fmt.Fprintf(os.Stderr, "release row: determine launcher scratch directory: %v\n", err)
 		return 1
 	}
 	return supervise(row, dir, limits{row: rowDeadline, grace: cleanupGrace, force: forceDeadline}, rowArgs...)
@@ -55,7 +55,7 @@ func supervise(row, dir string, limit limits, rowArgs ...string) int {
 		return releasable(dir, 1)
 	}
 	defer func() { _ = receipt.Close() }()
-	args := []string{row, dir}
+	args := []string{row, filepath.Join(dir, "verified")}
 	if row == "upgrade" {
 		args = append(args, filepath.Join(dir, "baseline"))
 	}

@@ -82,6 +82,16 @@ jobs:
         run: |
           set -euo pipefail
           source hack/release-verify.sh
+          umask 077
+          scratch='' pending_cancel='' allocation_status=0
+          trap 'if [ -n "$scratch" ]; then (trap "" INT TERM; rm -rf -- "$scratch"); fi' EXIT
+          trap 'pending_cancel=${pending_cancel:-130}' INT
+          trap 'pending_cancel=${pending_cancel:-143}' TERM
+          scratch=$(trap '' INT TERM; mktemp -d "$RUNNER_TEMP/assayd-resolve.XXXXXXXX") || allocation_status=$?
+          trap 'exit "${pending_cancel:-130}"' INT
+          trap 'exit "${pending_cancel:-143}"' TERM
+          [ -z "$pending_cancel" ] || exit "$pending_cancel"
+          [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
           # A workflow_call inherits github.event_name from its caller, which
           # can itself be a tag-bound dispatch. Only the call declares record.
           if [ -n "$CALL_RECORD" ]; then
@@ -112,7 +122,7 @@ jobs:
             if [ "${CONTROL:-none}" != none ]; then
               # A control can only report its diagnostic; it cannot supply a
               # record or continue into provenance, cluster rows, or the gate.
-              if /bin/bash -p hack/release-controls.sh "$CONTROL" "$tag"; then
+              if _release_run_launcher /bin/bash -p hack/release-controls.sh "$CONTROL" "$tag"; then
                 echo '::error::seeded control unexpectedly exited zero'
                 exit 2
               else
@@ -121,28 +131,32 @@ jobs:
             fi
             if [ "$tag" = v0.7.0 ]; then
               # Independent historical diagnostic: no copied docs or altered record.
-              if hack/release-verify.sh preflight "$tag"; then
+              if _release_run_launcher hack/release-verify.sh preflight "$tag"; then
                 echo '::error::historical control unexpectedly passed'
                 exit 1
               else
                 exit "$?"
               fi
             fi
-            record=$(_release_read_public_record "$tag")
+            trap '_release_cancel_lookup 130' INT
+            trap '_release_cancel_lookup 143' TERM
+            _release_run_lookup _release_read_public_record "$tag" "$scratch" > "$scratch/public-record"
+            record=$(<"$scratch/public-record")
           else
             echo '::error::no release record or exact tag supplied'
             exit 1
           fi
 
-          umask 077
-          scratch=$(mktemp -d "$RUNNER_TEMP/assayd-resolve.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
           printf '%s\n' "$record" > "$scratch/record.json"
           # The trusted worker checks exact tagged inputs and artifacts without
           # a cluster. The public preflight CLI still must not pass on OCI alone.
           state=failed
           status=0
-          _release_preflight_worker "$scratch" "$tag" "$scratch/record.json" || status=$?
+          trap '_release_cancel_lookup 130' INT
+          trap '_release_cancel_lookup 143' TERM
+          _release_run_lookup _release_preflight_worker "$scratch" "$tag" "$scratch/record.json" || status=$?
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
           if [ "$status" -eq 0 ]; then
             if [ "$(jq -ceS '.record' "$scratch/consumer.json")" != "$record" ]; then
               echo '::error::preflight handoff did not preserve the resolved record'
@@ -403,13 +417,21 @@ jobs:
             below-floor|floor-smoke|upgrade) ;;
             *) echo '::error::invalid hosted release row'; exit 1 ;;
           esac
+          source hack/release-record.sh
           tag=$(jq -er '.tag' <<< "$RECORD")
           umask 077
-          scratch=$(mktemp -d "$RUNNER_TEMP/assayd-exercise.XXXXXXXX")
-          trap 'rm -rf -- "$scratch"' EXIT
+          scratch='' pending_cancel='' allocation_status=0
+          trap 'if [ -n "$scratch" ]; then (trap "" INT TERM; rm -rf -- "$scratch"); fi' EXIT
+          trap 'pending_cancel=${pending_cancel:-130}' INT
+          trap 'pending_cancel=${pending_cancel:-143}' TERM
+          scratch=$(trap '' INT TERM; mktemp -d "$RUNNER_TEMP/assayd-exercise.XXXXXXXX") || allocation_status=$?
+          trap 'exit "${pending_cancel:-130}"' INT
+          trap 'exit "${pending_cancel:-143}"' TERM
+          [ -z "$pending_cancel" ] || exit "$pending_cancel"
+          [ "$allocation_status" -eq 0 ] || exit "$allocation_status"
           printf '%s\n' "$RECORD" > "$scratch/record.json"
           status=0
-          /bin/bash -p hack/release-verify.sh exercise-row "$ROW" "$tag" "$scratch/record.json" > "$scratch/row.stdout" || status=$?
+          _release_run_launcher /bin/bash -p hack/release-verify.sh exercise-row "$ROW" "$tag" "$scratch/record.json" > "$scratch/row.stdout" || status=$?
           state=failed
           if [ "$status" -ne 0 ]; then
             echo "::error::$ROW launcher exited $status"

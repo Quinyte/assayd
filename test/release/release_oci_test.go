@@ -248,8 +248,11 @@ case "$1" in
 --verbose)
   [ "$2 $3" = '--signal=KILL 15s' ] || exit 6 ;;
 --signal=KILL)
-  [ "$2" = 90s ] || exit 6
-  printf '%s\n' "${3##*/}" >> "$(/usr/bin/dirname "$0")/oci.deadlines" ;;
+  case "$2 $3" in
+    '15s git') ;;
+    '90s '*) printf '%s\n' "${3##*/}" >> "$(/usr/bin/dirname "$0")/oci.deadlines" ;;
+    *) exit 6 ;;
+  esac ;;
 *) exit 6 ;;
 esac
 exec "`+deadline+`" "$@"

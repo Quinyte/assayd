@@ -121,7 +121,7 @@ func (install mcpFloorInstall) exerciseUpgrade(ctx context.Context, r runner, no
 func (install mcpFloorInstall) upgradeOperatorIdentity(ctx context.Context, r runner, c consumer) (releaserow.RefusalOperator, error) {
 	ns := install.path.OperatorReady.Namespace
 	kubeContext := "kind-" + r.name
-	data, err := r.command(ctx, 65*time.Second, install.operator, c.dir, r.kubeconfig, kubeContext, ns, "--owned-kubeconfig-dir", "--track-container")
+	data, err := r.readOperatorIdentity(ctx, install.operator, c.dir, ns, true)
 	if err != nil {
 		return releaserow.RefusalOperator{}, fmt.Errorf("verify running upgrade operator for %s: %w", c.Record.Tag, err)
 	}
