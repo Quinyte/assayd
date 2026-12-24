@@ -1008,7 +1008,9 @@ reasons:
     traffic: not-withdrawn
     note: >-
       A published route is NOT withdrawn, and the operator never deletes the
-      foreign policy.
+      foreign policy. A policy in a run namespace is the operator's to delete
+      as well as to write (design 07 A11), so removing it is a break-glass
+      delete as the operator's own identity, `kubectl --as` its ServiceAccount.
 
   - reason: GateDetectionUnwired
     state: >-

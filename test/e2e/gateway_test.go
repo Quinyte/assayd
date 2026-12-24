@@ -108,7 +108,7 @@ func TestAnAgentAnswersThroughTheGateway(t *testing.T) {
 		}}
 	}
 	if err := k8s.Create(ctx, impostor()); err == nil {
-		_ = k8s.Delete(ctx, impostor())
+		_ = operatorClient(t).Delete(ctx, impostor())
 		t.Fatal("a non-operator identity attached a route to the assayd Gateway. Design 07 " +
 			"A5.9 reserves that to the operator, because a route attaching here publishes a " +
 			"path to a workload and anyone who can author one can publish an ungoverned path")
@@ -339,18 +339,24 @@ func TestTheOperatorRecreatesARouteThatWasDeleted(t *testing.T) {
 	_ = wl
 
 	before := waitForPublishedRoute(t, ctx, name, 3*time.Minute)
-	// Deleted as the suite's own identity, which is cluster-admin.
-	//
-	// An earlier version impersonated the operator here and said A5.9 refuses an
-	// ordinary identity's delete. **It does not**: `assayd-gateway-routes`
-	// matches `operations: ["CREATE", "UPDATE"]` and says nothing about DELETE,
-	// so who may delete a route is an RBAC question and not that policy's. The
-	// impersonation was unnecessary and the reason given for it was false —
-	// which is worse in a test than in prose, because a test comment gets cited
-	// as evidence about the policy. Whether the reservation SHOULD cover DELETE
-	// is a real question for A5.9 and is recorded in A6.10, not decided here.
-	if err := k8s.Delete(ctx, before); err != nil {
-		t.Fatalf("delete the emitted route: %v", err)
+	// Design 07 A11 reserves DELETE of a route on the serving listener to the
+	// operator, a cluster administrator included, so the harness's own delete
+	// is refused and the route stays. The route is in a run namespace, so two
+	// policies refuse it, assayd-gateway-routes and assayd-run-namespace-routes,
+	// and the API server reports whichever it evaluated first, in an order it
+	// does not fix. Either is accepted here; envtest pins each policy's rule
+	// alone (test/envtest/admission_delete_test.go). The operator's own
+	// identity then deletes it, as a break-glass would.
+	if err := k8s.Delete(ctx, before); err == nil {
+		t.Fatal("the harness's cluster administrator deleted the operator's serving route; " +
+			"design 07 A11 reserves that DELETE to the operator")
+	} else if !refusedByPolicy(err, "assayd-gateway-routes") &&
+		!refusedByPolicy(err, "assayd-run-namespace-routes") {
+		t.Fatalf("the administrator's delete of the serving route was refused, but not by "+
+			"assayd-gateway-routes or assayd-run-namespace-routes: %v", err)
+	}
+	if err := operatorClient(t).Delete(ctx, before); err != nil {
+		t.Fatalf("delete the emitted route as the operator: %v", err)
 	}
 	if _, err := getEmittedRoute(ctx, t, name); err == nil {
 		t.Fatal("the route was still present immediately after a successful delete; " +
