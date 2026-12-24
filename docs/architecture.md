@@ -151,7 +151,7 @@ spec:
 
 Probes, their `via` execution, and the promotion threshold live in the **ontology document**, not the CR — the CR may tighten `health.pass_threshold` but never loosen it (design 12 §10 A1). The version-scoped endpoint is derived, not declared.
 
-Three properties nobody else has:
+The contract is designed to give a graph three properties. assayd does not claim them as new: a [prior-art scan of 2026-08-22](research/paper/03-versioned-kg-contract.md) found versioned graphs, pinned releases and the ontology diff as review in earlier systems. It does not cover probe-based readiness or evals derived from the ontology.
 
 - **Versioned like a deployment.** Agents pin `knowledge[].version`; roll forward = rollout, roll back = repoint; the ontology diff is code review.
 - **Semantic readiness.** Ready = probe set passes, not pod-up. Agents bound to a non-Ready graph get no traffic.
@@ -481,7 +481,7 @@ Discipline: the differentiation only exists once P2/P3 ship — never polish the
 | OTel GenAI semconv churn | pre-stable and now in an unreleased repo; pin a **commit SHA** (§07), absorb renames in the transform |
 | A2A maturity | gateway absorbs protocol quirks in one place |
 | kro young | App layer last; plain CRs work without it |
-| Rossoctl convergence on security layer | compose it if it stabilizes; moat is §04+§08+§09 |
+| Rossoctl convergence on security layer | compose it if it stabilizes; assayd's own work is §04+§08+§09 |
 | DBOS ceiling | Temporal is the known escape hatch — a wall to hit, not pre-build for |
 | Eval-gating idea in the air | **No first-mover window is claimed.** An earlier row here sold 12–18 months; ADR-0006 had already retracted exactly that, recording eval-gating as "**Not a differentiator** — describe it externally as eval-gated progressive delivery in the Flagger/Argo lineage." The roadmap was selling urgency its own decision record rejected. Build order discipline stands on its own merits |
 | Two reviews not fully independent | Designs 01 and 02 were critiqued in the session that authored them; both carry the caveat and are flagged for re-critique before implementation |
