@@ -1,8 +1,8 @@
 # Design 33: evals over A2A's JSON-RPC binding
 
-- **Status**: **not approved** — proposed 2026-12-24, awaiting the owner. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-24 (ADR-0036 Amendment 2).** The first slice is the whole of this document as merged with that amendment. Two critique rounds. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-24 · **Issue**: [#337](https://github.com/Quinyte/assayd/issues/337)
-- **Track**: ADR-0036 item 2. Design 16 is frozen (item 3), so this is its own page. ADR-0036 Amendment 2, proposed with it, puts it in scope.
+- **Track**: ADR-0036 item 2. Design 16 is frozen (item 3), so this is its own page. ADR-0036 Amendment 2 puts it in scope.
 - **Charter**: slow plane only. No pod, primitive, CRD field or dependency is added.
 
 ## 1. Problem
@@ -59,7 +59,9 @@ Each row is mutation-checked. "Held" alone proves nothing, because today's opera
 - **Existing rows** that use a JSON-RPC-only card as the unusable one, design 16's exempt-`Lock` row among them, move to a gRPC-only card. That row's "for example only a JSON-RPC 1.0 interface" is superseded here. All other `HTTP+JSON` rows pass unchanged.
 - **Against ADK**: the client's own code against a running ADK server, recorded in the research note. ADK in CI is separate work ([#338](https://github.com/Quinyte/assayd/issues/338)).
 
-## 6. For the owner
+## 6. Owner decisions (2026-12-24)
 
-1. **Accept this design, with its departure from A2A §8.3.2, and ADR-0036 Amendment 2?** Recommended: yes.
-2. **Leave polling out, so fasta2a agents stay held?** Recommended: yes. If polling came later, a pair that had already failed would still need a new revision or an edited suite.
+Both were decided as recommended.
+
+1. **This design is accepted, with its departure from A2A §8.3.2, and so is ADR-0036 Amendment 2.**
+2. **Polling is left out, so fasta2a agents stay held.** If polling came later, a pair that had already failed would still need a new revision or an edited suite.

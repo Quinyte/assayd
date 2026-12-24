@@ -1,6 +1,6 @@
 # ADR-0036: assayd is the gate and policy layer for A2A agents; new work takes a lightweight design track
 
-- **Status**: accepted · 2026-12-05 · decided by the project owner on 2026-12-05 (handoff on #82) · **Amended 2026-12-07 (Amendment 1)**: the human excepted design 30 from item 2's two-round limit and approved its first slice, which is the whole of design 30 · **Amendment 2 proposed 2026-12-24, not decided**: evals over A2A's JSON-RPC binding, design 33 · records the decision behind [`docs/roadmap/v0.6.md`](../roadmap/v0.6.md), milestone `v0.6.0` · supersedes ADR-0030's build steps (5) and (6) only.
+- **Status**: accepted · 2026-12-05 · decided by the project owner on 2026-12-05 (handoff on #82) · **Amended 2026-12-07 (Amendment 1)**: the human excepted design 30 from item 2's two-round limit and approved its first slice, which is the whole of design 30 · **Amended 2026-12-24 (Amendment 2)**: the human approved the first slice of design 33, which is the whole of design 33 (evals over A2A's JSON-RPC binding), and put it in scope · records the decision behind [`docs/roadmap/v0.6.md`](../roadmap/v0.6.md), milestone `v0.6.0` · supersedes ADR-0030's build steps (5) and (6) only.
 - **Context**: ADR-0030 narrowed delivery to one end-to-end slice. On k3d, against agentgateway 1.5.0, the slice works end to end: an agent answers through the gateway on a route the operator emits, under API-key authentication and group authorization the operator compiles, and a gated revision takes traffic only on a passing `EvalSuite` verdict. The kind lane installs no gateway, so the gateway path is unverified there. It is hard to adopt: `docs/install.md` walks through a manual install, but there is no packaged quickstart and no example image, and the chart ships no Gateway (#80). Design 03's proposed second slice (PR #187, closed unmerged) recommended a per-revision tool allowlist, trusted only after a differential probe, and drafted fourteen questions for the owner to get there. Its grant for a retained revision was the intersection of that revision's allowlist with the current spec's allowlist for the same binding.
 - **Decision**:
   1. **Positioning.** assayd is the gate and policy layer for A2A agents on Kubernetes. It evaluates a gated Agent's new candidate revision against the revision's own Service, and promotes it blue/green only on a passing verdict, holding a failed one with its reason. It compiles the Agent spec into gateway policy and reports the evidence it has of what the gateway enforces, and that evidence's limits. assayd keeps its own `Agent` CRD and gets no new runtime features. kagent is an interop target, not a dependency. The exceptions to the gate, and what each policy report rests on, are in the roadmap's §1.
@@ -24,13 +24,12 @@
 
 **What it does not change.** Designs 03 and 16 stay frozen (item 3). Item 4's scope gains design 30 for v0.x. Design 30 being longer than one page is recorded here, not excused for other designs.
 
-## Amendment 2 (proposed 2026-12-24, not decided: evals over A2A's JSON-RPC binding)
-
-**This amendment is a proposal. It takes effect only when the owner accepts it, and its Status text changes in the pull request that records that.**
+## Amendment 2 (2026-12-24, the human's approval of design 33: evals over A2A's JSON-RPC binding)
 
 **Context.** Item 1 positions assayd as the gate for A2A agents. The gate speaks one of A2A's three standard bindings, `HTTP+JSON`. An agent wrapped by Google ADK declares only `JSONRPC`, so it is held however good its answers are ([research](../research/a2a-jsonrpc-frameworks-2026-12.md)).
 
-**Proposed decision.**
+**The human's decision, on 2026-12-24.**
+- **The first slice of design 33, which is the whole of design 33 as merged with this amendment, is approved for implementation**, with its two questions decided as recommended (design 33 §6).
 - Item 4's scope for v0.x gains design 33: a candidate whose card declares no `HTTP+JSON` 1.0 interface is evaluated on its first `JSONRPC` 1.0 interface.
 - Design 33 governs JSON-RPC runs where design 16 §1.1 steps 2, 5 and 6 name `HTTP+JSON` as the only binding. Design 16 is not edited, and designs 03 and 16 stay frozen (item 3).
 - gRPC, A2A 0.3, tenants and polling for an unfinished task stay out of scope.
