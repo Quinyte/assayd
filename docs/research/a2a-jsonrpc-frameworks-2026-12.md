@@ -28,6 +28,16 @@ Read and measured 2026-12-24, for design 33. Framework versions are the newest o
 
 `a2a-sdk` answers every JSON-RPC error with HTTP `200`, so a client that reads only the status misses them.
 
+assayd's own eval client was then run against the same servers, choosing the path from the card each served:
+
+| Agent | Path chosen | Right answer | Wrong answer | Model raising an error |
+|---|---|---|---|---|
+| ADK, default path | `/` | passes | `Mismatch` | `TaskNotCompleted` |
+| ADK, `rpc_path="/sub-agent"` | `/sub-agent` | passes | `Mismatch` | `TaskNotCompleted` |
+| `fasta2a` 2.1.1 | `/` | `TaskNotCompleted` | `TaskNotCompleted` | `TaskNotCompleted` |
+
+That run was by hand, with no cluster: nothing in CI runs ADK.
+
 Two things stop an ADK agent before its evals, both read in source:
 
 - **The name.** `to_a2a` builds a card whose `name` is the ADK agent's name, which `BaseAgent.validate_name` requires to be a Python identifier, so it has no hyphen. assayd registers a card only if its `name` equals the Agent's, and an Agent's name matches `^[a-z]([a-z0-9-]*[a-z0-9])?$`, so it has no underscore or capital. `root_agent` can never match. A lowercase word such as `demo` can, and so can any name when the author passes `to_a2a` an `agent_card`.

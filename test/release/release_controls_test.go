@@ -4,6 +4,7 @@
 package release
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -221,6 +222,50 @@ func TestPublishedControlsRefuseMisuse(t *testing.T) {
 			}
 			checkControlSideEffects(t, dir)
 		})
+	}
+}
+
+// A control must say that it is waiting for GitHub, and why it gave up.
+func TestPublishedControlsReportRefusedReleaseReads(t *testing.T) {
+	const attempt = "release record: attempt %d of 3 to read releases/tags/" + modernTag + " got HTTP 503 x-ratelimit-remaining=41 x-ratelimit-reset=1798139999 retry-after=; %s\n"
+	dir, _ := publishedControlFixture(t, completeInstallRecipes(t))
+	stubReleaseClock(t, dir)
+	writeReleaseFixture(t, dir, "release.status", "503\n")
+	stdout, stderr, status := runPublishedControl(t, dir, []string{"wrong-digest", modernTag})
+	want := fmt.Sprintf(attempt, 1, "retrying in 60s") + fmt.Sprintf(attempt, 2, "retrying in 60s") +
+		fmt.Sprintf(attempt, 3, "giving up after waiting 120s") +
+		"release controls: control-setup: unseeded source/record/OCI preflight failed (exit 1)\n"
+	if status != 2 || stdout != "" || stderr != want {
+		t.Errorf("exit=%d stdout=%q stderr=%q, want exit 2 and %q", status, stdout, stderr, want)
+	}
+	checkControlSideEffects(t, dir)
+}
+
+// A wait can last an hour, so the log has to show the refusal while it runs.
+func TestPublishedControlsReportARefusalBeforeTheWaitEnds(t *testing.T) {
+	dir, _ := publishedControlFixture(t, completeInstallRecipes(t))
+	stubReleaseClock(t, dir)
+	writeReleaseFixture(t, dir, "release.status", "503\n")
+	writeReleaseFixture(t, dir, "hold-wait", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := publishedControlCommand(t, ctx, dir, []string{"wrong-digest", modernTag})
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	defer func() { _ = cmd.Process.Signal(syscall.SIGTERM) }()
+	line, err := bufio.NewReader(stderr).ReadString('\n')
+	if err != nil || !strings.HasSuffix(line, "; retrying in 60s\n") {
+		t.Errorf("first line = %q, %v; want the refusal", line, err)
+	}
+	// The stubbed wait lasts 30 seconds, so a line this early came during it.
+	if ctx.Err() != nil {
+		t.Error("the refusal was not reported while the wait was running")
 	}
 }
 

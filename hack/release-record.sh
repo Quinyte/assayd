@@ -91,17 +91,64 @@ validate_release_record() {
   fi
 }
 
+# Print the body GitHub gives for a fixed public path, then a line with the HTTP
+# status and rate-limit headers. An anonymous read counts against its source
+# address, 60 an hour, and hosted runners share those, so GitHub can refuse one
+# that spent nothing itself. Ask again only after a timeout, a server error, or
+# the 403 or 429 GitHub uses for its rate limits: three attempts, and 65 minutes
+# of waiting between them at most. Any other answer is the caller's to judge at
+# once.
+public_github_read() {
+  local attempt response status answer reason asked delay waited=0
+  for attempt in 1 2 3; do
+    status=0
+    # Only the fixed public origin, without curlrc, credentials, proxy/TLS
+    # overrides, or redirects.
+    response=$(env -i PATH="$PATH" LC_ALL=C curl -qsS --connect-timeout 10 --max-time 30 --proto '=https' \
+      --header 'Accept: application/vnd.github+json' --header 'X-GitHub-Api-Version: 2022-11-28' \
+      --header 'Cache-Control: no-cache' \
+      --write-out '\n%{http_code} x-ratelimit-remaining=%header{x-ratelimit-remaining} x-ratelimit-reset=%header{x-ratelimit-reset} retry-after=%header{retry-after}' \
+      "https://api.github.com/repos/Quinyte/assayd/$1") || status=$?
+    answer=${response##*$'\n'}
+    case "$status ${answer%% *}" in
+      '28 '*) reason='timed out' ;; # whatever part of an answer arrived
+      '0 403' | '0 429' | '0 5'??) reason="got HTTP $answer" ;;
+      '0 '*) printf '%s\n' "$response"; return ;;
+      *) return 1 ;;
+    esac
+    reason="attempt $attempt of 3 to read $1 $reason"
+    # Wait a minute, or longer if a used-up hourly quota resets later than that
+    # or GitHub asks for more seconds.
+    delay=60
+    if [[ "$answer" =~ \ x-ratelimit-remaining=0\ x-ratelimit-reset=([1-9][0-9]{0,11})\  ]]; then
+      asked=$((BASH_REMATCH[1] - $(date +%s) + 5))
+      [ "$asked" -le "$delay" ] || delay=$asked
+    fi
+    if [[ "$answer" =~ \ retry-after=([1-9][0-9]{0,11})$ ]]; then
+      [ "${BASH_REMATCH[1]}" -le "$delay" ] || delay=${BASH_REMATCH[1]}
+    fi
+    [ "$attempt" -lt 3 ] || break
+    if [ "$((waited + delay))" -gt 3900 ]; then
+      reason+="; waiting ${delay}s more would pass the 3900s limit"
+      break
+    fi
+    printf 'release record: %s; retrying in %ss\n' "$reason" "$delay" >&2
+    sleep "$delay"
+    waited=$((waited + delay))
+  done
+  release_record_error "$reason; giving up after waiting ${waited}s"
+}
+
 public_github_json() {
-  local response
-  # Only the fixed public origin, without curlrc, credentials, proxy/TLS
-  # overrides, or redirects. Reject non-200 responses even if they have JSON.
-  if ! response=$(env -i PATH="$PATH" LC_ALL=C curl -qfsS --connect-timeout 10 --max-time 30 --proto '=https' \
-    --header 'Accept: application/vnd.github+json' --header 'X-GitHub-Api-Version: 2022-11-28' \
-    --header 'Cache-Control: no-cache' --write-out '\n%{http_code}' "https://api.github.com/repos/Quinyte/assayd/$1"); then
+  local response answer
+  response=$(public_github_read "$1") || return 1
+  # Reject non-200 responses even if they have JSON.
+  answer=${response##*$'\n'}
+  if [ "${answer%% *}" != 200 ]; then
+    release_record_error "expected HTTP 200 for $1, got HTTP ${answer%% *}"
     return 1
   fi
-  [[ "$response" == *$'\n200' ]] || return 1
-  printf '%s\n' "${response%$'\n200'}"
+  printf '%s\n' "${response%$'\n'*}"
 }
 
 # The calling step has exactly one monitor-mode worker. Its Git timeout

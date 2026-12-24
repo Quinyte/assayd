@@ -1,0 +1,4 @@
+# Tells Artifact Hub that the listing belongs to this repository. The release
+# workflow pushes this file; it is not part of the chart. The ID is public.
+# Leave `owners` out: it would publish an email address.
+repositoryID: a2308da6-1115-4dd5-83f4-21b359c8e076

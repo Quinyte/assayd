@@ -357,6 +357,109 @@ func TestItRefusesWhatIsNotASendMessageRequest(t *testing.T) {
 	}
 }
 
+// rpcAnswer is a JSON-RPC response as this agent sends one.
+type rpcAnswer struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// sendRPC posts body to the JSON-RPC path, naming version, and requires the
+// status 200 and the media type every answer on that binding has here.
+func sendRPC(t *testing.T, base, version, body string) rpcAnswer {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, base+rpcPath, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("A2A-Version", version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); resp.StatusCode != http.StatusOK || ct != "application/json" {
+		t.Errorf("answered %d as %q, want 200 as application/json", resp.StatusCode, ct)
+	}
+	var out rpcAnswer
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("not a JSON-RPC response: %v", err)
+	}
+	if out.JSONRPC != "2.0" || (out.Error == nil) == (len(out.Result) == 0) {
+		t.Errorf("not a JSON-RPC 2.0 response with one of result and error: %+v", out)
+	}
+	return out
+}
+
+// With A2A_BINDING=JSONRPC this agent speaks that binding alone (design 33):
+// its card declares nothing else, and /message:send is not served, so a client
+// that speaks only HTTP+JSON gets no answer from it.
+func TestAJSONRPCAgentSpeaksNothingElse(t *testing.T) {
+	t.Setenv("A2A_BINDING", "JSONRPC")
+	t.Setenv("AGENT_NAME", "rpc")
+	t.Setenv("ANSWER_PREFIX", "held: ")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/.well-known/agent-card.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var c card
+	if err := json.NewDecoder(resp.Body).Decode(&c); err != nil {
+		t.Fatal(err)
+	}
+	want := agentInterface{URL: "http://rpc:8080/rpc", ProtocolBinding: "JSONRPC", ProtocolVersion: "1.0"}
+	if len(c.SupportedInterfaces) != 1 || c.SupportedInterfaces[0] != want {
+		t.Errorf("supportedInterfaces is %+v, want %+v alone", c.SupportedInterfaces, want)
+	}
+
+	const params = `{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`
+	h := sendV1(t, srv.URL, params)
+	h.Body.Close()
+	if h.StatusCode != http.StatusNotFound {
+		t.Errorf("/message:send answered %d on a JSON-RPC agent, want 404", h.StatusCode)
+	}
+
+	out := sendRPC(t, srv.URL, "1.0", `{"jsonrpc":"2.0","id":"r-1","method":"SendMessage","params":`+params+`}`)
+	if string(out.ID) != `"r-1"` {
+		t.Errorf("the response's id is %s, want the request's", out.ID)
+	}
+	var res sendMessageResponse
+	if err := json.Unmarshal(out.Result, &res); err != nil || res.Task == nil || len(res.Task.Artifacts) != 1 {
+		t.Fatalf("the result is not a SendMessageResponse with a task: err=%v %s", err, out.Result)
+	}
+	if got := res.Task.Artifacts[0].Parts[0].Text; got != "held: hello" || res.Task.Status.State != "TASK_STATE_COMPLETED" {
+		t.Errorf("answered %q, %s; want `held: hello`, completed", got, res.Task.Status.State)
+	}
+
+	for _, tc := range []struct {
+		name, version, body, id string
+		code                    int
+	}{
+		{"not JSON", "1.0", `hello`, `null`, -32700},
+		{"no envelope", "1.0", params, `null`, -32600},
+		{"no id", "1.0", `{"jsonrpc":"2.0","method":"SendMessage","params":` + params + `}`, `null`, -32600},
+		{"another method", "1.0", `{"jsonrpc":"2.0","id":7,"method":"message/send","params":` + params + `}`, `7`, -32601},
+		{"no params", "1.0", `{"jsonrpc":"2.0","id":"r","method":"SendMessage"}`, `"r"`, -32602},
+		{"no message", "1.0", `{"jsonrpc":"2.0","id":"r","method":"SendMessage","params":{}}`, `"r"`, -32602},
+		{"version 0.3", "0.3", `{"jsonrpc":"2.0","id":"r","method":"SendMessage","params":` + params + `}`, `"r"`, -32009},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := sendRPC(t, srv.URL, tc.version, tc.body)
+			if got.Error == nil || got.Error.Code != tc.code || got.Error.Message == "" || string(got.ID) != tc.id {
+				t.Errorf("answered %+v (error %+v), want error %d to id %s", got, got.Error, tc.code, tc.id)
+			}
+		})
+	}
+}
+
 func TestTheCardPathIsConfigurable(t *testing.T) {
 	// spec.card.path is a real CRD field, so a fixture that hardcoded the default
 	// could not exercise an Agent that moved it.

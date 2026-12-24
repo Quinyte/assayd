@@ -38,7 +38,27 @@ func releaseFixture(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "hack/release-record.sh"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	stubReleaseClock(t, dir)
 	return dir
+}
+
+// Record the waits between attempts at a public read instead of serving
+// them, and move a fixed clock on by each. The fixtures' own shorter sleeps
+// are real.
+func stubReleaseClock(t *testing.T, dir string) {
+	t.Helper()
+	writeReleaseFixture(t, dir, "sleep", `#!/bin/sh
+[ "${1%%.*}" -ge 60 ] || exec /bin/sleep "$@"
+fixture=$(dirname "$0")
+printf '%s\n' "$1" >> "$fixture/sleep.calls"
+[ ! -f "$fixture/hold-wait" ] || exec /bin/sleep 30
+`)
+	writeReleaseFixture(t, dir, "date", `#!/bin/sh
+[ "$*" = +%s ] || exec /bin/date "$@"
+now=1798136951
+for wait in $(cat "$(dirname "$0")/sleep.calls" 2>/dev/null); do now=$((now + wait)); done
+echo "$now"
+`)
 }
 
 func writeReleaseFixture(t *testing.T, dir, name, data string) {
@@ -324,7 +344,7 @@ keys=$(env | cut -d= -f1 | grep -Ev '^(PWD|SHLVL|_)$' | sort | tr '\n' ' ')
   echo 'unexpected inherited curl environment' >&2; exit 6;
 }
 base=https://api.github.com/repos/Quinyte/assayd
-prefix="-qfsS --connect-timeout 10 --max-time 30 --proto =https --header Accept: application/vnd.github+json --header X-GitHub-Api-Version: 2022-11-28 --header Cache-Control: no-cache --write-out \n%{http_code} $base/"
+prefix="`+publicRESTArgs+` $base/"
 args="$*"
 case "$args" in
 "$prefix"*) route=${args#"$prefix"} ;;
@@ -347,14 +367,46 @@ if [ -f "$fixture/hold-$response" ]; then
   touch "$fixture/entered-$response"
   while [ ! -f "$fixture/resume-$response" ]; do sleep 0.02; done
 fi
-status=$(cat "$fixture/$response.status")
-case "$status" in
-  28) cat "$fixture/$response"; printf '\n200'; echo 'curl: operation timed out' >&2; exit 28 ;;
-  4??) echo "curl: HTTP $status" >&2; exit 22 ;;
-esac
-cat "$fixture/$response"
-printf '\n%s' "$status"
+`+publicRESTAnswer+`
 `)
+}
+
+// The one REST request both public Release readers may make.
+const publicRESTArgs = `-qsS --connect-timeout 10 --max-time 30 --proto =https --header Accept: application/vnd.github+json --header X-GitHub-Api-Version: 2022-11-28 --header Cache-Control: no-cache --write-out \n%{http_code} x-ratelimit-remaining=%header{x-ratelimit-remaining} x-ratelimit-reset=%header{x-ratelimit-reset} retry-after=%header{retry-after}`
+
+// Answer the Nth request for $route with line N of the status file, then keep
+// repeating its last line. STATUS@N adds the headers of a used-up quota that
+// resets N seconds from now, or with an unusable reset when N is not a number.
+// STATUS~N and STATUS@N~N add a Retry-After. A status below 100 is a curl exit
+// code: the transfer failed after a complete answer that must not be used, a
+// 404 unless the fixture has a body.
+const publicRESTAnswer = `status=$(head -n "$(grep -cxF -- "$route" "$fixture/curl.calls")" "$fixture/$response.status" | tail -n 1)
+after=
+case "$status" in *~*) after=${status#*~}; status=${status%~*} ;; esac
+quota='x-ratelimit-remaining=41 x-ratelimit-reset=1798139999'
+case "$status" in
+  *@*[!0-9]*) quota="x-ratelimit-remaining=0 x-ratelimit-reset=${status#*@}" ;;
+  *@*) quota="x-ratelimit-remaining=0 x-ratelimit-reset=$(($("$fixture/date" +%s) + ${status#*@}))" ;;
+esac
+quota="$quota retry-after=$after"
+status=${status%@*}
+code=0
+if [ "$status" -lt 100 ]; then
+  code=$status; status=404
+  if [ -s "$fixture/$response" ]; then status=200; fi
+  echo "curl: ($code) fixture transport failure" >&2
+fi
+cat "$fixture/$response"
+printf '\n%s %s' "$status" "$quota"
+exit "$code"`
+
+func releaseWaits(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "sleep.calls"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func writePublicResponse(t *testing.T, dir, name string, status int, body string) {
@@ -397,6 +449,109 @@ func releaseNotesCacheEnv(t *testing.T) []string {
 	}
 	dirs := strings.Split(strings.TrimSuffix(string(cache), "\n"), "\n")
 	return []string{"GOCACHE=" + dirs[0], "GOMODCACHE=" + dirs[1]}
+}
+
+// Both readers of public Release metadata ask again only when GitHub timed out,
+// failed, or refused for its rate limit. They wait a minute, or longer when a
+// used-up quota or GitHub needs it, and stop at three attempts or 65 minutes of
+// waiting.
+func TestPublicReleaseReadsRetryOnlyWhenGitHubGaveNoAnswer(t *testing.T) {
+	const read = "release record: attempt %d of 3 to read releases/tags/" + modernTag + " %s\n"
+	const other = "x-ratelimit-remaining=41 x-ratelimit-reset=1798139999 retry-after="
+	cacheEnv := releaseNotesCacheEnv(t)
+	for _, tc := range []struct {
+		name, statuses string
+		attempts       int
+		waits          string
+		answer         int // the HTTP status the reader refuses, 1 for the one it wants, or 0 for none
+		log            string
+	}{
+		{"quota resets", "403@136 $", 2, "141\n", 1, fmt.Sprintf(read, 1, "got HTTP 403 x-ratelimit-remaining=0 x-ratelimit-reset=1798137087 retry-after=; retrying in 141s")},
+		{"quota is about to reset", "403@3 $", 2, "60\n", 1, "retrying in 60s"},
+		{"quota reset is unusable", "403@1798137000+99 $", 2, "60\n", 1, "retrying in 60s"},
+		{"asked to wait", "403~600 $", 2, "600\n", 1, "x-ratelimit-remaining=41 x-ratelimit-reset=1798139999 retry-after=600; retrying in 600s"},
+		{"asked to wait a second", "429~1 $", 2, "60\n", 1, "retrying in 60s"},
+		{"asked to wait less than the reset", "403@1800~70 $", 2, "1805\n", 1, "retrying in 1805s"},
+		{"asked to wait past the reset", "403@136~600 $", 2, "600\n", 1, "retrying in 600s"},
+		{"longest wait", "429@3895 $", 2, "3900\n", 1, "retrying in 3900s"},
+		{"reset is too far away", "403@3896 $", 1, "", 0, fmt.Sprintf(read, 1, "got HTTP 403 x-ratelimit-remaining=0 x-ratelimit-reset=1798140847 retry-after=; waiting 3901s more would pass the 3900s limit; giving up after waiting 0s")},
+		{"quota is used up again", "403@3600 403@3600 $", 2, "3605\n", 0, "; waiting 3605s more would pass the 3900s limit; giving up after waiting 3605s\n"},
+		{"too many requests then timeout", "429 28 $", 3, "60\n60\n", 1, fmt.Sprintf(read, 2, "timed out; retrying in 60s")},
+		{"still refused", "403 403 403 $", 3, "60\n60\n", 0, fmt.Sprintf(read, 3, "got HTTP 403 "+other+"; giving up after waiting 120s")},
+		{"still timing out", "28 28 28 $", 3, "60\n60\n", 0, fmt.Sprintf(read, 3, "timed out; giving up after waiting 120s")},
+		{"still failing", "500 503 599 $", 3, "60\n60\n", 0, fmt.Sprintf(read, 3, "got HTTP 599 "+other+"; giving up after waiting 120s")},
+		{"retry is not authorized", "502 401 $", 2, "60\n", 401, ""},
+		{"unauthorized", "401 $", 1, "", 401, ""},
+		{"redirect", "301 $", 1, "", 301, ""},
+		{"connection refused", "7 $", 1, "", 0, "curl: (7) fixture transport failure\n"},
+		{"the wrong answer", "? $", 1, "", -1, ""},
+	} {
+		for _, reader := range []struct {
+			name, function, want, wrong, unread string
+		}{
+			{"record", "read_public_release_record", "200", "404", "could not read public release"},
+			{"absence", "source hack/release-finalize.sh; require_no_published_release", "404", "200", "could not check for an exact-tag Release for"},
+		} {
+			t.Run(reader.name+"/"+tc.name, func(t *testing.T) {
+				dir := releaseFixture(t)
+				copyHostedScript(t, dir, "release-finalize.sh")
+				copyReleaseNotesFixture(t, dir)
+				stubTagGit(t, dir, modernTag, recordCommit)
+				stubPublicREST(t, dir, modernTag)
+				body := ""
+				if reader.name == "record" {
+					record := "```assayd-release-record-v1\n" + expectedRecord(modernTag, `"42"`) + "\n```"
+					body = fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":true,"body":%q}`, modernTag, record)
+				}
+				writeReleaseFixture(t, dir, "release", body)
+				statuses := strings.NewReplacer("$", reader.want, "?", reader.wrong, " ", "\n").Replace(tc.statuses)
+				writeReleaseFixture(t, dir, "release.status", statuses+"\n")
+				out, stderr, err := runPublicFixture(t, dir, modernTag, reader.function, cacheEnv...)
+				if (err == nil) != (tc.answer == 1) || (err != nil && out != "") {
+					t.Errorf("unexpected verdict: %v stdout=%q", err, out)
+				}
+				want := tc.log
+				switch {
+				case tc.answer > 1:
+					want = fmt.Sprintf("HTTP %d", tc.answer)
+				case tc.answer == 0:
+					want += "release record: " + reader.unread + " " + modernTag + "\n"
+				}
+				if !strings.Contains(stderr, want) || strings.Contains(stderr, "unexpected ") {
+					t.Errorf("stderr does not say %q:\n%s", want, stderr)
+				}
+				if got := readReleaseFixture(t, dir, "curl.calls"); got != strings.Repeat("releases/tags/"+modernTag+"\n", tc.attempts) {
+					t.Errorf("want %d attempts, got %q", tc.attempts, got)
+				}
+				if got := releaseWaits(t, dir); got != tc.waits {
+					t.Errorf("waits = %q, want %q", got, tc.waits)
+				}
+			})
+		}
+	}
+}
+
+// A job that reads public Release metadata must outlast the 65 minutes that read
+// may wait, or GitHub cancels it with no reason in the log.
+func TestReleaseJobsOutlastARateLimitWait(t *testing.T) {
+	release, verify := load(t), loadWorkflow(t, verifierWorkflowPath)
+	for _, tc := range []struct {
+		name string
+		job  job
+		work int // the job's own minutes
+	}{
+		{"finalize", release.Jobs["finalize"], 10},
+		{"resolve", verify.Jobs["resolve"], 15},
+		{"exercise", verify.Jobs["exercise"], 100},
+	} {
+		if got := tc.job.TimeoutMinutes; got < 65+tc.work {
+			t.Errorf("%s stops after %d minutes, want at least 65 to wait and %d to work", tc.name, got, tc.work)
+		}
+	}
+	// GitHub's own default is 360 minutes.
+	if got := release.Jobs["image"].TimeoutMinutes; got != 0 && got < 65 {
+		t.Errorf("image stops after %d minutes, before its wait can end", got)
+	}
 }
 
 func TestReadPublicReleaseRecord(t *testing.T) {
@@ -476,8 +631,12 @@ func TestReadPublicReleaseRecord(t *testing.T) {
 				t.Errorf("Git tag lookups = %q, want %q", got, wantGit)
 			}
 			if tc.wantError != "invalid release tag" {
-				if got := readReleaseFixture(t, dir, "curl.calls"); got != "releases/tags/"+tc.tag+"\n" {
-					t.Errorf("expected only exact Release metadata from REST, got %q", got)
+				attempts := 1
+				if tc.status == 403 || tc.status == 28 {
+					attempts = 3
+				}
+				if got := readReleaseFixture(t, dir, "curl.calls"); got != strings.Repeat("releases/tags/"+tc.tag+"\n", attempts) {
+					t.Errorf("expected only exact Release metadata from REST, %d times, got %q", attempts, got)
 				}
 			}
 			if tc.wantError != "" {
