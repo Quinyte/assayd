@@ -454,7 +454,8 @@ func TestOnlyTheOperatorAuthorsAPolicyInARunNamespace(t *testing.T) {
 	if err := asOperator.Create(ctx, fg); err != nil {
 		t.Fatalf("the operator could not write a policy: %v", err)
 	}
-	if err := k8s.Delete(ctx, fg, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+	// The operator deletes it: since design 07 A11 nobody else may.
+	if err := asOperator.Delete(ctx, fg, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatalf("foreground-delete the policy: %v", err)
 	}
 	held := authPolicy(run, "foreground")
@@ -479,12 +480,14 @@ func TestOnlyTheOperatorAuthorsAPolicyInARunNamespace(t *testing.T) {
 		t.Errorf("the policy outlived its foreground delete: %v", err)
 	}
 
-	// DELETE is deliberately not reserved: who may delete is RBAC's question,
-	// as for routes, and reserving it would refuse the namespace controller's
-	// teardown of a run namespace. A deleted -auth is §3.3.3's AuthPolicyMissing.
-	if err := asIntruder.Delete(ctx, fresh()); err != nil {
-		t.Errorf("a delete with RBAC to do it was refused; the reservation matches CREATE and "+
-			"UPDATE only: %v", err)
+	// DELETE is reserved too (design 07 A11, the owner's D3): an identity
+	// with RBAC to delete the operator's -auth is refused, and the operator is
+	// not. admission_delete_test.go measures the rest of A11's table.
+	if err := asIntruder.Delete(ctx, fresh()); !refusedBy(err, policy) {
+		t.Errorf("a non-operator with RBAC deleted the operator's policy: %v", err)
+	}
+	if err := asOperator.Delete(ctx, fresh()); err != nil {
+		t.Errorf("the operator could not delete its own policy: %v", err)
 	}
 
 	// A policy outside run namespaces reaches no Agent's route: a policy's

@@ -133,12 +133,12 @@ func TestTheToolRouteWritersReachTheRouteReservation(t *testing.T) {
 		vm, _ := v.(map[string]any)
 		messages = append(messages, toStr(vm["message"]))
 	}
-	if len(messages) != 3 {
-		t.Fatalf("assayd-gateway-routes has %d validations, want 3 (who, the serving listener, the hostnames): %v",
-			len(messages), messages)
+	if len(messages) != 4 {
+		t.Fatalf("assayd-gateway-routes has %d validations, want 4 (who, the serving listener, the hostnames, "+
+			"and design 07 A11's adoption of an owned route): %v", len(messages), messages)
 	}
 	for i, frag := range []string{"admission.toolRouteWriters", "serving listener `" + controller.GatewayListenerName + "`",
-		"<agent>.<namespace>." + controller.DefaultGatewayHostnameSuffix} {
+		"<agent>.<namespace>." + controller.DefaultGatewayHostnameSuffix, "ownerReference"} {
 		if !strings.Contains(messages[i], frag) {
 			t.Errorf("validation %d's message does not name %q, so its refusal does not say how to fix it: %s",
 				i, frag, messages[i])

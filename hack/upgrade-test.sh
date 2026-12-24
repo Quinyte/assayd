@@ -545,7 +545,10 @@ repair_060_tool_route() {
   old_uid=$(jq -er '.status.toolPolicy.routeUID' <<< "${agent}")
   old_transition=$(jq -er '.status.conditions[] | select(.type == "ToolPolicyApplied" and .status == "True") | .lastTransitionTime' <<< "${agent}") \
     || die "TEST 6 FAIL: ToolPolicyApplied was not True before the repair witness"
+  # As the operator: design 07 A11 reserves DELETE of a managed tool route to
+  # it, so the kind administrator's delete is refused once HEAD's chart is in.
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${route_ns}" \
+    --as=system:serviceaccount:assayd-system:assayd-agent-operator \
     delete httproute "${route_name}" --wait=false >/dev/null
   if ! wait_for_value repaired 90 get_repaired_tool_route "${route_ns}" "${route_name}" "${old_uid}"; then
     dump_upgrade_tool_policy after

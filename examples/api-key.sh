@@ -189,7 +189,8 @@ if $CM_EXISTS; then
   if [[ "$HAS_LABEL" != "true" ]]; then
     echo "error: ConfigMap $CONFIGMAP_NAME exists in $RUN_NAMESPACE but lacks the" >&2
     echo "       assayd.dev/api-keys=true label. Keys written to it will not be read" >&2
-    echo "       by agentgateway. Either add the label or delete the ConfigMap and retry." >&2
+    echo "       by agentgateway. Delete the ConfigMap and retry, or add the label if it" >&2
+    echo "       has no ownerReferences (admission refuses the label on an owned ConfigMap)." >&2
     exit 1
   fi
   # Patch to add the new entry. Use the pre-encoded value.
@@ -228,7 +229,8 @@ EOF
     if [[ "$HAS_LABEL" != "true" ]]; then
       echo "error: ConfigMap $CONFIGMAP_NAME exists in $RUN_NAMESPACE but lacks the" >&2
       echo "       assayd.dev/api-keys=true label. Keys written to it will not be read" >&2
-      echo "       by agentgateway. Either add the label or delete the ConfigMap and retry." >&2
+      echo "       by agentgateway. Delete the ConfigMap and retry, or add the label if it" >&2
+      echo "       has no ownerReferences (admission refuses the label on an owned ConfigMap)." >&2
       exit 1
     fi
     kubectl --context "$CONTEXT" -n "$RUN_NAMESPACE" patch configmap "$CONFIGMAP_NAME" \
