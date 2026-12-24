@@ -122,6 +122,11 @@ func TestKindAPITLSBridge(t *testing.T) {
 			_, _ = io.WriteString(w, "short")
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
+			// Abort, never end the body. A handler that returns here writes the
+			// final chunk, which can reach the client while its cancelled
+			// connection is still closing and turn the stalled read into a
+			// clean EOF.
+			panic(http.ErrAbortHandler)
 		default:
 			t.Error("unexpected request")
 		}
