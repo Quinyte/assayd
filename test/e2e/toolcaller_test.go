@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
@@ -635,8 +636,9 @@ func applyPolicy(t *testing.T, ctx context.Context, as client.Client, p *unstruc
 	live := gatewayPolicyObject(p.GetNamespace(), p.GetName())
 	err := as.Get(ctx, client.ObjectKeyFromObject(p), live)
 	if err == nil {
-		live.Object["spec"] = p.DeepCopy().Object["spec"]
-		err = as.Update(ctx, live)
+		err = updatePolicy(ctx, as, live, func(live *unstructured.Unstructured) {
+			live.Object["spec"] = p.DeepCopy().Object["spec"]
+		})
 	} else if client.IgnoreNotFound(err) == nil {
 		created = true
 		err = as.Create(ctx, p.DeepCopy())
@@ -649,6 +651,19 @@ func applyPolicy(t *testing.T, ctx context.Context, as client.Client, p *unstruc
 		t.Cleanup(remove)
 	}
 	return remove
+}
+
+// updatePolicy changes a policy as it now stands. The gateway writes status on
+// the same object, so an update can lose to it and is then made again.
+func updatePolicy(ctx context.Context, as client.Client, p *unstructured.Unstructured, change func(live *unstructured.Unstructured)) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		live := gatewayPolicyObject(p.GetNamespace(), p.GetName())
+		if err := as.Get(ctx, client.ObjectKeyFromObject(p), live); err != nil {
+			return err
+		}
+		change(live)
+		return as.Update(ctx, live)
+	})
 }
 
 // waitAttached waits for the gateway to report a policy attached, for a row
@@ -674,16 +689,16 @@ func (f *toolCallers) editManaged(t *testing.T, ctx context.Context, agent, what
 	t.Helper()
 	as := operatorClient(t)
 	p := f.managed(t, ctx, agent)
-	original := p.DeepCopy().Object["spec"]
-	change(p.Object["spec"].(map[string]any)["traffic"].(map[string]any))
-	if err := as.Update(ctx, p); err != nil {
+	if err := updatePolicy(ctx, as, p, func(live *unstructured.Unstructured) {
+		change(live.Object["spec"].(map[string]any)["traffic"].(map[string]any))
+	}); err != nil {
 		t.Fatalf("edit %s's tool policy (%s): %v", agent, what, err)
 	}
 	return func() {
 		t.Helper()
-		p := f.managed(t, ctx, agent)
-		p.Object["spec"] = original
-		if err := as.Update(ctx, p); err != nil {
+		if err := updatePolicy(ctx, as, p, func(live *unstructured.Unstructured) {
+			live.Object["spec"] = p.DeepCopy().Object["spec"]
+		}); err != nil {
 			t.Fatalf("restore %s's tool policy after %q: %v", agent, what, err)
 		}
 	}
