@@ -374,7 +374,8 @@ jobs:
   finalize:
     name: create the verified GitHub Release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 10 for the job, and 70 for a public Release read that waits for GitHub's rate limit.
+    timeout-minutes: 80
     needs: [image, chart, record, verify]
     permissions:
       contents: write

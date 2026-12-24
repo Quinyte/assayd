@@ -13,19 +13,16 @@ fi
 require_no_published_release() {
   local tag="$1" status
   release_tag_valid "$tag" || { release_record_error 'invalid release tag'; return 1; }
-  # Do not use --fail: only an actual, successfully read 404 is absence.
-  # Exact published Release lookups on this public repository need no token.
-  if ! status=$(env -i PATH="$PATH" LC_ALL=C curl -qsS --connect-timeout 10 --max-time 30 --proto '=https' \
-    --header 'Accept: application/vnd.github+json' --header 'X-GitHub-Api-Version: 2022-11-28' \
-    --header 'Cache-Control: no-cache' --output /dev/null --write-out '%{http_code}' \
-    "https://api.github.com/repos/Quinyte/assayd/releases/tags/$tag"); then
+  # Only an actual, successfully read 404 is absence.
+  if ! status=$(public_github_read "releases/tags/$tag"); then
     release_record_error "could not check for an exact-tag Release for $tag"
     return 1
   fi
+  status=${status##*$'\n'} status=${status%% *}
   case "$status" in
     404) return 0 ;;
     200) release_record_error "an exact-tag Release already exists for $tag" ;;
-    *) release_record_error "could not confirm absence of an exact-tag Release for $tag (expected HTTP 404)" ;;
+    *) release_record_error "could not confirm absence of an exact-tag Release for $tag (expected HTTP 404, got HTTP $status)" ;;
   esac
 }
 
@@ -139,6 +136,9 @@ finalize_release() {
 
   trap '_release_cancel_lookup 130' INT
   trap '_release_cancel_lookup 143' TERM
+  # This read can wait for GitHub's rate limit, so it precedes the live tag and
+  # digest checks. Create itself refuses a tag that gained a Release since.
+  _release_run_lookup require_no_published_release "$tag"
   if ! _release_run_lookup public_tag_commit "$tag" "$scratch" > "$scratch/public-commit"; then
     release_record_error 'could not resolve live public tag'
     exit 1
@@ -151,7 +151,6 @@ finalize_release() {
   trap 'exit 143' TERM
   finalize_digest chart quinyte/charts/assayd "${tag#v}" "$chart" application/vnd.oci.image.manifest.v1+json "$scratch"
   finalize_digest image quinyte/assayd-operator "${tag#v}" "$image" application/vnd.oci.image.index.v1+json "$scratch"
-  require_no_published_release "$tag"
 
   # This is not an atomic transaction across GitHub and GHCR. Verify-tag
   # checks existence before POST, not concurrent tag changes. No asset, draft or edit.

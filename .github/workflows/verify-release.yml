@@ -31,7 +31,8 @@ jobs:
   resolve:
     name: resolve exact release inputs
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 15 for the job, and 70 for a public Release read that waits for GitHub's rate limit.
+    timeout-minutes: 85
     permissions:
       contents: read
     outputs:
@@ -206,7 +207,9 @@ jobs:
     needs: resolve
     # Standard x86_64 hosted VM, not a self-hosted or emulated daemon.
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    # 100 for the row, and 70 for the public Release read in the upgrade row,
+    # which can wait for GitHub's rate limit.
+    timeout-minutes: 170
     permissions:
       contents: read
     strategy:
@@ -394,7 +397,7 @@ jobs:
           # The daemon is owned by this disposable VM. Do not share the Docker
           # service's workers, default Buildx builder, sockets or caches.
           sudo systemd-run --quiet --unit=assayd-release-buildkit --service-type=notify \
-            --property=TimeoutStartSec=30s --property=RuntimeMaxSec=90m \
+            --property=TimeoutStartSec=30s --property=RuntimeMaxSec=160m \
             "$dir/bin/buildkitd" --config /dev/null --root "$dir/state" --addr "unix://$socket" \
             --group "$(id -g)" --containerd-worker=false --oci-worker=true \
             --oci-worker-binary "$runc" --oci-worker-platform linux/amd64

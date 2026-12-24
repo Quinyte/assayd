@@ -18,7 +18,33 @@ import (
 // how protojson writes an enum (a2a.proto at v1.0.1).
 const taskCompleted = "TASK_STATE_COMPLETED"
 
-// score is design 16 §1.1 step 6's table for a 200 whose body was read whole.
+// rpcResult is the result a JSON-RPC 2.0 response to the request id carries,
+// and nil, which score reads as ProtocolError, when raw is anything else
+// (design 33 §2): not one JSON object in valid UTF-8 with no duplicate key, a
+// jsonrpc other than "2.0", an id other than the string sent, an error, or no
+// result. Its members are read as score reads the answer's: keys match
+// exactly, and a null member is an absent one, so an error beside a result is
+// refused unless it is null. An agent may send an error with status 200, as
+// a2a-sdk does, so the status alone does not show one.
+func rpcResult(raw []byte, id string) json.RawMessage {
+	top, ok := object(raw)
+	if !ok || !utf8.Valid(raw) || !noDuplicateKeys(raw) {
+		return nil
+	}
+	if !isString(top["jsonrpc"], "2.0") || !isString(top["id"], id) || present(top["error"]) != nil {
+		return nil
+	}
+	return present(top["result"])
+}
+
+// isString reports whether raw is a JSON string that decodes to want.
+func isString(raw json.RawMessage, want string) bool {
+	var s *string
+	return len(raw) != 0 && json.Unmarshal(raw, &s) == nil && s != nil && *s == want
+}
+
+// score is design 16 §1.1 step 6's table for a 200 whose body was read whole. On the
+// JSON-RPC binding raw is the response's result, from rpcResult.
 //
 // The members on the answer path — task or message, task.status.state, and
 // the parts the answer text is taken from — are read as protojson writes

@@ -155,7 +155,7 @@ case "${0##*/}" in
     dir=${7%/bin/buildkitd}
     socket="$dir/buildkitd.sock"
     [[ "$dir" == "$SOCKET_DIR/run/assayd-buildkit."* && -x "$dir/bin/buildkitd" && -x "$dir/bin/buildctl" ]] || exit 64
-    [[ "$*" == "systemd-run --quiet --unit=assayd-release-buildkit --service-type=notify --property=TimeoutStartSec=30s --property=RuntimeMaxSec=90m $dir/bin/buildkitd --config /dev/null --root $dir/state --addr unix://$socket --group $(id -g) --containerd-worker=false --oci-worker=true --oci-worker-binary $STUB_DIR/runc --oci-worker-platform linux/amd64" ]] || exit 64
+    [[ "$*" == "systemd-run --quiet --unit=assayd-release-buildkit --service-type=notify --property=TimeoutStartSec=30s --property=RuntimeMaxSec=160m $dir/bin/buildkitd --config /dev/null --root $dir/state --addr unix://$socket --group $(id -g) --containerd-worker=false --oci-worker=true --oci-worker-binary $STUB_DIR/runc --oci-worker-platform linux/amd64" ]] || exit 64
     trace start
     case "$SCENARIO" in
       service-failure) exit 1 ;;

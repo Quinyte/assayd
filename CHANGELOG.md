@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Added
+
+- **The tool allowlist and rate limit are tested on MCP 2026-07-28.** The e2e lists, calls and is refused tools as a client on that version, through the policy the operator emits. The operator and the policy did not change. See [design 30 A2](docs/designs/30-native-tool-policy.md). ([#339](https://github.com/Quinyte/assayd/issues/339))
+- **An eval gate can evaluate an agent that speaks only A2A's JSON-RPC binding.** The eval takes the card's first `HTTP+JSON` 1.0 interface, as before, and the first `JSONRPC` 1.0 one where the card has none. A JSON-RPC error, a response to another request and a task that did not complete each fail the case. Requests to agents with an `HTTP+JSON` 1.0 interface are unchanged. **On upgrade**, a candidate held with `EvalBindingUnsupported` for having only a JSON-RPC interface is sent its suite automatically, with whatever model spend and tool calls its cases cause. It is promoted if it passes. If it fails it is held with `EvalFailed`, which is final for that revision and suite: a new revision or an edited suite is what runs again. An agent that answers with a task still running is held, because the eval does not poll. See [design 33](docs/designs/33-jsonrpc-eval-binding.md) and the [agent contract](docs/agent-contract.md#the-a2a-binding). ([#337](https://github.com/Quinyte/assayd/issues/337))
+
+### Changed
+
+- **The tested Gateway API version is v1.7.1**, from v1.6.3, still the standard channel and with agentgateway 1.8.1 unchanged. The e2e, the quickstart, the conformance clusters and the install guide all install it. The v1.7.1 bundle's own admission policy refuses Gateway API CRDs older than v1.7.0, so returning to an earlier bundle means removing that policy first. Its HTTPRoute and GRPCRoute schemas also refuse two rules with the same `name` in one route. Upstream v1.7.1 fixes a security issue in the experimental `ExternalAuth` route filter, which assayd neither installs nor writes.
+- **The [kagent guide](docs/guides/kagent.md) is measured on kagent v1.1.1**, from v1.0.1, on Kubernetes 1.35 and 1.37. All six policy checks gave the same results as before.
+
+### Fixed
+
+- The kagent guide's wrong-group check sent no key, so it returned `401` where the guide expects `403`. It now sends the wrong group's key.
+- **A release run no longer stops at the first refused read of public Release metadata.** Both checks that read it anonymously ask again after a timeout, an HTTP 403 or 429, or a server error. They wait a minute, or until GitHub's hourly limit resets or for the seconds it asks if that is longer, with at most three attempts and 65 minutes of waiting. Every attempt that is retried or given up on is logged with GitHub's status and rate-limit headers, or as a timeout. Every other answer still fails at once, and a tag or digest mismatch is never retried. See [supply chain](docs/supply-chain.md). ([#341](https://github.com/Quinyte/assayd/issues/341))
 
 ## [0.8.0]
 
