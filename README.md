@@ -1,18 +1,23 @@
 # assayd
 
-**assayd is a Kubernetes-native gate and policy layer for A2A agents.** For each new candidate revision of an Agent under an enforced gate, it runs the revision's EvalSuite and promotes only on a passing verdict — see [docs/status.md](docs/status.md) for the exceptions. When the gateway is enabled, it compiles the Agent's declared intent into gateway policy. Today that intent is API-key authentication and group authorization, plus an MCP tool allowlist and an optional per-minute rate limit. The tool policy applies to the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, and only against an approved Backend. The operator reads Accepted/Attached status from the gateway. Separately, an attributable anonymous 401 shows only that the replica that answered refused unauthenticated access. `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy, and tool policy covers only calls sent through the gateway.
+**assayd is a small Kubernetes operator that holds a new agent version until it passes its evals, and turns the same Agent spec into gateway access and tool policy.**
+
+You write a suite of checks and set it as a gate on your A2A agent. When you change the agent, assayd runs the checks against the new version first. If they pass, it takes over. If they fail, it is held, and the version already serving stays in place.
+
+With the gateway enabled, assayd also turns the Agent's settings into [agentgateway](https://github.com/agentgateway/agentgateway) policy: API keys, group access, an MCP tool allowlist and an optional rate limit.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Pre-1.0.** See [What assayd does and does not do today](docs/status.md) before assuming a capability.
+> **Pre-1.0.** Checks are text matches today, a gated agent has to offer [A2A 1.0 over HTTP+JSON](docs/agent-contract.md), and assayd does not restrict what an agent reaches outside the gateway. [What assayd does and does not do today](docs/status.md) covers the limits and the exceptions to the gate.
 
 ## Quickstart
 
-Bring up assayd on a local kind cluster with a gated agent answering through the gateway and a bad revision held:
+Try it on your laptop. You don't need a model API key. This brings up a local kind cluster with a gated agent answering through the gateway, then applies a bad revision and shows it being held:
 
 ```bash
-# Prerequisites: Docker, kind, kubectl, helm, jq, openssl, curl, make, Bash
-# Run from the checkout root
+# Prerequisites: Git, Docker, kind, kubectl, helm, jq, openssl, curl, make, Bash
+git clone https://github.com/Quinyte/assayd.git
+cd assayd
 make quickstart
 ```
 
@@ -23,6 +28,12 @@ make quickstart-clean   # delete the cluster and state
 ```
 
 For production installs, see [docs/install.md](docs/install.md).
+
+## What the gateway policy covers
+
+- **Access:** API-key authentication and group authorization. An attributable anonymous 401 shows only that the replica that answered refused unauthenticated access.
+- **Tools:** the allowlist and rate limit apply to the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, and only against an approved Backend. They cover only calls sent through the gateway.
+- **Status:** the operator reads Accepted/Attached status from the gateway. `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy.
 
 ## What assayd does NOT try to be
 
