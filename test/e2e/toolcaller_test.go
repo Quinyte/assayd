@@ -418,11 +418,9 @@ func (f *toolCallers) send(t *testing.T, ctx context.Context, agent, token, meth
 	if err != nil {
 		return toolAnswer{err: err}
 	}
-	body, code := out, out
+	body, code := "", out
 	if i := strings.LastIndexByte(out, '\n'); i >= 0 {
 		body, code = out[:i], out[i+1:]
-	} else {
-		body = ""
 	}
 	n, err := strconv.Atoi(code)
 	return toolAnswer{code: n, body: body, err: err}

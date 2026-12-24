@@ -2291,7 +2291,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/toolpolicy.go:931` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** `test/hack/release_floor_mcp_proxy_test.go`, `test/hack/release_floor_upgrade_test.go`
+**Referenced by a test:** `test/e2e/toolcaller_test.go`, `test/envtest/toolcaller_test.go`, `test/hack/release_floor_mcp_proxy_test.go`, `test/hack/release_floor_upgrade_test.go`
 
 **State:** The tool binding has backendRef, allowedTools, and optionally rateLimitPerMinute, and the route and policy are published and confirmed in live spec/status.
 
@@ -2362,7 +2362,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/toolpolicy.go:700` in `reconcileTools()` — constant at the call site
 
-**Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
+**Referenced by a test:** `test/envtest/toolcaller_test.go`
 
 **State:** The serving revision sets `callerAuth`, and the operator has never read a usable token issuer and key set from the API server, nor found them in a tool policy it recorded for this Agent (design 32).
 
@@ -2383,7 +2383,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:996` in `phaseWorkload()` — constant at the call site
 - `internal/controller/agent_controller.go:995` in `phaseWorkload()` — constant at the call site
 
-**Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
+**Referenced by a test:** `test/envtest/toolcaller_test.go`
 
 **State:** A ServiceAccount named `assayd-agent-<Agent name>` exists in the run namespace without this Agent's UID label, so the operator did not create it for this Agent (design 32).
 
@@ -2492,7 +2492,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/toolpublication.go:119` in `checkRecordedToolForwarding()` — constant at the call site
 - `internal/controller/toolpublication.go:126` in `checkRecordedToolForwarding()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/tool_policy_watch_test.go`, `test/envtest/toolpublication_test.go`
+**Referenced by a test:** `test/e2e/toolcaller_test.go`, `test/envtest/tool_policy_watch_test.go`, `test/envtest/toolcaller_test.go`, `test/envtest/toolpublication_test.go`
 
 **State:** A foreign policy with a local rate limiter targets the managed route or the Gateway/tools listener (design 30 limiter override detection). Or the serving revision sets `callerAuth`, and an HTTP authorization policy with `inheritance: Override` targets one of the three, so it can remove the check on who calls (design 32).
 
@@ -2766,7 +2766,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 ## Reasons no test in this repository names
 
-14 of the 121 reasons the operator can set are named by no test file
+12 of the 121 reasons the operator can set are named by no test file
 anywhere under `internal/`, `api/` or `test/`. Each is a string this operator will put on a user's
 object, and no test in this repository fails if it changes, stops being set, or is set for the
 wrong state. That is not a claim that the BEHAVIOUR is untested — a test can exercise a path and
@@ -2781,8 +2781,6 @@ unpinned.
 - [`ToolAdmissionNotEffective`](#tooladmissionnoteffective)
 - [`ToolAdmissionUnverifiable`](#tooladmissionunverifiable)
 - [`ToolBackendUnreadable`](#toolbackendunreadable)
-- [`ToolCallerKeysUnavailable`](#toolcallerkeysunavailable)
-- [`ToolCallerServiceAccountNotOwned`](#toolcallerserviceaccountnotowned)
 - [`ToolPolicyNarrowed`](#toolpolicynarrowed)
 - [`ToolStatusNotKept`](#toolstatusnotkept)
 - [`WithdrawalConfirmed`](#withdrawalconfirmed)
@@ -2824,5 +2822,5 @@ their own section above. This page reports them; it does not settle them.
 
 **Every reason set is closed.** Each struct reason field the page reads had all of its writes folded, so a `field` row lists every reason that field can hold.
 
-**Coverage of the test reference scan.** 107 of 121 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
+**Coverage of the test reference scan.** 109 of 121 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
 
