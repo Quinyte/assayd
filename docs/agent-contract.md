@@ -69,6 +69,7 @@ Through the gateway, a caller reaches the agent with the `Host` header `<agent>.
 |---|---|---|
 | `ASSAYD_GATEWAY_URL` | The chart's `gateway.url`: where an agent sends outbound tool calls through the gateway. | Only when `gateway.url` is set. |
 | `ASSAYD_TOOL_HOST` | The Host header to use with `ASSAYD_GATEWAY_URL` for MCP tool calls: `<agent>.<namespace>.tools.<suffix>`. | Only when `gateway.url` is set AND the agent has a complete `spec.tools` binding (design 30). |
+| `ASSAYD_TOOL_TOKEN_FILE` | The path of a file holding the token to send with MCP tool calls. Read it for every request: Kubernetes replaces the token before its hour is up. | Only when `ASSAYD_TOOL_HOST` is set AND the binding sets `callerAuth: ServiceAccountToken` (design 32). |
 
 **The `ASSAYD_` prefix is the operator's.** The Agent CRD refuses a `spec.runtime.env` name, or an `envFrom` prefix, that starts with `ASSAYD_`. The operator also appends its variables after yours, so its value wins in the container either way.
 
@@ -89,16 +90,28 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | Response | Either JSON or Server-Sent Events, and the client cannot choose. agentgateway answers a successful exchange as SSE, even when the server answered JSON, and answers its own errors as plain JSON. On SSE, take the `data:` event whose `id` matches the request, not the first one. |
 | A denied tool | Hidden from `tools/list` and refused on `tools/call` with JSON-RPC error code `-32602` and message `unknown resource`. Neither response names the tool or says an allowlist refused it. |
 | Throttled call | HTTP 200 with MCP `result.isError: true` and rate-limit text, not HTTP 429. |
-| Credentials | None. No identity is attached to the call, because design 06 has no implementation. |
+| Credentials | None, unless the binding sets `callerAuth: ServiceAccountToken`. Then send `Authorization: Bearer <token>` on **every** request, `initialize` included, with the token read from `ASSAYD_TOOL_TOKEN_FILE` at that moment. No token, an expired one or one for another audience gets `401`. Another caller's valid token gets `403`. The gateway removes the token before it calls the MCP server. |
 
 **`ASSAYD_GATEWAY_URL` unset means no tool calls.** The responder fails the task rather than calling anything else, and a real agent should too: it has no other address the gateway governs. Nothing enforces that, since no egress NetworkPolicy is created.
 
 ### Tool policy limits (design 30)
 
-- **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
+- **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Unless the binding sets `callerAuth`, any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
 - **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly ([#296](https://github.com/Quinyte/assayd/issues/296); an administrator can write a policy by hand, see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd)). The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
 - **Publication is verified at the control plane:** a candidate's evals cannot exercise the tool policy it will inherit. `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
+
+### When the Agent must prove who it is (design 32)
+
+With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client that takes one fixed header value at start is not enough.
+
+- **Read the file for each request.** A value read once stops working within the hour.
+- **Do not log the token, and send it only to `ASSAYD_GATEWAY_URL`.** The tools listener is plain HTTP. Whoever copies the token can call this Agent's tools until it expires, up to an hour plus 60 seconds, even after the Pod is gone.
+- **The gateway uses `Authorization` for this check**, so your agent cannot send its own `Authorization` header to the MCP server.
+- **The eval gate does not catch a missing token.** A candidate's evals run under the serving revision's policy. An agent that never sends its token can pass them, be promoted, and then lose its tools.
+- **The Pod runs as its own ServiceAccount**, not `default`. Image pull secrets attached to `default` stop applying.
+
+[Checking who calls a tool](install.md#checking-who-calls-a-tool) has the administrator's side and the rest of the limits.
 
 ## Sources
 
@@ -107,7 +120,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | Digest-pinned image; `ASSAYD_` prefix refused; default port `8080`; the card path — its default, its grammar and its 1024-character bound; Agent name at most 52 characters | `api/v1alpha1/agent_types.go` (CRD validation and defaults) |
 | What the card path admits, what it refuses, that `path: ""` is refused, and that a stored one stays editable | `TestTheCardPathGrammarAndBoundAdmitWhatTheySay`, `TestMistakesAreRejectedWithActionableMessages`, `TestAnEmptyCardPathIsRefused` and `TestAStoredCardPathStaysEditable` in `test/envtest/` |
 | A card path that reads as a host does not move the fetch | `TestTheCardPathCannotNameTheHost` and `TestTheProbesCardPathCannotNameTheHost` in `internal/controller/card_test.go` |
-| Pull policy, security context, container port, no probes, no volumes | `internal/controller/agent_controller.go`, the rendered Deployment |
+| Pull policy, security context, container port, no probes, no volumes except the tool token's | `internal/controller/agent_controller.go`, the rendered Deployment |
 | Service port | `internal/controller/service.go` |
 | Route forwards every path on the Agent's hostname | `internal/controller/httproute.go` |
 | Card fetch, checks, reasons, retry interval, timeout | `internal/controller/card.go`, `internal/controller/agent_controller.go` |
@@ -116,5 +129,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | The responder's binding | `test/responder/main.go`; A2A 1.0 shapes in `docs/research/a2a-v1.0-card-and-transport-2026-09.md` |
 | The MCP call: endpoint, headers, sequence, SSE handling | `callTool` in `test/responder/main.go`; measured through agentgateway 1.8.1 in `test/e2e/mcp_test.go` |
 | `ASSAYD_TOOL_HOST` priority over `MCP_TOOL_HOST` | `TestToolHostHeaderPriority` in `test/responder/main_test.go` |
+| The token is read from `ASSAYD_TOOL_TOKEN_FILE` for each request | `TestTheToolTokenIsReadForEveryRequest` in `test/responder/main_test.go` |
+| `401`, `403` and the token not reaching the MCP server | `TestAnOptedInAgentIsTheOnlyCallerOfItsTools` in `test/e2e/toolcaller_test.go` |
 | Denied tool (`-32602 unknown resource`) and removal from `tools/list` | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |
 | Throttled call (`result.isError: true`, rate-limit text) | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |

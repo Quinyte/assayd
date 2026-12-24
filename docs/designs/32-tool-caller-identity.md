@@ -1,6 +1,6 @@
 # Design 32: check which Agent is calling a tool
 
-- **Status**: **The first slice was approved by the human on 2026-12-24 (ADR-0036 Amendment 3).** The first slice is the whole of this document as merged with that amendment. Two critique rounds. Nothing here is built yet. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-24 (ADR-0036 Amendment 3).** The first slice is the whole of this document as merged with that amendment. Two critique rounds. **Built** ([ADR-0038](../decisions/0038-service-account-tokens-for-tool-callers.md)), off by default. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#81](https://github.com/Quinyte/assayd/issues/81) (the caller half; direct egress is [#296](https://github.com/Quinyte/assayd/issues/296)) · **Date**: 2026-12-24
 - **Charter**: slow plane. The operator writes Kubernetes objects and gateway policy; agentgateway does the checking. No Pods, primitives or stateful dependencies are added.
 

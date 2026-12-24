@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Added
+
+- **An Agent can be the only caller of its tools.** Set `callerAuth: ServiceAccountToken` on a `spec.tools` binding and the operator runs that Agent as its own ServiceAccount, puts a one-hour token in a file named by `ASSAYD_TOOL_TOKEN_FILE`, and has the gateway refuse every other caller on that Agent's tool route. Off by default. The agent must send the token, so it needs a code change. The operator needs `get`, `create` and `delete` on `serviceaccounts`, and `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`. See [Checking who calls a tool](docs/install.md#checking-who-calls-a-tool) for the setup and its limits. ([#81](https://github.com/Quinyte/assayd/issues/81))
+
+### Changed
+
+- **The Agent CRD gains `spec.tools[].callerAuth`.** Apply the CRDs before the chart upgrade, as before. An API server with the older CRD drops the field, and the Agent's status then says `the caller is not checked`. An Agent that does not set the field keeps its revision, its Pods and its tool policy. ([#81](https://github.com/Quinyte/assayd/issues/81))
 
 ## [0.8.0]
 
