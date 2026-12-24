@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The Agent CRD gains `spec.tools[].callerAuth`.** Apply the CRDs before the chart upgrade, as before. An API server with the older CRD drops the field, and the Agent's status then says `the caller is not checked`. An Agent that does not set the field keeps its revision, its Pods and its tool policy. ([#81](https://github.com/Quinyte/assayd/issues/81))
 - **The tested Gateway API version is v1.7.1**, from v1.6.3, still the standard channel and with agentgateway 1.8.1 unchanged. The e2e, the quickstart, the conformance clusters and the install guide all install it. The v1.7.1 bundle's own admission policy refuses Gateway API CRDs older than v1.7.0, so returning to an earlier bundle means removing that policy first. Its HTTPRoute and GRPCRoute schemas also refuse two rules with the same `name` in one route. Upstream v1.7.1 fixes a security issue in the experimental `ExternalAuth` route filter, which assayd neither installs nor writes.
+- **The [kagent guide](docs/guides/kagent.md) is measured on kagent v1.1.1**, from v1.0.1, on Kubernetes 1.35 and 1.37. All six policy checks gave the same results as before.
+
+### Fixed
+
+- The kagent guide's wrong-group check sent no key, so it returned `401` where the guide expects `403`. It now sends the wrong group's key.
 
 ## [0.8.0]
 
