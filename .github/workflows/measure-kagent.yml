@@ -25,19 +25,18 @@ jobs:
           - lane: k8s-1.35-gates
             image: kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
             config: gates
-          - lane: k8s-1.35-plain
-            image: kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
-            config: plain
+            kind: v0.31.0
           - lane: k8s-1.37-plain
             image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
             config: plain
+            kind: v0.33.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
-          version: v0.31.0
+          version: ${{ matrix.kind }}
           install_only: true
       - name: Tools
         run: |

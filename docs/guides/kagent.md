@@ -206,7 +206,7 @@ expect() {
 
 expect 'allowed group' 200 "$valid_key" &&
   expect 'no key' 401 &&
-  expect 'wrong group' 403
+  expect 'wrong group' 403 "$wrong_key"
 ```
 
 Continue only if this block exits successfully. A JSON-RPC error can have HTTP status `200`; only `completed` proves that kagent returned the expected task. If status is still converging, rerun the checks rather than treating an initial result as proof.
