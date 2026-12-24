@@ -91,7 +91,7 @@ func (c consumer) readPathA() (pathA, error) {
 	}
 	const ctx = "{CONTEXT}"
 	want := []pathAStep{
-		{Argv: []string{"kubectl", "--context", ctx, "apply", "-f", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml"}},
+		{Argv: []string{"kubectl", "--context", ctx, "apply", "-f", "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml"}},
 		{Argv: []string{"helm", "--kube-context", ctx, "upgrade", "--install", "agentgateway-crds", "oci://ghcr.io/agentgateway/charts/agentgateway-crds", "--version", "1.8.1", "-n", "agentgateway", "--create-namespace"}},
 		{Argv: []string{"helm", "--kube-context", ctx, "upgrade", "--install", "agentgateway", "oci://ghcr.io/agentgateway/charts/agentgateway", "--version", "1.8.1", "-n", "agentgateway", "--wait", "--timeout", "5m"}},
 		{Argv: []string{"kubectl", "--context", ctx, "create", "namespace", "assayd-gateway"}},

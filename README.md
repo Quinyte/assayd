@@ -8,7 +8,7 @@ With the gateway enabled, assayd also turns the Agent's settings into [agentgate
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-> **Pre-1.0.** Checks are text matches today, a gated agent has to offer [A2A 1.0 over HTTP+JSON](docs/agent-contract.md), and assayd does not restrict what an agent reaches outside the gateway. [What assayd does and does not do today](docs/status.md) covers the limits and the exceptions to the gate.
+> **Pre-1.0.** Checks are text matches today, a gated agent has to offer [A2A 1.0 over HTTP+JSON or JSON-RPC](docs/agent-contract.md), and assayd does not restrict what an agent reaches outside the gateway. [What assayd does and does not do today](docs/status.md) covers the limits and the exceptions to the gate.
 
 ## Quickstart
 

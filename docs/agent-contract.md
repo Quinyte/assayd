@@ -47,7 +47,7 @@ A card that passes is `Registered=True`, reason `CardValidated`, and its SHA-256
 
 ## The A2A binding
 
-The operator does not speak A2A on the serving path. It does not inspect requests: the route forwards every path on the Agent's hostname to the agent. So the binding is the agent's choice, and only one binding has been measured end to end, the responder's.
+The operator does not speak A2A on the serving path. It does not inspect requests: the route forwards every path on the Agent's hostname to the agent. So the binding is the agent's choice, and only one has been measured end to end through the gateway: HTTP+JSON, the responder's default.
 
 The responder implements one method of A2A 1.0's HTTP+JSON binding, `SendMessage`:
 
@@ -60,6 +60,14 @@ The responder implements one method of A2A 1.0's HTTP+JSON binding, `SendMessage
 | Card declaration | `supportedInterfaces: [{"url": …, "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0"}]` |
 
 The e2e sends requests with `Content-Type: application/json`, and the responder does not check the request's media type. It implements no other method: no `GetTask`, no streaming, no push notifications.
+
+**An agent with an eval gate needs a binding the eval speaks.** The operator sends an `EvalSuite`'s cases to the candidate itself, one `SendMessage` per case, and speaks two bindings of A2A 1.0 ([design 33](designs/33-jsonrpc-eval-binding.md)):
+
+- It uses the first `HTTP+JSON` 1.0 entry in the card's `supportedInterfaces`, or the first `JSONRPC` 1.0 entry where there is none. A card with neither, such as a gRPC-only one, holds the candidate with `GatesPassed=False`, reason [`EvalBindingUnsupported`](reference/conditions.md#evalbindingunsupported).
+- Over HTTP+JSON it posts to the entry's path with `/message:send` appended. Over JSON-RPC it posts a JSON-RPC 2.0 request, method `SendMessage`, to the entry's path exactly as the card writes it.
+- The answer has to be a completed task, or a message, in the response to that one request. The eval does not poll, so a task still running when the response arrives fails the case. A JSON-RPC error fails it too, whatever the HTTP status.
+
+With `A2A_BINDING=JSONRPC` the responder serves JSON-RPC at `/rpc` and nothing else. The e2e gates one revision of it that passes and one that is held.
 
 Through the gateway, a caller reaches the agent with the `Host` header `<agent>.<agent-namespace>.<gateway.hostnameSuffix>` (`assayd.internal` by default). Under `auth: apikey`, or with no `expose` block, the caller also sends `Authorization: Bearer <key>`. The gateway checks the key and does not forward a request that fails. By default the agent can still receive an unauthenticated request directly: anything that can reach its revision Service bypasses the gateway. The [opt-in ingress NetworkPolicy](install.md#optional-ingress-networkpolicy) limits that path to configured Gateway and operator Pods on an enforcing CNI. It is not authentication and does not restrict egress. `docs/install.md` walks through the auth smoke test.
 
@@ -78,7 +86,12 @@ Design 02 §11 names two more variables, `ASSAYD_KG_ENDPOINTS` and `ASSAYD_NATS_
 
 ## Calling an MCP tool
 
-Only one MCP client has been measured through the gateway: the responder's `callTool` (`test/responder/main.go`), in `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`. What follows is what it does and what the gateway answered.
+Only one agent's MCP client has been measured through the gateway: the responder's `callTool` (`test/responder/main.go`), in `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`. What follows is what it does and what the gateway answered.
+
+The responder speaks MCP 2025-06-18. The tool policy was also measured with test clients on agentgateway 1.8.1 ([evidence](research/mcp-2026-07-28-tool-policy-2026-12.md)):
+
+- **2026-07-28:** the list, the refusal and the rate limit hold. This version sends no `initialize`, and repeats the method and tool name in the `Mcp-Method` and `Mcp-Name` headers. `TestOperatorEmittedToolPolicyWithSpecTools` checks it in CI.
+- **2025-03-26 and 2025-11-25:** the list and the refusal hold. This was a run by hand.
 
 | | |
 |---|---|
@@ -88,7 +101,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | Sequence | `initialize` with `protocolVersion: "2025-06-18"`, then `notifications/initialized`, then `tools/call`. |
 | Response | Either JSON or Server-Sent Events, and the client cannot choose. agentgateway answers a successful exchange as SSE, even when the server answered JSON, and answers its own errors as plain JSON. On SSE, take the `data:` event whose `id` matches the request, not the first one. |
 | A denied tool | Hidden from `tools/list` and refused on `tools/call` with JSON-RPC error code `-32602` and message `unknown resource`. Neither response names the tool or says an allowlist refused it. |
-| Throttled call | HTTP 200 with MCP `result.isError: true` and rate-limit text, not HTTP 429. |
+| Throttled call | HTTP 200 with MCP `result.isError: true` and rate-limit text, not HTTP 429. A refused `tools/call` spends the allowance too. |
 | Credentials | None. No identity is attached to the call, because design 06 has no implementation. |
 
 **`ASSAYD_GATEWAY_URL` unset means no tool calls.** The responder fails the task rather than calling anything else, and a real agent should too: it has no other address the gateway governs. Nothing enforces that, since no egress NetworkPolicy is created.
