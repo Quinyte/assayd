@@ -221,7 +221,10 @@ func resolveLink(sourceFile, dest string) (string, bool, bool) {
 	return resolved, false, true
 }
 
-// frozenAllowlist holds allowed broken links in frozen designs 03 and 16.
+// frozenAllowlist holds allowed broken links in frozen designs 03 and 16, and
+// in the newest release's notes when a target moves after that tag: the
+// published link still opens the tagged file. Key those by their path in the
+// checkout, such as "/docs/install.md#upgrading".
 var frozenAllowlist = map[string]map[string]string{}
 
 // checkResult holds check results.
@@ -236,8 +239,14 @@ type checkResult struct {
 func checkLinks(inv fileInventory, allowlist map[string]map[string]string) checkResult {
 	var result checkResult
 	anchorCache := make(map[string]map[string]bool)
+	newest := newestRelease(inv.files["CHANGELOG.md"])
 
 	for f, source := range inv.files {
+		// The newest notes link to files at a tag that may not exist yet, so
+		// check those links against this checkout, which the tag will name.
+		if f == releaseNotesDir+newest+".md" {
+			source = repoFileURL.ReplaceAll(source, []byte("/"))
+		}
 		links := extractLinks(source)
 		for _, link := range links {
 			result.linkCount++
