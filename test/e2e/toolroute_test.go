@@ -128,7 +128,7 @@ func TestTheInstalledRouteReservationKeepsToolRouteWritersOffTheServingListener(
 	} {
 		err := c.who.Create(ctx, c.r)
 		if err == nil {
-			_ = k8s.Delete(ctx, c.r)
+			_ = operatorClient(t).Delete(ctx, c.r)
 			t.Errorf("%s was admitted", c.what)
 		} else if !refusedByPolicy(err, "assayd-gateway-routes") || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s was refused, but not by assayd-gateway-routes' rule carrying %q, so this proves "+
@@ -139,10 +139,11 @@ func TestTheInstalledRouteReservationKeepsToolRouteWritersOffTheServingListener(
 	// Agent's, is admitted, so the refusals above are about the listener, the
 	// host and the identity, and not about the writer.
 	ok := route("assayd-e2e-tr-tools", "tools", "probe.assayd.test")
-	_ = k8s.Delete(ctx, ok)
+	// Deleted by the writer, which design 07 A11 lets delete what it may write.
+	_ = asWriter.Delete(ctx, ok)
 	if err := asWriter.Create(ctx, ok); err != nil {
 		t.Fatalf("the chart's admission.toolRouteWriters could not attach a route to `tools`, so the "+
 			"value did not reach the installed policy: %v", err)
 	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), ok) })
+	t.Cleanup(func() { _ = asWriter.Delete(context.Background(), ok) })
 }

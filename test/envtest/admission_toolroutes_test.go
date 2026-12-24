@@ -361,7 +361,8 @@ func TestAToolRouteWriterAttachesOnlyOffTheServingListener(t *testing.T) {
 	// reservation protects. Refused, the route stays Terminating forever, and
 	// with it the teardown of the Agent that waits for it (design 03 A70). What
 	// the route says stays reserved while it waits.
-	if err := k8s.Delete(ctx, getRoute(t, served, "pricer-serving"),
+	// The operator deletes it: since design 07 A11 nobody else may.
+	if err := asOperator.Delete(ctx, getRoute(t, served, "pricer-serving"),
 		client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatalf("foreground-delete the serving route: %v", err)
 	}
