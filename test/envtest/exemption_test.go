@@ -485,8 +485,8 @@ func TestAFailedForeignListHoldsTheExemptLock(t *testing.T) {
 }
 
 // T57: a J2 Lock in the exempt state, with no hold standing, whose
-// candidate's card is valid but serves no usable HTTP+JSON 1.0 interface —
-// only a JSON-RPC one. GatesPassed reads False/EvalBindingUnsupported, and
+// candidate's card is valid but serves no 1.0 interface in a binding the
+// eval speaks (design 33), only a gRPC one. GatesPassed reads False/EvalBindingUnsupported, and
 // over 10 s of eval and Agent passes the Agent's resourceVersion does not
 // change.
 //
@@ -549,7 +549,7 @@ func TestAnExemptLocksUnusableBindingWritesNoLoop(t *testing.T) {
 }
 
 // bindingUnsupported builds T57's state on name: exemptJ2's Lock, beside a
-// candidate C whose recorded card serves only a JSON-RPC interface, after
+// candidate C whose recorded card serves only a gRPC interface, after
 // the eval and Agent passes that record GatesPassed=False/
 // EvalBindingUnsupported. From here on the Agent reconciler, the eval
 // controller and the probe oracle read through the steadyReads it returns.
@@ -564,12 +564,12 @@ func bindingUnsupported(t *testing.T, name string) (*authEvalRig, string, steady
 	}
 	e.A2A.HTTP, e.CardFetchTimeout = g.stub, time.Second
 	g.e = e
-	jsonrpc := strings.Replace(stubCard(g.name), "HTTP+JSON", "JSONRPC", 1)
-	g.stub.setCard(g.name, jsonrpc)
+	grpc := strings.Replace(stubCard(g.name), "HTTP+JSON", "GRPC", 1)
+	g.stub.setCard(g.name, grpc)
 	writeAgentStatus(t, g.a, func(st *assaydv1alpha1.AgentStatus) {
 		for i := range st.Cards {
 			if st.Cards[i].RevisionDigest == cd {
-				st.Cards[i].Digest = sha256Hex(jsonrpc)
+				st.Cards[i].Digest = sha256Hex(grpc)
 			}
 		}
 	})

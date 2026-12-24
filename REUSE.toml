@@ -77,7 +77,7 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "Solo.io, Inc."
 SPDX-License-Identifier = "Apache-2.0"
 
-# Gateway API CRD schema, derived from kubernetes-sigs/gateway-api v1.6.0.
+# Gateway API CRD schema, derived from kubernetes-sigs/gateway-api v1.7.1.
 # The JSON schema is extracted from the CRD and transformed for kubeconform.
 [[annotations]]
 path = ["test/chart/testdata/schemas/gateway.networking.k8s.io/gateway_v1.json"]

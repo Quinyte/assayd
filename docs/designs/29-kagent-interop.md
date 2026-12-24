@@ -36,3 +36,13 @@ Defer WS-5's kagent guide until revision gating of external agents is in scope. 
 ## 3. Owner decision
 
 **Decided 2026-12-07: option (A).** The owner chose the recommended option. Roadmap §1's "It is also meant to gate agents that other runtimes run, such as kagent" is replaced with the governance-only scope, and §2.7 and WS-5 are updated to match: the guide shows gateway governance of one kagent agent's route, says plainly that nothing gates kagent revisions, and carries the test row above. Option (B) was not taken.
+
+## A1 (2026-12-24, #340) — the test row measured again on kagent v1.1.1
+
+§1's facts and §2's test row were pinned to kagent v1.0.1. The guide now targets v1.1.1, so both were checked again.
+
+**§1 still holds at v1.1.1.** `docs/architecture/a2a-transports.md` serves both transports on the controller's API listener, port 8083 by default (lines 3–4), advertises JSON-RPC then gRPC (line 43), and asks for `A2A-Version: 1.0`, answering other versions with `-32009` (lines 73–76). HTTP+JSON is still not advertised. §1's own line range, 23–60, is the v1.0.1 file's. `configuration-and-compilation.md` still selects the latest successful revision for new sessions (lines 578–585), so the decision in §3 stands: assayd cannot bind a verdict to the revision kagent serves.
+
+**§2's test row passed on v1.1.1**, on Kubernetes v1.35.0 and v1.37.0: `200` with the fixture's output, `401`, `403`; then, with group authorization removed, `200` for the wrong group and `401` with no key; then `200` with no policy. The guide records the run.
+
+**What the run found wrong in the guide.** The wrong-group check sent no key, so as published it read `401` and could never read `403`. It now sends the wrong group's key.

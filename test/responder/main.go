@@ -65,8 +65,9 @@ type card struct {
 
 // agentInterface is where the protocol version actually lives. protocolBinding
 // is an open string; JSONRPC, GRPC and HTTP+JSON are the officially supported
-// values. This fixture declares HTTP+JSON and implements ONE of its methods,
-// SendMessage — see the task handler for everything it does not.
+// values. This fixture declares one of the first and third, HTTP+JSON unless
+// A2A_BINDING says JSONRPC, and implements ONE of its methods, SendMessage —
+// see the task handler for everything it does not.
 type agentInterface struct {
 	URL             string `json:"url"`
 	ProtocolBinding string `json:"protocolBinding"`
@@ -180,6 +181,20 @@ func handler() http.Handler {
 	}
 	marker := os.Getenv("ANSWER_MARKER")
 
+	// A2A_BINDING is the one binding this agent speaks: HTTP+JSON, or JSONRPC
+	// for an agent that answers no HTTP+JSON request at all (design 33). Any
+	// other value stops the process: a typo that fell back to HTTP+JSON would
+	// pass a test meant to prove the other binding.
+	binding := env("A2A_BINDING", bindingHTTPJSON)
+	interfacePath := "/"
+	switch binding {
+	case bindingHTTPJSON:
+	case bindingJSONRPC:
+		interfacePath = rpcPath
+	default:
+		log.Fatalf("A2A_BINDING is %q; this agent speaks %s or %s", binding, bindingHTTPJSON, bindingJSONRPC)
+	}
+
 	// Hold mechanism for e2e tests: when RESPONDER_HOLD=true, SendMessage
 	// blocks until POST /release is called. GET /held returns 200 when a request
 	// is waiting. This lets a test prove the gate held BEFORE the eval completed.
@@ -213,8 +228,8 @@ func handler() http.Handler {
 		Description: "minimal HTTP responder — assayd e2e fixture",
 		Version:     "0.1.0",
 		SupportedInterfaces: []agentInterface{{
-			URL:             fmt.Sprintf("http://%s:%s/", name, port),
-			ProtocolBinding: "HTTP+JSON",
+			URL:             fmt.Sprintf("http://%s:%s%s", name, port, interfacePath),
+			ProtocolBinding: binding,
 			ProtocolVersion: "1.0",
 		}},
 		Capabilities:       capsSpec{Streaming: false},
@@ -253,7 +268,7 @@ func handler() http.Handler {
 		}
 	})
 
-	// SendMessage, on the HTTP+JSON binding the card declares: `POST
+	// SendMessage, written for the HTTP+JSON binding: `POST
 	// /message:send`, a `SendMessageRequest` in and a `SendMessageResponse` out,
 	// pinned to `a2aproject/A2A` @ `v1.0.1` (`specification/a2a.proto`, and
 	// `docs/research/a2a-v1.0-card-and-transport-2026-09.md` §2).
@@ -275,7 +290,7 @@ func handler() http.Handler {
 	// 400 with a plain JSON body, which a test may rely on for the status and not
 	// for the shape. Every task this returns is already TASK_STATE_COMPLETED,
 	// because echoing is synchronous; a caller asking GetTask for it gets a 404.
-	mux.HandleFunc("POST /message:send", func(w http.ResponseWriter, r *http.Request) {
+	send := func(w http.ResponseWriter, r *http.Request) {
 		received.Add(1)
 		// Version negotiation, which the first version of this handler did not
 		// do — so every request the e2e sent was, by the spec's own rule, a v0.3
@@ -440,7 +455,14 @@ func handler() http.Handler {
 		if err := json.NewEncoder(w).Encode(out); err != nil {
 			log.Printf("encode task: %v", err)
 		}
-	})
+	}
+	// One binding, never both: a JSON-RPC agent has no /message:send, so a
+	// client that ignored its card gets a 404 there and not an answer.
+	if binding == bindingJSONRPC {
+		mux.HandleFunc("POST "+rpcPath, overJSONRPC(send))
+	} else {
+		mux.HandleFunc("POST /message:send", send)
+	}
 
 	// Distinct from the card path on purpose. A readiness probe that fetched the
 	// card would make "the card is servable" and "the agent is up" the same
@@ -559,10 +581,14 @@ type artifact struct {
 }
 
 // a2aVersion is the only A2A version this agent speaks, and a2aContentType the
-// media type the HTTP+JSON binding answers in.
+// media type the HTTP+JSON binding answers in. rpcPath is where it serves the
+// JSON-RPC binding, whose path is the agent's to choose.
 const (
-	a2aVersion     = "1.0"
-	a2aContentType = "application/a2a+json"
+	a2aVersion      = "1.0"
+	a2aContentType  = "application/a2a+json"
+	bindingHTTPJSON = "HTTP+JSON"
+	bindingJSONRPC  = "JSONRPC"
+	rpcPath         = "/rpc"
 )
 
 // callTool makes one MCP tool call through the gateway: `initialize`,
@@ -692,6 +718,76 @@ func callTool(ctx context.Context, gatewayURL, host, tool, text string) (string,
 	}
 	return got, nil
 }
+
+// overJSONRPC serves send, the HTTP+JSON handler, over A2A's JSON-RPC 2.0
+// binding (spec §9): the request's params are the SendMessageRequest send
+// reads, and what send answers is the response's result, or its error when
+// send refused. Every answer is status 200, as a2a-sdk's server gives one, so
+// a client has to read the body to see an error. The error codes are the
+// spec's (§5.4), told apart only as far as send tells them.
+func overJSONRPC(send http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		reply := func(id json.RawMessage, member string, v any) {
+			if len(id) == 0 {
+				id = json.RawMessage("null")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, member: v}); err != nil {
+				log.Printf("encode response: %v", err)
+			}
+		}
+		fail := func(id json.RawMessage, code int, why string) {
+			reply(id, "error", map[string]any{"code": code, "message": why})
+		}
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			fail(nil, -32700, "the body is not a JSON-RPC request: "+err.Error())
+			return
+		}
+		switch {
+		case req.JSONRPC != "2.0" || len(req.ID) == 0:
+			fail(req.ID, -32600, `a request needs "jsonrpc": "2.0" and an id`)
+			return
+		case req.Method != "SendMessage":
+			fail(req.ID, -32601, fmt.Sprintf("this agent has no method %q", req.Method))
+			return
+		}
+		inner := r.Clone(r.Context())
+		inner.Body = io.NopCloser(bytes.NewReader(req.Params))
+		got := &answer{header: http.Header{}, code: http.StatusOK}
+		send(got, inner)
+		if r.Context().Err() != nil {
+			return // a held request its caller gave up on: send wrote nothing
+		}
+		if got.code != http.StatusOK {
+			var why struct{ Error string }
+			_ = json.Unmarshal(got.body.Bytes(), &why)
+			code := -32602
+			if strings.HasPrefix(why.Error, "VersionNotSupportedError") {
+				code = -32009
+			}
+			fail(req.ID, code, why.Error)
+			return
+		}
+		reply(req.ID, "result", json.RawMessage(got.body.Bytes()))
+	}
+}
+
+// answer is a ResponseWriter that keeps what a handler wrote.
+type answer struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (a *answer) Header() http.Header         { return a.header }
+func (a *answer) WriteHeader(code int)        { a.code = code }
+func (a *answer) Write(b []byte) (int, error) { return a.body.Write(b) }
 
 func refuse(w http.ResponseWriter, why string) {
 	w.Header().Set("Content-Type", a2aContentType)

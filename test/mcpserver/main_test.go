@@ -149,6 +149,125 @@ func TestANotificationGetsNoResponseBody(t *testing.T) {
 	}
 }
 
+// postVersion sends one request with the version header, as every 2026-07-28
+// request must.
+func postVersion(t *testing.T, url, version, body string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	req.Header.Set(headerVersion, version)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return resp.StatusCode, out
+}
+
+func modernBody(method, params string) string {
+	return `{"jsonrpc":"2.0","id":7,"method":"` + method + `","params":{` + params +
+		`"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
+}
+
+func errorCode(out map[string]any) float64 {
+	e, _ := out["error"].(map[string]any)
+	code, _ := e["code"].(float64)
+	return code
+}
+
+// Each result must say it came from the 2026-07-28 path. The e2e reads that mark,
+// because the 2025 path also answers a tools/call that ignores the version.
+func TestTheModernVersionListsAndCallsBothToolsWithoutAHandshake(t *testing.T) {
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	ask := func(method, params string) map[string]any {
+		t.Helper()
+		code, out := postVersion(t, srv.URL+"/mcp", modern, modernBody(method, params))
+		res, _ := out["result"].(map[string]any)
+		if code != http.StatusOK || res == nil {
+			t.Fatalf("%s: HTTP %d, %+v", method, code, out)
+		}
+		if res["resultType"] != "complete" {
+			t.Errorf("%s: resultType %v, which this version requires", method, res["resultType"])
+		}
+		meta, _ := res["_meta"].(map[string]any)
+		info, _ := meta["io.modelcontextprotocol/serverInfo"].(map[string]any)
+		if info["name"] != "assayd-e2e-mcpserver" {
+			t.Errorf("%s: no serverInfo in _meta: %+v", method, res)
+		}
+		return out
+	}
+
+	res, _ := ask("server/discover", "")["result"].(map[string]any)
+	if v, _ := res["supportedVersions"].([]any); len(v) != 1 || v[0] != modern {
+		t.Errorf("server/discover offers %v, want only %s", res["supportedVersions"], modern)
+	}
+
+	res, _ = ask("tools/list", "")["result"].(map[string]any)
+	names := map[any]bool{}
+	list, _ := res["tools"].([]any)
+	for _, item := range list {
+		m, _ := item.(map[string]any)
+		names[m["name"]] = true
+	}
+	if !names["echo_text"] || !names["delete_everything"] {
+		t.Errorf("tools/list shows %v; the allowlist test needs both to exist here", names)
+	}
+
+	if got := textOf(t, ask("tools/call", `"name":"echo_text","arguments":{"text":"hi"},`)); got != "echo: hi" {
+		t.Errorf("echo_text returned %q", got)
+	}
+	// As on the 2025 path, the refusable tool must SUCCEED here.
+	out := ask("tools/call", `"name":"delete_everything","arguments":{},`)
+	res, _ = out["result"].(map[string]any)
+	if isErr, _ := res["isError"].(bool); isErr || textOf(t, out) != "deleted nothing, as promised" {
+		t.Errorf("delete_everything refuses itself: %+v", out)
+	}
+}
+
+func TestTheModernVersionRefusesAHandshakeAndABodyThatNamesNoVersion(t *testing.T) {
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		code       float64
+	}{
+		{"initialize was removed", modernBody("initialize", ""), http.StatusNotFound, -32601},
+		{"the body names no version", `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`, http.StatusBadRequest, -32602},
+	} {
+		status, out := postVersion(t, srv.URL+"/mcp", modern, tc.body)
+		if status != tc.status || errorCode(out) != tc.code {
+			t.Errorf("%s: HTTP %d, %+v; want %d and %v", tc.name, status, out, tc.status, tc.code)
+		}
+	}
+}
+
+// The header selects the protocol, so a 2025 version must still get the 2025
+// answers, with nothing in them that says 2026-07-28.
+func TestA2025HeaderKeepsThe2025Answers(t *testing.T) {
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+	for version := range supported {
+		code, out := postVersion(t, srv.URL+"/mcp", version, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+		res, _ := out["result"].(map[string]any)
+		if list, _ := res["tools"].([]any); code != http.StatusOK || len(list) != 2 {
+			t.Errorf("%s: HTTP %d, %+v; want both tools", version, code, out)
+		}
+		if _, ok := res["_meta"]; ok {
+			t.Errorf("%s: the result carries the 2026-07-28 mark, so the e2e could not tell them apart: %+v", version, res)
+		}
+	}
+}
+
 func textOf(t *testing.T, out map[string]any) string {
 	t.Helper()
 	res, _ := out["result"].(map[string]any)

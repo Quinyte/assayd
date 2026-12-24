@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package evalclient is design 16 §1.1's A2A eval client: one case, sent as
-// one A2A 1.0 SendMessage task on the HTTP+JSON binding to a candidate
-// revision's Service, and scored by the outcome table of step 6.
+// one A2A 1.0 SendMessage task to a candidate revision's Service, and scored by
+// the outcome table of step 6. It speaks A2A's HTTP+JSON binding, and its
+// JSON-RPC one for a card that declares no HTTP+JSON 1.0 interface (design 33).
 //
 // It is the client and nothing else. Who calls it, when, and what is recorded
 // is the eval controller's (internal/controller/evalcontroller.go).
@@ -46,7 +47,8 @@ const (
 	ReasonTaskNotCompleted Reason = "TaskNotCompleted"
 	// ReasonProtocolError: any status but 200 — a 3xx included, since no
 	// redirect is followed — a body over MaxBodyBytes, or a body that is not
-	// a SendMessageResponse.
+	// a SendMessageResponse. On the JSON-RPC binding, also a body that is not
+	// the response to the request sent, or that carries an error.
 	ReasonProtocolError Reason = "ProtocolError"
 	// ReasonUnreachable: no answer, because the request could not be made or
 	// the case's timeout passed first.
@@ -73,7 +75,8 @@ type Case struct {
 	// Address is the candidate revision's Service, as ClusterIP:port — the
 	// address the operator derived, never one the card names (step 3).
 	Address string
-	// Path is status.eval.endpointPath, from EndpointPath.
+	// Path is status.eval.endpointPath, from EndpointPath. It also says which
+	// binding the case is sent on: BindingOf.
 	Path string
 	// Message is the case's message, sent as the task's one text part.
 	Message string
@@ -163,22 +166,31 @@ func (c *Client) Send(ctx context.Context, cs Case) (Outcome, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// A struct of strings always marshals.
-	body, _ := json.Marshal(sendMessageRequest{Message: requestMessage{
-		MessageID: newMessageID(),
+	id := newMessageID()
+	var send any = sendMessageRequest{Message: requestMessage{
+		MessageID: id,
 		Role:      "ROLE_USER",
 		Parts:     []requestPart{{Text: cs.Message}},
-	}})
+	}}
+	// The content type of the HTTP+JSON binding is a SHOULD for requests and
+	// responses in the A2A specification at tag v1.0.1, §11.1, and the JSON-RPC
+	// binding's is §9.1's (docs/specification.md).
+	contentType := "application/a2a+json"
+	rpc := BindingOf(cs.Path) == BindingJSONRPC
+	if rpc {
+		send = rpcRequest{JSONRPC: "2.0", ID: id, Method: "SendMessage", Params: send}
+		contentType = "application/json"
+	}
+	// A struct of strings always marshals.
+	body, _ := json.Marshal(send)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, cs.target(), bytes.NewReader(body))
 	if err != nil {
 		return Outcome{}, fmt.Errorf("build the request for this case: %w", err)
 	}
 	// A2A 1.0 §3.6: a client MUST send A2A-Version, and an agent reads its
-	// absence as 0.3. The content type, application/a2a+json, is a SHOULD for
-	// requests and responses in the A2A specification at tag v1.0.1, §11.1
-	// (docs/specification.md).
+	// absence as 0.3.
 	req.Header.Set("A2A-Version", "1.0")
-	req.Header.Set("Content-Type", "application/a2a+json")
+	req.Header.Set("Content-Type", contentType)
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -197,6 +209,9 @@ func (c *Client) Send(ctx context.Context, cs Case) (Outcome, error) {
 	}
 	if len(raw) > MaxBodyBytes {
 		return Outcome{Reason: ReasonProtocolError}, nil
+	}
+	if rpc {
+		raw = rpcResult(raw, id)
 	}
 	return score(raw, cs.Expect), nil
 }
@@ -295,6 +310,16 @@ func newMessageID() string {
 // depends on.
 type sendMessageRequest struct {
 	Message requestMessage `json:"message"`
+}
+
+// rpcRequest is the JSON-RPC 2.0 envelope the JSON-RPC binding puts around it
+// (A2A v1.0.1 §9.1, §9.4.1). ID is the message's own, which is fresh for every
+// send, so an answer to another send cannot be read as this one's.
+type rpcRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      string `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
 }
 
 type requestMessage struct {
