@@ -665,7 +665,9 @@ reasons:
       endpoint path is the card's path with one trailing `/` trimmed and
       `/message:send` appended. For `JSONRPC` it is the card's path unchanged,
       or `/` where there is none, and one that ends in `/message:send` is
-      refused, because the recorded path is what tells the binding.
+      refused, because the recorded path is what tells the binding. A `JSONRPC`
+      url with no `//`, such as `agent.example:8080/rpc`, is refused too: it has
+      no path to read.
     operator: >-
       Sets `GatesPassed=False` with this reason in the gate branch, holds the
       candidate at zero traffic, phase `Held`, `Progressing=True/AwaitingGates`.

@@ -76,10 +76,11 @@ func TestAJSONRPCPathIsSentAsWritten(t *testing.T) {
 }
 
 // Every refusal of an HTTP+JSON entry is one of a JSON-RPC entry too, for its
-// own cause and naming its own binding. One more is JSON-RPC's alone: a path
-// ending in /message:send, which the eval would later read as HTTP+JSON.
+// own cause and naming its own binding. Two more are JSON-RPC's alone: a path
+// ending in /message:send, which the eval would later read as HTTP+JSON, and a
+// url with no "//", whose path would otherwise be read as empty.
 //
-// Mutation: drop the suffix refusal.
+// Mutations: drop the suffix refusal; drop the opaque refusal.
 func TestJSONRPCRefusals(t *testing.T) {
 	const m = "marker.invalid/marker"
 	tenanted := jsonRPC("http://" + m)
@@ -97,6 +98,8 @@ func TestJSONRPCRefusals(t *testing.T) {
 		"a tenant":              {tenanted, "with a tenant"},
 		"the HTTP+JSON suffix":  {jsonRPC("http://" + m + "/message:send"), `ends in "/message:send"`},
 		"the suffix alone":      {jsonRPC("http://marker.invalid/message:send"), `ends in "/message:send"`},
+		"no scheme":             {jsonRPC("marker.invalid:8080/marker"), "no path to read"},
+		"a scheme and no //":    {jsonRPC("http:marker"), "no path to read"},
 	} {
 		got, err := EndpointPath([]Interface{tc.in, jsonRPC("http://x/good")})
 		var be *BindingError
@@ -277,7 +280,8 @@ func TestJSONRPCAnswers(t *testing.T) {
 		{"a bare task, no envelope", rpcDone, fail(ReasonProtocolError)},
 		{"a result that is the bare task", `{"jsonrpc":"2.0","id":ID,"result":{"id":"t","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"parts":[{"text":"4"}]}]}}`, fail(ReasonProtocolError)},
 		{"a result that is a string", `{"jsonrpc":"2.0","id":ID,"result":"4"}`, fail(ReasonProtocolError)},
-		{"not JSON", `4`, fail(ReasonProtocolError)},
+		{"a bare number", `4`, fail(ReasonProtocolError)},
+		{"not JSON", `four`, fail(ReasonProtocolError)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newRPCServer(t, func(id string) string { return strings.ReplaceAll(tc.body, "ID", id) })

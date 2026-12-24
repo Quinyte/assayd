@@ -77,7 +77,9 @@ func BindingOf(path string) string {
 // Only a card with no such entry falls to its first JSONRPC 1.0 entry, whose
 // path is taken exactly as the card wrote it, nothing trimmed or appended: an
 // agent that serves "/rpc" may answer "/rpc/" with a redirect, which the eval
-// does not follow. An empty path is "/".
+// does not follow. An empty path is "/". A URL with no "//", such as
+// "agent.example:8080/rpc", has no path to read and is refused rather than
+// taken for an empty one; design 33 §2 does not list this refusal.
 //
 // A URL that does not parse, or that carries a query or a fragment, is
 // refused, as is a card with neither entry. The first matching entry is the
@@ -159,6 +161,17 @@ func (in Interface) endpointPath(i int) (string, error) {
 	}
 	if in.ProtocolBinding == BindingHTTPJSON {
 		return strings.TrimSuffix(u.Path, "/") + sendMessagePath, nil
+	}
+	// "agent.example:8080/rpc", a URL with its scheme forgotten, parses as
+	// scheme "agent.example" with the rest opaque and no path. Read as the
+	// empty path it would send every case to "/", which the card never named,
+	// and fail the candidate finally for it.
+	if u.Opaque != "" {
+		return "", &BindingError{msg: fmt.Sprintf(
+			"the candidate's card declares %s 1.0 at supportedInterfaces[%d] with a url that has no "+
+				"\"//\" after its scheme, or no scheme, so there is no path to read from it. Serve a card "+
+				"whose first %s 1.0 interface has an absolute URL, such as \"http://host/path\"",
+			in.ProtocolBinding, i, in.ProtocolBinding)}
 	}
 	if BindingOf(u.Path) != BindingJSONRPC {
 		return "", &BindingError{msg: fmt.Sprintf(
