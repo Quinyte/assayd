@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The tool allowlist and rate limit are tested on MCP 2026-07-28.** The e2e lists, calls and is refused tools as a client on that version, through the policy the operator emits. The operator and the policy did not change. See [design 30 A2](docs/designs/30-native-tool-policy.md). ([#339](https://github.com/Quinyte/assayd/issues/339))
 
+### Changed
+
+- **The tested Gateway API version is v1.7.1**, from v1.6.3, still the standard channel and with agentgateway 1.8.1 unchanged. The e2e, the quickstart, the conformance clusters and the install guide all install it. The v1.7.1 bundle's own admission policy refuses Gateway API CRDs older than v1.7.0, so returning to an earlier bundle means removing that policy first. Its HTTPRoute and GRPCRoute schemas also refuse two rules with the same `name` in one route. Upstream v1.7.1 fixes a security issue in the experimental `ExternalAuth` route filter, which assayd neither installs nor writes.
+
 ## [0.8.0]
 
 Closes two in-scope security gaps and gates publication on verifying the release as a consumer would. The minor bump signals that v0.8.0 refuses operations v0.7.0 admitted, and that deleting an Agent now takes longer. The CRDs and the Kubernetes floor are unchanged from v0.7.0. See [release notes](docs/release-notes/v0.8.0.md).
