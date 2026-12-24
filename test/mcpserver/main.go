@@ -16,9 +16,11 @@
 // that a tool allowlist at the gateway admits one and refuses the other, and
 // that the refusal happens to a real call rather than to a mock.
 //
-// The wire shapes are the 2025-11-25 specification's
-// (modelcontextprotocol.io/specification/2025-11-25), read at the time of
-// writing rather than recalled.
+// The wire shapes are the 2025-11-25 and 2026-07-28 specifications'
+// (modelcontextprotocol.io/specification/<version>), read at the time of
+// writing rather than recalled. The two are different protocols on one path:
+// 2026-07-28 has no `initialize` and no session, and every request names its
+// version in a header, so that header is what selects between them here.
 //
 // **Stateless on purpose, and the choice is assayd's, not a shortcut.** This
 // server assigns no `Mcp-Session-Id` and answers GET with 405, which is what a
@@ -55,6 +57,24 @@ var supported = map[string]bool{
 }
 
 const preferred = "2025-11-25"
+
+// modern is the version with no handshake. It is not in `supported`, because
+// that map is what `initialize` may agree to and 2026-07-28 removed
+// `initialize`: agreeing to it there would let a client that shook hands
+// believe it was speaking a version nothing here had spoken.
+const modern = "2026-07-28"
+
+const (
+	headerVersion = "MCP-Protocol-Version"
+	metaVersion   = "io.modelcontextprotocol/protocolVersion"
+	metaServer    = "io.modelcontextprotocol/serverInfo"
+)
+
+var serverInfo = map[string]any{"name": "assayd-e2e-mcpserver", "version": "0.1.0"}
+
+// Only tools. Declaring a capability this fixture does not implement would make
+// a client ask for something that does not answer.
+var capabilities = map[string]any{"tools": map[string]any{"listChanged": false}}
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -141,7 +161,7 @@ func serveMCP(w http.ResponseWriter, r *http.Request) {
 
 	var req rpcRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, nil, -32700, "parse error: "+err.Error())
+		writeErr(w, http.StatusOK, nil, rpcError{Code: -32700, Message: "parse error: " + err.Error()})
 		return
 	}
 
@@ -159,6 +179,11 @@ func serveMCP(w http.ResponseWriter, r *http.Request) {
 		log.Printf("tools/call authorization=%t params=%s", r.Header.Get("Authorization") != "", req.Params)
 	}
 
+	if r.Header.Get(headerVersion) == modern {
+		serveModern(w, req)
+		return
+	}
+
 	switch req.Method {
 	case "initialize":
 		var p struct {
@@ -171,44 +196,82 @@ func serveMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeResult(w, req.ID, map[string]any{
 			"protocolVersion": version,
-			// Only tools. Declaring a capability this fixture does not implement
-			// would make a client ask for something that does not answer.
-			"capabilities": map[string]any{
-				"tools": map[string]any{"listChanged": false},
-			},
-			"serverInfo": map[string]any{
-				"name": "assayd-e2e-mcpserver", "version": "0.1.0",
-			},
+			"capabilities":    capabilities,
+			"serverInfo":      serverInfo,
 		})
 
 	case "tools/list":
 		writeResult(w, req.ID, map[string]any{"tools": tools()})
 
 	case "tools/call":
-		var p struct {
-			Name      string `json:"name"`
-			Arguments struct {
-				Text string `json:"text"`
-			} `json:"arguments"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		switch p.Name {
-		case "echo_text":
-			writeResult(w, req.ID, content("echo: "+p.Arguments.Text, false))
-		case "delete_everything":
-			// Answers normally. If this refused by itself, a test could not tell a
-			// gateway allowlist from the server's own refusal — and the allowlist is
-			// the thing under test.
-			writeResult(w, req.ID, content("deleted nothing, as promised", false))
-		default:
-			// A tool error is a RESULT with isError, not a JSON-RPC error: protocol
-			// errors and tool failures are different things and clients treat them
-			// differently.
-			writeResult(w, req.ID, content("no such tool: "+p.Name, true))
-		}
+		writeResult(w, req.ID, callTool(req.Params))
 
 	default:
-		writeErr(w, req.ID, -32601, "method not found: "+req.Method)
+		writeErr(w, http.StatusOK, req.ID, rpcError{Code: -32601, Message: "method not found: " + req.Method})
+	}
+}
+
+// serveModern answers one 2026-07-28 request.
+//
+// It does not compare the headers with the body beyond requiring this version in
+// both, though the specification requires a real server to. That comparison is
+// agentgateway's to make in front of it, and a fixture that also made it would
+// hide a gateway that had stopped.
+//
+// Every result carries serverInfo in `_meta`, as the specification asks. On a
+// tools/call it is also the only thing that tells a caller behind a gateway that
+// THIS path answered: agentgateway writes `resultType` itself.
+func serveModern(w http.ResponseWriter, req rpcRequest) {
+	var p struct {
+		Meta map[string]any `json:"_meta"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	if p.Meta[metaVersion] != modern {
+		writeErr(w, http.StatusBadRequest, req.ID, rpcError{
+			Code: -32602, Message: "_meta does not name protocol version " + modern})
+		return
+	}
+
+	var result map[string]any
+	switch req.Method {
+	case "server/discover":
+		result = map[string]any{"supportedVersions": []string{modern}, "capabilities": capabilities,
+			"ttlMs": 0, "cacheScope": "private"}
+	case "tools/list":
+		result = map[string]any{"tools": tools(), "ttlMs": 0, "cacheScope": "private"}
+	case "tools/call":
+		result = callTool(req.Params)
+	default:
+		// `initialize` lands here: this version removed it.
+		writeErr(w, http.StatusNotFound, req.ID, rpcError{Code: -32601, Message: "method not found: " + req.Method})
+		return
+	}
+	result["resultType"] = "complete"
+	result["_meta"] = map[string]any{metaServer: serverInfo}
+	writeResult(w, req.ID, result)
+}
+
+func callTool(params json.RawMessage) map[string]any {
+	var p struct {
+		Name      string `json:"name"`
+		Arguments struct {
+			Text string `json:"text"`
+		} `json:"arguments"`
+	}
+	_ = json.Unmarshal(params, &p)
+	switch p.Name {
+	case "echo_text":
+		return content("echo: "+p.Arguments.Text, false)
+	case "delete_everything":
+		// Answers normally. If this refused by itself, a test could not tell a
+		// gateway allowlist from the server's own refusal — and the allowlist is
+		// the thing under test.
+		return content("deleted nothing, as promised", false)
+	default:
+		// A tool error is a RESULT with isError, not a JSON-RPC error: protocol
+		// errors and tool failures are different things and clients treat them
+		// differently.
+		return content("no such tool: "+p.Name, true)
 	}
 }
 
@@ -228,9 +291,10 @@ func writeResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	}
 }
 
-func writeErr(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
+func writeErr(w http.ResponseWriter, status int, id json.RawMessage, e rpcError) {
 	w.Header().Set("Content-Type", "application/json")
-	body := map[string]any{"jsonrpc": "2.0", "error": rpcError{Code: code, Message: msg}}
+	w.WriteHeader(status)
+	body := map[string]any{"jsonrpc": "2.0", "error": e}
 	if len(id) > 0 {
 		body["id"] = id
 	} else {

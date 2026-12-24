@@ -79,7 +79,12 @@ Design 02 §11 names two more variables, `ASSAYD_KG_ENDPOINTS` and `ASSAYD_NATS_
 
 ## Calling an MCP tool
 
-Only one MCP client has been measured through the gateway: the responder's `callTool` (`test/responder/main.go`), in `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`. What follows is what it does and what the gateway answered.
+Only one agent's MCP client has been measured through the gateway: the responder's `callTool` (`test/responder/main.go`), in `TestAnAgentCompletesATaskByCallingAToolThroughTheGateway`. What follows is what it does and what the gateway answered.
+
+The responder speaks MCP 2025-06-18. The tool policy was also measured with test clients on agentgateway 1.8.1 ([evidence](research/mcp-2026-07-28-tool-policy-2026-12.md)):
+
+- **2026-07-28:** the list, the refusal and the rate limit hold. This version sends no `initialize`, and repeats the method and tool name in the `Mcp-Method` and `Mcp-Name` headers. `TestOperatorEmittedToolPolicyWithSpecTools` checks it in CI.
+- **2025-03-26 and 2025-11-25:** the list and the refusal hold. This was a run by hand.
 
 | | |
 |---|---|
@@ -89,7 +94,7 @@ Only one MCP client has been measured through the gateway: the responder's `call
 | Sequence | `initialize` with `protocolVersion: "2025-06-18"`, then `notifications/initialized`, then `tools/call`. |
 | Response | Either JSON or Server-Sent Events, and the client cannot choose. agentgateway answers a successful exchange as SSE, even when the server answered JSON, and answers its own errors as plain JSON. On SSE, take the `data:` event whose `id` matches the request, not the first one. |
 | A denied tool | Hidden from `tools/list` and refused on `tools/call` with JSON-RPC error code `-32602` and message `unknown resource`. Neither response names the tool or says an allowlist refused it. |
-| Throttled call | HTTP 200 with MCP `result.isError: true` and rate-limit text, not HTTP 429. |
+| Throttled call | HTTP 200 with MCP `result.isError: true` and rate-limit text, not HTTP 429. A refused `tools/call` spends the allowance too. |
 | Credentials | None, unless the binding sets `callerAuth: ServiceAccountToken`. Then send `Authorization: Bearer <token>` on **every** request, `initialize` included, with the token read from `ASSAYD_TOOL_TOKEN_FILE` at that moment. No token, an expired one or one for another audience gets `401`. Another caller's valid token gets `403`. The gateway removes the token before it calls the MCP server. |
 
 **`ASSAYD_GATEWAY_URL` unset means no tool calls.** The responder fails the task rather than calling anything else, and a real agent should too: it has no other address the gateway governs. Nothing enforces that, since no egress NetworkPolicy is created.
