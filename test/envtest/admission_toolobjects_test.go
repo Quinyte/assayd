@@ -410,7 +410,8 @@ func TestToolObjectsUidLabelIsReserved(t *testing.T) {
 	if err := asOperator.Update(ctx, &got); err != nil {
 		t.Fatalf("add finalizer: %v", err)
 	}
-	if err := k8s.Delete(ctx, &got, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+	// By the operator: since design 07 A11 nobody else may delete it.
+	if err := asOperator.Delete(ctx, &got, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatalf("foreground-delete the route: %v", err)
 	}
 	if err := k8s.Get(ctx, client.ObjectKeyFromObject(r), &got); err != nil {
@@ -843,7 +844,8 @@ func TestToolObjectsGCFinalizerRemovalAllowed(t *testing.T) {
 	}
 
 	// Foreground delete
-	if err := k8s.Delete(ctx, &got, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+	// By the operator: since design 07 A11 nobody else may delete it.
+	if err := asOperator.Delete(ctx, &got, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatalf("foreground-delete the route: %v", err)
 	}
 

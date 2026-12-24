@@ -110,8 +110,10 @@ read as its string when `--set` typed it as a number or a boolean.
 # that decides when it goes, as for assayd-gateway-policies: the garbage
 # collector finishes a foreground delete by an UPDATE that removes a finalizer,
 # and refusing it would leave the route, and its Agent's teardown, Terminating
-# forever. DELETE is RBAC's (design 07 A6.10). Matches nothing until the
-# Gateway API CRDs are installed.
+# forever. DELETE is reserved too (design 07 A11), judged on the stored route:
+# the identities that may write it may delete it, and anyone may in a
+# terminating namespace, which is the namespace controller's teardown. Matches
+# nothing until the Gateway API CRDs are installed.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -124,17 +126,31 @@ spec:
     resourceRules:
       - apiGroups: ["gateway.networking.k8s.io"]
         apiVersions: ["*"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         # A GRPCRoute attaches to an HTTP listener as an HTTPRoute does, with
         # the same parentRefs and hostnames, so it is the same capability.
         resources: ["httproutes", "grpcroutes"]
   variables:
+    # Design 07 A11: a DELETE carries no new object, so `object` is null and
+    # the stored object (`oldObject`) is what is deleted. A DELETE in a
+    # terminating namespace is the namespace controller's teardown, and is
+    # admitted for anyone: whoever made the namespace terminate already
+    # removes everything in it.
+    - name: deleting
+      expression: "request.operation == 'DELETE'"
+    - name: released
+      expression: "variables.deleting && namespaceObject != null && has(namespaceObject.metadata.deletionTimestamp)"
+    # The garbage collector deletes a dependent whose owner went. An
+    # ownerReference hands DELETE to whoever may delete the owner, so only a
+    # writer may add one, and none survives adoption (design 07 A11).
+    - name: collected
+      expression: "variables.deleting && has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) > 0 && request.userInfo.username in ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
     # The parentRefs that name the assayd Gateway. A parentRef without a
     # namespace refers to the ROUTE's namespace (Gateway API), so a bare-name
     # ref from inside the Gateway's namespace targets it too; request.namespace
     # is the route's.
     - name: attached
-      expression: {{ printf "has(object.spec.parentRefs) ? object.spec.parentRefs.filter(p, %s) : []" $gatewayRef | quote }}
+      expression: {{ printf "object != null && has(object.spec.parentRefs) ? object.spec.parentRefs.filter(p, %s) : []" $gatewayRef | quote }}
     - name: wasAttached
       expression: {{ printf "oldObject != null && has(oldObject.spec.parentRefs) ? oldObject.spec.parentRefs.filter(p, %s) : []" $gatewayRef | quote }}
     - name: targetsAssayd
@@ -156,8 +172,15 @@ spec:
       expression: "has(object.metadata.finalizers) && object.metadata.finalizers.exists(f, oldObject == null || !has(oldObject.metadata.finalizers) || !(f in oldObject.metadata.finalizers))"
     - name: addedOwner
       expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
+    # Design 07 A11: an ownerReference hands DELETE to whoever may delete the
+    # owner, through the garbage collector (`collected`). One that the object
+    # carried before it was reserved must not survive the write that reserves
+    # it, or whoever owns the owner deletes a reservation they could not
+    # write. Refused to everyone; the same write may drop the reference.
+    - name: adoptsOwned
+      expression: "request.operation == 'UPDATE' && size(variables.attached) > 0 && size(variables.wasAttached) == 0 && has(object.metadata.ownerReferences) && has(oldObject.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid))"
     - name: touched
-      expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+      expression: "variables.deleting ? !(variables.released || variables.collected) : (oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner)"
   validations:
     - expression: "!variables.touched || !variables.targetsAssayd || variables.operator || variables.toolWriter"
       message: "routes attaching to the assayd Gateway are authored by the assayd operator, and on listeners other than `{{ $serving }}` by the identities in admission.toolRouteWriters (design 07 A5.9, A6.15)"
@@ -167,6 +190,9 @@ spec:
       reason: Forbidden
     - expression: "!variables.touched || variables.operator || size(variables.attached) == 0 || variables.hostsClear"
       message: "a tool route on the assayd Gateway must list its hostnames, and none may match an Agent's serving host `<agent>.<namespace>.{{ $suffix }}`: on a listener that shares the serving port it would take that Agent's traffic (design 07 A6.15)"
+      reason: Forbidden
+    - expression: "!variables.adoptsOwned"
+      message: "a route that already carries an ownerReference cannot be attached to the assayd Gateway: whoever may delete its owner could then delete it through the garbage collector; remove the ownerReference in the same write, or delete the route and create it attached (design 07 A11)"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -194,11 +220,11 @@ measured (§3.4.4).
 # random per replica and per restart (§3.2), so anyone who could write one
 # beside the operator's `<agent>-auth` would control what the route admits.
 #
-# CREATE and UPDATE, the operations §6 names. DELETE is not reserved: who may
-# delete a policy is an RBAC question, as it is for routes (design 07 A6.10), and
-# reserving it would also refuse the namespace controller's own deletes when a
-# run namespace is torn down. A policy deleted out of band is §3.3.3's
-# `AuthPolicyMissing` while the route stays published: the operator re-creates
+# CREATE and UPDATE, the operations §6 names, and DELETE (design 07 A11, the
+# owner's D3): only the operators may delete one, except in a terminating
+# namespace, where the namespace controller's teardown deletes it. Before A11,
+# DELETE was RBAC's. A policy that is still deleted out of band, by an operator
+# identity, is §3.3.3's `AuthPolicyMissing` while the route stays published: the operator re-creates
 # a served API-key Agent's `<agent>-auth` from `status.auth` by a `Lock`. When
 # the route went too, the `Create` that re-creates the route writes it, and a
 # `Create` or `Lock` still in flight writes it again
@@ -220,9 +246,23 @@ spec:
     resourceRules:
       - apiGroups: ["agentgateway.dev"]
         apiVersions: ["*"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["agentgatewaypolicies"]
   variables:
+    # Design 07 A11: a DELETE carries no new object, so `object` is null and
+    # the stored object (`oldObject`) is what is deleted. A DELETE in a
+    # terminating namespace is the namespace controller's teardown, and is
+    # admitted for anyone: whoever made the namespace terminate already
+    # removes everything in it.
+    - name: deleting
+      expression: "request.operation == 'DELETE'"
+    - name: released
+      expression: "variables.deleting && namespaceObject != null && has(namespaceObject.metadata.deletionTimestamp)"
+    # The garbage collector deletes a dependent whose owner went. An
+    # ownerReference hands DELETE to whoever may delete the owner, so only a
+    # writer may add one, and none survives adoption (design 07 A11).
+    - name: collected
+      expression: "variables.deleting && has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) > 0 && request.userInfo.username in ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
     - name: operator
       expression: {{ printf "request.userInfo.username in %s" (toJson $operators) | quote }}
     # What is reserved is what the policy SAYS, its spec, and the labels that
@@ -242,7 +282,7 @@ spec:
     - name: addedOwner
       expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
     - name: touched
-      expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || variables.addedFinalizer || variables.addedOwner"
+      expression: "variables.deleting ? !(variables.released || variables.collected) : (oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || variables.addedFinalizer || variables.addedOwner)"
   validations:
     - expression: "!variables.touched || variables.operator"
       message: "AgentgatewayPolicies in assayd run namespaces are authored by the assayd operator only (design 03 §6)"
@@ -296,11 +336,25 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["configmaps"]
   variables:
+    # Design 07 A11: a DELETE carries no new object, so `object` is null and
+    # the stored object (`oldObject`) is what is deleted. A DELETE in a
+    # terminating namespace is the namespace controller's teardown, and is
+    # admitted for anyone: whoever made the namespace terminate already
+    # removes everything in it.
+    - name: deleting
+      expression: "request.operation == 'DELETE'"
+    - name: released
+      expression: "variables.deleting && namespaceObject != null && has(namespaceObject.metadata.deletionTimestamp)"
+    # The garbage collector deletes a dependent whose owner went. An
+    # ownerReference hands DELETE to whoever may delete the owner, so only a
+    # writer may add one, and none survives adoption (design 07 A11).
+    - name: collected
+      expression: "variables.deleting && has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) > 0 && request.userInfo.username in ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
     - name: labelled
-      expression: "(has(object.metadata.labels) && 'assayd.dev/api-keys' in object.metadata.labels) || (oldObject != null && has(oldObject.metadata.labels) && 'assayd.dev/api-keys' in oldObject.metadata.labels)"
+      expression: "(object != null && has(object.metadata.labels) && 'assayd.dev/api-keys' in object.metadata.labels) || (oldObject != null && has(oldObject.metadata.labels) && 'assayd.dev/api-keys' in oldObject.metadata.labels)"
     - name: writer
       expression: {{ printf "request.userInfo.username in %s || (has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in %s))" (toJson $keyUsers) (toJson $keyGroups) | quote }}
     # What is reserved is what a key set holds, its data and binary data, and
@@ -320,10 +374,20 @@ spec:
     # And `immutable`, either way: set, it freezes a key set against revocation;
     # the API server refuses to unset it, so that direction is its guard, not ours.
     - name: touched
-      expression: "oldObject == null || (has(object.data) ? object.data : {}) != (has(oldObject.data) ? oldObject.data : {}) || (has(object.binaryData) ? object.binaryData : {}) != (has(oldObject.binaryData) ? oldObject.binaryData : {}) || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.immutable) ? object.immutable : false) != (has(oldObject.immutable) ? oldObject.immutable : false) || variables.addedFinalizer || variables.addedOwner"
+      expression: "variables.deleting ? !(variables.released || variables.collected) : (oldObject == null || (has(object.data) ? object.data : {}) != (has(oldObject.data) ? oldObject.data : {}) || (has(object.binaryData) ? object.binaryData : {}) != (has(oldObject.binaryData) ? oldObject.binaryData : {}) || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.immutable) ? object.immutable : false) != (has(oldObject.immutable) ? oldObject.immutable : false) || variables.addedFinalizer || variables.addedOwner)"
+    # Design 07 A11: an ownerReference hands DELETE to whoever may delete the
+    # owner, through the garbage collector (`collected`). One that the object
+    # carried before it was reserved must not survive the write that reserves
+    # it, or whoever owns the owner deletes a reservation they could not
+    # write. Refused to everyone; the same write may drop the reference.
+    - name: adoptsOwned
+      expression: "request.operation == 'UPDATE' && has(object.metadata.labels) && 'assayd.dev/api-keys' in object.metadata.labels && !(has(oldObject.metadata.labels) && 'assayd.dev/api-keys' in oldObject.metadata.labels) && has(object.metadata.ownerReferences) && has(oldObject.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid))"
   validations:
     - expression: "!variables.labelled || !variables.touched || variables.writer"
       message: "ConfigMaps labelled assayd.dev/api-keys in assayd run namespaces mint gateway principals; only the assayd operator and the identities in admission.apiKeyWriters may write them (design 03 §3.4.4)"
+      reason: Forbidden
+    - expression: "!variables.adoptsOwned"
+      message: "a ConfigMap that already carries an ownerReference cannot be labelled assayd.dev/api-keys: whoever may delete its owner could then delete the key set through the garbage collector; remove the ownerReference in the same write, or delete the ConfigMap and create it labelled (design 07 A11)"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -369,9 +433,9 @@ spec:
 # with --use-service-account-credentials, as kubeadm's does: its bootstrap
 # ClusterRole grants `update` on every resource (measured on envtest, T61).
 # That is unverified on k3s and on managed control planes; where it fails,
-# the suite's foreground delete stalls, which fails closed. DELETE is RBAC's,
-# as for the other reservations (design 07 A6.10). There is no status
-# subresource to match.
+# the suite's foreground delete stalls, which fails closed. DELETE is RBAC's:
+# design 07 A11 extends the run-namespace and Gateway reservations to DELETE
+# and leaves this policy out. There is no status subresource to match.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -421,7 +485,8 @@ rendered as JSON in assayd-tool-admission-expected, so the two cannot drift.
 */ -}}
 # An AgentgatewayBackend's static host can name any in-cluster Service (design
 # 07 A8), so writing one is reserved to the operator and to the administrators
-# in admission.backendWriters. CREATE and UPDATE; DELETE is RBAC's (A6.10).
+# in admission.backendWriters. CREATE, UPDATE and DELETE (A11): the same
+# identities may delete one, and anyone may in a terminating namespace.
 # The status subresource is not matched: the gateway's controller writes it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -457,7 +522,8 @@ Gateway. The operator's own <agent>-serving routes are admitted.
 */ -}}
 # HTTPRoute and GRPCRoute in run namespaces are authored by the assayd operator
 # only (design 07 A8). A route in a run namespace can reach an Agent's revision
-# Service with no <agent>-auth. CREATE and UPDATE; DELETE is RBAC's (A6.10).
+# Service with no <agent>-auth. CREATE, UPDATE and DELETE (A11): only the
+# operators may delete one, except in a terminating namespace.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -473,9 +539,23 @@ spec:
     resourceRules:
       - apiGroups: ["gateway.networking.k8s.io"]
         apiVersions: ["*"]
-        operations: ["CREATE", "UPDATE"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["httproutes", "grpcroutes"]
   variables:
+    # Design 07 A11: a DELETE carries no new object, so `object` is null and
+    # the stored object (`oldObject`) is what is deleted. A DELETE in a
+    # terminating namespace is the namespace controller's teardown, and is
+    # admitted for anyone: whoever made the namespace terminate already
+    # removes everything in it.
+    - name: deleting
+      expression: "request.operation == 'DELETE'"
+    - name: released
+      expression: "variables.deleting && namespaceObject != null && has(namespaceObject.metadata.deletionTimestamp)"
+    # The garbage collector deletes a dependent whose owner went. An
+    # ownerReference hands DELETE to whoever may delete the owner, so only a
+    # writer may add one, and none survives adoption (design 07 A11).
+    - name: collected
+      expression: "variables.deleting && has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) > 0 && request.userInfo.username in ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
     - name: operator
       expression: {{ printf "request.userInfo.username in %s" (toJson $operators) | quote }}
     # What is reserved is the route's spec, labels and annotations, and
@@ -486,7 +566,7 @@ spec:
     - name: addedOwner
       expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
     - name: touched
-      expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+      expression: "variables.deleting ? !(variables.released || variables.collected) : (oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner)"
   validations:
     - expression: "!variables.touched || variables.operator"
       message: "HTTPRoute and GRPCRoute in assayd run namespaces are authored by the assayd operator only: a route in a run namespace can reach an Agent's revision Service with no <agent>-auth (design 07 A8)"
@@ -517,14 +597,15 @@ The checks cover:
   (d) an AgentgatewayPolicy whose targetRefs name an HTTPRoute matching the managed name shape
   (e) an AgentgatewayPolicy whose targetSelectors could select managed routes
 
-The policy applies only to the Gateway namespace. DELETE is RBAC's (A6.10);
-a non-operator with RBAC can still delete a managed route, and PR5 recreates it.
+The policy applies only to the Gateway namespace. Since A11 it covers DELETE
+too, judged on the stored object: only the operators may delete a managed route
+or policy, except when the Gateway namespace is terminating.
 
 The spec is built in _helpers.tpl and rendered here; the SAME helper is
 rendered as JSON in assayd-tool-admission-expected, so the two cannot drift.
 */ -}}
 # Tool-managed routes and policies in the Gateway namespace are authored by the
-# assayd operator only (design 07 A9). CREATE and UPDATE; DELETE is RBAC's.
+# assayd operator only (design 07 A9). CREATE, UPDATE and DELETE (A11).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

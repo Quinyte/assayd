@@ -62,11 +62,13 @@ func ensureAPIKeys(t *testing.T, ctx context.Context) {
 		},
 		Data: data,
 	}
-	_ = k8s.Delete(ctx, cm)
+	// The key administrator deletes it too: assayd-api-keys reserves DELETE
+	// (design 07 A11), and kind's administrator is not in system:masters.
+	_ = keyAdminClient(t).Delete(ctx, cm)
 	if err := keyAdminClient(t).Create(ctx, cm); err != nil {
 		t.Fatalf("write the API key set: %v", err)
 	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), cm) })
+	t.Cleanup(func() { _ = keyAdminClient(t).Delete(context.Background(), cm) })
 }
 
 // apiKeySetName is the key set ensureAPIKeys writes.
