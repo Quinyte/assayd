@@ -641,11 +641,40 @@ assert_060_before_upgrade() {
   PRE_UPGRADE_DIGEST=$(get_active_revision_digest)
 }
 
+# get_agent_grace_rollouts prints the upgrade-test Agent's active revision's
+# Deployment's pod grace and whether its rollout is complete. Only the active
+# revision: a revision kept for rollback is never re-rendered (design 02 A88).
+get_agent_grace_rollouts() {
+  local active
+  active=$(get_upgrade_agent_field '{.status.activeRevision}') || return 1
+  [ -n "${active}" ] || return 1
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get deploy -A \
+    -l "assayd.dev/agent=upgrade-test,assayd.dev/revision=${active}" -o json |
+    jq -er '.items | if length == 1 then .[0] else error("want one Deployment") end |
+      "\(.spec.template.spec.terminationGracePeriodSeconds)/\(
+      .status.observedGeneration == .metadata.generation and
+      (.status.updatedReplicas // 0) == .spec.replicas and
+      (.status.availableReplicas // 0) == .spec.replicas and
+      (.status.replicas // 0) == .spec.replicas)"'
+}
+
+# Design 02 A88 changed the agent pod template: its grace is now the drain
+# deadline plus 30 seconds, so the upgrade restarts every desired revision's
+# Pods once. Wait for HEAD to have re-rendered the active revision at the
+# default 5m deadline (330s) and for that rollout to finish, before judging the
+# Agent, so a probe never lands mid-restart.
+wait_for_agent_rollouts() {
+  wait_for_value "330/true" 300 get_agent_grace_rollouts \
+    || die "TEST 6 FAIL: the active revision did not roll out with HEAD's pod grace after upgrade"
+  log "    PASS: the active revision rolled out with the A88 pod grace"
+}
+
 assert_060_after_upgrade() {
   log "  asserting post-upgrade state without touching the Agent"
   wait_for_value "${IMAGE}" 60 get_operator_image \
     || die "TEST 6 FAIL: HEAD operator image not running after upgrade"
   log "    PASS: running operator is HEAD image: ${IMAGE}"
+  wait_for_agent_rollouts
   wait_for_value 'Ready/True/apikey/True' 120 get_upgrade_serving_state \
     || die "TEST 6 FAIL: Agent did not report Ready under API keys with its gate passed after upgrade"
   assert_060_gateway_probe after 401
@@ -918,13 +947,18 @@ KEYEOF
 
   # Verify effective values, not just the command lines. Only the operator
   # image and its pull policy may differ.
+  # HEAD adds one value v0.6.0 did not have: operator.drainDeadline (design 02
+  # A88), at its 5m default. It must be exactly that, and is then set aside.
+  helm --kubeconfig "${ACTIVE_KUBECONFIG}" get values assayd --all --revision 2 -o json |
+    jq -e '.operator.drainDeadline == "5m"' >/dev/null \
+    || die "TEST 6 FAIL: the upgraded release does not carry operator.drainDeadline=5m"
   for revision in 1 2; do
     helm --kubeconfig "${ACTIVE_KUBECONFIG}" get values assayd --all --revision "${revision}" -o json |
-      jq -eS 'del(.operator.image)' > "${TMPDIR_RUN}/values-${revision}.json"
+      jq -eS 'del(.operator.image) | del(.operator.drainDeadline)' > "${TMPDIR_RUN}/values-${revision}.json"
   done
   diff -u "${TMPDIR_RUN}/values-1.json" "${TMPDIR_RUN}/values-2.json" \
-    || die "TEST 6 FAIL: effective Helm values changed outside operator.image"
-  log "    PASS: effective Helm values unchanged outside operator.image"
+    || die "TEST 6 FAIL: effective Helm values changed outside operator.image and the new operator.drainDeadline"
+  log "    PASS: effective Helm values unchanged outside operator.image and the new operator.drainDeadline"
 
   # The upgraded state is judged first, as the upgrade left it. Only then is
   # the repair witness run, so a HEAD that cannot keep the existing v0.6.0

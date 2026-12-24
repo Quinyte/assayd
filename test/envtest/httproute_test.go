@@ -293,6 +293,7 @@ func TestDeletingAnAgentRevokesItsRoute(t *testing.T) {
 	if err := k8s.Delete(context.Background(), a); err != nil {
 		t.Fatalf("delete agent: %v", err)
 	}
+	confirmWithdrawal(t, r, a)
 	reconcileOnce(t, r, a)
 
 	if rt := servingRoute(t, ns, "revoked"); rt != nil {

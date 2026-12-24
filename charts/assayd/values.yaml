@@ -33,6 +33,13 @@ operator:
   # Cache TTL for "is the EvalSuite CRD installed?" check.
   evalSuiteCheckInterval: 30s
 
+  # How long teardown waits for a deleted Agent's in-flight tasks after the
+  # Gateway confirms its route withdrawn (design 02 §3.7). A Go duration from
+  # 0 to 1h; 0 turns the wait off. Agent Pods get this plus 30 seconds of
+  # termination grace, so changing it restarts every Agent's Pods once, and
+  # node drains and evictions wait that long for an Agent Pod too.
+  drainDeadline: 5m
+
   resources:
     requests:
       cpu: 100m

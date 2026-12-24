@@ -445,8 +445,8 @@ reasons:
       logs the change and nothing gates it.
     traffic: not-withdrawn
     note: >-
-      No Event is emitted, because no EventRecorder is wired. Nothing refuses a
-      revision whose card changed under it.
+      No Event is emitted: the operator's EventRecorder emits only teardown's
+      two Events. Nothing refuses a revision whose card changed under it.
 
   - reason: CardNameMismatch
     state: >-
@@ -569,6 +569,37 @@ reasons:
     note: >-
       This is the reason on the `RevisionHashCollision` condition; the same pass
       puts `RevisionHashCollision` on `Ready` and `Degraded`.
+
+  - reason: DrainDeadlineExceeded
+    state: >-
+      The Agent is being deleted, the Gateway confirmed its serving route
+      withdrawn, and a served revision's Deployment was still present at its
+      drain deadline: the operator-wide `--drain-deadline`, or that revision's
+      shortest live grace minus 30 seconds if smaller.
+    operator: >-
+      Writes `Ready=False` alone, emits one Warning Event with the same reason,
+      and continues teardown without waiting for those Pods; the kubelet ends
+      them when their grace period ends. It does not set `Degraded`. When
+      another served revision is still draining, `Draining`'s message names the
+      expired one and the Event is emitted then.
+    traffic: withdrawn
+    note: >-
+      The operator sees only that Pods had not exited, not whether a task was
+      running. The Event is the record that lasts, because the Agent is
+      released moments later (design 02 §3.7, A88).
+
+  - reason: Draining
+    state: >-
+      The Agent is being deleted, the Gateway confirmed its serving route
+      withdrawn, and the operator has deleted the revision Deployments with
+      foreground propagation; a served revision's Pods have not all exited and
+      its drain deadline has not passed.
+    operator: >-
+      Writes `Ready=False` naming the deadline, and looks again at the earliest
+      pending deadline; a Deployment's deletion also wakes it. The tool route,
+      the serving route, the Services and the material stay until the drain
+      ends.
+    traffic: withdrawn
 
   - reason: EnvSourceUnresolved
     state: >-
@@ -976,6 +1007,22 @@ reasons:
       and returns. No run namespace, workload, Service or route is created.
     traffic: not-withdrawn
     note: An Agent that reaches this reason has never had a route to withdraw.
+
+  - reason: FinalizationStalled
+    state: >-
+      The Agent has been deleting for over 2 minutes and the Gateway has not
+      confirmed its serving route withdrawn, or the API server keeps refusing
+      the rewrite that withdraws it.
+    operator: >-
+      Sets `Degraded=True` beside `Ready=False/TeardownWaiting`, emits one
+      Warning Event, keeps the finalizer and every Deployment, and requeues
+      every 30 seconds. When the withdrawal confirms, `Degraded` reads `False`,
+      reason `WithdrawalConfirmed`, and the drain starts.
+    traffic: depends
+    note: >-
+      Design 02 D9: a withdrawal that never takes effect is blocked
+      finalization, never drain expiry. The workload keeps whatever traffic the
+      Gateway still sends it, which is why the answer here is `depends`.
 
   - reason: ForeignObject
     state: >-
@@ -1932,6 +1979,15 @@ reasons:
       headless Service the operator would not delete. That is
       `RevisionServiceNotRecorded` now, because the object refused there may
       carry a stamp.
+
+  - reason: WithdrawalConfirmed
+    state: >-
+      The Agent is being deleted, it had reported FinalizationStalled, and the
+      Gateway has since confirmed its serving route withdrawn.
+    operator: >-
+      Sets `Degraded=False` and goes on with teardown: the drain, then the
+      routes, the Services and the material.
+    traffic: withdrawn
 
   - reason: WorkloadNotAvailable
     state: >-

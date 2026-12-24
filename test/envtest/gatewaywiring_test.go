@@ -156,6 +156,7 @@ func TestTeardownRevokesTheRouteBeforeItsAuthPolicy(t *testing.T) {
 	if err := k8s.Delete(ctx, a); err != nil {
 		t.Fatalf("delete agent: %v", err)
 	}
+	confirmWithdrawal(t, r, a)
 	reconcileOnce(t, r, a)
 
 	if policyExists(t, policy.GetNamespace(), policy.GetName()) != nil {
@@ -203,6 +204,7 @@ func TestTeardownLeavesAnAuthPolicyThatIsNotThisAgents(t *testing.T) {
 			if err := k8s.Delete(ctx, a); err != nil {
 				t.Fatalf("delete agent: %v", err)
 			}
+			confirmWithdrawal(t, r, a)
 			reconcileOnce(t, r, a)
 
 			if policyExists(t, foreign.GetNamespace(), foreign.GetName()) == nil {
@@ -258,6 +260,7 @@ func TestTeardownDoesNotMovePastADeleteThatHasNotHappened(t *testing.T) {
 		if err := k8s.Delete(ctx, a); err != nil {
 			t.Fatalf("delete agent: %v", err)
 		}
+		confirmWithdrawal(t, r, a)
 		reconcileOnce(t, r, a)
 
 		if log.index("HTTPRoute/"+route) < 0 {
@@ -299,6 +302,7 @@ func TestTeardownDoesNotMovePastADeleteThatHasNotHappened(t *testing.T) {
 		if err := k8s.Delete(ctx, a); err != nil {
 			t.Fatalf("delete agent: %v", err)
 		}
+		confirmWithdrawal(t, r, a)
 		reconcileOnce(t, r, a)
 
 		held := policyExists(t, policy.GetNamespace(), policy.GetName())
@@ -363,12 +367,12 @@ func TestTeardownFindsARouteTheCacheHasNotSeen(t *testing.T) {
 	if err := k8s.Create(ctx, policy); err != nil {
 		t.Fatalf("plant the -auth policy: %v", err)
 	}
-	r.Reader = k8s
-	r.Client = &staleRoutes{Client: log}
-
 	if err := k8s.Delete(ctx, a); err != nil {
 		t.Fatalf("delete agent: %v", err)
 	}
+	confirmWithdrawal(t, r, a)
+	r.Reader = k8s
+	r.Client = &staleRoutes{Client: log}
 	reconcileOnce(t, r, a)
 
 	if servingRoute(t, a.Namespace, a.Name) != nil {
@@ -425,6 +429,7 @@ func TestTeardownDeletesOnlyThePolicyItInspected(t *testing.T) {
 	if err := k8s.Delete(ctx, a); err != nil {
 		t.Fatalf("delete agent: %v", err)
 	}
+	confirmWithdrawal(t, r, a)
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err == nil {
 		t.Error("teardown deleted a policy it had not inspected, or reported success without deleting")
 	}

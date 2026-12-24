@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -195,6 +196,20 @@ type AgentReconciler struct {
 	// installed Agent CRD keeps the eval record. Zero means
 	// DefaultEvalRecordCheckTTL.
 	EvalRecordCheckTTL time.Duration
+	// DrainDeadline bounds how long teardown waits for a served revision's
+	// Pods to exit after the Gateway confirms the route withdrawn (design 02
+	// §3.7, A88). The pod template's grace is this plus 30 seconds. Zero turns
+	// the wait off; the operator binary sets `--drain-deadline`, whose default
+	// is DefaultDrainDeadline.
+	DrainDeadline time.Duration
+	// Recorder emits teardown's two Warning Events, DrainDeadlineExceeded and
+	// FinalizationStalled. Nil emits none.
+	Recorder events.EventRecorder
+	// DrainClock is teardown's clock for the drain deadline and the stall
+	// bound. Nil is time.Now; a test sets it to move past either without
+	// waiting, since the API server stamps the timestamps both are measured
+	// from.
+	DrainClock func() time.Time
 
 	installMu  sync.Mutex
 	installUID string
@@ -212,6 +227,9 @@ type AgentReconciler struct {
 	keySourcePruneLogged sync.Map
 	// evalRecord caches the schema check's last answer (design 16 §1.1 step 11).
 	evalRecord evalRecordCheck
+	// drainEvents holds the teardown Events this process has emitted, so each
+	// is emitted once per change of reason (design 02 §3.7).
+	drainEvents sync.Map
 }
 
 // NewAgentReconciler builds a reconciler with its dependencies stated, so that
@@ -304,6 +322,9 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // (design 16 §1.1); it never lists or watches suites, and never writes one.
 // +kubebuilder:rbac:groups=assayd.dev,resources=evalsuites,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// Teardown judges each served revision by the shortest grace among the
+// ReplicaSets its Deployment owns (design 02 §3.7, A88): read-only, live.
+// +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=get;list
 // HTTPRoutes, in the run namespace, attaching to the assayd Gateway.
 //
 // Design 07 A5.7's RBAC table lists none of the gateway kinds and says so —
@@ -360,6 +381,7 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // cluster, green in envtest, which runs as admin (design 07 A5.7).
 // +kubebuilder:rbac:groups="",resources=configmaps;secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // A42/A60: the operator creates, labels and — when the last Agent of a source
 // namespace goes — deletes run namespaces. RBAC cannot bound a dynamic name, so
 // every write verb here is cluster-wide; the code writes only to a namespace
@@ -1212,7 +1234,7 @@ func (r *AgentReconciler) phaseCard(ctx context.Context, logger logr.Logger, age
 					fmt.Sprintf("revision %s now serves a different card: digest %s, was %s. "+
 						"The new card is valid and the revision keeps serving; a card change "+
 						"without a spec change is the agent redescribing itself, which nothing "+
-						"gates. No event is emitted — no EventRecorder is wired (§5)",
+						"gates. No event is emitted: the operator emits only teardown's two Events (§5)",
 						desired, card.Digest[:12], prev.Digest[:12]))
 			default:
 				conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionTrue, "CardValidated",
@@ -2402,7 +2424,7 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 					// here so read-back matches and the PodSpec can be compared
 					// exactly; unset, each was a hole rather than a default.
 					RestartPolicy:                 corev1.RestartPolicyAlways,
-					TerminationGracePeriodSeconds: ptr(int64(30)),
+					TerminationGracePeriodSeconds: ptr(PodGraceSeconds(r.DrainDeadline)),
 					DNSPolicy:                     corev1.DNSClusterFirst,
 					SchedulerName:                 corev1.DefaultSchedulerName,
 					Containers: []corev1.Container{{
@@ -2834,27 +2856,11 @@ func isRevisionWorkload(agent *assaydv1alpha1.Agent, d *appsv1.Deployment) bool 
 // are implemented; the rest are named here so that adding them is an edit to a
 // stated sequence rather than a rediscovery of it.
 func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Agent) (ctrl.Result, error) {
-	// TODO(design 03/06/05): drain traffic to weight 0 respecting taskTimeout,
-	// revoke the gateway resources nothing emits yet (Backends, the other policy
-	// concerns) in reverse apply order, deactivate (never delete) the
-	// agent-actor OAuth client, GC directory entries.
+	// TODO(design 03/06/05): revoke the gateway resources nothing emits yet
+	// (Backends, the other policy concerns) in reverse apply order, deactivate
+	// (never delete) the agent-actor OAuth client, GC directory entries.
 	if !containsString(agent.Finalizers, Finalizer) {
 		return ctrl.Result{}, nil
-	}
-
-	// Design 30: tool route teardown runs FIRST, BEFORE the run-namespace switch
-	// and outside the gateway.enabled guard, using status.toolPolicy coordinates.
-	// Route first; verify live absence before deleting the policy. An absent CRD
-	// is skipped; a failed read is retried.
-	if agent.Status.ToolPolicy != nil && agent.Status.ToolPolicy.RouteName != "" {
-		waiting, err := r.revokeToolRoute(ctx, agent)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if waiting != "" {
-			return ctrl.Result{RequeueAfter: teardownPendingRequeue},
-				r.reportTeardownWaiting(ctx, agent, waiting)
-		}
 	}
 
 	// Nothing here goes with an ownerReference: workloads and material live in
@@ -2865,30 +2871,28 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 	runNS := RunNamespaceName(agent.Namespace)
 	var run corev1.Namespace
 	switch err := r.Get(ctx, types.NamespacedName{Name: runNS}, &run); {
-	case apierrors.IsNotFound(err):
-		// Nothing to collect; the binding, if any, is the handler's.
-	case err != nil:
+	case err != nil && !apierrors.IsNotFound(err):
 		return ctrl.Result{}, fmt.Errorf("read run namespace %s: %w", runNS, err)
-	case run.DeletionTimestamp.IsZero():
-		// The route goes FIRST, and the order is the point: §3.7 revokes gateway
-		// routes in reverse apply order, so traffic stops arriving before the
-		// workload it was arriving at disappears. It is not a drain — draining
-		// to weight 0 while honouring taskTimeout is still owed, and the TODO
-		// above still names it.
-		//
-		// Guarded on the declared gateway, and not for symmetry: a disabled
-		// install has no reason to carry the Gateway API CRDs, the List would
-		// fail with a no-matching-kind error, and a finalizer that returns an
-		// error never releases — every Agent in the cluster would become
-		// undeletable the moment someone tried.
-		//
-		// The route's `-auth` policy goes after it, and only once the route is
-		// gone (design 03 §3.3, step 5). Nothing else is torn down while either
-		// delete is pending, so, while the run namespace is live, the route
-		// never outlives its policy and the workload never outlives its route.
-		// A run namespace that is itself being deleted does not reach this
-		// branch, and the namespace controller removes both in no order this
-		// sets.
+	case err == nil && run.DeletionTimestamp.IsZero():
+		// Withdraw and drain FIRST (design 02 §3.7, A88): the serving route
+		// loses its backends, the Gateway confirms it, and the served
+		// revisions drain under the deadline. Only then does anything else go,
+		// so a task in flight keeps its tool route, its Service and its path
+		// to the Pod until it ends or the deadline passes.
+		if res, done, err := r.withdrawAndDrain(ctx, agent, runNS); err != nil || !done {
+			return res, err
+		}
+		// Design 30: the tool route, after the drain. Route first; verify live
+		// absence before deleting the policy.
+		if res, done, err := r.finalizeToolRoute(ctx, agent); err != nil || !done {
+			return res, err
+		}
+		// The serving route, and its `-auth` policy only once the route is
+		// gone (design 03 §3.3, step 5). Guarded on the declared gateway: a
+		// disabled install has no reason to carry the Gateway API CRDs, the
+		// List would fail with a no-matching-kind error, and a finalizer that
+		// returns an error never releases. Nothing else is torn down while
+		// either delete is pending, so the route never outlives its policy.
 		if r.Gateway.Enabled {
 			waiting, err := r.revokeGateway(ctx, agent, runNS)
 			if err != nil {
@@ -2897,15 +2901,6 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 			if waiting != "" {
 				return ctrl.Result{RequeueAfter: teardownPendingRequeue},
 					r.reportTeardownWaiting(ctx, agent, waiting)
-			}
-		}
-		owned, err := r.ownedWorkloads(ctx, agent, runNS)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		for i := range owned {
-			if err := r.Delete(ctx, &owned[i]); err != nil && !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, fmt.Errorf("delete workload %s: %w", owned[i].Name, err)
 			}
 		}
 		ownedSvc, err := r.ownedServices(ctx, agent, runNS)
@@ -2920,6 +2915,14 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 		if err := r.deleteMaterial(ctx, agent, runNS,
 			client.MatchingLabels{MaterialAgentUIDLabel: string(agent.UID)}); err != nil {
 			return ctrl.Result{}, err
+		}
+	default:
+		// The run namespace is absent or terminating: the namespace controller
+		// ends everything in it, in no order this sets, and there is nothing
+		// to drain. The tool route lives outside it (design 30), so it is
+		// still revoked here.
+		if res, done, err := r.finalizeToolRoute(ctx, agent); err != nil || !done {
+			return res, err
 		}
 	}
 	if err := r.collectPreA42Leftovers(ctx, agent); err != nil {
@@ -2936,7 +2939,26 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 	if err := r.Patch(ctx, agent, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return ctrl.Result{}, fmt.Errorf("release finalizer on %s/%s: %w", agent.Namespace, agent.Name, err)
 	}
+	r.forgetDrainEvents(agent.UID)
 	return ctrl.Result{}, nil
+}
+
+// finalizeToolRoute revokes design 30's tool route from status.toolPolicy's
+// coordinates, outside the gateway.enabled guard. An absent CRD is skipped; a
+// failed read is retried.
+func (r *AgentReconciler) finalizeToolRoute(ctx context.Context, agent *assaydv1alpha1.Agent) (ctrl.Result, bool, error) {
+	if agent.Status.ToolPolicy == nil || agent.Status.ToolPolicy.RouteName == "" {
+		return ctrl.Result{}, true, nil
+	}
+	waiting, err := r.revokeToolRoute(ctx, agent)
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
+	if waiting != "" {
+		return ctrl.Result{RequeueAfter: teardownPendingRequeue}, false,
+			r.reportTeardownWaiting(ctx, agent, waiting)
+	}
+	return ctrl.Result{}, true, nil
 }
 
 func (r *AgentReconciler) writeStatus(ctx context.Context, agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentStatus) error {
@@ -3237,10 +3259,11 @@ func removeString(xs []string, s string) []string {
 //
 // The cap is not free. Design 02 §3.3 promises the abandoned revision is
 // "appended to status.supersededCandidates AND emitted as an event" — status
-// being the convenience and the event the durable record. No EventRecorder is
-// wired yet, so past the cap the record is GONE rather than relocated. Stated
-// plainly rather than justified by a mechanism that does not exist; wiring the
-// recorder is what makes the cap harmless.
+// being the convenience and the event the durable record. The EventRecorder
+// A88 wired emits only teardown's two Events, so past the cap the record is
+// GONE rather than relocated. Stated plainly rather than justified by a
+// mechanism that does not exist; emitting this event is what makes the cap
+// harmless.
 func appendSuperseded(list []string, rev string) []string {
 	if rev == "" || containsString(list, rev) {
 		return list
