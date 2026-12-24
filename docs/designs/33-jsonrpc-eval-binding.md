@@ -1,7 +1,7 @@
 # Design 33: evals over A2A's JSON-RPC binding
 
 - **Status**: **not approved** — proposed 2026-12-24, awaiting the owner. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
-- **Phase**: P1 · **Size**: S · **Date**: 2026-12-24
+- **Phase**: P1 · **Size**: S · **Date**: 2026-12-24 · **Issue**: [#337](https://github.com/Quinyte/assayd/issues/337)
 - **Track**: ADR-0036 item 2. Design 16 is frozen (item 3), so this is its own page. ADR-0036 Amendment 2, proposed with it, puts it in scope.
 - **Charter**: slow plane only. No pod, primitive, CRD field or dependency is added.
 
@@ -55,9 +55,9 @@ Each row is mutation-checked. "Held" alone proves nothing, because today's opera
 
 - **Unit**: the selection order; each refusal on a JSON-RPC entry; the path kept as written; the two bindings told apart for every admitted path; the request bytes; every envelope fault; an `error` with status `200`; a failed task; good and bad answers; and that today's request and scoring, against a JSON-RPC server, do not pass.
 - **envtest**: a JSON-RPC-only candidate is promoted on good answers, and held for `Mismatch`, `ProtocolError` and `TaskNotCompleted`. A restarted controller resumes on the recorded binding **although the card now declares the other one**, in both directions.
-- **e2e, on kind and k3d**: `test/responder` in a JSON-RPC-only mode, one good revision and one bad.
+- **e2e, on k3d**: `test/responder` in a JSON-RPC-only mode, one good revision and one bad. The kind lane runs no responder test (design 02 §5).
 - **Existing rows** that use a JSON-RPC-only card as the unusable one, design 16's exempt-`Lock` row among them, move to a gRPC-only card. That row's "for example only a JSON-RPC 1.0 interface" is superseded here. All other `HTTP+JSON` rows pass unchanged.
-- **Against ADK**: the client's own code against a running ADK server, recorded in the research note. ADK in CI is separate work, and has no issue yet.
+- **Against ADK**: the client's own code against a running ADK server, recorded in the research note. ADK in CI is separate work ([#338](https://github.com/Quinyte/assayd/issues/338)).
 
 ## 6. For the owner
 
