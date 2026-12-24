@@ -1,10 +1,9 @@
 apiVersion: v2
 name: assayd
 description: >-
-  A Kubernetes-native platform for governed AI agents. This chart is the
-  umbrella; today it installs only the agent-operator, because that is the only
-  component that exists. Subcharts (agentgateway, SPIRE, NATS, Postgres,
-  Zitadel, OpenObserve) arrive with the designs that bind them.
+  A small Kubernetes operator for A2A agents. It holds a new agent version until
+  it passes its evals, and turns the same Agent spec into gateway access and
+  tool policy.
 type: application
 
 # Chart version IS the platform version (design 07 §4). The appVersion is the
@@ -14,5 +13,32 @@ appVersion: "0.1.0"
 
 kubeVersion: ">=1.33.0-0"
 
-keywords: [agents, a2a, mcp, operator]
+keywords: [agents, ai-agents, a2a, mcp, evals, agentgateway, operator]
 home: https://github.com/Quinyte/assayd
+sources: [https://github.com/Quinyte/assayd]
+
+# Read by Artifact Hub, which refuses to index a version whose annotations do not
+# parse, and never indexes a published version again.
+# https://artifacthub.io/docs/topics/annotations/helm/
+annotations:
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/operator: "true"
+  artifacthub.io/crds: |
+    - kind: Agent
+      version: v1alpha1
+      name: agents.assayd.dev
+      displayName: Agent
+      description: A container that speaks A2A, with its optional eval gate, access and tool grants.
+    - kind: EvalSuite
+      version: v1alpha1
+      name: evalsuites.assayd.dev
+      displayName: EvalSuite
+      description: The cases a gated Agent's candidate revision must pass before it takes traffic.
+  artifacthub.io/links: |
+    - name: What assayd does and does not do today
+      url: https://github.com/Quinyte/assayd/blob/main/docs/status.md
+    - name: Install guide
+      url: https://github.com/Quinyte/assayd/blob/main/docs/install.md
+    - name: support
+      url: https://github.com/Quinyte/assayd/issues
