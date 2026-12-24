@@ -89,3 +89,10 @@ Each row runs through the operator's own policy and the real controller, in `tes
 - `ToolPolicyApplied=True` is still a control-plane report, not proof that every proxy applied the policy.
 
 **Reusable for Agent-to-Agent identity** (its own design, later): the per-Agent ServiceAccount, the key re-read, and the issuer, subject and audience rule. That design needs a token for the called Agent's audience, and a way to say which Agents may call.
+
+## 8. Amendments
+
+**A1 (2026-12-24, from the code review of #359).** §4 as written promised two bounds that a stopped pass does not keep. A pass stops early while a referenced ConfigMap or Secret of the current spec cannot be resolved, and before A1 it then left an opted-in Agent's old keys in place for as long as that lasted.
+- **Key rotation:** the pass over the recorded publication now compares the policy's keys with the last good read, and withdraws the route when they differ. The route comes back once a full pass can publish the new keys. A removed key still stays trusted while the operator is down, or cannot read the keys or the tool admission authority.
+- **Promotion:** the old unchecked route also stays open while the current spec cannot be resolved after the switch. `ToolPolicyApplied` then stays `True` and says `the caller is not checked`.
+- **Publishing:** the note that the keys are not fresh is added by a full pass only.

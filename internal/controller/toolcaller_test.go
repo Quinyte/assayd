@@ -113,7 +113,7 @@ func TestResolveToolCaller(t *testing.T) {
 	replaced := recorded.DeepCopy()
 	replaced.SetUID("another-uid")
 
-	const stale = "cannot be read now"
+	const stale = "no fresh read"
 	for _, tc := range []struct {
 		name     string
 		binding  *assaydv1alpha1.ToolBinding

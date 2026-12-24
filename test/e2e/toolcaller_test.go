@@ -277,6 +277,7 @@ func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
 		})
 		f.settles(t, ctx, callerA, otherAgent(), 200, "with Allow in place of Require, a Gateway-level Allow admits another Agent")
 		restore()
+		f.settles(t, ctx, callerA, otherAgent(), 403, "with Require back, beside the same Gateway-level Allow, another Agent")
 		removeAllow()
 
 		// callerc's token check is still the other policy's: the cluster's own

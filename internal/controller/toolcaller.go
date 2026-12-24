@@ -102,9 +102,6 @@ func callerKeysIn(policy *unstructured.Unstructured) ToolCallerKeySet {
 	provider, _ := providers[0].(map[string]any)
 	issuer, _, _ := unstructured.NestedString(provider, "issuer")
 	jwks, _, _ := unstructured.NestedString(provider, "jwks", "inline")
-	if issuer == "" || jwks == "" {
-		return ToolCallerKeySet{}
-	}
 	return ToolCallerKeySet{Issuer: issuer, JWKS: jwks}
 }
 
@@ -146,7 +143,7 @@ func (r *AgentReconciler) resolveToolCaller(agent *assaydv1alpha1.Agent, runNS s
 	account := ToolCallerAccountName(agent.Name)
 	report := fmt.Sprintf("only ServiceAccount %s/%s may call", runNS, account)
 	if !current {
-		report += "; the cluster's token keys cannot be read now, so the last ones read stay in use"
+		report += "; the operator has no fresh read of the cluster's token keys, so the last ones stay in use"
 	}
 	return toolCaller{
 		check: &ToolCallerCheck{

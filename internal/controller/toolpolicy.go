@@ -360,9 +360,9 @@ func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1
 	if !needsRevocation {
 		// Reversible drift withdraws now, but only Hook B may repair the
 		// policy or replace the publication record after confirmation.
-		intact, callerChecked, err := r.recordedToolPolicyIntact(ctx, agent, tp)
+		intact, callerKeys, err := r.recordedToolPolicyIntact(ctx, agent, tp)
 		if intact && err == nil {
-			return r.checkRecordedToolForwarding(ctx, agent, tp, callerChecked, conds)
+			return r.checkRecordedToolForwarding(ctx, agent, tp, callerKeys, conds)
 		}
 		if _, withdrawErr := r.holdToolPolicyUntilWithdrawn(ctx, tp); withdrawErr != nil {
 			return errors.Join(err, withdrawErr)
@@ -698,8 +698,8 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	caller, ok := r.resolveToolCaller(agent, runNS, binding, status.ToolPolicy, existingPolicy)
 	if !ok {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolCallerKeysUnavailable,
-			"callerAuth is set and the operator has not been able to read the cluster's token issuer and keys, "+
-				"so this Agent has no tool route; the operator logs carry the error")
+			"callerAuth is set and the operator has not read the cluster's token issuer and keys yet, "+
+				"so this Agent has no tool route; if this lasts, the operator logs carry the error")
 		// The key reader wakes this Agent when it reads them.
 		_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
 		return false, err

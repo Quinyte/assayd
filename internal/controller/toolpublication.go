@@ -31,24 +31,25 @@ func toolPolicySpecChecksum(spec any) (string, error) {
 
 // recordedToolPolicyIntact verifies the previously published policy without
 // depending on access to candidate material or on a current Gateway report. It
-// also says whether that policy checks who calls: the recorded policy answers
-// that while a held candidate or a rollback makes the spec say something else.
-func (r *AgentReconciler) recordedToolPolicyIntact(ctx context.Context, agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus) (intact, callerChecked bool, _ error) {
+// also returns the keys that policy checks callers with, the zero value if it
+// checks none: the recorded policy answers that while a held candidate or a
+// rollback makes the spec say something else.
+func (r *AgentReconciler) recordedToolPolicyIntact(ctx context.Context, agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus) (intact bool, callerKeys ToolCallerKeySet, _ error) {
 	policy := NewAgentgatewayPolicy()
 	key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.PolicyName}
 	if err := r.reader().Get(ctx, key, policy); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, false, nil
+			return false, ToolCallerKeySet{}, nil
 		}
-		return false, false, fmt.Errorf("read recorded tool policy %s: %w", key, err)
+		return false, ToolCallerKeySet{}, fmt.Errorf("read recorded tool policy %s: %w", key, err)
 	}
 	checksum, err := toolPolicySpecChecksum(policy.Object["spec"])
 	if err != nil {
-		return false, false, fmt.Errorf("fingerprint recorded tool policy %s: %w", key, err)
+		return false, ToolCallerKeySet{}, fmt.Errorf("fingerprint recorded tool policy %s: %w", key, err)
 	}
 	return policy.GetUID() == tp.PolicyUID && policy.GetDeletionTimestamp() == nil &&
 			policy.GetLabels()[LabelAgentUID] == string(agent.UID) && checksum == tp.PolicySpecChecksum,
-		callerKeysIn(policy) != (ToolCallerKeySet{}), nil
+		callerKeysIn(policy), nil
 }
 
 // toolGatewayCanReport uses the parent named by the recorded route. An
@@ -81,7 +82,7 @@ func (r *AgentReconciler) toolGatewayCanReport(ctx context.Context, route *gatew
 // checkRecordedToolForwarding checks the live route before candidate material
 // is resolved. Staging repeats the conflict check against its own intended route.
 func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent,
-	tp *assaydv1alpha1.ToolPolicyStatus, callerChecked bool, conds *conditionSet,
+	tp *assaydv1alpha1.ToolPolicyStatus, callerKeys ToolCallerKeySet, conds *conditionSet,
 ) error {
 	key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
 	var route gatewayv1.HTTPRoute
@@ -105,6 +106,17 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 			"the published tool route differs from its recorded forwarding spec; withdrawing before repair")
 		_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
 		return err
+	}
+	callerChecked := callerKeys != (ToolCallerKeySet{})
+	// A key the cluster no longer trusts must not outlive its re-read behind a
+	// candidate that cannot be resolved (design 32 A1).
+	if callerChecked && r.ToolCallerKeys != nil {
+		if keys, _ := r.ToolCallerKeys.Current(); keys != (ToolCallerKeySet{}) && keys != callerKeys {
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending,
+				"the cluster's token issuer or keys changed; the tool route is withdrawn until its policy has the new ones")
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
+			return err
+		}
 	}
 	gw, err := r.getGateway(ctx)
 	if err != nil {

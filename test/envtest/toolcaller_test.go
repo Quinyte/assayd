@@ -372,7 +372,7 @@ func TestOptingInWithoutKeysWithdrawsTheUncheckedRoute(t *testing.T) {
 // its keys may be old. New keys replace it by way of a withdrawal.
 func TestACheckedRouteSurvivesUnreadableKeys(t *testing.T) {
 	a, r := callerAgent(t, "caller-stale")
-	const stale = "the cluster's token keys cannot be read now"
+	const stale = "no fresh read of the cluster's token keys"
 	route := toolRouteExists(t, a.Namespace, a.Name)
 	policy := toolPolicyExists(t, a.Namespace, a.Name)
 	for name, keys := range map[string]controller.ToolCallerKeys{
@@ -489,6 +489,30 @@ func TestAnOverridingAuthorizationWithdrawsWithAnUnresolvedCandidate(t *testing.
 	reconcileOnce(t, r, a)
 	if toolsForward(t, a) {
 		t.Error("an unresolved candidate kept the route forwarding beside a policy that removes its caller check")
+	}
+}
+
+// The same early pass must also notice that the cluster's keys changed: a removed
+// key would otherwise stay trusted for as long as the candidate is unresolved.
+func TestAKeyChangeWithdrawsWithAnUnresolvedCandidate(t *testing.T) {
+	a, r := callerAgent(t, "caller-keys-early")
+	mustEdit(t, a, func(a *assaydv1alpha1.Agent) {
+		a.Spec.Runtime.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "missing-for-caller-keys"},
+		}}}
+	})
+	reconcileOnce(t, r, a)
+	if !toolsForward(t, a) {
+		t.Fatal("setup: the unresolved candidate alone withdrew the route")
+	}
+	r.ToolCallerKeys = callerKeys("two")
+	reconcileOnce(t, r, a)
+	if toolsForward(t, a) {
+		t.Error("the route still trusts a key that the cluster no longer has")
+	}
+	c := condIs(t, a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, controller.ReasonToolPolicyPending)
+	if !strings.Contains(c.Message, "keys changed") {
+		t.Errorf("message %q does not say that the keys changed", c.Message)
 	}
 }
 

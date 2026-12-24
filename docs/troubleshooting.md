@@ -251,7 +251,7 @@ kubectl -n "${NS:?}" get agent "${AGENT:?}" \
   -o jsonpath='{range .status.conditions[?(@.type=="ToolPolicyApplied")]}{.status} {.reason}: {.message}{"\n"}{end}'
 ```
 
-- **The message says `the caller is not checked`** although you set the field: the API server has the older Agent CRD and dropped it. Apply the CRDs, then set the field again.
-- **`ToolCallerKeysUnavailable`:** the operator has not been able to read the cluster's token issuer and public keys. The message has the error. Check that the operator's ClusterRole still allows `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`.
+- **The message says `the caller is not checked`** although you set the field: first check that the revision with the field is the one serving. The message describes the serving revision, so it stays while the new one waits for its evals, or while `spec.release` pins an older one. If it is serving, look for `callerAuth` in `kubectl get agent -o yaml`. If it is gone, the API server has the older Agent CRD and dropped it. Apply the CRDs, then set the field again.
+- **`ToolCallerKeysUnavailable`:** the operator has not read the cluster's token issuer and public keys yet. If it lasts more than a minute, the operator's logs carry the error. Check that the operator's ClusterRole still allows `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`.
 - **`ToolPolicyOverridden`:** another `AgentgatewayPolicy` on the Gateway, its `tools` listener or this route sets `strategy.inheritance: Override` with an authorization rule, which can remove the check. Remove it or change it to the default inheritance.
 - **`Ready=False` with `ToolCallerServiceAccountNotOwned`:** a ServiceAccount named `assayd-agent-<name>` was already in the run namespace. The operator does not take it over. Check who made it, delete it, and the operator makes its own within a minute.

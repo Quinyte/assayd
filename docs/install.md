@@ -867,7 +867,7 @@ The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run 
 - **It protects one Agent's route, not the MCP server.** If an Agent without `callerAuth` uses the same Backend, its route is still open to any Pod.
 - **It does not stop an agent going around the gateway** ([#296](https://github.com/Quinyte/assayd/issues/296)), or say which user an agent acts for.
 - **It starts after the switch, not with it.** Agent traffic moves to the new revision first, and the unchecked tool route is replaced on a later pass.
-- **Changing the cluster's signing keys interrupts the Agent's tools briefly.** The operator re-reads the keys every 60 seconds and publishes the route again when they change. A key removed from the cluster stays trusted until then, and for as long as the operator is down. API servers that serve different keys during a change can make this repeat until they agree.
+- **Changing the cluster's signing keys interrupts the Agent's tools briefly.** The operator re-reads the keys every 60 seconds and publishes the route again when they change. A key removed from the cluster stays trusted until then. It also stays trusted for as long as the operator is down, or cannot read the keys or the tool admission authority. API servers that serve different keys during a change can make this repeat until they agree.
 - **It does not survive a downgrade.** Operator 0.8.0 ignores the field and publishes the route without the check.
 - `ToolPolicyApplied=True` is still a control-plane report. It does not prove that every proxy applied the policy.
 
