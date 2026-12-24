@@ -97,7 +97,7 @@ func newPathA() pathAData {
 }
 
 func pathABootstrapRecipes() []recipeSpec {
-	const apiCRDs = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml"
+	const apiCRDs = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.1/standard-install.yaml"
 	const agwChart = "oci://ghcr.io/agentgateway/charts/"
 	const agwVersion = "1.8.1"
 	kubectl := func(args ...string) []string { return append([]string{"kubectl", "--context", contextArg}, args...) }
