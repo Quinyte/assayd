@@ -49,8 +49,8 @@ type mcpBuildInput struct {
 // Exact reviewed checkout bytes, not pins obtained from the tag, builder or
 // caller. Dockerfile changes (including the two base digests) need review too.
 var mcpInputs = [...]mcpBuildInput{
-	{"go.mod", "sha256:4b73235a5be22e5947216e93631591662ff565cef39601708895722e173bfb86"},
-	{"go.sum", "sha256:f4bc1ce9bd4f80fc31c566fa65b62ce9c218478a68cfa99f757d50e1a9d174a2"},
+	{"go.mod", "sha256:28f4155f868123214f2134f9a8259f4950d2e6b90dec5b29206db359b14b6f96"},
+	{"go.sum", "sha256:12cc09f226ed59076b44a5e358fe586c67642fc4152ddc29e6c939445b2d4505"},
 	{mcpDockerfile, "sha256:ea13992c111702996ca9d5124cd9dd2d00b65251fc08d68f166d431448b767b8"},
 	{"test/mcpserver/main.go", "sha256:c1e44295f99baedd7d2b2f19d89eb10cfd89367b7fbf83e8b909c13b181355d0"},
 }
