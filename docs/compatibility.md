@@ -18,7 +18,7 @@ v0.7.0 changes no CRD schema: its `crds/` are byte-identical to v0.6.0's. It doe
 | Gateway | Optional and off by default. v0.8.0 was tested with standard Gateway API **v1.6.3** and agentgateway **1.8.1**. `main` and the install guide have since moved to Gateway API **v1.7.1**, with agentgateway unchanged. These are test pins, not a guarantee about other combinations. Install the gateway controller and its CRDs separately; see [install prerequisites](install.md#prerequisites). The agentgateway contract checks (`make conformance-cluster`) run in CI weekly and on pull requests that change the pins. |
 | Ingress NetworkPolicy | Opt-in. Enforcement depends on the CNI: k3d verifies it, and kind's default CNI leaves it unverified. Policies are additive. assayd's policy does not restrict egress, and assayd writes no egress policy; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd). |
 | Operator artifact | The release workflow builds Linux amd64 and arm64 and pins the published chart to the image digest. It verifies its own signatures against the exact tag identity. Verify the published artifacts with the [supply-chain procedure](supply-chain.md#verify-a-release). |
-| kagent | One manually governed route was measured with kagent **v1.0.1** and Substrate **v1.0.0**. This is not external Agent registration or revision gating. See the [kagent guide](guides/kagent.md). |
+| kagent | One manually governed route was measured with kagent **v1.1.1** and Substrate **v1.1.0**, on Kubernetes 1.35 and 1.37. This is not external Agent registration or revision gating. See the [kagent guide](guides/kagent.md). |
 
 ## Admission
 
