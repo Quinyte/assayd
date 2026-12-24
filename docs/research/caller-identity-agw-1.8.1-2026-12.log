@@ -1,0 +1,119 @@
+=== run: admission
+## no control: v0.8 shape (tool list only)
+no token, no check configured                                  '200' ok
+agent-b, no check configured                                   ('200', ['echo_text']) ok
+## the check on
+agent-a, right audience                                        ('200', ['echo_text']) ok
+agent-a calls allowed tool                                     ('200', True) ok
+agent-a calls unlisted tool                                    False ok
+no token, from agent-a Pod                                     '401' ok
+other SA same namespace, same audience                         '403' ok
+same SA name, other namespace                                  '403' ok
+agent-a's token for another audience                           '401' ok
+API-server-audience token for agent-a                          '401' ok
+not a token                                                    '401' ok
+unknown kid                                                    '401' ok
+real kid, wrong key                                            '401' ok
+agent-a token copied off the Pod (bearer)                      '200' ok
+agent-b cannot use agent-a's session id                        '403' ok
+## no-token request with a session id of agent-a
+no token + live session                                        '401' ok
+## upstream never sees the token
+authorization header reached the MCP server on any call        False ok
+## controls: remove one part, the refusal must go away
+no subject rule: agent-b                                       '200' ok
+permissive, no rule: no token                                  '200' ok
+permissive WITH rule: no token                                 '403' ok
+permissive WITH rule: agent-b                                  '403' ok
+route expects other audience: agent-a right token              '401' ok
+  and its wrong-aud token                                      '200' ok
+same rule as Allow: agent-a / agent-b                          ('200', '403') ok
+
+=== run: limits, expiry, key sets
+without check: 6 calls by agent-b                              [('200', True), ('200', True), ('200', True), ('200', False), ('200', False), ('200', False)]
+without check: then agent-a 4 calls (3 allowed)                [('200', False), ('200', False), ('200', False), ('200', False)]
+with check: 6 calls by agent-b                                 [('403', False), ('403', False), ('403', False), ('403', False), ('403', False), ('403', False)]
+with check: then agent-a 4 calls (3 allowed)                   [('200', True), ('200', True), ('200', True), ('200', False)]
+## expiry, signed with a key the route trusts
+valid for an hour                                              '200' ok
+expired 10s ago                                                '200'
+expired 30s ago                                                '200'
+expired 50s ago                                                '200'
+expired 58s ago                                                '200'
+expired 62s ago                                                '401' ok
+expired 70s ago                                                '401' ok
+expired 90s ago                                                '401' ok
+expired 3600s ago                                              '401' ok
+no exp claim                                                   '401' ok
+no aud claim                                                   '401' ok
+no iss                                                         '401' ok
+other issuer                                                   '401' ok
+no sub                                                         '403' ok
+not valid for another 30s / 90s (nbf)                          ('200', '401')
+aud lists two audiences incl. ours                             '200' ok
+sub is a prefix match of ours                                  '403' ok
+## key rotation, by config reload, no restart
+old key only: old,new                                          ('200', '401') ok
+both keys: old,new                                             ('200', '200') ok
+new key only: old,new                                          ('401', '200') ok
+proxy never restarted                                          True ok
+## requests in flight while the key set changes
+old-key requests over 20 key-set changes                       {'200': 796}
+
+=== run: competing policies
+## beside another policy
+ours alone                                                     {'right_a': '200', 'agent_b': '403', 'none': '401'}
+Gateway-level Allow true + our Require                         {'right_a': '200', 'agent_b': '403', 'none': '401'}
+Gateway-level Allow true + our rule as Allow                   {'right_a': '200', 'agent_b': '200', 'none': '401'}
+2nd route policy, Allow true + our Require                     {'right_a': '200', 'agent_b': '403', 'none': '401'}
+Gateway-level permissive token check + ours                    {'right_a': '200', 'agent_b': '403', 'none': '401'}
+two route policies set the token check, ours first             {'right_a': '200', 'agent_b': '403', 'none': '401', 'foreign_issuer_same_sub': '401'}
+two route policies set the token check, foreign first          {'right_a': '401', 'agent_b': '401', 'none': '401', 'foreign_issuer_same_sub': '403'}
+same tie, rule on subject only (no issuer)                     {'right_a': '401', 'agent_b': '401', 'none': '401', 'foreign_issuer_same_sub': '200'}
+tie mentioned in proxy log: False
+Gateway-phase token check + ours                               {'right_a': '401', 'agent_b': '401', 'none': '401'}
+
+=== run: deleted Pod, file, a real token's expiry
+Gateway-phase token check + ours: right agent                  '401'
+no runAsUser set, uid 100
+-rw-r--r--    1 root     root          1089 Dec 24 18:49 /var/run/assayd/right
+
+second Pod, same SA: gateway / API server review               ('200', True)
+after the Pod is deleted: gateway / API server review          ('200', True)
+seconds left on that token                                     3593
+## a real token, left to expire
+age 313s, -286s past expiry: copied token, file in the Pod     ('200', '200')
+age 661s, 61s past expiry: copied token, file in the Pod       ('401', '200')
+kubelet replaced the file when the old token was (s)           520
+
+=== run: API server, deleted Pod, a real signing-key rotation
+our token used against the Kubernetes API                      '401' ok
+control: API-audience token                                    '200'
+deleted Pod: API server review by second                       [(0, False)]
+deleted Pod: gateway still                                     '200'
+## rotate the cluster signing key (k3s procedure: new key first, old key kept)
+keys published before                                          1
+ctory"
+time="2026-12-24T18:55:24Z" level=warning msg="failed to stat ClientCA: stat /opt/k3s/server/tls/client-ca.crt: no such file or directory"
+time="2026-12-24T18:55:24Z" level=warning msg="failed to stat RequestHeaderCA: stat /opt/k3s/server/tls/request-header-ca.crt: no such file or directory"
+
+keys published after / new ones                                (2, 1)
+newly issued token is signed by the new key                    True ok
+gateway still on the old key set: old token, new token         ('200', '401') ok
+gateway given both keys: old token, new token                  ('200', '200') ok
+gateway given only the new key: old token, new token           ('401', '200') ok
+
+=== run: header, log content, file mode, deleted Pod over time
+check off: Authorization header reached the MCP server         [True] ok
+check on: Authorization header reached the MCP server          [False] ok
+proxy log contains the token, or any part of it                False ok
+proxy log contains the subject                                 True ok
+Pod with runAsUser: 65532 -rw-------    1 65532    root          1092 Dec 24 18:55 /var/run/assayd/right
+TokenReview while the Pod exists                               True
+after deletion: (second, TokenReview, gateway)                 [(0, True, '200'), (3, True, '200'), (6, True, '200'), (9, True, '200'), (12, False, '200'), (15, False, '200'), (19, False, '200'), (22, False, '200')]
+=== run: another token check on the route, and an audience clause in the rule
+another policy's token check wins: same cluster issuer, no audience limit
+issuer+subject rule: our token, our Agent's token for another audience ('200', '200')
+issuer+subject+audience rule: same two                         ('200', '403') ok
+our own check with that rule: right token, other audience, no token ('200', '401', '401') ok
+our own check with that rule: right Agent from its Pod         '200' ok
