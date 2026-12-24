@@ -203,9 +203,10 @@ func TestDeletionStopsNewTrafficAndADrainExpiresAtItsDeadline(t *testing.T) {
 	t.Cleanup(func() {
 		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: probeName, Namespace: "assayd-e2e"}})
 	})
-	probe := startProbePod(t, ctx, probeName)
-
+	// drainAgent first: it skips a lane with no responder and makes the
+	// namespace the probe Pod lives in.
 	a, url, host, wl := drainAgent(t, ctx, name, corev1.EnvVar{Name: "RESPONDER_IGNORE_SIGTERM", Value: "true"})
+	probe := startProbePod(t, ctx, probeName)
 	askThroughGateway(t, ctx, name, url, host, sendMessage("before"))
 	ip := agentPodIP(t, ctx, wl)
 	before := received(t, ctx, probe, ip)
@@ -269,11 +270,12 @@ func TestAnInFlightTaskFinishesThroughTheDrain(t *testing.T) {
 	t.Cleanup(func() {
 		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: probeName, Namespace: "assayd-e2e"}})
 	})
-	probe := startProbePod(t, ctx, probeName)
-
+	// drainAgent first: it skips a lane with no responder and makes the
+	// namespace the probe Pod lives in.
 	a, url, host, wl := drainAgent(t, ctx, name,
 		corev1.EnvVar{Name: "RESPONDER_HOLD", Value: "true"},
 		corev1.EnvVar{Name: "RESPONDER_HOLD_MAX", Value: holdMax.String()})
+	probe := startProbePod(t, ctx, probeName)
 	// A request that reached the responder before the held one would take its
 	// one-shot hold, so nothing keyed is sent first. An anonymous request is
 	// refused at the Gateway and never reaches it.
