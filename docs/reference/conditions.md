@@ -417,7 +417,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/httproute.go:742` in `assessGovernance()` — constant at the call site
 - `internal/controller/agent_controller.go:1617` in `withholdReady()` — from `w.reason`, one of the 13 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/authserved_unit_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/admission_reservation_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authrace_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/authtransient_test.go`, `test/envtest/exemption_test.go`, `test/envtest/service_test.go`
+**Referenced by a test:** `internal/controller/authserved_unit_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authrace_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/authtransient_test.go`, `test/envtest/exemption_test.go`, `test/envtest/service_test.go`
 
 **State:** A served API-key Agent's `<agent>-auth` policy is absent, or the `Lock` that restores it is already in the slot.
 
@@ -1288,7 +1288,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
 
-**Note:** A published route is NOT withdrawn, and the operator never deletes the foreign policy.
+**Note:** A published route is NOT withdrawn, and the operator never deletes the foreign policy. A policy in a run namespace is the operator's to delete as well as to write (design 07 A11), so removing it is a break-glass delete as the operator's own identity, `kubectl --as` its ServiceAccount.
 
 ### `GateDetectionUnwired`
 

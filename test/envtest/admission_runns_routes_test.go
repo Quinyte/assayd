@@ -328,8 +328,8 @@ func TestNonOperatorRoutesAreRefusedInRunNamespaces(t *testing.T) {
 	if err := asOperator.Update(ctx, &got); err != nil {
 		t.Fatalf("add finalizer: %v", err)
 	}
-	// Foreground delete
-	if err := k8s.Delete(ctx, &got, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+	// Foreground delete, by the operator: since design 07 A11 nobody else may.
+	if err := asOperator.Delete(ctx, &got, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 		t.Fatalf("foreground-delete the route: %v", err)
 	}
 	// Re-read and have GC remove the finalizer

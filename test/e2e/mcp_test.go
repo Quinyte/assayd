@@ -640,11 +640,15 @@ func attachMCPRoute(t *testing.T, ctx context.Context, ns, gwNS, gwName string) 
 	writer := toolRouteWriter(t)
 	asWriter := routeWriterClient(t, ctx, writer, ns)
 	r := build()
-	_ = k8s.Delete(ctx, build())
+	// The writer deletes it as well as writing it: assayd-gateway-routes
+	// reserves DELETE of a route on `tools` to the operator and the tool route
+	// writers (design 07 A11). Cleanups run last-registered first, so the
+	// writer's Role is still in place when this one runs.
+	_ = asWriter.Delete(ctx, build())
 	if err := asWriter.Create(ctx, r); err != nil {
 		t.Fatalf("author the MCP route as %s, the chart's admission.toolRouteWriters: %v", writer, err)
 	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), build()) })
+	t.Cleanup(func() { _ = asWriter.Delete(context.Background(), build()) })
 	return r
 }
 
