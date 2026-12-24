@@ -153,6 +153,12 @@ func serveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Design 32: whether a caller's credential reached this server is read from
+	// this line. The credential itself is never written.
+	if req.Method == "tools/call" {
+		log.Printf("tools/call authorization=%t params=%s", r.Header.Get("Authorization") != "", req.Params)
+	}
+
 	switch req.Method {
 	case "initialize":
 		var p struct {

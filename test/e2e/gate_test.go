@@ -99,6 +99,12 @@ func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
 // exec runs a command in the probe pod and returns stdout. Latency is one
 // SPDY round-trip plus command execution; bound it with the context deadline.
 func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
+	return p.execWithInput(ctx, cmd, "")
+}
+
+// execWithInput is exec with input on the command's stdin. A credential goes
+// there and never in cmd, which is part of the request's URL.
+func (p *probePod) execWithInput(ctx context.Context, cmd, input string) (string, error) {
 	clientset, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
 		return "", fmt.Errorf("create clientset: %w", err)
@@ -114,16 +120,19 @@ func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
 		Param("command", cmd).
 		Param("stdout", "true").
 		Param("stderr", "true")
+	options := remotecommand.StreamOptions{}
+	if input != "" {
+		req.Param("stdin", "true")
+		options.Stdin = strings.NewReader(input)
+	}
 
 	exec, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
 	if err != nil {
 		return "", fmt.Errorf("create executor: %w", err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}); err != nil {
+	options.Stdout, options.Stderr = &stdout, &stderr
+	if err := exec.StreamWithContext(ctx, options); err != nil {
 		// On cancellation the executor can return before its stream copiers
 		// finish, so the buffers are not read here.
 		return "", fmt.Errorf("exec: %w", err)

@@ -756,32 +756,37 @@ fi
 	}
 }
 
-// TestUpgrade060Assertions drives the checks TEST 6 calls immediately before
+// TestUpgrade080Assertions drives the checks TEST 6 calls immediately before
 // and after Helm. The live kind test supplies these observations from the API;
 // the stub keeps deliberate wrong-expectation runs out of the cluster.
-func TestUpgrade060Assertions(t *testing.T) {
+func TestUpgrade080Assertions(t *testing.T) {
 	for _, tt := range []struct {
 		name, call, toolStatus, anonymousStatus, want string
 		fail                                          bool
 		// setup runs after the defaults, so a case can break one observation.
 		setup string
 	}{
-		{"before", "assert_060_before_upgrade", "True", "401", "PASS: ToolPolicyApplied=True before upgrade", false, ""},
-		{"after", "assert_060_after_upgrade", "True", "401", "PASS: activeRevisionDigest unchanged after upgrade: baseline-digest", false, ""},
-		{"tool policy failure prints diagnostics", "assert_060_before_upgrade", "Unknown", "401", "status=Unknown, reason=PolicyReason, message=the full condition message", true, ""},
-		{"anonymous success is refused", "assert_060_before_upgrade", "True", "200", "Anonymous HTTP 200 body: anonymous-body", true, ""},
+		{"before", "assert_080_before_upgrade", "True", "401", "PASS: ToolPolicyApplied=True before upgrade", false, ""},
+		{"after", "assert_080_after_upgrade", "True", "401", "PASS: activeRevisionDigest unchanged after upgrade: baseline-digest", false, ""},
+		{"tool policy failure prints diagnostics", "assert_080_before_upgrade", "Unknown", "401", "status=Unknown, reason=PolicyReason, message=the full condition message", true, ""},
+		{"anonymous success is refused", "assert_080_before_upgrade", "True", "200", "Anonymous HTTP 200 body: anonymous-body", true, ""},
 		// Each post-upgrade check, broken alone, fails the post-upgrade
-		// assertion: removing any one of them from assert_060_after_upgrade
+		// assertion: removing any one of them from assert_080_after_upgrade
 		// turns its row green, and so fails this test.
-		{"after: anonymous success is refused", "assert_060_after_upgrade", "True", "200", "Gateway probe after upgrade", true, ""},
-		{"after: tool policy not True", "assert_060_after_upgrade", "Unknown", "401", "ToolPolicyApplied did not reach True after upgrade", true, ""},
-		{"after: digest changed", "assert_060_after_upgrade", "True", "401", "activeRevisionDigest changed after upgrade", true, "PRE_UPGRADE_DIGEST=other-digest"},
-		{"after: old operator image", "assert_060_after_upgrade", "True", "401", "HEAD operator image not running after upgrade", true, "IMAGE=assayd-operator:other"},
-		{"after: active revision kept its old pod grace", "assert_060_after_upgrade", "True", "401", "the active revision did not roll out with HEAD's pod grace after upgrade", true, "ROLLOUT_GRACE=30"},
-		{"after: active revision still rolling out", "assert_060_after_upgrade", "True", "401", "the active revision did not roll out with HEAD's pod grace after upgrade", true, "ROLLOUT_UPDATED=0"},
-		{"after: not served", "assert_060_after_upgrade", "True", "401", "did not report Ready under API keys with its gate passed after upgrade", true, "SERVED=Degraded/False/apikey/True"},
-		{"after: keyed request refused", "assert_060_after_upgrade", "True", "401", "Keyed HTTP 503 body", true, "KEYED_STATUS=503"},
-		{"after: keyed 200 without a completed task", "assert_060_after_upgrade", "True", "401", "Gateway probe after upgrade", true, `KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_FAILED"}}}'`},
+		{"after: anonymous success is refused", "assert_080_after_upgrade", "True", "200", "Gateway probe after upgrade", true, ""},
+		{"after: tool policy not True", "assert_080_after_upgrade", "Unknown", "401", "ToolPolicyApplied did not reach True after upgrade", true, ""},
+		{"after: digest changed", "assert_080_after_upgrade", "True", "401", "activeRevisionDigest changed after upgrade", true, "PRE_UPGRADE_DIGEST=other-digest"},
+		{"after: old operator image", "assert_080_after_upgrade", "True", "401", "HEAD operator image not running after upgrade", true, "IMAGE=assayd-operator:other"},
+		{"before: the tool does not answer", "assert_080_before_upgrade", "True", "401", "the tool before upgrade: expected served", true, "TOOL_BODY=404"},
+		{"after: the tool does not answer", "assert_080_after_upgrade", "True", "401", "the tool after upgrade: expected served", true, "TOOL_BODY=404"},
+		{"after: the Agent's Pod was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "POD_UID=other"},
+		{"after: the Agent's Deployment was written", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3"},
+		{"after: no workload to compare", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "PRE_UPGRADE_WORKLOAD="},
+		{"after: the tool policy changed", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_ACTION=Require"},
+		{"after: the tool policy was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_UID=other"},
+		{"after: not served", "assert_080_after_upgrade", "True", "401", "did not report Ready under API keys with its gate passed after upgrade", true, "SERVED=Degraded/False/apikey/True"},
+		{"after: keyed request refused", "assert_080_after_upgrade", "True", "401", "Keyed HTTP 503 body", true, "KEYED_STATUS=503"},
+		{"after: keyed 200 without a completed task", "assert_080_after_upgrade", "True", "401", "Gateway probe after upgrade", true, `KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_FAILED"}}}'`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-s", "--", filepath.Join(repoRoot(t), "hack", "upgrade-test.sh"), tt.call, tt.toolStatus, tt.anonymousStatus, tt.setup)
@@ -791,6 +796,10 @@ source "$1"
 export ACTIVE_KUBECONFIG=/fake/kubeconfig
 IMAGE=assayd-operator:upgrade-test
 PRE_UPGRADE_DIGEST=baseline-digest
+PRE_UPGRADE_WORKLOAD='deployment deploy-uid generation 2 pods pod-uid'
+PRE_UPGRADE_TOOL_POLICY='["policy-uid",{"action":"Allow"}]'
+GATEWAY_NS=assayd-gateway
+TOOL_HOST=tools.example TOOLS_URL=http://gateway.assayd-gateway.svc.cluster.local:8081
 TOOL_STATUS="$3"
 ANONYMOUS_STATUS="$4"
 SERVING_URL=http://gateway.assayd-gateway.svc.cluster.local:8080
@@ -799,8 +808,8 @@ SERVED='Ready/True/apikey/True'
 KEYED_STATUS=200
 KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-test"},"artifacts":[{"parts":[{"text":"echo: probe"}]}]}}'
 OPERATOR_IMAGE=assayd-operator:upgrade-test
-ROLLOUT_GRACE=330
-ROLLOUT_UPDATED=1
+DEPLOY_GENERATION=2 POD_UID=pod-uid POLICY_UID=policy-uid POLICY_ACTION=Allow
+TOOL_BODY=$'data: echo: upgrade\n200'
 [ -z "$5" ] || eval "$5"
 sleep() { SECONDS=$((SECONDS + 301)); }
 kubectl() {
@@ -810,7 +819,15 @@ kubectl() {
     *"get agent upgrade-test"*"status.activeRevisionDigest"*) echo 'baseline-digest' ;;
     *"get agent upgrade-test"*"{.status.activeRevision}"*) echo 'rev-active' ;;
     *"get deploy -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
-      echo '{"items":[{"metadata":{"generation":2},"spec":{"replicas":1,"template":{"spec":{"terminationGracePeriodSeconds":'"$ROLLOUT_GRACE"'}}},"status":{"observedGeneration":2,"replicas":1,"updatedReplicas":'"$ROLLOUT_UPDATED"',"availableReplicas":1}}]}' ;;
+      echo '{"items":[{"metadata":{"uid":"deploy-uid","generation":'"$DEPLOY_GENERATION"'}}]}' ;;
+    *"get pods -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
+      echo '{"items":[{"metadata":{"uid":"'"$POD_UID"'"}}]}' ;;
+    *"get agent upgrade-test"*"status.toolPolicy.routeName"*) echo 'tools-route' ;;
+    *"-n assayd-gateway get agentgatewaypolicy tools-route -o json")
+      echo '{"metadata":{"uid":"'"$POLICY_UID"'"},"spec":{"action":"'"$POLICY_ACTION"'"}}' ;;
+    *" -n default exec -i upgrade-probe -- curl "*"Host: tools.example"*"${TOOLS_URL}/mcp")
+      [ -z "$(cat)" ] || return 2
+      printf '%s' "$TOOL_BODY" ;;
     *"get agent upgrade-test"*"ToolPolicyApplied')].status"*) echo "$TOOL_STATUS" ;;
     *"get agent upgrade-test"*"ToolPolicyApplied')].reason"*) echo 'PolicyReason' ;;
     *"get agent upgrade-test"*"ToolPolicyApplied')].message"*) echo 'the full condition message' ;;
@@ -840,42 +857,57 @@ kubectl() {
 	}
 }
 
-func TestAssertCrdsIdentical(t *testing.T) {
+// The checkout's CRDs may add to the published release's and change nothing
+// they already say.
+func TestAssertCrdsOnlyAdd(t *testing.T) {
 	root := repoRoot(t)
 	crds := filepath.Join(root, "charts", "assayd", "crds")
-	copyDir := t.TempDir()
-	files, err := os.ReadDir(crds)
+	agents, err := os.ReadFile(filepath.Join(crds, "assayd.dev_agents.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range files {
-		data, err := os.ReadFile(filepath.Join(crds, f.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(copyDir, f.Name()), data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run := func() ([]byte, error) {
-		return exec.Command("bash", "-c", `source "$1"; assert_crds_identical "$2" "$3"`, "--",
-			filepath.Join(root, "hack", "upgrade-test.sh"), crds, copyDir).CombinedOutput()
-	}
-	if out, err := run(); err != nil {
-		t.Fatalf("identical CRDs failed: %v\n%s", err, out)
-	}
-	// Mutate only the test's temporary copy of a generated CRD.
-	path := filepath.Join(copyDir, "assayd.dev_agents.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data[0] ^= 1
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := run(); err == nil || !strings.Contains(string(out), "TEST 6 FAIL: checkout CRDs differ from v0.6.0") {
-		t.Fatalf("one changed CRD byte should fail the identity assertion: %v\n%s", err, out)
+	first, rest, _ := strings.Cut(string(agents), "\n")
+	for _, tt := range []struct {
+		name string
+		// published is what the release's Agent CRD said.
+		published string
+		extraFile bool
+		want      string
+	}{
+		{name: "identical", published: string(agents)},
+		{name: "the checkout adds a line", published: rest},
+		{name: "the checkout removes a line", published: string(agents) + "removed: true\n", want: "change or remove"},
+		{name: "the checkout changes a line", published: first + "x\n" + rest, want: "change or remove"},
+		{name: "the checkout drops a file", published: string(agents), extraFile: true, want: "CRD files differ"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			published := t.TempDir()
+			files, err := filepath.Glob(filepath.Join(crds, "*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, data string) {
+				if err := os.WriteFile(filepath.Join(published, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, f := range files {
+				data, err := os.ReadFile(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(filepath.Base(f), string(data))
+			}
+			write("assayd.dev_agents.yaml", tt.published)
+			if tt.extraFile {
+				write("assayd.dev_dropped.yaml", "")
+			}
+			out, err := exec.Command("bash", "-c", `set -euo pipefail; source "$1"; assert_crds_only_add "$2" "$3"`, "--",
+				filepath.Join(root, "hack", "upgrade-test.sh"), crds, published).CombinedOutput()
+			if (err != nil) != (tt.want != "") || !strings.Contains(string(out), tt.want) {
+				t.Fatalf("want failure %q, got %v\n%.2000s", tt.want, err, out)
+			}
+		})
 	}
 }
 
