@@ -6,10 +6,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -379,10 +382,11 @@ func TestMain(m *testing.M) { os.Exit(m.Run()) }
 // answers tools/call as SSE LEADING with an empty priming event and a
 // notification before the response, as the spec allows a server to.
 type fakeOpts struct {
-	refuse       bool   // tools/call gets the JSON-RPC error agentgateway gives a refused tool
-	toolError    bool   // tools/call answers a result with isError: true
-	refuseNotify bool   // notifications/initialized gets a 400
-	version      string // initialize answers this protocolVersion (default 2025-06-18)
+	refuse       bool                // tools/call gets the JSON-RPC error agentgateway gives a refused tool
+	toolError    bool                // tools/call answers a result with isError: true
+	refuseNotify bool                // notifications/initialized gets a 400
+	version      string              // initialize answers this protocolVersion (default 2025-06-18)
+	onRequest    func(*http.Request) // sees each request before it is answered
 }
 
 func fakeMCP(t *testing.T, o fakeOpts) (*httptest.Server, *[]string) {
@@ -399,6 +403,9 @@ func fakeMCP(t *testing.T, o fakeOpts) (*httptest.Server, *[]string) {
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&msg)
+		if o.onRequest != nil {
+			o.onRequest(r)
+		}
 		seen = append(seen, r.URL.Path+" "+r.Host+" "+msg.Method)
 		if a := r.Header.Get("Accept"); !strings.Contains(a, "application/json") ||
 			!strings.Contains(a, "text/event-stream") {
@@ -610,6 +617,63 @@ func TestToolHostHeaderPriority(t *testing.T) {
 			t.Errorf("expected no custom Host header, got %v", *seen)
 		}
 	})
+}
+
+// Design 32: the kubelet replaces the token file as the token nears its expiry,
+// so every request reads it again. The fake replaces it between the requests of
+// one tool call.
+func TestTheToolTokenIsReadForEveryRequest(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "token")
+	write := func(token string) {
+		if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	write("first\n")
+	var got []string
+	mcp, _ := fakeMCP(t, fakeOpts{onRequest: func(r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+		write(fmt.Sprintf("token-%d", len(got)))
+	}})
+	defer mcp.Close()
+	t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+	t.Setenv("ASSAYD_TOOL_TOKEN_FILE", file)
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	if out := sendTool(t, srv.URL, "echo_text", "x"); out.Task.Status.State != "TASK_STATE_COMPLETED" {
+		t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+	}
+	want := []string{"Bearer first", "Bearer token-1", "Bearer token-2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the requests carried %q, want %q", got, want)
+	}
+
+	// A file that cannot be read fails the task; no request goes without a token.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	out := sendTool(t, srv.URL, "echo_text", "x")
+	if out.Task.Status.State != "TASK_STATE_FAILED" || !strings.Contains(out.Task.Status.Message.Parts[0].Text, "read the tool token") {
+		t.Errorf("with no token file the task is %+v; want FAILED naming the token", out.Task.Status)
+	}
+	if len(got) != len(want) {
+		t.Errorf("a request was sent without a token: %q", got[len(want):])
+	}
+}
+
+// Without the variable nothing is sent: the header would reach the MCP server.
+func TestNoTokenFileMeansNoAuthorizationHeader(t *testing.T) {
+	var got []string
+	mcp, _ := fakeMCP(t, fakeOpts{onRequest: func(r *http.Request) { got = append(got, r.Header.Values("Authorization")...) }})
+	defer mcp.Close()
+	t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+	t.Setenv("ASSAYD_TOOL_TOKEN_FILE", "")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+	if out := sendTool(t, srv.URL, "echo_text", "x"); out.Task.Status.State != "TASK_STATE_COMPLETED" || len(got) != 0 {
+		t.Errorf("task state %q, Authorization %q; want COMPLETED and none", out.Task.Status.State, got)
+	}
 }
 
 // Each way the tool call can go wrong fails the TASK, with a message naming

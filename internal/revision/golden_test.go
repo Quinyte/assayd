@@ -62,6 +62,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 			AllowedTools:       []string{"get_balance", "transfer"},
 			RateLimitPerMinute: &hops, // reusing hops as int32
 			RequiresApproval:   true,
+			CallerAuth:         assaydv1alpha1.ToolCallerServiceAccountToken,
 		}},
 		// One entry per ARM, for the same reason the Env list carries one per union
 		// arm: the arms are mutually exclusive within an entry, so a fixture with
@@ -120,6 +121,12 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // edit: either revert the change, or ship a migration that carries existing
 // revisions forward. Updating the constant to make the test pass is how a
 // cluster-wide rollout storm gets released.
+// COMPATIBLE EXTENSION (2026-12-24, design 32 #81). tools[].callerAuth entered
+// the projection with omitempty. The constant moved from c15ebdece2 to f35279f3a3 ONLY because
+// the fixture now sets the field;
+// TestClearingCallerAuthRestoresTheDigestBeforeIt pins that, so no existing
+// revision re-hashes.
+//
 // COMPATIBLE EXTENSION (2026-12-07, design 30 PR2 #79). Three fields with
 // omitempty entered the projection: tools[].backendRef.name,
 // tools[].allowedTools and tools[].rateLimitPerMinute. The golden constant
@@ -180,7 +187,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // migration costs nothing today. Taken after the first install it would need a
 // carry-forward that maps old hashes to new ones. Design 02 §3.3 records the
 // same thing so an implementer does not rediscover it from this file.
-const goldenDigest = "c15ebdece2"
+const goldenDigest = "f35279f3a3"
 
 // goldenExternalDigest pins the external-agent shape, under the same rule.
 const goldenExternalDigest = "d998beaf43"
@@ -189,6 +196,17 @@ func TestGoldenDigest(t *testing.T) {
 	if got := HashWith(goldenSpec(), "fixed"); got != goldenDigest {
 		t.Errorf("behaviour projection encoding changed: got %q, pinned %q.\n"+
 			"This is a migration, not a test edit — see the comment on goldenDigest.", got, goldenDigest)
+	}
+}
+
+// Design 32: an Agent that leaves callerAuth unset keeps the revision it had
+// before the field existed, so an upgrade restarts nothing.
+// Mutation: drop omitempty on callerAuth.
+func TestClearingCallerAuthRestoresTheDigestBeforeIt(t *testing.T) {
+	spec := goldenSpec()
+	spec.Tools[0].CallerAuth = ""
+	if got := HashWith(spec, "fixed"); got != "c15ebdece2" {
+		t.Errorf("without callerAuth the golden spec hashes to %q, want c15ebdece2, its value before the field existed", got)
 	}
 }
 

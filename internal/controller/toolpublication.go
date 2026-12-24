@@ -30,22 +30,25 @@ func toolPolicySpecChecksum(spec any) (string, error) {
 }
 
 // recordedToolPolicyIntact verifies the previously published policy without
-// depending on access to candidate material or on a current Gateway report.
-func (r *AgentReconciler) recordedToolPolicyIntact(ctx context.Context, agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus) (bool, error) {
+// depending on access to candidate material or on a current Gateway report. It
+// also says whether that policy checks who calls: the recorded policy answers
+// that while a held candidate or a rollback makes the spec say something else.
+func (r *AgentReconciler) recordedToolPolicyIntact(ctx context.Context, agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus) (intact, callerChecked bool, _ error) {
 	policy := NewAgentgatewayPolicy()
 	key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.PolicyName}
 	if err := r.reader().Get(ctx, key, policy); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, fmt.Errorf("read recorded tool policy %s: %w", key, err)
+		return false, false, fmt.Errorf("read recorded tool policy %s: %w", key, err)
 	}
 	checksum, err := toolPolicySpecChecksum(policy.Object["spec"])
 	if err != nil {
-		return false, fmt.Errorf("fingerprint recorded tool policy %s: %w", key, err)
+		return false, false, fmt.Errorf("fingerprint recorded tool policy %s: %w", key, err)
 	}
 	return policy.GetUID() == tp.PolicyUID && policy.GetDeletionTimestamp() == nil &&
-		policy.GetLabels()[LabelAgentUID] == string(agent.UID) && checksum == tp.PolicySpecChecksum, nil
+			policy.GetLabels()[LabelAgentUID] == string(agent.UID) && checksum == tp.PolicySpecChecksum,
+		callerKeysIn(policy) != (ToolCallerKeySet{}), nil
 }
 
 // toolGatewayCanReport uses the parent named by the recorded route. An
@@ -78,7 +81,7 @@ func (r *AgentReconciler) toolGatewayCanReport(ctx context.Context, route *gatew
 // checkRecordedToolForwarding checks the live route before candidate material
 // is resolved. Staging repeats the conflict check against its own intended route.
 func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent,
-	tp *assaydv1alpha1.ToolPolicyStatus, conds *conditionSet,
+	tp *assaydv1alpha1.ToolPolicyStatus, callerChecked bool, conds *conditionSet,
 ) error {
 	key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
 	var route gatewayv1.HTTPRoute
@@ -118,6 +121,14 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 		_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
 		return err
 	}
+	if callerChecked {
+		if overriding, _ := toolCallerConflicts(gw, r.Gateway, policies, tp.PolicyName, uid, route.Name, route.Labels); len(overriding) > 0 {
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyOverridden,
+				callerOverrideMessage(overriding))
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
+			return err
+		}
+	}
 	return nil
 }
 
@@ -155,7 +166,7 @@ func (r *AgentReconciler) holdToolPolicyUntilWithdrawn(ctx context.Context, tp *
 // Update base. An intervening change to that route causes an RV conflict, not
 // a forwarding update against an unverified generation.
 func (r *AgentReconciler) publishToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent,
-	tp *assaydv1alpha1.ToolPolicyStatus, binding *assaydv1alpha1.ToolBinding, token string,
+	tp *assaydv1alpha1.ToolPolicyStatus, binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, token string,
 ) (published bool, err error) {
 	if r.ToolAttestation == nil || tp.IntentFormat != toolIntentFormat || tp.BackendUID == "" || tp.BackendSpecChecksum == "" {
 		return false, nil
@@ -179,7 +190,7 @@ func (r *AgentReconciler) publishToolForwarding(ctx context.Context, agent *assa
 		if err := r.reader().Get(ctx, client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.PolicyName}, policy); err != nil {
 			return err
 		}
-		expected := r.renderToolPolicy(agent, binding, tp.RouteName)
+		expected := r.renderToolPolicy(agent, binding, check, tp.RouteName)
 		if policy.GetUID() != tp.PolicyUID || policy.GetDeletionTimestamp() != nil || policy.GetLabels()[LabelAgentUID] != uid ||
 			!reflect.DeepEqual(policy.Object["spec"], expected.Object["spec"]) || CheckToolPolicyStatus(policy, r.Gateway) != ToolPolicyConverged {
 			return nil

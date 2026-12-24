@@ -596,6 +596,15 @@ func callTool(ctx context.Context, gatewayURL, host, tool, text string) (string,
 		if host != "" {
 			req.Host = host
 		}
+		// Design 32: the kubelet replaces this file as the token nears its
+		// expiry, so it is read for every request and never kept.
+		if file := os.Getenv("ASSAYD_TOOL_TOKEN_FILE"); file != "" {
+			token, err := os.ReadFile(file)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read the tool token: %w", err)
+			}
+			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		if msg["method"] != "initialize" {

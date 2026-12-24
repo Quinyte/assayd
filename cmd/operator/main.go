@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -239,6 +240,18 @@ func run() error {
 	})); err != nil {
 		return fmt.Errorf("add startup check: %w", err)
 	}
+	// Design 32: the cluster's token issuer and public keys. Set before
+	// SetupWithManager, which subscribes the Agents to their changes.
+	if gateway.Enabled {
+		keys, err := newToolCallerKeyReader(cfg)
+		if err != nil {
+			return err
+		}
+		if err := mgr.Add(keys); err != nil {
+			return fmt.Errorf("register tool caller key reader: %w", err)
+		}
+		agents.ToolCallerKeys = keys
+	}
 	if err := agents.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("register agent reconciler: %w", err)
 	}
@@ -380,6 +393,18 @@ func registerToolAttestationRunnable(mgr ctrl.Manager, operatorNamespace string,
 		return nil, fmt.Errorf("register tool attestation runnable: %w", err)
 	}
 	return attest, nil
+}
+
+// newToolCallerKeyReader reads the cluster's token issuer and public keys from
+// the API server the operator already talks to (design 32).
+func newToolCallerKeyReader(cfg *rest.Config) (*controller.ToolCallerKeyReader, error) {
+	clients, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("build client for the cluster's token keys: %w", err)
+	}
+	return controller.NewToolCallerKeyReader(func(ctx context.Context, path string) ([]byte, error) {
+		return clients.RESTClient().Get().AbsPath(path).DoRaw(ctx)
+	}), nil
 }
 
 // parseLabels validates a non-empty JSON label map without interpreting label

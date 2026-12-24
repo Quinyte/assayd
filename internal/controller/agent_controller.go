@@ -114,6 +114,12 @@ const (
 	// (design 02 §3.2, A77).
 	CondReasonServiceRecordNotKept = "RevisionServiceRecordNotKept"
 
+	// CondReasonToolCallerAccountNotOwned names a ServiceAccount under the name
+	// an opted-in Agent runs as that the operator did not create for it. The
+	// revision's Pods are not created: they would act as somebody else's
+	// identity (design 32).
+	CondReasonToolCallerAccountNotOwned = "ToolCallerServiceAccountNotOwned"
+
 	// DefaultRevisionHistoryLimit is the number of revisions retained IN ADDITION
 	// TO the active one and any in-flight candidate (design 02 §3.3). Counting
 	// them inside the limit would let a rollout garbage-collect its own rollback
@@ -184,6 +190,10 @@ type AgentReconciler struct {
 	// the ToolAttestationRunnable; tests inject a fake with controllable state.
 	// Nil means tool attestation is disabled (no token check, Backend labels not verified).
 	ToolAttestation ToolAttester
+	// ToolCallerKeys serves the cluster's token issuer and public keys (design
+	// 32). Nil means none can be read, so an Agent whose tool binding sets
+	// callerAuth gets no tool route.
+	ToolCallerKeys ToolCallerKeys
 	// AuthDeadline is the `-auth` transaction's deadline. Zero means
 	// AuthTransactionDeadline, the design's constant; only tests set it.
 	AuthDeadline time.Duration
@@ -362,6 +372,15 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // creates one with each revision and collects it when that revision leaves the
 // retained set, so it needs delete as well as create.
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// Design 32: an Agent whose tool binding sets callerAuth runs as a
+// ServiceAccount of its own in its run namespace. RBAC cannot bound a dynamic
+// name, so the verbs are cluster-wide; the code creates only assayd-agent-<name>
+// and deletes only one that carries the Agent's UID. Never `update`, and never
+// `serviceaccounts/token`: the operator does not hold an Agent's token.
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create;delete
+// The cluster's token issuer and public keys, for the policy that checks those
+// tokens (design 32).
+// +kubebuilder:rbac:urls=/.well-known/openid-configuration;/openid/v1/jwks,verbs=get
 // Leader election. Without these the elector retries a forbidden lease forever:
 // the pod runs, reports Ready, and reconciles nothing — the silence NFR-8 forbids.
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch
@@ -967,7 +986,22 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 	if pin != nil {
 		return ctrl.Result{}, false, nil
 	}
-	if err := r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material); err != nil {
+	err := r.ensureToolCallerAccount(ctx, agent, runNS)
+	if err == nil {
+		err = r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material)
+	}
+	if err != nil {
+		if foreign := (*foreignServiceAccountError)(nil); errors.As(err, &foreign) {
+			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, CondReasonToolCallerAccountNotOwned, foreign.Error())
+			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, CondReasonToolCallerAccountNotOwned, foreign.Error())
+			// Another exit before the -auth step: see carryGatewayReport.
+			r.carryGatewayReport(conds, agent)
+			status.Phase = assaydv1alpha1.PhaseDegraded
+			status.Conditions = conds.merge(agent.Status.Conditions)
+			status.ObservedGeneration = agent.Generation
+			// Nothing watches ServiceAccounts, so its removal is polled for.
+			return ctrl.Result{RequeueAfter: RefusedServiceRecheck}, true, r.writeStatus(ctx, agent, status)
+		}
 		if collision := (*revisionCollisionError)(nil); errors.As(err, &collision) {
 			return ctrl.Result{}, true, r.reportCollision(ctx, agent, status, conds, collision)
 		}
@@ -982,7 +1016,7 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			// uncached read of the namespace.
 			if refused.verb == "create" && apierrors.IsForbidden(refused.cause) &&
 				isNamespaceTerminating(refused.cause) && r.namespaceIsTerminating(ctx, runNS) {
-				log.FromContext(ctx).Info("Deployment create refused because run namespace is terminating",
+				log.FromContext(ctx).Info("workload create refused because run namespace is terminating",
 					"revision", desired, "namespace", runNS, "error", refused.cause.Error())
 				msg := fmt.Sprintf("run namespace %s is being deleted; waiting for it to be gone", runNS)
 				conds.set(assaydv1alpha1.CondRunNamespaceUnavailable, metav1.ConditionTrue, ReasonTerminating, msg)
@@ -1030,13 +1064,13 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 			// so the status read here is always present.
 			var st apierrors.APIStatus
 			errors.As(refused.cause, &st)
-			log.FromContext(ctx).Info("Deployment write refused by API server",
-				"revision", desired, "verb", refused.verb,
+			log.FromContext(ctx).Info("workload write refused by API server",
+				"kind", refused.kind, "revision", desired, "verb", refused.verb,
 				"reason", string(st.Status().Reason), "code", st.Status().Code,
 				"error", refused.cause.Error())
-			msg := fmt.Sprintf("the Deployment %s for revision %s was refused by the API server; "+
+			msg := fmt.Sprintf("the %s %s for revision %s was refused by the API server; "+
 				"the operator logs carry the error with its reason and HTTP code",
-				refused.verb, desired)
+				refused.kind, refused.verb, desired)
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadRejected", msg)
 			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadRejected", msg)
 			// Another exit before the -auth step: see carryGatewayReport.
@@ -2213,7 +2247,7 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		}
 
 		if err != nil {
-			return &workloadWriteError{verb: "create", name: desired.Name, cause: err}
+			return &workloadWriteError{kind: "Deployment", verb: "create", name: desired.Name, cause: err}
 		}
 		return nil
 	case err != nil:
@@ -2299,18 +2333,19 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		existing.Spec.Replicas = desired.Spec.Replicas
 		existing.Spec.Template = desired.Spec.Template
 		if err := r.Update(ctx, &existing); err != nil {
-			return &workloadWriteError{verb: "converge", name: existing.Name, cause: err}
+			return &workloadWriteError{kind: "Deployment", verb: "converge", name: existing.Name, cause: err}
 		}
 	}
 	return nil
 }
 
-// workloadWriteError is a revision Deployment's create or update that failed.
+// workloadWriteError is a failed create or update of a revision's Deployment,
+// or of the ServiceAccount it runs as.
 // It marks the WRITE apart from the read before it, so Reconcile can report a
 // write the API server refused without calling a failed read a rejected render.
 type workloadWriteError struct {
-	verb, name string
-	cause      error
+	kind, verb, name string
+	cause            error
 }
 
 func (e *workloadWriteError) Error() string {
@@ -2395,7 +2430,8 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 	}
 
 	yes, no := ptr(true), ptr(false)
-	return &appsv1.Deployment{
+	injected := r.injectedEnvFor(agent)
+	workload := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      WorkloadName(agent.Name, rev),
 			Namespace: runNS,
@@ -2431,7 +2467,7 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 						Name:      "agent",
 						Image:     rt.Image,
 						Resources: rt.Resources,
-						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), r.injectedEnvFor(agent)),
+						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), injected),
 						EnvFrom:   rewriteEnvFrom(rt.EnvFrom, material),
 						Ports: []corev1.ContainerPort{{
 							Name:          "a2a",
@@ -2462,6 +2498,10 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			},
 		},
 	}
+	if injected.ToolTokenFile != "" {
+		withToolToken(&workload.Spec.Template.Spec, ToolCallerAccountName(agent.Name), injected.ToolHost)
+	}
+	return workload
 }
 
 // injectedEnvFor returns the per-Agent InjectedEnvConfig, with ToolHost set
@@ -2474,6 +2514,9 @@ func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEn
 		binding := &agent.Spec.Tools[0]
 		if binding.BackendRef != nil && len(binding.AllowedTools) > 0 && !binding.RequiresApproval {
 			cfg.ToolHost = ToolHostname(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix)
+			if binding.CallerAuth != "" {
+				cfg.ToolTokenFile = ToolTokenFile
+			}
 		}
 	}
 	return cfg
@@ -2911,6 +2954,9 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 			if err := r.Delete(ctx, &ownedSvc[i]); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("delete service %s: %w", ownedSvc[i].Name, err)
 			}
+		}
+		if err := r.deleteToolCallerAccount(ctx, agent, runNS); err != nil {
+			return ctrl.Result{}, err
 		}
 		if err := r.deleteMaterial(ctx, agent, runNS,
 			client.MatchingLabels{MaterialAgentUIDLabel: string(agent.UID)}); err != nil {

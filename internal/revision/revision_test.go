@@ -281,6 +281,9 @@ func TestToolBindingNewFieldsChangeDigest(t *testing.T) {
 			rate := int32(100)
 			s.Tools[0].RateLimitPerMinute = &rate
 		}},
+		{field: "tools.callerAuth", mutate: func(s *assaydv1alpha1.AgentSpec) {
+			s.Tools[0].CallerAuth = assaydv1alpha1.ToolCallerServiceAccountToken
+		}},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			before := baseSpec()

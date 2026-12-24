@@ -187,12 +187,16 @@ type llm struct {
 //
 // Design 30: BackendRef.Name, AllowedTools (sorted) and RateLimitPerMinute are
 // projected with omitempty so a name-only binding's digest is unchanged.
+//
+// Design 32: CallerAuth likewise. It changes the identity the Pods run as and
+// what the agent must send, so setting and removing it both gate.
 type toolBind struct {
 	Name               string   `json:"name"`
 	BackendRefName     string   `json:"backendRefName,omitempty"`
 	AllowedTools       []string `json:"allowedTools,omitempty"`
 	RateLimitPerMinute *int32   `json:"rateLimitPerMinute,omitempty"`
 	RequiresApproval   bool     `json:"requiresApproval,omitempty"`
+	CallerAuth         string   `json:"callerAuth,omitempty"`
 }
 
 // budget and expose are behaviour, per A25. They were classified policy-surface
@@ -364,7 +368,7 @@ func project(spec assaydv1alpha1.AgentSpec) behaviour {
 	}
 
 	for _, t := range spec.Tools {
-		tb := toolBind{Name: t.Name, RequiresApproval: t.RequiresApproval}
+		tb := toolBind{Name: t.Name, RequiresApproval: t.RequiresApproval, CallerAuth: string(t.CallerAuth)}
 		if t.BackendRef != nil {
 			tb.BackendRefName = t.BackendRef.Name
 		}
