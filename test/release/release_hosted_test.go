@@ -31,6 +31,7 @@ func TestPublishedReleaseGraph(t *testing.T) {
 	pubJobs := map[string][]string{
 		"image": nil, "chart": {"image"}, "record": {"image", "chart"},
 		"verify": {"image", "chart", "record"}, "finalize": {"image", "chart", "record", "verify"},
+		"listing": {"image", "finalize"},
 	}
 	verifyJobs := map[string][]string{"resolve": nil, "exercise": {"resolve"}, "gate": {"resolve", "exercise"}}
 	for _, wf := range []struct {
@@ -64,6 +65,10 @@ func TestPublishedReleaseGraph(t *testing.T) {
 			case "resolve", "exercise", "gate", "verify", "record":
 				if !maps.Equal(j.Permissions, read) {
 					t.Errorf("%s must have contents: read and no other grant: %v", name, j.Permissions)
+				}
+			case "listing":
+				if !maps.Equal(j.Permissions, map[string]string{"contents": "read", "packages": "write"}) {
+					t.Errorf("the listing job may write packages and nothing else: %v", j.Permissions)
 				}
 			default:
 				if j.Permissions["contents"] == "write" {
