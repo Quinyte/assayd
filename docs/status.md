@@ -4,7 +4,7 @@
 
 ## What is true today
 
-Evidence as of v0.7.0 (`main` at `5974d8c`, 2026-12-12; agentgateway 1.8.1, Gateway API v1.6.3; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 49010833917 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
+Evidence as of v0.8.0 (`main` at `2fbd450`, 2026-12-24; agentgateway 1.8.1, Gateway API v1.6.3; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 51587468096 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
 
 | Capability | Ships & measured | Limits |
 |---|---|---|
@@ -16,6 +16,8 @@ Evidence as of v0.7.0 (`main` at `5974d8c`, 2026-12-12; agentgateway 1.8.1, Gate
 | **Card fetched and digested** | Operator fetches A2A card from container, validates, digests. `TestTheOperatorRegistersTheCardItFetched` | Signature not verified; skills not cross-checked against grants; registration deadline not counted |
 | **Eval gate controls promotion** | EvalSuite CRD; cases sent to candidate, promoted on pass, held on fail. `TestARevisionIsEvaluatedBeforeItTakesTraffic`, `TestAGatedCandidatePromotesOnlyOnAPassedVerdict` (envtest), `TestAFailingCaseHoldsTheCandidate` (envtest) | Gate controls *promotion*, not reachability: candidate's Service exists before the verdict. A first revision that fails has no predecessor serving, so reads `Ready=False`. Blue/green only; no runner Job, judge, dataset, canary, or eval through gateway. |
 | **Empty key source reported** | `ApiKeySourceEmpty` with `Ready=False`, phase `Degraded` when no `data` entries found. `TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn` | Raised only for a served API-key Agent, with no in-flight auth transaction at the end of the pass, after a successful live list using its policy's selector. A failed list preserves a prior report. Counts `data` entries only; `binaryData` is not read by agentgateway 1.8.1. A rejected entry or keys for another group read as present. |
+| **Reserved objects cannot be deleted around admission** | Each of the chart's six reservation policies also holds `DELETE` to the writers that may create or update. For each reserved resource, with RBAC held constant, a DELETE by an identity outside the reservation is denied and one inside it is allowed. `TestTheKeySetReservationCoversDelete`, `TestTheRunNamespacePolicyReservationCoversDelete`, `TestTheRunNamespaceRouteReservationCoversDelete`, `TestTheGatewayRouteReservationCoversDelete`, `TestTheToolObjectReservationCoversDelete`, `TestTheBackendReservationCoversDelete` (envtest); the operator's own cleanup still succeeds: `TestDeletingAnAgentRemovesItsReservedObjects`, `TestDeletingTheLastAgentRemovesItsRunNamespace` | Deletes in a terminating namespace, and the garbage collector deleting an owned dependent, stay admitted. RBAC still decides who can delete anything the reservations do not cover. |
+| **Deleting an Agent drains its traffic first** | The operator withdraws the route, waits for agentgateway to confirm it, then deletes the workloads in the foreground and waits for the serving Pods up to `operator.drainDeadline` (default `5m`). New traffic stops once draining starts, and teardown proceeds at the deadline with its own reason: `TestDeletionStopsNewTrafficAndADrainExpiresAtItsDeadline`. An in-flight task that ends within the deadline finishes: `TestAnInFlightTaskFinishesThroughTheDrain`. A withdrawal that never takes effect is reported as blocked finalization, and the finalizer and workload stay: `TestARefusedWithdrawalStallsFinalizationUntilItIsAllowed` | The deadline is operator-wide, not per Agent. A delete can take up to the deadline. |
 
 ### Gate exceptions
 
@@ -39,7 +41,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 - **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#81](https://github.com/Quinyte/assayd/issues/81), [#296](https://github.com/Quinyte/assayd/issues/296)). An administrator can write an egress policy by hand; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd).
 - **Knowledge-graph and drift work is designed, not built.** Designs are hypotheses until their Status line says otherwise.
 
-The disclosed security gaps of v0.7.0 are listed with their issues in the [release notes](release-notes/v0.7.0.md#known-security-gaps).
+The disclosed security gaps of v0.8.0 are listed with their issues in the [release notes](release-notes/v0.8.0.md#known-security-gaps).
 
 `docs/designs/02-agent-crd-operator.md` §5 is the authoritative list. `SECURITY.md` repeats it.
 
@@ -53,7 +55,7 @@ The disclosed security gaps of v0.7.0 are listed with their issues in the [relea
 
 ## Planned next
 
-v0.7.0, a hardening release, was published on 2026-12-13 ([docs/roadmap/v0.7.md](roadmap/v0.7.md), [release notes](release-notes/v0.7.0.md)). The owner adopted the [v0.8.0 plan](roadmap/v0.8.md): finish v0.7's evidence, close selected in-scope security gaps, and take a planned feature through the design track without committing to build it before review and admission.
+v0.8.0 is the release of the [v0.8.0 plan](roadmap/v0.8.md) ([release notes](release-notes/v0.8.0.md)). It delivers release hygiene (A1–A4, including a release gate that verifies the published chart and image before the GitHub Release is created) and two in-scope security fixes: DELETE on the reserved objects (#177) and draining traffic before teardown (#183). The C1 and C2 one-page designs (#316, #317) were not written in v0.8 and continue after it. The rollback-pin eligibility half (#178) and any C1 build move to v0.9.
 
 ## Try it
 

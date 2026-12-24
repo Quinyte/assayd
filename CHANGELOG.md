@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Nothing yet. -->
 
+## [0.8.0]
+
+Closes two in-scope security gaps and gates publication on verifying the release as a consumer would. The minor bump signals that v0.8.0 refuses operations v0.7.0 admitted, and that deleting an Agent now takes longer. The CRDs and the Kubernetes floor are unchanged from v0.7.0. See [release notes](docs/release-notes/v0.8.0.md).
+
+### Changed
+
+- **Breaking: the run-namespace reservations also cover `DELETE`.** Each of the chart's six reservation policies holds a delete to the same writers as a create or update. Objects in a terminating namespace, and the garbage collector deleting an owned dependent, stay admitted. An `UPDATE` that brings an object into a reservation while it keeps an existing ownerReference is refused. See [design 07 A11](docs/designs/07-umbrella-chart-ci.md) and the [newly refused operations](docs/compatibility.md#admission). ([#177](https://github.com/Quinyte/assayd/issues/177))
+- **Deleting an Agent withdraws its route and drains its Pods before teardown.** The operator waits for agentgateway to confirm the withdrawal, deletes the revision Deployments in the foreground, and waits for the serving revisions' Pods for up to `operator.drainDeadline` (`--drain-deadline`, default `5m`, `0` to `1h`). `Ready` reports `Draining` and `DrainDeadlineExceeded`. A withdrawal that is not confirmed within 2 minutes sets `Degraded=True` with `FinalizationStalled`, and `WithdrawalConfirmed` clears it. Agent Pods restart once on upgrade, because their termination grace is now the deadline plus 30 seconds. The operator needs `get`/`list` on `replicasets` and `create`/`patch` on `events.k8s.io` events, which the chart grants. See [design 02 A88](docs/designs/02-agent-crd-operator.md). ([#183](https://github.com/Quinyte/assayd/issues/183))
+- **Publication is gated on checking the release as a consumer would.** Before creating a GitHub Release, the release workflow binds the tag to the exact chart and image digests it published, verifies their signatures, the SBOM and public provenance, and on Linux/amd64 runs the below-floor refusal, a Kubernetes 1.33 smoke install and an upgrade from v0.7.0. Public tags are resolved through Git, and verified inputs are kept apart from live Kubernetes scratch. ([#315](https://github.com/Quinyte/assayd/issues/315))
+- **The install guide pins the newest published chart, and a docs test holds it there.** It documents matching the published digest, keeping the same verified archive for the upgrade, and configuring the Backend writer identity. ([#313](https://github.com/Quinyte/assayd/issues/313), [#314](https://github.com/Quinyte/assayd/issues/314))
+
 ## [0.8.0-rc.2]
 
 The second release candidate for v0.8.0. It carries the two remaining in-scope security fixes and the release gate fix, so the gate runs on a real tag before the stable release. See [release notes](docs/release-notes/v0.8.0-rc.2.md). This is not the stable v0.8.0 release.
@@ -234,7 +245,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.8.0-rc.2...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0
 [0.8.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.2
 [0.8.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.1
 [0.7.0]: https://github.com/Quinyte/assayd/compare/v0.6.0...v0.7.0
