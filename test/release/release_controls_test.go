@@ -142,8 +142,11 @@ func TestPublishedControlsAreIndependent(t *testing.T) {
 			if got := readReleaseFixture(t, dir, "oci.calls"); got != wantCalls {
 				t.Errorf("OCI calls: got %q, want %q", got, wantCalls)
 			}
-			if got := readReleaseFixture(t, dir, "curl.calls"); got != "releases/tags/"+modernTag+"\ngit/ref/tags/"+modernTag+"\ngit/ref/tags/"+modernTag+"\n" {
-				t.Errorf("wanted a single public Release read and exact ref checks for unseeded preflight: %q", got)
+			if got := readReleaseFixture(t, dir, "curl.calls"); got != "releases/tags/"+modernTag+"\n" {
+				t.Errorf("wanted a single public Release read for unseeded preflight: %q", got)
+			}
+			if got := readReleaseFixture(t, dir, "tag.calls"); got != strings.Repeat("refs/tags/"+modernTag+"\n", 2) {
+				t.Errorf("wanted two exact tag lookups for unseeded preflight: %q", got)
 			}
 			if got := readReleaseFixture(t, dir, "git.calls"); got != "init fetch rev-parse ls-tree cat-file ls-tree cat-file ls-tree cat-file ls-tree cat-file ls-tree cat-file " {
 				t.Errorf("wanted one fetch of the target blobs: %q", got)
@@ -254,7 +257,7 @@ printf '%s\n' "$path"
 	writeReleaseFixture(t, dir, "allocator-resume", "")
 	err := cmd.Wait()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 2 || stdout.Len() != 0 || stderr.String() != "release controls: control-setup: interrupted\n" {
+	if !errors.As(err, &exit) || exit.ExitCode() != 143 || stdout.Len() != 0 || stderr.String() != "release controls: control-setup: interrupted\n" {
 		t.Errorf("wanted interrupted setup; got %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
 	}
 	assertPreflightAllocationStopped(t, dir)
@@ -328,6 +331,13 @@ func TestPublishedControlsCleanupGroupCancellation(t *testing.T) {
 					if got := readReleaseFixture(t, dir, "control.stderr"); got != progress {
 						t.Errorf("control reported a result before removal: %q", got)
 					}
+					second := syscall.SIGTERM
+					if sig == second {
+						second = syscall.SIGINT
+					}
+					if signalErr := syscall.Kill(-cmd.Process.Pid, second); signalErr != nil {
+						t.Fatal(signalErr)
+					}
 					writeReleaseFixture(t, dir, "cleanup-resume", "")
 					select {
 					case err = <-waited:
@@ -338,7 +348,7 @@ func TestPublishedControlsCleanupGroupCancellation(t *testing.T) {
 				}
 				var exit *exec.ExitError
 				stderr := readReleaseFixture(t, dir, "control.stderr")
-				if !errors.As(err, &exit) || exit.ExitCode() != 2 || stdout.Len() != 0 ||
+				if !errors.As(err, &exit) || exit.ExitCode() != 128+int(sig) || stdout.Len() != 0 ||
 					stderr != progress+"release controls: control-setup: "+tc.diagnostic+"\n" {
 					t.Errorf("wanted only %q after removal; got %v stdout=%q stderr=%q", tc.diagnostic, err, stdout.String(), stderr)
 				}

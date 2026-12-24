@@ -46,12 +46,13 @@ func TestFloorSupervisorRequiresDockerDisposal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			scratch := filepath.Join(fixture, "launcher-scratch")
 			var verified string
 			if tc.row == "floor-install" {
-				verified, _ = floorInstallHandoff(t, fixture, tc.scenario, nil)
+				verified, _ = floorInstallHandoff(t, scratch, tc.scenario, nil)
 				floorInstallStubs(t, fixture, tc.scenario)
 			} else {
-				verified, _ = floorHandoff(t, fixture, tc.scenario)
+				verified, _ = floorHandoff(t, scratch, tc.scenario)
 				writeFloorFile(t, filepath.Join(fixture, "scenario"), []byte(tc.scenario), 0o600)
 				writeFloorFile(t, filepath.Join(fixture, "calls"), nil, 0o600)
 				// Use Linux procfs to check that a real tool cannot inherit the
@@ -62,7 +63,7 @@ func TestFloorSupervisorRequiresDockerDisposal(t *testing.T) {
 				}
 			}
 			calls := filepath.Join(fixture, "calls")
-			if err := os.Symlink(bin, filepath.Join(verified, "bin")); err != nil {
+			if err := os.Symlink(bin, filepath.Join(scratch, "bin")); err != nil {
 				t.Fatal(err)
 			}
 			input := filepath.Join(verified, "consumer.json")
@@ -77,12 +78,12 @@ func TestFloorSupervisorRequiresDockerDisposal(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, filepath.Join(bin, "release-row"), tc.row)
-			cmd.Dir = verified
+			cmd.Dir = scratch
 			cmd.Env = []string{"PATH=" + fixture + ":" + bin, "TMPDIR=" + ambient, "DOCKER_HOST=" + dockerHost}
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			err = cmd.Run()
-			work, globErr := filepath.Glob(filepath.Join(verified, "a3-floor-*"))
+			work, globErr := filepath.Glob(filepath.Join(scratch, "a3-floor-*"))
 			if globErr != nil {
 				t.Fatal(globErr)
 			}
@@ -113,7 +114,7 @@ func TestFloorSupervisorRequiresDockerDisposal(t *testing.T) {
 			if entries, err := os.ReadDir(ambient); err != nil || len(entries) != 0 {
 				t.Errorf("terminal row reached ambient TMPDIR: %v, %v", entries, err)
 			}
-			_, released := os.Stat(filepath.Join(verified, "row.releasable"))
+			_, released := os.Stat(filepath.Join(scratch, "row.releasable"))
 			if !tc.retain {
 				if released != nil {
 					t.Errorf("proven disposal/no provision did not authorize scratch release: %v", released)

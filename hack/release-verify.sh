@@ -110,15 +110,18 @@ _release_fetch_tagged_files() (
     _release_verify_error 'invalid tagged inputs: expected an exact release tag and full commit SHA'
     return 1
   fi
-  resolved=$(public_tag_commit "$tag") || return 1
+  umask 077
+  scratch=$(mktemp -d "${TMPDIR:-/tmp}/assayd-tag.XXXXXXXX") || return 1
+  # Capture the path before the function locals go out of scope.
+  # shellcheck disable=SC2064
+  trap "rm -rf -- $(printf '%q' "$scratch")" EXIT
+  # Hold the exact-ref lookup below the caller-owned source scratch.
+  resolved=$(public_tag_commit "$tag" "$scratch") || return 1
   if [ "$resolved" != "$commit" ]; then
     _release_verify_error "tag-commit-mismatch: $tag resolves to $resolved, expected $commit"
     return 1
   fi
 
-  umask 077
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/assayd-tag.XXXXXXXX") || return 1
-  trap 'rm -rf -- "$scratch"' EXIT
   mkdir -- "$scratch/git" "$scratch/home" || return 1
   _release_verify_git "$scratch/git" "$scratch/home" init --quiet --bare --template= || return 1
   _release_verify_git "$scratch/git" "$scratch/home" fetch --quiet --depth=1 --no-tags --no-recurse-submodules \
@@ -377,7 +380,7 @@ _release_read_public_record() {
   fi
   # The trusted notes parser runs with the same offline policy as the recipe parser.
   # shellcheck disable=SC2016 # Positional arguments belong to the child Bash.
-  _release_verify_offline bash -c 'source "$1" && read_public_release_record "$2"' _ "$helper" "$1"
+  _release_verify_offline bash -c 'source "$1" && read_public_release_record "$2" "$3"' _ "$helper" "$1" "$2"
 }
 
 # RECORD has already been validated by the trusted launcher. Only its target
@@ -416,7 +419,7 @@ verify_published_baseline() (
   previous=$(_release_verify_offline go -C "$_release_verify_root" run -mod=readonly ./hack/release-pin \
     previous-stable "$dir/target/CHANGELOG.md" "$tag") || return 1
   rm -rf -- "$dir/target" || return 1
-  baseline=$(_release_read_public_record "$previous") || return 1
+  baseline=$(_release_read_public_record "$previous" "$dir") || return 1
   commit=$(jq -er '.commit' <<< "$baseline") || return 1
   chart_digest=$(jq -er '.chart_digest' <<< "$baseline") || return 1
   image_digest=$(jq -er '.image_digest' <<< "$baseline") || return 1
@@ -437,7 +440,7 @@ _release_preflight_worker() {
       return 1
     fi
   else
-    record=$(_release_read_public_record "$tag") || return 1
+    record=$(_release_read_public_record "$tag" "$scratch") || return 1
     commit=$(jq -er '.commit' <<< "$record") || return 1
     # Only the public historical lookup can supply a legacy record without a run_id.
     if [ "$tag" = v0.7.0 ]; then
@@ -726,7 +729,7 @@ _release_verify_buildkit_socket() {
 
 # Run in the actual CLI Bash so signal traps own the worker and allocation.
 _release_verify_cli() {
-  local row="$1" status=0 scratch_parent="${TMPDIR:-/tmp}" prefix candidate socket target_record baseline
+  local row="$1" status=0 scratch_parent="${TMPDIR:-/tmp}" prefix candidate socket verified target_record baseline
   local -a row_args=("$row")
   shift
   if ! release_tag_valid "$1"; then
@@ -781,11 +784,21 @@ _release_verify_cli() {
   set -m
   (
     set +m
-    _release_preflight_worker "$_release_cli_scratch" "$@"
+    verified=$_release_cli_scratch
+    if [ -n "$row" ]; then
+      # Keep the verified handoff beside live row scratch, not above it.
+      verified="$_release_cli_scratch/verified"
+      # A parent default ACL can override umask.
+      if ! mkdir -m 0700 -- "$verified"; then
+        _release_verify_error 'could not create private verified row directory' || :
+        exit 1
+      fi
+    fi
+    _release_preflight_worker "$verified" "$@"
     if [ "$row" = upgrade ]; then
       # The caller's record file is no longer an input. The supervisor derives
       # the baseline path within the same private tree as this target handoff.
-      target_record=$(jq -ce '.record | objects' "$_release_cli_scratch/consumer.json") || exit 1
+      target_record=$(jq -ce '.record | objects' "$verified/consumer.json") || exit 1
       baseline="$_release_cli_scratch/baseline"
       verify_published_baseline "$1" "$target_record" "$baseline" >/dev/null || exit 1
       if [ ! -f "$baseline/consumer.json" ]; then

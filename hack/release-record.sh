@@ -104,44 +104,125 @@ public_github_json() {
   printf '%s\n' "${response%$'\n200'}"
 }
 
-public_git_target() {
-  jq -ers --arg key "$2" --arg expected "$3" '
-    select(length == 1) | .[0]
-    | select(.[$key] == $expected) | .object
-    | select(.type == "commit" or .type == "tag")
-    | select(.sha | strings | test("\\A[0-9a-f]{40}\\z"))
-    | [.type, .sha] | @tsv' <<< "$1" 2>/dev/null
+# The calling step has exactly one monitor-mode worker. Its Git timeout
+# has a separate, bounded group; killing the shell group stops all progress
+# beyond an in-flight fetch. The caller's EXIT trap owns the private parent.
+_release_cancel_lookup() {
+  trap '' INT TERM
+  local pid
+  pid=$(jobs -p)
+  if [ -n "$pid" ]; then
+    kill -KILL -- "-$pid" 2>/dev/null || :
+    wait "$pid" 2>/dev/null || :
+  fi
+  exit "$1"
 }
 
-public_tag_commit() {
-  local tag="$1" ref target type sha hops=0
+_release_run_lookup() {
+  set -m
+  (set +m; "$@") &
+  local worker=$!
+  set +m
+  wait "$worker"
+}
+
+# Unlike lookup workers, terminal launchers own their own cleanup. Signal
+# just the launcher (not its group), then let it dispose of what it owns.
+_release_cancel_launcher() {
+  trap '' INT TERM
+  local pid
+  pid=$(jobs -p)
+  if [ -n "$pid" ]; then
+    kill -s "$1" -- "$pid" 2>/dev/null || :
+    wait "$pid" 2>/dev/null || :
+  fi
+  exit "$2"
+}
+
+_release_run_launcher() {
+  local status=0
+  trap '_release_cancel_launcher INT 130' INT
+  trap '_release_cancel_launcher TERM 143' TERM
+  _release_run_lookup exec "$@" || status=$?
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  return "$status"
+}
+
+# The caller owns the private parent of the repository and Git home, even
+# when it has to kill the lookup shell without running its EXIT trap.
+public_tag_commit() (
+  local tag="${1:-}" lookup deadline version ref oid kind header declared='' hops=0 status=0
+  local tag_header=$'^object ([0-9a-f]{40})\ntype (tag|commit)\n$'
+  local -a isolated git
   if ! release_tag_valid "$tag"; then
     release_record_error 'invalid release tag'
     return 1
   fi
-  # The singular Git Database ref endpoint, not the release's target_commitish
-  # or a prefix match, binds the public ref to its immutable object.
-  if ! ref=$(public_github_json "git/ref/tags/$tag") ||
-     ! target=$(public_git_target "$ref" ref "refs/tags/$tag"); then
+  if [ "$#" -ne 2 ] || ! CDPATH='' cd -P -- "$2" || [[ "$PWD" == *:* ]]; then
+    release_record_error 'could not enter private public tag scratch'
+    return 1
+  fi
+  lookup="$PWD/tag-lookup"
+  umask 077
+  if ! mkdir -- "$lookup"; then
+    release_record_error 'could not reserve private public tag scratch'
+    return 1
+  fi
+  trap 'rm -rf -- ./tag-lookup' EXIT
+  mkdir -- "$lookup/repo" "$lookup/home" || return 1
+  isolated=(env -i PATH="$PATH" LC_ALL=C HOME="$lookup/home" XDG_CONFIG_HOME="$lookup/home"
+    GIT_CEILING_DIRECTORIES="$lookup" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
+  git=(git -C "$lookup/repo" -c credential.helper= -c http.followRedirects=false
+    -c protocol.allow=never -c protocol.https.allow=always)
+  if ! deadline=$(command -v gtimeout || command -v timeout) ||
+     ! version=$("${isolated[@]}" "$deadline" --version 2>/dev/null) || [[ "$version" != *'(GNU coreutils)'* ]]; then
+    release_record_error 'GNU coreutils timeout is required for the public Git tag lookup (gtimeout on macOS)'
+    return 1
+  fi
+  if ! "${isolated[@]}" "${git[@]}" init --quiet --bare --template= --object-format=sha1 >/dev/null 2>&1; then
+    release_record_error 'could not initialize private public tag repository'
+    return 1
+  fi
+  # Even a fully spelled source ref can be DWIM-expanded by Git fetch. Exclude
+  # its refs/, heads/, tags/ and remotes/ aliases, including remote HEAD.
+  # Do not use --foreground: the hard stop covers Git and its HTTPS helper.
+  ref="refs/tags/$tag"
+  { "${isolated[@]}" "$deadline" --signal=KILL 15s "${git[@]}" fetch --quiet --depth=1 --no-tags --no-recurse-submodules \
+    --no-auto-maintenance --no-write-fetch-head https://github.com/Quinyte/assayd.git "$ref:$ref" \
+    "^refs/$ref" "^refs/*/$ref" "^refs/remotes/$ref/HEAD" || status=$?; } >/dev/null 2>&1
+  if [ "$status" -ne 0 ] ||
+     ! oid=$("${isolated[@]}" "${git[@]}" show-ref --verify --hash "$ref" 2>/dev/null); then
     release_record_error "could not resolve exact public tag $tag"
     return 1
   fi
-  read -r type sha <<< "$target"
-  while [ "$type" = tag ]; do
-    if [ "$hops" -ge 4 ]; then
-      release_record_error "annotated public tag chain exceeds four objects for $tag"
-      return 1
-    fi
-    hops=$((hops + 1))
-    # Follow only validated SHAs on the same origin, never response URLs.
-    if ! ref=$(public_github_json "git/tags/$sha") || ! target=$(public_git_target "$ref" sha "$sha"); then
-      release_record_error "invalid annotated public tag object for $tag: $sha"
-      return 1
-    fi
-    read -r type sha <<< "$target"
+  while [[ "$oid" =~ ^[0-9a-f]{40}$ ]]; do
+    kind=$("${isolated[@]}" "${git[@]}" cat-file -t "$oid" 2>/dev/null) || break
+    if [[ -n "$declared" && "$declared" != "$kind" ]]; then break; fi
+    case "$kind" in
+      commit)
+        rm -rf -- "$lookup" || return 1
+        trap - EXIT
+        printf '%s\n' "$oid"
+        return ;;
+      tag)
+        if [ "$hops" -ge 4 ]; then
+          release_record_error "annotated public tag chain exceeds four objects for $tag"
+          return 1
+        fi
+        hops=$((hops + 1))
+        # A successful NUL-delimited read found a NUL before the header ended.
+        if ! "${isolated[@]}" "${git[@]}" cat-file tag "$oid" > "$lookup/object" 2>/dev/null ||
+           IFS= read -r -d '' header < <(head -n 2 -- "$lookup/object") ||
+           ! [[ "$header" =~ $tag_header ]]; then
+          break
+        fi
+        oid=${BASH_REMATCH[1]} declared=${BASH_REMATCH[2]} ;;
+      *) break ;;
+    esac
   done
-  printf '%s\n' "$sha"
-}
+  release_record_error "exact public tag $tag does not point to a commit"
+)
 
 read_public_release_record() {
   local tag="$1" release notes commit payload chart image prerelease=false
@@ -165,7 +246,7 @@ read_public_release_record() {
     release_record_error "invalid release metadata for $tag"
     return 1
   fi
-  commit=$(public_tag_commit "$tag") || return 1
+  commit=$(public_tag_commit "$tag" "$2") || return 1
   # Both note formats go through the same top-level Markdown parser. It is
   # needed only when consuming published notes, not for the record producer.
   payload=$(go -C "$_release_record_root" run -mod=readonly ./hack/release-notes.go "$tag" <<< "$notes") || return 1

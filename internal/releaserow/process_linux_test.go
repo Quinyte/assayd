@@ -51,6 +51,9 @@ func rowProcess(mode string) error {
 		}
 		return killAdoptedChild(pid)
 	case "row":
+		if len(os.Args) != 3 || os.Args[1] != "below-floor" || os.Args[2] != filepath.Join(os.Getenv("TMPDIR"), "verified") {
+			return fmt.Errorf("wrong supervisor argv: %q", os.Args)
+		}
 		if err := os.WriteFile("owner-token", []byte("test-owned node\n"), 0o600); err != nil {
 			return err
 		}
@@ -85,8 +88,10 @@ func fixtureChild(mode string, attr *syscall.SysProcAttr) error {
 
 func TestForcedStopReapsStoppedRowAndSeparateToolSessions(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"bin", "verified"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	bin, err := os.Executable()
 	if err != nil {
