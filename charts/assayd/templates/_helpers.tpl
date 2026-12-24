@@ -204,9 +204,23 @@ matchConstraints:
   resourceRules:
     - apiGroups: ["agentgateway.dev"]
       apiVersions: ["*"]
-      operations: ["CREATE", "UPDATE"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
       resources: ["agentgatewaybackends"]
 variables:
+  # Design 07 A11: a DELETE carries no new object, so `object` is null and
+  # the stored object (`oldObject`) is what is deleted. A DELETE in a
+  # terminating namespace is the namespace controller's teardown, and is
+  # admitted for anyone: whoever made the namespace terminate already
+  # removes everything in it.
+  - name: deleting
+    expression: "request.operation == 'DELETE'"
+  - name: released
+    expression: "variables.deleting && namespaceObject != null && has(namespaceObject.metadata.deletionTimestamp)"
+  # The garbage collector deletes a dependent whose owner went. An
+  # ownerReference hands DELETE to whoever may delete the owner, so only a
+  # writer may add one, and none survives adoption (design 07 A11).
+  - name: collected
+    expression: "variables.deleting && has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) > 0 && request.userInfo.username in ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
   - name: writer
     expression: {{ printf "request.userInfo.username in %s || (has(request.userInfo.groups) && request.userInfo.groups.exists(g, g in %s))" (toJson $backendUsers) (toJson $backendGroups) | quote }}
   - name: addedFinalizer
@@ -214,7 +228,7 @@ variables:
   - name: addedOwner
     expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
   - name: touched
-    expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+    expression: "variables.deleting ? !(variables.released || variables.collected) : (oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner)"
 validations:
   - expression: "!variables.touched || variables.writer"
     message: "AgentgatewayBackends can name any in-cluster Service as a static host, an Agent's revision Service included, so writing them is reserved to the assayd operator and to admission.backendWriters (design 07 A8)"
@@ -248,31 +262,45 @@ matchConstraints:
   resourceRules:
     - apiGroups: ["gateway.networking.k8s.io"]
       apiVersions: ["*"]
-      operations: ["CREATE", "UPDATE"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
       resources: ["httproutes", "grpcroutes"]
     - apiGroups: ["agentgateway.dev"]
       apiVersions: ["*"]
-      operations: ["CREATE", "UPDATE"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
       resources: ["agentgatewaypolicies"]
 variables:
+  # Design 07 A11: a DELETE carries no new object, so `object` is null and
+  # the stored object (`oldObject`) is what is deleted. A DELETE in a
+  # terminating namespace is the namespace controller's teardown, and is
+  # admitted for anyone: whoever made the namespace terminate already
+  # removes everything in it.
+  - name: deleting
+    expression: "request.operation == 'DELETE'"
+  - name: released
+    expression: "variables.deleting && namespaceObject != null && has(namespaceObject.metadata.deletionTimestamp)"
+  # The garbage collector deletes a dependent whose owner went. An
+  # ownerReference hands DELETE to whoever may delete the owner, so only a
+  # writer may add one, and none survives adoption (design 07 A11).
+  - name: collected
+    expression: "variables.deleting && has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) > 0 && request.userInfo.username in ['system:serviceaccount:kube-system:generic-garbage-collector', 'system:kube-controller-manager']"
   - name: operator
     expression: {{ printf "request.userInfo.username in %s" (toJson $operators) | quote }}
   - name: managedNamePattern
     expression: "'^[a-z0-9-]{1,46}-[0-9a-f]{10}-tools$'"
   - name: isManagedName
-    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && object.metadata.name.matches(variables.managedNamePattern)"
+    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && object != null && object.metadata.name.matches(variables.managedNamePattern)"
   - name: wasManagedName
     expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && oldObject.metadata.name.matches(variables.managedNamePattern)"
   - name: toolsSuffix
     expression: {{ printf "'.tools.%s'" $suffix | quote }}
   - name: hasToolsHostname
-    expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && has(object.spec.hostnames) && object.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
+    expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && object != null && has(object.spec.hostnames) && object.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
   - name: hadToolsHostname
     expression: "request.kind.kind in ['HTTPRoute', 'GRPCRoute'] && oldObject != null && has(oldObject.spec.hostnames) && oldObject.spec.hostnames.exists(h, h.endsWith(variables.toolsSuffix))"
   - name: uidLabelKey
     expression: "'assayd.dev/agent-uid'"
   - name: newHasUidLabel
-    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && has(object.metadata.labels) && variables.uidLabelKey in object.metadata.labels"
+    expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && object != null && has(object.metadata.labels) && variables.uidLabelKey in object.metadata.labels"
   - name: oldHasUidLabel
     expression: "request.kind.kind in ['HTTPRoute', 'AgentgatewayPolicy'] && oldObject != null && has(oldObject.metadata.labels) && variables.uidLabelKey in oldObject.metadata.labels"
   - name: newUidLabel
@@ -282,14 +310,14 @@ variables:
   - name: uidLabelTouched
     expression: "variables.newHasUidLabel != variables.oldHasUidLabel || variables.newUidLabel != variables.oldUidLabel"
   - name: targetsManagedRoute
-    expression: "request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetRefs) && object.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
+    expression: "request.kind.kind == 'AgentgatewayPolicy' && object != null && has(object.spec.targetRefs) && object.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
   - name: targetedManagedRoute
     expression: "request.kind.kind == 'AgentgatewayPolicy' && oldObject != null && has(oldObject.spec.targetRefs) && oldObject.spec.targetRefs.exists(r, r.kind == 'HTTPRoute' && r.name.matches(variables.managedNamePattern))"
   - name: managedLabelKeys
     expression: "['assayd.dev/agent-uid', 'assayd.dev/agent-namespace', 'assayd.dev/agent']"
   - name: selectorCouldMatchManaged
     expression: >-
-      request.kind.kind == 'AgentgatewayPolicy' && has(object.spec.targetSelectors) && object.spec.targetSelectors.exists(s,
+      request.kind.kind == 'AgentgatewayPolicy' && object != null && has(object.spec.targetSelectors) && object.spec.targetSelectors.exists(s,
         s.kind == 'HTTPRoute' && (
           !has(s.matchLabels) || size(s.matchLabels) == 0 ||
           s.matchLabels.all(k, k in variables.managedLabelKeys)
@@ -310,7 +338,7 @@ variables:
   - name: addedOwner
     expression: "has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(o, oldObject == null || !has(oldObject.metadata.ownerReferences) || !oldObject.metadata.ownerReferences.exists(p, p.uid == o.uid && p.apiVersion == o.apiVersion && p.kind == o.kind && p.name == o.name))"
   - name: touched
-    expression: "oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner"
+    expression: "variables.deleting ? !(variables.released || variables.collected) : (oldObject == null || object.spec != oldObject.spec || (has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) || (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) || variables.addedFinalizer || variables.addedOwner)"
 validations:
   - expression: "!variables.touched || !variables.isManagedObject || variables.operator"
     message: "managed tool routes and policies are authored by the assayd operator only (design 07 A9, design 30)"

@@ -79,7 +79,8 @@ func TestTheChartReservesEvalSuiteWritesToAgentEditors(t *testing.T) {
 		if got := toStrings(r["apiVersions"]); !reflect.DeepEqual(got, []string{"*"}) {
 			t.Errorf("%v: the policy matches apiVersions %v, want [*]", args, got)
 		}
-		// CREATE and UPDATE; DELETE is RBAC's, as for every other reservation.
+		// CREATE and UPDATE. This is not a reservation of an object the operator
+		// owns, so DELETE stays RBAC's (design 07 A11), unlike the reservations.
 		if got := toStrings(r["operations"]); !reflect.DeepEqual(got, []string{"CREATE", "UPDATE"}) {
 			t.Errorf("%v: the policy judges %v, want exactly CREATE and UPDATE", args, got)
 		}

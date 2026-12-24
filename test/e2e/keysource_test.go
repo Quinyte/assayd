@@ -49,10 +49,10 @@ func TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn(t *testing.T) {
 	assertServedUnderAPIKey(t, ctx, name)
 	waitForReason(t, ctx, name, assaydv1alpha1.CondReady, "Available", 2*time.Minute)
 
-	// Deleted as the suite's own identity, which is cluster-admin: deletes of
-	// a key set are RBAC's, and assayd-api-keys reserves only CREATE and
-	// UPDATE (design 03 A86, "Why admission cannot prevent it").
-	if err := k8s.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(runNS),
+	// Deleted as the key administrator: assayd-api-keys reserves DELETE to
+	// the identities that may write a key set (design 07 A11, which supersedes
+	// design 03 A86 here), and kind's administrator is not in system:masters.
+	if err := keyAdminClient(t).DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(runNS),
 		client.MatchingLabels{compiler.APIKeySourceLabel: compiler.APIKeySourceValue}); err != nil {
 		t.Fatalf("delete the key set: %v", err)
 	}

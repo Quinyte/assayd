@@ -128,7 +128,7 @@ func TestKeySetsInRunNamespacesAreReservedToTheirWriters(t *testing.T) {
 	}
 	minted := keySet("assayd-e2e-minted")
 	if err := asIntruder.Create(ctx, minted); err == nil {
-		_ = k8s.Delete(ctx, minted)
+		_ = keyAdminClient(t).Delete(ctx, minted)
 		t.Fatal("a principal with ConfigMap rights in a run namespace wrote a key set, which mints a " +
 			"principal at the gateway with no compile and no revision (design 03 §3.4.4)")
 	} else if !refusedByPolicy(err, "assayd-api-keys") {
@@ -150,12 +150,12 @@ func TestKeySetsInRunNamespacesAreReservedToTheirWriters(t *testing.T) {
 		"the operator": operatorClient(t),
 	} {
 		cm := keySet("assayd-e2e-issued-" + strings.Fields(who)[1])
-		_ = k8s.Delete(ctx, cm)
+		_ = keyAdminClient(t).Delete(ctx, cm)
 		if err := c.Create(ctx, cm); err != nil {
 			t.Errorf("%s could not write a key set: %v", who, err)
 			continue
 		}
-		t.Cleanup(func() { _ = k8s.Delete(context.Background(), cm) })
+		t.Cleanup(func() { _ = keyAdminClient(t).Delete(context.Background(), cm) })
 	}
 }
 
@@ -179,14 +179,16 @@ func TestPoliciesInRunNamespacesAreReservedToTheOperator(t *testing.T) {
 		}
 		return p
 	}
-	_ = k8s.Delete(ctx, policy())
+	// Deleted as the operator: assayd-gateway-policies reserves DELETE to it
+	// (design 07 A11), the harness's administrator included.
+	_ = operatorClient(t).Delete(ctx, policy())
 	for who, c := range map[string]client.Client{
 		"a principal with every RBAC right on policies there": asIntruder,
 		"the harness's cluster administrator":                 k8s,
 	} {
 		p := policy()
 		if err := c.Create(ctx, p); err == nil {
-			_ = k8s.Delete(ctx, p)
+			_ = operatorClient(t).Delete(ctx, p)
 			t.Errorf("%s wrote an AgentgatewayPolicy in a run namespace. A traffic policy on an "+
 				"Agent's route decides who may call it, and two on one target resolve at random "+
 				"(design 03 §3.2)", who)
@@ -201,7 +203,7 @@ func TestPoliciesInRunNamespacesAreReservedToTheOperator(t *testing.T) {
 	if err := operatorClient(t).Create(ctx, p); err != nil {
 		t.Fatalf("the operator's identity could not write a policy in its run namespace: %v", err)
 	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), policy()) })
+	t.Cleanup(func() { _ = operatorClient(t).Delete(context.Background(), policy()) })
 }
 
 func operatorMay(t *testing.T, ctx context.Context, group, resource, verb, ns string) (bool, string) {

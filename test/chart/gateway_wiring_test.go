@@ -91,10 +91,10 @@ func TestTheChartReservesGatewayPoliciesAndKeySetsInRunNamespaces(t *testing.T) 
 		}
 		ops := toStrings(rule["operations"])
 		sort.Strings(ops)
-		if !reflect.DeepEqual(ops, []string{"CREATE", "UPDATE"}) {
-			t.Errorf("policy %s matches operations %v, want CREATE and UPDATE (design 03 §6). An UPDATE "+
-				"left out lets anyone rewrite what the operator wrote; a DELETE added refuses the "+
-				"namespace controller when a run namespace is torn down", name, ops)
+		if !reflect.DeepEqual(ops, []string{"CREATE", "DELETE", "UPDATE"}) {
+			t.Errorf("policy %s matches operations %v, want CREATE, UPDATE and DELETE (design 03 §6, "+
+				"design 07 A11). An UPDATE left out lets anyone rewrite what the operator wrote; a "+
+				"DELETE left out lets anyone with RBAC remove it", name, ops)
 		}
 	}
 
