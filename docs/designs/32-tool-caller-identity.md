@@ -1,6 +1,6 @@
 # Design 32: check which Agent is calling a tool
 
-- **Status**: **not approved** — proposed on the lightweight track (ADR-0036). Nothing here is built. Building waits for the owner's answers to §6. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-24 (ADR-0036 Amendment 3).** The first slice is the whole of this document as merged with that amendment. Two critique rounds. Nothing here is built yet. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#81](https://github.com/Quinyte/assayd/issues/81) (the caller half; direct egress is [#296](https://github.com/Quinyte/assayd/issues/296)) · **Date**: 2026-12-24
 - **Charter**: slow plane. The operator writes Kubernetes objects and gateway policy; agentgateway does the checking. No Pods, primitives or stateful dependencies are added.
 
@@ -17,7 +17,7 @@ The alternatives:
 - **Asking the API server about each token** also catches a deleted Pod. It puts a new assayd service on the path of every tool call.
 - **API keys per Agent** do not expire, and assayd would have to store and rotate them.
 
-ADR-0010 keeps SPIRE as the workload identity authority. Approving this accepts service account tokens for tool calls until SPIRE is built, recorded in a new ADR when the code lands. FR-30 stays unmet.
+ADR-0010 keeps SPIRE as the workload identity authority. The approval accepts service account tokens for tool calls until SPIRE is built, recorded in a new ADR when the code lands. FR-30 stays unmet.
 
 **Measured first**, on the released 1.8.1 proxy with real tokens: [`caller-identity-agw-1.8.1-2026-12.md`](../research/caller-identity-agw-1.8.1-2026-12.md). That run had no agentgateway controller, so §5 owes every result again through the operator's own policy.
 
@@ -70,7 +70,7 @@ Each row runs through the operator's own policy and the real controller, in `tes
 | C11 | A non-root container with no `runAsUser` reads the token file | Mode `0600` |
 | C12 | envtest: a ServiceAccount someone else made is refused; with no keys, an unchecked route is withdrawn on opting in; a failed re-read, and a restart with no keys in memory, keep a checked route and say so; rolling back removes the check; status says `not checked` without the field; recorded intent carries the field | Adopt it; leave it published; withdraw; keep the check; drop the message; drop the field from the intent |
 
-## 6. Questions for the owner, each with a recommendation
+## 6. Questions for the owner, each decided as recommended on 2026-12-24
 
 - **Q1: which method?** Service account tokens now, SPIRE later. They need nothing installed.
 - **Q2: on by default?** No, opt-in for v0.9. An agent that does not send the token loses its tools, so turning it on for everyone breaks every existing Agent.
