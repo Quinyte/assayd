@@ -46,8 +46,9 @@ type datedClaim struct {
 // the whole of design 30 (ADR-0036 Amendment 1, 2026-12-07), design 33's first
 // slice, which is the whole of design 33 (ADR-0036 Amendment 2, 2026-12-24),
 // design 32's first slice, which is the whole of design 32 (ADR-0036 Amendment 3,
-// 2026-12-24), design 36's first slice, which is the whole of design 36
-// (ADR-0036 Amendment 5, 2026-12-25), and design 37's first slice, which is the
+// 2026-12-24), design 34's first slice, which is the whole of design 34
+// (ADR-0036 Amendment 6, 2026-12-25), design 36's first slice, which is the
+// whole of design 36 (ADR-0036 Amendment 5, 2026-12-25), and design 37's first slice, which is the
 // whole of design 37 (ADR-0036 Amendment 4, 2026-12-25). Every other design number,
 // including one that does not exist yet, is not approved.
 //
@@ -67,6 +68,7 @@ var humanApprovedParts = []grant{
 	{"30", "first slice", "2026-12-07"}, // design 30, the whole document as its first slice; ADR-0036 Amendment 1
 	{"32", "first slice", "2026-12-24"}, // design 32, the whole document as its first slice; ADR-0036 Amendment 3
 	{"33", "first slice", "2026-12-24"}, // design 33, the whole document as its first slice; ADR-0036 Amendment 2
+	{"34", "first slice", "2026-12-25"}, // design 34, the whole document as its first slice; ADR-0036 Amendment 6
 	{"36", "first slice", "2026-12-25"}, // design 36, the whole document as its first slice; ADR-0036 Amendment 5
 	{"37", "first slice", "2026-12-25"}, // design 37, the whole document as its first slice; ADR-0036 Amendment 4
 }

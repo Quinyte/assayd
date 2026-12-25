@@ -954,11 +954,7 @@ func TestAnOldCRDIsNeverRefusedForTheKeySourceClaim(t *testing.T) {
 // the digest guard empties. It compiles, and this must fail.
 func TestARenderUpgradeDoesNotSilenceTheKeySource(t *testing.T) {
 	a, r, _ := healthyServedAPIKeyAgent(t, "a86upgrade")
-	live := liveAgent(t, a)
-	live.Status.Auth.AppliedDigest = "sha256:" + strings.Repeat("0", 64)
-	if err := k8s.Status().Update(context.Background(), live); err != nil {
-		t.Fatalf("record a digest this build does not render: %v", err)
-	}
+	servedByAnOlderRender(t, a)
 	lostKeys(t, r, a)
 	condIs(t, a, assaydv1alpha1.CondPolicyApplyIncomplete, metav1.ConditionTrue, "ApiKeySourceEmpty")
 	condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "ApiKeySourceEmpty")

@@ -208,6 +208,7 @@ The chart's `gateway.managed: true`, together with `gateway.enabled: true` and t
 | `PolicyApplyIncomplete` | `AuthRecordNotKept` | The Agent CRD predates `status.auth` |
 | `PolicyApplyIncomplete` | `ServingRouteNotAccepted` | The Gateway reports `Accepted=False` or `ResolvedRefs=False` on the route at current generation |
 | `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid |
+| `PolicyApplyIncomplete` | `AuthPolicyNotAsServed` | The Agent's own auth policy was changed or replaced and the operator may not put it back, so the route may be open without authentication. The message says which way out applies: **do not delete the policy unless it says to** |
 | `GovernanceSkipped` | `AuthVerifiedOnOneReplica` | One probe proves one gateway replica |
 | `GovernanceSkipped` | `AuthPolicyNotAttached` | Read the condition message for the specific cause |
 | `GatesSkipped` | `NoGatesDeclared` | The Agent has no `spec.gates` |

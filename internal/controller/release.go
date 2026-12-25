@@ -142,6 +142,7 @@ func (r *AgentReconciler) reportUnresolvablePin(ctx context.Context, agent *assa
 	}
 	msg := withHoldSentence(e.Error(), pinHoldSentence(agent, status, gating, specDigest))
 	conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, reason, msg)
+	r.readyFollowsCarriedAdvice(agent, conds)
 	status.Phase = assaydv1alpha1.PhaseDegraded
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
