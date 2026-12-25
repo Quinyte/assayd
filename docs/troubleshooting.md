@@ -22,6 +22,38 @@ This page covers common issues when installing and operating assayd. For install
 | Tool route refused, naming `assayd-gateway-routes` | Writer not in `admission.toolRouteWriters`, or hostname/listener wrong | Add the writer, fix the route |
 | Tool requests get `503 mcp: no backends configured` | Missing `appProtocol: agentgateway.dev/mcp` on Service | Add the `appProtocol` |
 
+## Quickstart on your laptop
+
+`make quickstart` needs the tools in the [README's Quickstart](../README.md#quickstart) and a running Docker. It does not need Go on your machine: the operator image is built inside Docker. This section lists the setups it has been run on. Add yours when you try one.
+
+### Apple silicon Mac with Docker Desktop
+
+Run on 2026-12-25. Nothing had to be changed. `make quickstart` and `make quickstart-clean` both exited `0`.
+
+| | |
+|---|---|
+| System | macOS 26.5.2, Apple M5 (arm64) |
+| Docker | Docker Desktop, engine 29.6.1, `linux/arm64`, with 5 CPUs and 4 GiB of memory given to it |
+| Installed for the run | kind v0.33.0, with `brew install kind`. Every other tool was already present |
+| Tools | kubectl v1.36.3, Helm v3.18.4, jq 1.8.2, OpenSSL 3.6.3, curl 8.7.1, GNU Make 3.81, Bash 3.2.57 |
+| Node image | `kindest/node:v1.37.0`, the default of kind v0.33.0 |
+| First run | 5 m 16 s. The operator image was built with no cached layers, and its base images were downloaded during the run |
+| Second run | 1 m 41 s, after `make quickstart-clean`, with the build cache from the first run |
+| `make quickstart-clean` | about 1 s each time. No kind cluster, operator image or state directory was left |
+
+What this tells you:
+
+- **The first run takes longer than the README says.** The README's 1 m 20 s to 1 m 45 s matches the second run here. A first run downloads base images and compiles the operator, so its time depends on your connection.
+- **The system Bash and Make are enough.** macOS ships Bash 3.2 and GNU Make 3.81, and the run used both.
+- **4 GiB of memory for Docker was enough** for the one-node cluster.
+- **Docker reported `linux/arm64`,** and the quickstart pulls the gateway images for the architecture Docker reports. Whether any container ran under emulation was not checked.
+
+Not tried: Colima, Rancher Desktop, Podman and an Intel Mac. If you use Colima and a cluster fails to start, see the inotify note in [supply-chain.md](supply-chain.md).
+
+### Windows with WSL2
+
+Not tried yet. If you run it, add a section like the one above.
+
 ## Gateway issues
 
 ### Wrong listener name
