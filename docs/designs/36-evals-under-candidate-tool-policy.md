@@ -1,8 +1,8 @@
 # Design 36: say that evals do not use the candidate's own tool policy
 
-- **Status**: **not approved — proposed.** Nothing here is built. Two critique rounds ([round 1](reviews/36-critique-r1.md), [round 2](reviews/36-critique-r2.md)). Round 2 passed §2. It did not pass an opt-in tool host per revision, so that part was cut (ADR-0036 item 2) and §4 keeps what a later attempt needs. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 6)**, to be built in v0.9.0. The first slice is the whole of this document as merged with that amendment. Nothing is built yet. Two critique rounds ([round 1](reviews/36-critique-r1.md), [round 2](reviews/36-critique-r2.md)). Round 2 passed §2. It did not pass an opt-in tool host per revision, so that part was cut (ADR-0036 item 2) and §4 keeps what a later attempt needs. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-25 · **Issue**: [#317](https://github.com/Quinyte/assayd/issues/317)
-- **Track**: ADR-0036 item 2. Roadmap v0.8 D2 authorized this page and not a build. Approving it needs an ADR-0036 amendment, because item 4 does not have it in scope. The limit accepted in Amendment 1 stays.
+- **Track**: ADR-0036 item 2. Roadmap v0.8 D2 authorized this page and not a build. ADR-0036 Amendment 6 approves it and puts it in scope. The limit accepted in Amendment 1 stays.
 - **Stands on**: at most one tool binding per Agent, as built.
 - **Charter**: slow plane only. No pod, primitive, dependency or API field is added.
 
@@ -62,10 +62,10 @@ It also has a cost: a task still running on the old revision loses its tools at 
 - **Compare the allowlist with what the MCP server lists.** It finds a misspelt tool. It finds neither a needed tool that is missing nor a token that is never sent.
 - **Say it only in the docs.** The owner of a held first revision reads the condition, not the docs.
 
-## 6. Questions for the owner
+## 6. Questions for the owner, answered on 2026-12-25
 
-- **Q1: approve §2, and build it in v0.9.0?** *Recommended: yes.* Two sentences and four pages of docs. Today a pass can hide that no tool was ever reachable, and a first revision can be held by a verdict that does not say why.
-- **Q2: take §4 up again?** *Recommended: not until someone needs it.* No user has asked for it. It would be a new design under its own issue.
+- **Q1: approve §2, and build it in v0.9.0?** **Yes**, as recommended. Two sentences and four pages of docs. Today a pass can hide that no tool was ever reachable, and a first revision can be held by a verdict that does not say why.
+- **Q2: take §4 up again?** Not decided. *Recommended: not until someone needs it.* No user has asked for it. It would be a new design under its own issue.
 
 ## 7. What it does NOT do
 
