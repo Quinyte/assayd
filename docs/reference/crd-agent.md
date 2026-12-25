@@ -2315,6 +2315,21 @@ an administrator authors one per approved MCP server (design 30).<br/>
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b>callerAuth</b></td>
+        <td>enum</td>
+        <td>
+          CallerAuth makes the gateway check who calls these tools. Unset, any Pod
+that reaches the gateway and knows this Agent's tool host may call them.
+With ServiceAccountToken, the Agent runs as a ServiceAccount of its own,
+and its tool route refuses every call that does not carry that
+ServiceAccount's token. The agent must send the token in the file named by
+ASSAYD_TOOL_TOKEN_FILE, read again for each request; an agent that does
+not loses its tools (design 32).<br/>
+          <br/>
+            <i>Enum</i>: ServiceAccountToken<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b>rateLimitPerMinute</b></td>
         <td>integer</td>
         <td>

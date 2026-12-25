@@ -838,6 +838,41 @@ For an existing Backend, read the current token with the helper above and update
 
 **Re-attestation:** if the admission binding is recreated (deleted and re-created), or if the operator observes its authority has lapsed, every existing approval is invalidated. Backends must be re-labelled with the new token. The operator reports `ToolBackendNotReattested` for Backends whose label does not match the current token.
 
+## Checking who calls a tool
+
+By default, any Pod that reaches the gateway and knows an Agent's tool host gets that Agent's tools. `callerAuth` makes the Agent the only caller the gateway accepts on its own tool route ([design 32](designs/32-tool-caller-identity.md), [#81](https://github.com/Quinyte/assayd/issues/81)). It is off unless an Agent asks for it, and **it is not in chart 0.8.0**: it needs a build from this repository, or the release after 0.8.0.
+
+```yaml
+spec:
+  tools:
+  - name: search
+    backendRef:
+      name: my-mcp-backend
+    allowedTools: [echo_text]
+    callerAuth: ServiceAccountToken
+```
+
+Turn it on in this order:
+
+1. **Apply the new CRDs first.** An API server with the older CRD drops the field, and nothing is checked. `kubectl` prints an `unknown field` warning.
+2. **Change the agent to send its token.** See [the agent contract](agent-contract.md#when-the-agent-must-prove-who-it-is-design-32).
+3. **Set `callerAuth`, and leave `backendRef` as it is.** Until the new revision serves, its calls go through the old policy, which passes the token on to the old MCP server. Change the Backend in a later revision.
+4. **Read the message on `ToolPolicyApplied`.** It names the ServiceAccount that may call, or says `the caller is not checked`.
+
+The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run namespace, instead of `default`. That ServiceAccount has no RoleBinding, and image pull secrets attached to `default` do not apply to it.
+
+### What the check does not do
+
+- **It needs a change in the agent.** An agent that does not send the token gets `401` from its tools. The eval gate does not catch this before promotion.
+- **The token can be copied.** The `tools` listener is plain HTTP. Whoever copies the token can act as that Agent for up to an hour plus 60 seconds. Deleting the Pod does not stop it. Neither does deleting the Agent, if one of the same name is made again.
+- **It trusts the run namespace.** Anyone who can create Pods or request tokens there can act as its Agents.
+- **It protects one Agent's route, not the MCP server.** If an Agent without `callerAuth` uses the same Backend, its route is still open to any Pod.
+- **It does not stop an agent going around the gateway** ([#296](https://github.com/Quinyte/assayd/issues/296)), or say which user an agent acts for.
+- **It starts after the switch, not with it.** Agent traffic moves to the new revision first, and the unchecked tool route is replaced on a later pass.
+- **Changing the cluster's signing keys interrupts the Agent's tools briefly.** The operator re-reads the keys every 60 seconds and publishes the route again when they change. A key removed from the cluster stays trusted until then. It also stays trusted for as long as the operator is down, or cannot read the keys or the tool admission authority. API servers that serve different keys during a change can make this repeat until they agree.
+- **It does not survive a downgrade.** Operator 0.8.0 ignores the field and publishes the route without the check.
+- `ToolPolicyApplied=True` is still a control-plane report. It does not prove that every proxy applied the policy.
+
 ## 7. Uninstalling
 
 ```bash
@@ -981,7 +1016,7 @@ The `assayd-release` markers identify the published chart pull, install, upgrade
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
 - Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled for one `spec.tools` binding; see [Approving a tool Backend](#approving-a-tool-backend)
-- More than one tool binding or target per Agent, and per-caller tool isolation
+- More than one tool binding or target per Agent. One Agent being the only caller of its tools is [opt-in](#checking-who-calls-a-tool) and unreleased
 - Egress NetworkPolicy (the [opt-in policy](#optional-ingress-networkpolicy) restricts ingress only)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions

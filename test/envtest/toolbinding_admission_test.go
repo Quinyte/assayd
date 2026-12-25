@@ -42,6 +42,10 @@ func TestToolPolicyFieldsAdmitted(t *testing.T) {
 			tools: "[{name: payments, rateLimitPerMinute: 100}]",
 		},
 		{
+			name:  "callerAuth",
+			tools: `[{name: payments, backendRef: {name: payments-mcp}, allowedTools: ["get_balance"], callerAuth: ServiceAccountToken}]`,
+		},
+		{
 			name:  "all three fields",
 			tools: `[{name: payments, backendRef: {name: payments-mcp}, allowedTools: ["get_balance"], rateLimitPerMinute: 100}]`,
 		},
@@ -125,6 +129,27 @@ func TestToolBindingFieldBounds(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "should match") {
 			t.Errorf("expected pattern error, got: %v", err)
+		}
+	})
+
+	t.Run("callerAuth unknown", func(t *testing.T) {
+		ns := newNamespace(t)
+		agent := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "assayd.dev/v1alpha1",
+			"kind":       "Agent",
+			"metadata":   map[string]any{"name": "unknown-caller-auth", "namespace": ns},
+			"spec": map[string]any{
+				"runtime": map[string]any{"image": admissionImage},
+				"tools": []any{map[string]any{"name": "db", "backendRef": map[string]any{"name": "db-mcp"},
+					"allowedTools": []any{"read"}, "callerAuth": "None"}},
+			},
+		}}
+		err := k8s.Create(context.Background(), agent)
+		if err == nil {
+			t.Fatal("a callerAuth the operator does not know was admitted")
+		}
+		if !strings.Contains(err.Error(), `supported values: "ServiceAccountToken"`) {
+			t.Errorf("expected enum error, got: %v", err)
 		}
 	})
 

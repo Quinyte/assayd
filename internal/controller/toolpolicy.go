@@ -86,6 +86,10 @@ const (
 
 	// ReasonToolPolicyUnverifiable: cannot read Gateway or policies.
 	ReasonToolPolicyUnverifiable = "ToolPolicyUnverifiable"
+
+	// ReasonToolCallerKeysUnavailable: the serving revision asks for a check on
+	// who calls, and the cluster's token keys have never been read (design 32).
+	ReasonToolCallerKeysUnavailable = "ToolCallerKeysUnavailable"
 )
 
 // toolPolicyIntent is the canonical projection of one tool binding's intent.
@@ -95,6 +99,9 @@ type toolPolicyIntent struct {
 	BackendRef         string   `json:"backendRef"`
 	AllowedTools       []string `json:"allowedTools"`
 	RateLimitPerMinute *int32   `json:"rateLimitPerMinute,omitempty"`
+	// CallerAuth is left out when unset, so an intent recorded before the field
+	// existed keeps its checksum (design 32).
+	CallerAuth assaydv1alpha1.ToolCallerAuth `json:"callerAuth,omitempty"`
 }
 
 // toolIntentChecksum computes the SHA-256 of the canonical tool intent.
@@ -111,6 +118,7 @@ func toolIntentChecksum(binding *assaydv1alpha1.ToolBinding) string {
 		BackendRef:         binding.BackendRef.Name,
 		AllowedTools:       sorted,
 		RateLimitPerMinute: binding.RateLimitPerMinute,
+		CallerAuth:         binding.CallerAuth,
 	}
 	data, _ := json.Marshal(intent)
 	sum := sha256.Sum256(data)
@@ -209,6 +217,7 @@ func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv
 		BackendRef:         binding.BackendRef.Name,
 		AllowedTools:       sorted,
 		RateLimitPerMinute: binding.RateLimitPerMinute,
+		CallerAuth:         binding.CallerAuth,
 	}
 	data, _ := json.Marshal(intent)
 
@@ -351,9 +360,9 @@ func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1
 	if !needsRevocation {
 		// Reversible drift withdraws now, but only Hook B may repair the
 		// policy or replace the publication record after confirmation.
-		intact, err := r.recordedToolPolicyIntact(ctx, agent, tp)
+		intact, callerKeys, err := r.recordedToolPolicyIntact(ctx, agent, tp)
 		if intact && err == nil {
-			return r.checkRecordedToolForwarding(ctx, agent, tp, conds)
+			return r.checkRecordedToolForwarding(ctx, agent, tp, callerKeys, conds)
 		}
 		if _, withdrawErr := r.holdToolPolicyUntilWithdrawn(ctx, tp); withdrawErr != nil {
 			return errors.Join(err, withdrawErr)
@@ -528,6 +537,7 @@ func (r *AgentReconciler) committedToolIntent(ctx context.Context, agent *assayd
 	return &assaydv1alpha1.ToolBinding{
 		Name: intent.Name, BackendRef: &assaydv1alpha1.ToolBackendRef{Name: intent.BackendRef},
 		AllowedTools: intent.AllowedTools, RateLimitPerMinute: intent.RateLimitPerMinute,
+		CallerAuth: intent.CallerAuth,
 	}, digest, materialName, "", ""
 }
 
@@ -683,6 +693,18 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		return true, nil
 	}
 
+	// Design 32: who may call. Decided before the conflict checks, so that a
+	// route published without the check is withdrawn even while they cannot run.
+	caller, ok := r.resolveToolCaller(agent, runNS, binding, status.ToolPolicy, existingPolicy)
+	if !ok {
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolCallerKeysUnavailable,
+			"callerAuth is set and the operator has not read the cluster's token issuer and keys yet, "+
+				"so this Agent has no tool route; if this lasts, the operator logs carry the error")
+		// The key reader wakes this Agent when it reads them.
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
+		return false, err
+	}
+
 	// Check for conflicts (design 30's limiter override and narrowing detection).
 	gw, err := r.getGateway(ctx)
 	if err != nil {
@@ -692,12 +714,13 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	}
 
 	policies, policiesListed := r.listToolPolicies(ctx)
+	routeLabels := map[string]string{
+		LabelAgent:          agent.Name,
+		LabelAgentNamespace: agent.Namespace,
+		LabelAgentUID:       agentUID,
+	}
 	conflictResult := CheckToolConflicts(gw, r.Gateway, policies, policiesListed,
-		policyName, agentUID, routeName, map[string]string{
-			LabelAgent:          agent.Name,
-			LabelAgentNamespace: agent.Namespace,
-			LabelAgentUID:       agentUID,
-		})
+		policyName, agentUID, routeName, routeLabels)
 
 	if conflictResult.Unverifiable {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
@@ -711,6 +734,21 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 			fmt.Sprintf("foreign policy overrides tool rate limit: %v", conflictResult.OverridingPolicies))
 		_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
 		return false, err
+	}
+
+	// Design 32: checked for an opted-in Agent only, so an Agent that never
+	// asked for the check is not withdrawn on an upgrade.
+	if caller.check != nil {
+		overriding, tokenChecks := toolCallerConflicts(gw, r.Gateway, policies, policyName, agentUID, routeName, routeLabels)
+		if len(overriding) > 0 {
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
+				ReasonToolPolicyOverridden, callerOverrideMessage(overriding))
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
+			return false, err
+		}
+		if len(tokenChecks) > 0 {
+			caller.report += fmt.Sprintf("; other policies check tokens on this route and may refuse it: %v", tokenChecks)
+		}
 	}
 
 	if conflictResult.HasNarrowing() {
@@ -730,9 +768,9 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 
 	// Do not replace a policy or its recorded Backend before withdrawal,
 	// including on a same-revision repair or a same-name Backend replacement.
-	keepPublished := r.matchesPublishedToolRoute(agent, status.ToolPolicy, existingRoute, existingPolicy, binding, servingDigest)
+	keepPublished := r.matchesPublishedToolRoute(agent, status.ToolPolicy, existingRoute, existingPolicy, binding, caller.check, servingDigest)
 	if previous := status.ToolPolicy; previous != nil && previous.RouteNamespace == r.Gateway.Namespace {
-		desiredPolicy := r.renderToolPolicy(agent, binding, routeName)
+		desiredPolicy := r.renderToolPolicy(agent, binding, caller.check, routeName)
 		if previous.ServingDigest != servingDigest || previous.BackendUID != result.UID ||
 			previous.BackendSpecChecksum != result.SpecChecksum || previous.IntentFormat != toolIntentFormat ||
 			previous.PolicyUID != existingPolicy.GetUID() ||
@@ -763,13 +801,13 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	}
 
 	// Create or update the policy.
-	policy, policyCreated, err := r.ensureToolPolicy(ctx, agent, binding, routeName, existingPolicy)
+	policy, policyCreated, err := r.ensureToolPolicy(ctx, agent, binding, caller.check, routeName, existingPolicy)
 	if err != nil {
 		return false, fmt.Errorf("ensure tool policy: %w", err)
 	}
 
 	// Persist coordinates and read them back BEFORE forwarding.
-	policyChecksum, err := toolPolicySpecChecksum(r.renderToolPolicy(agent, binding, routeName).Object["spec"])
+	policyChecksum, err := toolPolicySpecChecksum(r.renderToolPolicy(agent, binding, caller.check, routeName).Object["spec"])
 	if err != nil {
 		return false, fmt.Errorf("fingerprint intended tool policy: %w", err)
 	}
@@ -859,7 +897,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	case routeResult == ToolRouteConverged && policyResult == ToolPolicyConverged:
 		// Both converged; add backendRefs if not already present.
 		if len(route.Spec.Rules) > 0 && len(route.Spec.Rules[0].BackendRefs) == 0 {
-			published, err := r.publishToolForwarding(ctx, agent, newTP, binding, token)
+			published, err := r.publishToolForwarding(ctx, agent, newTP, binding, caller.check, token)
 			if err != nil {
 				return false, fmt.Errorf("add backendRefs to tool route: %w", err)
 			}
@@ -885,8 +923,8 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		}
 
 		if hasBackend {
-			msg := fmt.Sprintf("tool policy applied for binding %q with backend %s",
-				binding.Name, binding.BackendRef.Name)
+			msg := fmt.Sprintf("tool policy applied for binding %q with backend %s; %s",
+				binding.Name, binding.BackendRef.Name, caller.report)
 			if conflictResult.HasNarrowing() {
 				msg += fmt.Sprintf(" (narrowing policies may restrict access: %v)", conflictResult.NarrowingPolicies)
 			}
@@ -914,7 +952,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 
 // matchesPublishedToolRoute keeps only the recorded route with unchanged intent
 // and matching route and policy specs. An unrecorded backendRef is not credited.
-func (r *AgentReconciler) matchesPublishedToolRoute(agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus, route *gatewayv1.HTTPRoute, policy *unstructured.Unstructured, binding *assaydv1alpha1.ToolBinding, digest string) bool {
+func (r *AgentReconciler) matchesPublishedToolRoute(agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus, route *gatewayv1.HTTPRoute, policy *unstructured.Unstructured, binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, digest string) bool {
 	if tp == nil || route.UID == "" || policy.GetUID() == "" || !route.DeletionTimestamp.IsZero() || policy.GetDeletionTimestamp() != nil ||
 		tp.RouteNamespace != route.Namespace || tp.RouteName != route.Name || tp.RouteUID != route.UID ||
 		tp.PolicyName != policy.GetName() || tp.PolicyUID != policy.GetUID() || tp.ServingDigest != digest ||
@@ -925,7 +963,7 @@ func (r *AgentReconciler) matchesPublishedToolRoute(agent *assaydv1alpha1.Agent,
 	desiredRoute := RenderToolRoute(agent.Name, agent.Namespace, uid, r.Gateway, ToolRoutePublished, binding.BackendRef.Name)
 	// The HTTPRoute CRD defaults an omitted backend weight to one.
 	desiredRoute.Spec.Rules[0].BackendRefs[0].Weight = ptr(int32(1))
-	desiredPolicy := r.renderToolPolicy(agent, binding, route.Name)
+	desiredPolicy := r.renderToolPolicy(agent, binding, check, route.Name)
 	return reflect.DeepEqual(route.Spec, desiredRoute.Spec) && reflect.DeepEqual(policy.Object["spec"], desiredPolicy.Object["spec"])
 }
 
@@ -953,18 +991,22 @@ func (r *AgentReconciler) ensurePreparedToolRoute(ctx context.Context, agent *as
 	return existing, false, nil
 }
 
-func (r *AgentReconciler) renderToolPolicy(agent *assaydv1alpha1.Agent, binding *assaydv1alpha1.ToolBinding, routeName string) *unstructured.Unstructured {
+func (r *AgentReconciler) renderToolPolicy(agent *assaydv1alpha1.Agent, binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, routeName string) *unstructured.Unstructured {
 	var limit int32
 	if binding.RateLimitPerMinute != nil {
 		limit = *binding.RateLimitPerMinute
 	}
-	return RenderToolPolicy(agent.Name, agent.Namespace, string(agent.UID), r.Gateway, binding.AllowedTools, limit, routeName)
+	policy := RenderToolPolicy(agent.Name, agent.Namespace, string(agent.UID), r.Gateway, binding.AllowedTools, limit, routeName)
+	if check != nil {
+		AddToolCallerCheck(policy, *check)
+	}
+	return policy
 }
 
 // ensureToolPolicy creates or updates the tool AgentgatewayPolicy.
 func (r *AgentReconciler) ensureToolPolicy(ctx context.Context, agent *assaydv1alpha1.Agent,
-	binding *assaydv1alpha1.ToolBinding, routeName string, checked *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
-	desired := r.renderToolPolicy(agent, binding, routeName)
+	binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, routeName string, checked *unstructured.Unstructured) (*unstructured.Unstructured, bool, error) {
+	desired := r.renderToolPolicy(agent, binding, check, routeName)
 	key := client.ObjectKeyFromObject(desired)
 	if checked.GetUID() == "" {
 		if err := r.Create(ctx, desired); err != nil {

@@ -167,9 +167,12 @@ var volumeToken = regexp.MustCompile(`(?i)\bvolumes"?\s*:(?:[^=]|$)|"volumes"|\.
 // volumeExempt holds "path|trimmed line" pairs for a volume the human has
 // classified under ADR-0035 D5 (a configMap or secret volume, say), with the
 // reason. It exempts every line of that file with exactly that content, and
-// never the whole file. Empty today, because the
-// operator gives its pods no volume at all.
-var volumeExempt = map[string]string{}
+// never the whole file. ADR-0035 D5 leaves `projected` out of what counts as
+// storage.
+var volumeExempt = map[string]string{
+	"../../internal/controller/toolcaller.go|spec.Volumes = append(spec.Volumes, corev1.Volume{":                          "design 32's tool token",
+	"../../internal/controller/toolcaller.go|VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{": "a projected ServiceAccount token, which the kubelet keeps in memory",
+}
 
 // withoutComments returns a file's text with its comments blanked. A Go file
 // is read by go/scanner, the lexer go/parser uses, so a `//`

@@ -115,6 +115,8 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 		"spec.Card.Path":             {"/.well-known/agent-card.json", "/card.json"},
 		"spec.Expose.A2A.Visibility": {"cluster", "org"},
 		"spec.Expose.A2A.Auth":       {"none", "oauth"},
+		// The one value the enum has, and the field left out.
+		"spec.Tools[].CallerAuth": {string(assaydv1alpha1.ToolCallerServiceAccountToken), ""},
 		// spec.LLM.* valid pairs removed: the whole LLM block is refused (WS-4a).
 	}
 

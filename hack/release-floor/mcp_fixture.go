@@ -52,7 +52,7 @@ var mcpInputs = [...]mcpBuildInput{
 	{"go.mod", "sha256:28f4155f868123214f2134f9a8259f4950d2e6b90dec5b29206db359b14b6f96"},
 	{"go.sum", "sha256:12cc09f226ed59076b44a5e358fe586c67642fc4152ddc29e6c939445b2d4505"},
 	{mcpDockerfile, "sha256:ea13992c111702996ca9d5124cd9dd2d00b65251fc08d68f166d431448b767b8"},
-	{"test/mcpserver/main.go", "sha256:c1e44295f99baedd7d2b2f19d89eb10cfd89367b7fbf83e8b909c13b181355d0"},
+	{"test/mcpserver/main.go", "sha256:cc46b1b048b0fd5beb75c28370057a14f18b6217837d5def3dbd816f83f4a798"},
 }
 
 func mcpDigest(data []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(data)) }

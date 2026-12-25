@@ -451,8 +451,8 @@ jobs:
           k3d version
           kubectl version --client
 
-      # T62 and the native tool-policy row must report PASS: a skipped row is
-      # not a measurement of the floor.
+      # T62, the native tool-policy row and the tool caller row must report PASS:
+      # a skipped row is not a measurement of the floor.
       - name: e2e at the floor
         run: |
           set -uo pipefail
@@ -463,7 +463,7 @@ jobs:
           cat /tmp/e2e.log
           [ "${status}" -eq 0 ] || exit "${status}"
           missing=0
-          for row in TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster TestOperatorEmittedToolPolicyWithSpecTools; do
+          for row in TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster TestOperatorEmittedToolPolicyWithSpecTools TestAnOptedInAgentIsTheOnlyCallerOfItsTools; do
             grep -Eq "^--- PASS: ${row} \(" /tmp/e2e.log || { echo "::error::${row} did not report PASS at the floor"; missing=1; }
           done
           exit "${missing}"
@@ -485,7 +485,7 @@ jobs:
           kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true
           kubectl get agents -A -o yaml || true
 
-  # Chart upgrade test: from 0.4.1, 0.5.0, and 0.6.0 (design 07 A6.17, #114, #288).
+  # Chart upgrade test: from 0.4.1, 0.5.0, and 0.8.0 (design 07 A6.17, #114, #288, #81).
   # Non-required: documents the gap but does not block merge.
   upgrade:
     name: upgrade (kind)

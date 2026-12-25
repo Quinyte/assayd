@@ -58,6 +58,15 @@ type probePod struct {
 // for it to be Running. Register cleanup BEFORE calling this.
 func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
 	t.Helper()
+	probe, err := newProbePod(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return probe
+}
+
+// newProbePod is startProbePod for a caller that can try again.
+func newProbePod(ctx context.Context, name string) (*probePod, error) {
 	p := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "assayd-e2e"},
 		Spec: corev1.PodSpec{
@@ -80,7 +89,7 @@ func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
 		time.Sleep(time.Second)
 	}
 	if err := k8s.Create(ctx, p); err != nil {
-		t.Fatalf("create probe pod %q: %v", name, err)
+		return nil, fmt.Errorf("create probe pod %q: %w", name, err)
 	}
 	// Wait for Running
 	deadline := time.Now().Add(2 * time.Minute)
@@ -88,18 +97,23 @@ func startProbePod(t *testing.T, ctx context.Context, name string) *probePod {
 		var got corev1.Pod
 		if err := k8s.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &got); err == nil {
 			if got.Status.Phase == corev1.PodRunning {
-				return &probePod{name: p.Name, ns: p.Namespace}
+				return &probePod{name: p.Name, ns: p.Namespace}, nil
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatalf("probe pod %q never reached Running", name)
-	return nil
+	return nil, fmt.Errorf("probe pod %q never reached Running", name)
 }
 
 // exec runs a command in the probe pod and returns stdout. Latency is one
 // SPDY round-trip plus command execution; bound it with the context deadline.
 func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
+	return p.execWithInput(ctx, cmd, "")
+}
+
+// execWithInput is exec with input on the command's stdin. A credential goes
+// there and never in cmd, which is part of the request's URL.
+func (p *probePod) execWithInput(ctx context.Context, cmd, input string) (string, error) {
 	clientset, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
 		return "", fmt.Errorf("create clientset: %w", err)
@@ -115,16 +129,19 @@ func (p *probePod) exec(ctx context.Context, cmd string) (string, error) {
 		Param("command", cmd).
 		Param("stdout", "true").
 		Param("stderr", "true")
+	options := remotecommand.StreamOptions{}
+	if input != "" {
+		req.Param("stdin", "true")
+		options.Stdin = strings.NewReader(input)
+	}
 
 	exec, err := remotecommand.NewSPDYExecutor(restCfg, "POST", req.URL())
 	if err != nil {
 		return "", fmt.Errorf("create executor: %w", err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdout: &stdout,
-		Stderr: &stderr,
-	}); err != nil {
+	options.Stdout, options.Stderr = &stdout, &stderr
+	if err := exec.StreamWithContext(ctx, options); err != nil {
 		// On cancellation the executor can return before its stream copiers
 		// finish, so the buffers are not read here.
 		return "", fmt.Errorf("exec: %w", err)

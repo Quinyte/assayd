@@ -25,6 +25,11 @@ const EnvGatewayURL = "ASSAYD_GATEWAY_URL"
 // (design 30). It is the managed hostname <agent>.<namespace>.tools.<suffix>.
 const EnvToolHost = "ASSAYD_TOOL_HOST"
 
+// EnvToolTokenFile is the path of the token to send with every tool call
+// (design 32). It is set only for an Agent whose binding sets callerAuth. The
+// kubelet replaces the file, so an agent reads it for each request.
+const EnvToolTokenFile = "ASSAYD_TOOL_TOKEN_FILE"
+
 // injectedEnv returns the operator-owned variables for one workload.
 //
 // **Only what has a producer is injected.** Design 02 §11 names three variables
@@ -65,6 +70,9 @@ func injectedEnv(cfg InjectedEnvConfig) []corev1.EnvVar {
 	if cfg.GatewayURL != "" && cfg.ToolHost != "" {
 		out = append(out, corev1.EnvVar{Name: EnvToolHost, Value: cfg.ToolHost})
 	}
+	if cfg.ToolTokenFile != "" {
+		out = append(out, corev1.EnvVar{Name: EnvToolTokenFile, Value: cfg.ToolTokenFile})
+	}
 	return out
 }
 
@@ -81,6 +89,9 @@ type InjectedEnvConfig struct {
 	// Empty when the binding is incomplete or no gateway is installed.
 	// Mints with the revision because it is rendered from revision intent.
 	ToolHost string
+	// ToolTokenFile is where the Agent's tool token is mounted (design 32). It
+	// is set per-Agent, only beside a ToolHost and only with callerAuth.
+	ToolTokenFile string
 }
 
 // withInjectedEnv appends the operator's variables after the user's. Order is

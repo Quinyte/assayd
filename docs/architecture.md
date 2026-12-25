@@ -537,6 +537,7 @@ Every file in `docs/decisions/` has a row; `test/docs` enforces that. Status is 
 | 0035 | NFR-2 allowlist: two substrates, one sink, one set of keys | accepted 2026-09-29; Amendment 1 (2026-09-30) |
 | 0036 | assayd is the gate and policy layer; lightweight design track; designs 03 and 16 frozen | accepted 2026-12-05; **supersedes ADR-0030's build steps (5) and (6)** |
 | 0037 | The Kubernetes floor is 1.33, and a CI lane measures it | accepted 2026-12-11; supersedes the 1.30 floor, including design 16 §1.1 Q6 (c)'s |
+| 0038 | Service account tokens identify an Agent to its tools until SPIRE is built | accepted 2026-12-24; interim, opt-in; does not supersede ADR-0010 |
 
 ### Designs by phase
 
