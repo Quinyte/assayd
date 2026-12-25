@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# One question the agent answers without a tool. A first revision has no tool
+# route until it is published, so a case that needs a tool cannot pass
+# (https://github.com/Quinyte/assayd/issues/317).
+#
+# Apply this before agent.yaml.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: adk-suite
+spec:
+  dataset:
+    cases:
+      - id: capital-of-france
+        message: "What is the capital of France?"
+        expect:
+          contains: "Paris"

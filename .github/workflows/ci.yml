@@ -451,8 +451,8 @@ jobs:
           k3d version
           kubectl version --client
 
-      # T62, the native tool-policy row and the tool caller row must report PASS:
-      # a skipped row is not a measurement of the floor.
+      # T62, the native tool-policy row, the tool caller row and the ADK example
+      # must report PASS: a skipped row is not a measurement of the floor.
       - name: e2e at the floor
         run: |
           set -uo pipefail
@@ -463,7 +463,8 @@ jobs:
           cat /tmp/e2e.log
           [ "${status}" -eq 0 ] || exit "${status}"
           missing=0
-          for row in TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster TestOperatorEmittedToolPolicyWithSpecTools TestAnOptedInAgentIsTheOnlyCallerOfItsTools; do
+          for row in TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster TestOperatorEmittedToolPolicyWithSpecTools \
+              TestAnOptedInAgentIsTheOnlyCallerOfItsTools TestTheGoogleADKExampleIsGatedPublishedAndHeldToItsTools; do
             grep -Eq "^--- PASS: ${row} \(" /tmp/e2e.log || { echo "::error::${row} did not report PASS at the floor"; missing=1; }
           done
           exit "${missing}"
