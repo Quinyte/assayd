@@ -44,9 +44,10 @@ type datedClaim struct {
 // Amendment 7 carries an italic note and no new amendment), and 16's first
 // slice (ADR-0024 Amendment 1, 2026-09-14), design 30's first slice, which is
 // the whole of design 30 (ADR-0036 Amendment 1, 2026-12-07), design 33's first
-// slice, which is the whole of design 33 (ADR-0036 Amendment 2, 2026-12-24), and
+// slice, which is the whole of design 33 (ADR-0036 Amendment 2, 2026-12-24),
 // design 32's first slice, which is the whole of design 32 (ADR-0036 Amendment 3,
-// 2026-12-24). Every other design number,
+// 2026-12-24), and design 37's first slice, which is the whole of design 37
+// (ADR-0036 Amendment 5, 2026-12-25). Every other design number,
 // including one that does not exist yet, is not approved.
 //
 // Changing this table is recording a human decision. Do it only in the change
@@ -65,6 +66,7 @@ var humanApprovedParts = []grant{
 	{"30", "first slice", "2026-12-07"}, // design 30, the whole document as its first slice; ADR-0036 Amendment 1
 	{"32", "first slice", "2026-12-24"}, // design 32, the whole document as its first slice; ADR-0036 Amendment 3
 	{"33", "first slice", "2026-12-24"}, // design 33, the whole document as its first slice; ADR-0036 Amendment 2
+	{"37", "first slice", "2026-12-25"}, // design 37, the whole document as its first slice; ADR-0036 Amendment 5
 }
 
 // humanDecidedParts is the human's other kind of decision on a part of a

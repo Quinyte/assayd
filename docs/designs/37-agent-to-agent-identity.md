@@ -1,6 +1,6 @@
 # Design 37: which Agents may call an Agent
 
-- **Status**: draft, **not approved**. Two critique rounds; the edits that answer the second had no independent review. Building it needs the human's approval and an amendment to ADR-0036, whose Amendment 3 keeps Agent-to-Agent identity out of scope. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 5)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#342](https://github.com/Quinyte/assayd/issues/342) · **Date**: 2026-12-25
 - **Track**: ADR-0036 item 2. Designs 03 and 16 are frozen (item 3), so this is its own page.
 - **Charter**: slow plane. The operator writes Kubernetes objects and gateway policy; agentgateway does the checking. No Pods, primitives or stateful dependencies are added.
@@ -17,7 +17,7 @@ A2A 1.0 leaves this to the platform: a caller sends HTTP credentials and the ser
 
 **Why a second route.** Measured on the 1.8.1 proxy ([note](../research/agent-to-agent-agw-1.8.1-2026-12.md)): one route admits both kinds of caller only when both checks are weakened to optional or permissive. A caller with no credential then gets 403, and the operator accepts an API-key policy only when that caller gets 401. A second route keeps both checks strict and leaves frozen design 03's policy alone.
 
-**Why its own address.** The second route could also share today's address and be chosen by a request header (measured, works). With its own address, one name is the host, the token's audience and the token file's name. Q2 puts the choice to the owner.
+**Why its own address.** The second route could also share today's address and be chosen by a request header (measured, works). With its own address, one name is the host, the token's audience and the token file's name. The owner chose the second address (Q2).
 
 The alternatives to tokens:
 - **An API key for each calling Agent** needs nothing new at the gateway, but keys do not expire, and assayd would have to store and rotate them.
@@ -87,14 +87,14 @@ Measured so far: the proxy only, from a config file, with tokens signed by a tes
 | D10 | An Agent with both `callerAuth` and `spec.agents` mounts both kinds of token under one ServiceAccount, and each works only at its own host | Give both volumes one audience |
 | D11 | envtest: no keys, no published route; a restart with no keys keeps a published one; a removed caller withdraws the route while the current spec cannot be resolved; turning the gateway off withdraws a published one; removing the list, and deleting the Agent, remove the route and the policy; a list with `auth: none` or `spec.external` is refused | Publish first; withdraw at restart; skip the early comparison; leave it published; leave the objects; drop either rule |
 
-## 6. Questions for the owner
+## 6. Questions for the owner, each decided as recommended on 2026-12-25
 
-- **Q1: which method?** Recommended: the service account tokens already chosen for tool calls, until SPIRE is built. One method, one key re-read, nothing to install.
-- **Q2: a second address, or a marker header on today's address?** Recommended: a second address. A header would suit a client that follows the called Agent's card, but forgetting it turns a good call into a `401` that looks like a bad key.
-- **Q3: should a list edit also make a gated revision, as every other `expose` field does (design 02 A25)?** Recommended: no. The policy follows the current spec either way, so an edit takes effect equally fast. A revision would only add an eval run and a rollout of the called Agent, whose Pod does not change. Either way, a removal that a proxy failed to apply still reads `AgentCallersApplied=True`. That gap is why the owner chose A25.
-- **Q4: same namespace only?** Recommended: yes, for the first version. An Agent in another namespace keeps using an API key. Admitting it by token needs proof that its run namespace is the operator's own and not one somebody made under the same name.
-- **Q5: should the called agent be told who called?** Recommended: not in the first version. The gateway can set a header (measured), but anything that reaches the Pod directly could forge it.
-- **Q6: when to build?** Recommended: v0.10. This rests on all of design 32, which has not been in a release yet.
+- **Q1: which method?** The service account tokens already chosen for tool calls, until SPIRE is built. One method, one key re-read, nothing to install.
+- **Q2: a second address, or a marker header on today's address?** A second address. A header would suit a client that follows the called Agent's card, but forgetting it turns a good call into a `401` that looks like a bad key.
+- **Q3: should a list edit also make a gated revision, as every other `expose` field does (design 02 A25)?** No. The policy follows the current spec either way, so an edit takes effect equally fast. A revision would only add an eval run and a rollout of the called Agent, whose Pod does not change. Either way, a removal that a proxy failed to apply still reads `AgentCallersApplied=True`. That gap is why the owner chose A25.
+- **Q4: same namespace only?** Yes, for the first version. An Agent in another namespace keeps using an API key. Admitting it by token needs proof that its run namespace is the operator's own and not one somebody made under the same name.
+- **Q5: should the called agent be told who called?** Not in the first version. The gateway can set a header (measured), but anything that reaches the Pod directly could forge it.
+- **Q6: when to build?** v0.10. This rests on all of design 32, which has not been in a release yet.
 
 ## 7. What it does NOT do (to be stated in the install, status and agent-contract text)
 
