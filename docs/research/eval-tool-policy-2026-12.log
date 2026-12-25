@@ -11,7 +11,7 @@ ROW second revision with other tools GatesPassed=True/EvalPassed: revision f54a1
 --- PASS: TestZZDesign36 (4.01s)
 ok  	github.com/Quinyte/assayd/test/envtest	11.174s
 
-=== P1 to P5: agentgateway 1.8.1 proxy (E1, E7: P1. E2: P2. E3: P3. E4, E5: P4. E6: P5)
+=== P1 to P6: agentgateway 1.8.1 proxy (E1, E7: P1. E2: P2. E3: P3. E4, E5: P4. E6: P5. E8: P6)
 ## E1 one Agent, two hosts, one MCP server
 today: the candidate Pod uses the serving host: tools          ('200', ['echo_text']) ok
   the candidate host with no route                             '404' ok
@@ -29,19 +29,17 @@ a session opened at the candidate host, used at the serving host ('404', 'sessio
 candidate: 5 calls                                             ['ran', 'ran', 'ran', 'limited', 'limited'] ok
 serving after that: 4 calls                                    ['ran', 'ran', 'ran', 'limited'] ok
 ## E4 serving calls while the candidate route comes and goes
-serving calls over 30 changes to the candidate route           {'ran': 518}
+serving calls over 30 changes to the candidate route           {'ran': 514}
 candidate route with no backend                                '500'
 ## E5 promotion as built today: one host, route withdrawn, policy replaced, route republished
-echo_text calls across it, 1 s withdrawn                       {'ran': 20, '500': 1083, 'refused': 28}
+echo_text calls across it, 1 s withdrawn                       {'ran': 20, '500': 1146, 'refused': 29}
 ## E6 alternative: one host, rule reads the Pod name in the token
 candidate Pod lists                                            ('200', ['delete_everything']) ok
 serving Pod lists                                              ('200', ['echo_text']) ok
 token with no Pod claim lists                                  ('200', []) ok
 ## E7 the longest host
-length                                                         250
-a 250-character host lists                                     ('200', ['echo_text']) ok
-
-=== P6
+length                                                         252
+a 252-character host lists                                     ('200', ['echo_text']) ok
 ## E8 one plain GET to the candidate host, no token, no session
 no route                                                       '404' ok
 route, no backend                                              '500' ok

@@ -1,18 +1,20 @@
 # Design 36: evals that use the candidate's own tool policy
 
-- **Status**: **not approved — proposed.** Nothing here is built.
+- **Status**: **not approved — proposed.** Nothing here is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S (slice 1), M (slice 2) · **Date**: 2026-12-25 · **Issue**: [#317](https://github.com/Quinyte/assayd/issues/317)
 - **Track**: ADR-0036 item 2. Roadmap v0.8 D2 authorized this page and not the build. It would lift the limit accepted in ADR-0036 Amendment 1, which design 30 and design 32 §4 both state.
+- **Depends on**: design 35 (#316, proposed, not approved), which gives each tool binding its own host, route, policy, status record and token audience, and tells bindings apart by an optional `hostPrefix`. If that model changes, slice 2 changes with it. Slice 1 does not depend on it.
 - **Charter**: slow plane only. No pod, primitive or dependency is added.
 
 ## 1. Problem
 
-An Agent has one tool host, and its route follows the serving revision. So a candidate's evals never meet the tool policy the candidate will get. Measured on main, with the operator's controllers against a real API server ([research](../research/eval-tool-policy-2026-12.md), T1):
+A tool binding has one host, and its route follows the serving revision. So a candidate's evals never meet the tool policy the candidate will get. Measured on main, with the operator's controllers against a real API server ([research](../research/eval-tool-policy-2026-12.md), T1):
 
 | Candidate | Tools during its evals | What the owner sees |
 |---|---|---|
 | The Agent's **first** revision | **None.** No route exists until the gate passes | `GatesPassed=True`, with no word about tools |
 | A later revision with other tools | The old revision's allowlist and Backend | The same |
+| A later revision that **adds** a binding (design 35, not built) | None on the new one: its host answers 404 until promotion | The same |
 
 - **A wrong allowlist passes.** So does an agent that never sends its caller token (design 32). Both lose their tools at promotion.
 - **A right one can fail.** A suite whose cases need a tool the serving revision lacks cannot pass. For a first revision that is every tool, so it is never published. This is worse than the limit's own wording, which speaks of the policy a candidate "will inherit". The way round it is to publish once without a gate and add the gate afterwards.
@@ -22,18 +24,25 @@ An Agent has one tool host, and its route follows the serving revision. So a can
 Two slices, each approvable alone.
 
 **Slice 1: say so.** No API change.
-- `GatesPassed` messages on an Agent with a tool binding add: `the suite ran before this revision's own tool policy took effect`. With no serving revision they say instead that no tool route existed during the run.
+- `GatesPassed` messages on an Agent with a tool binding add: `the suite ran before this revision's own tool policy took effect`. Where the tool had no route during the run (a first revision, an added binding), they say that instead.
 - `docs/agent-contract.md`, `docs/status.md` and `docs/install.md` gain the first-revision case and the way round it.
 
 **Slice 2: a tool host per revision, opt-in.** `spec.tools[].hostScope: Revision`, optional. Absent means today's behaviour and is left out of the revision digest and the recorded intent, so an upgrade changes neither. Setting it makes a new revision, and from then on:
 
-- **Each revision has its own host for that binding**: the binding's host with the revision's 10-character name in front, for example `f54a1fbe1e.<agent>.<namespace>.tools.<suffix>`. The Pod gets it in the variable that carries the host today. It never changes for that revision.
-- **Each has its own route and policy**, compiled as today from that revision's recorded intent. The revision goes into the hash inside the objects' name. Admission already reserves both shapes: any host that ends in `.tools.<suffix>`, and the name pattern.
-- **At most two revisions have a route: the serving one and the candidate.** The candidate's is withdrawn when it fails, or when the spec moves on. A new candidate's waits until that withdrawal is confirmed.
+- **Each revision has its own host for that binding.** `<rev>` is the revision's 10-character name:
+
+  | Binding | Host today, or under design 35 | Host with `hostScope: Revision` |
+  |---|---|---|
+  | no prefix | `<agent>.<ns>.tools.<suffix>` | `<rev>.rev.<agent>.<ns>.tools.<suffix>` |
+  | `hostPrefix: crm` | `crm.<agent>.<ns>.tools.<suffix>` | `crm.<rev>.rev.<agent>.<ns>.tools.<suffix>` |
+
+  No two forms can be equal, whatever the prefix: Agent names, namespaces and prefixes are single labels, and each form has a different number of them. The Pod gets the host in the variable that carries it today (`ASSAYD_TOOL_HOST`, or `ASSAYD_TOOL_HOST_CRM`), and it never changes for that revision.
+- **Each has its own route and policy**, compiled as today from that revision's recorded intent. The revision joins what is hashed into the objects' name. Admission already reserves both shapes: any host that ends in `.tools.<suffix>`, and the name pattern.
+- **At most two revisions have a route for a binding: the serving one and the candidate**, so at most 16 routes at design 35's limit of 8 bindings. The candidate's is withdrawn when it fails, or when the spec moves on. A new candidate's waits until that withdrawal is confirmed.
 - **No case is sent until the candidate's tools are there.** Both controllers share one more send predicate: every opted-in binding of the candidate has converged by the rules that make `ToolPolicyApplied` True, and one plain `GET` to its host gets neither 404 nor 500 (§3). Until then `GatesPassed=False/EvalAwaitingTools`, with the cause.
 - **Promotion changes nothing for tools.** The Pod that was evaluated keeps its host, policy, allowance and token audience. The old revision's route is withdrawn after the switch.
 
-The names in this section follow design 35 (#316), which gives an Agent several bindings. **[Open until design 35's binding model is firm.]**
+Each binding opts in on its own. One that did not keeps its shared host, its evals keep today's limit, and nothing waits for it.
 
 ## 3. Behaviour and failure modes
 
@@ -42,9 +51,11 @@ The names in this section follow design 35 (#316), which gives an Agent several 
 - **A tool fault can now hold a candidate.** An unapproved Backend, a lost admission binding or an unread key set stops an opted-in candidate from being evaluated. This is an exception to design 30 A1.1, for the candidate only. The serving revision, and an Agent that did not opt in, are unaffected.
 - **A route can vanish during a case**, when token keys rotate or approval is lost. No further case is claimed, but the one in flight can fail, and that is final for the revision and suite, as for any gateway fault today (design 16).
 - **Why the `GET`.** A converged status says what the control plane reported, not that a proxy has the route, and a case sent too early fails for good. The answer comes from one proxy, so with several replicas the race is narrower, not closed. It does not show that the policy is enforced. ADR-0036 item 3 chose no probing for tool policy, so this needs the owner's word (Q4).
+- **Removing a binding** still withdraws it at once from the serving revision, before the gate (design 35). A candidate has a route only for a binding that the current spec and its own recorded intent both hold.
+- **Opting out is not evaluated.** A candidate that drops the field goes back to the shared host, which has no route until promotion, so its evals find no tools there. Slice 1's message covers it.
 - **No gate, or a pinned rollback.** Nothing is evaluated and promotion does not wait. The revision's route is published as today, after the switch for a rollback.
 - **Draining.** Pods of the old revision lose their tools when its route goes. Today they lose their policy at the same point.
-- **Old CRD.** An API server without the field drops it, and the Agent behaves as today. `ToolPolicyApplied`'s message names the host, so the difference shows. If `status` cannot keep the second record, nothing is published (`ToolStatusNotKept`) and the candidate is held.
+- **Old CRD.** An API server without the field drops it, and the Agent behaves as today. `ToolPolicyApplied`'s message names the host, so the difference shows. If `status` cannot keep the candidate's record, nothing is published (`ToolStatusNotKept`) and the candidate is held.
 - **Downgrade.** An older operator ignores the field, mints another revision and does not know the per-revision objects. Remove the field first.
 
 ## 4. Alternatives
@@ -57,7 +68,7 @@ The names in this section follow design 35 (#316), which gives an Agent several 
 
 ## 5. Evidence
 
-**Measured on the 1.8.1 proxy, without its controller** ([research](../research/eval-tool-policy-2026-12.md)): two hosts of one Agent on one MCP server keep their lists (P1), callers (P2) and allowances (P3) apart. 518 of 518 serving calls ran while the candidate's route came and went (P4). The `GET` tells a missing route from a published one (P6). **Not measured:** the controller with two routes for one Agent, how far a proxy lags behind a converged status, and an agent calling a tool during an eval.
+**Measured on the 1.8.1 proxy, without its controller** ([research](../research/eval-tool-policy-2026-12.md)): two hosts of one Agent on one MCP server keep their lists (P1), callers (P2) and allowances (P3) apart. All 514 serving calls ran while the candidate's route came and went (P4). The `GET` tells a missing route from a published one (P6). **Not measured:** the controller with two routes for one Agent, how far a proxy lags behind a converged status, and an agent calling a tool during an eval.
 
 **Owed.** Each row is mutation-checked.
 
@@ -71,11 +82,12 @@ The names in this section follow design 35 (#316), which gives an Agent several 
 | T5 | e2e: the time from converged status to the first answer that is not 404 is recorded over 20 routes | Skip the `GET`; cases then race it |
 | T6 | envtest: no case is claimed before convergence, after a withdrawal, or on a proxy that answers 404; the reason names the cause | Drop the predicate from either controller |
 | T7 | envtest: a failed and a superseded candidate lose their route, and a third route is never published | Skip the wait for withdrawal |
-| T8 | `hack/upgrade-test.sh`: a tool Agent without the field keeps its digest, Pods, host and objects | Put the absent field in the digest |
+| T8 | envtest: a binding whose prefix is another binding's revision name, or `rev`, never shares a host with it | Put the revision straight in front of the shared host |
+| T9 | `hack/upgrade-test.sh`: a tool Agent without the field keeps its digest, Pods, host and objects | Put the absent field in the digest |
 
 ## 6. Questions for the owner
 
-- **Q1: build slice 2 at all?** *Recommended: accept the design, and build it after design 35's code, when someone needs it.* No user has asked for it. It touches the same status record and object names as design 35, so building it first means building it twice.
+- **Q1: build slice 2 at all?** *Recommended: accept the design, and build it after design 35's code, when someone needs it.* No user has asked for it. It changes the host, object names and status records that design 35 introduces, so it has to come second.
 - **Q2: build slice 1 now?** *Recommended: yes, in v0.9.0.* Today a pass can hide that no tool was ever reachable.
 - **Q3: may an opted-in candidate use its new tools before it passes?** *Recommended: yes.* It is what the feature is, and the opt-in is per binding.
 - **Q4: one presence request per candidate, although item 3 of ADR-0036 chose no probing?** *Recommended: yes.* It checks that a route exists, and claims nothing about enforcement.

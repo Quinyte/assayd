@@ -6,9 +6,9 @@ Two questions, asked before design 36 relies on the answers ([#317](https://gith
 - **assayd:** main at `185ee1a`
 - **agentgateway:** the `agentgateway-linux-amd64` binary from the v1.8.1 GitHub release. Its SHA-256 matches the published checksum (`69ed119d…b191`).
 - **MCP server:** `test/mcpserver`, tools `echo_text` and `delete_everything`.
-- **Raw output:** [`eval-tool-policy-2026-12.log`](eval-tool-policy-2026-12.log). `ok` marks a row that gave the answer written beside it in the script. For four rows of P1 to P3 that answer was corrected after a first run: the gateway refuses a tool with 400 and answers a throttled call with 200 and a message, and the script had expected other codes. The rows without `ok` had no expected answer.
+- **Raw output:** [`eval-tool-policy-2026-12.log`](eval-tool-policy-2026-12.log). `ok` marks a row that gave the answer written beside it in the script. For four rows of P1 to P3 that answer was corrected after a first run: the gateway refuses a tool with 400 and answers a throttled call with 200 and a message, and the script had expected other codes. The rows without `ok` had no expected answer. The log is from the last of three runs; an earlier one put the revision straight in front of the serving host and gave the same answers.
 
-**Scope.** T1 ran the operator's two controllers against a real API server (envtest, Kubernetes 1.36.2). There was no kubelet and no gateway: the test wrote the Deployment status, the route status and the policy status, and a stub answered the eval's message. P1 to P6 ran the gateway's proxy from a config file, with no agentgateway controller, no Kubernetes and token keys made for the test. So nothing here shows how the controller turns two `AgentgatewayPolicy` objects into those rules, how long a new route takes to reach the proxy after its status converges, or a real agent calling a tool during an eval. One run per row, one proxy.
+**Scope.** T1 ran the operator's two controllers against a real API server (envtest, Kubernetes 1.36.2). There was no kubelet and no gateway: the test wrote the Deployment status, the route status and the policy status, and a stub answered the eval's message. P1 to P6 ran the gateway's proxy from a config file, with no agentgateway controller, no Kubernetes and token keys made for the test. So nothing here shows how the controller turns two `AgentgatewayPolicy` objects into those rules, how long a new route takes to reach the proxy after its status converges, or a real agent calling a tool during an eval. One proxy.
 
 ## T1: the tools a candidate has today
 
@@ -25,14 +25,14 @@ Both Pods were given the same `ASSAYD_TOOL_HOST`. `GatesPassed=True/EvalPassed` 
 
 ## P1: two hosts, one Agent, one MCP server
 
-The serving host's route allows `echo_text`. The candidate's route, on the same host with the revision name in front, allows `delete_everything`.
+The serving host's route allows `echo_text`. The candidate's route, on `f54a1fbe1e.rev.<the serving host>`, allows `delete_everything`.
 
 | Host | Lists | Calls its own tool | Calls the other's |
 |---|---|---|---|
 | serving | `echo_text` | ran | refused (400) |
 | candidate | `delete_everything` | ran | refused (400) |
 
-With no candidate route, the candidate host answers 404. A 250-character host was routed.
+With no candidate route, the candidate host answers 404. A 252-character host in the longest form design 36 allows was routed.
 
 ## P2: the caller check, with one audience per host
 
@@ -53,9 +53,9 @@ Three calls allowed on each route, all from one address. The candidate used its 
 
 ## P4: does the candidate's route disturb the serving one?
 
-Four clients called `echo_text` on the serving host while the candidate's route was staged, published and removed ten times. **All 518 calls ran.**
+Four clients called `echo_text` on the serving host while the candidate's route was staged, published and removed ten times. **All 514 calls ran.**
 
-**Control, a policy change on one host as the operator makes it today:** the route's backend is withdrawn, the policy is replaced, and the backend is put back. The same clients got 1083 answers of 500 while the backend was withdrawn, and `echo_text` was refused once the new policy was in. The script withdrew it for one second; how long the operator takes was not measured.
+**Control, a policy change on one host as the operator makes it today:** the route's backend is withdrawn, the policy is replaced, and the backend is put back. The same clients got 1146 answers of 500 while the backend was withdrawn, and `echo_text` was refused once the new policy was in. The script withdrew it for one second; how long the operator takes was not measured.
 
 ## P5: one host, with a rule that reads the Pod's name in the token
 
