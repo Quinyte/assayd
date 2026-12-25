@@ -270,7 +270,7 @@ reasons:
       before the `-auth` step. Do not delete it on its own where it does not,
       because nothing would be written back, or where the message says that
       something changes what the operator writes, such as a CRD default or an
-      admission webhook, because the next one would be changed too (design 34).
+      admission webhook, because the next one would likely be changed too (design 34).
 
   - reason: AuthPolicyNotAttached
     state: >-

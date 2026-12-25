@@ -479,7 +479,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
 
-**Note:** The route MAY be serving without authentication; the comparison cannot tell. The message says which way out applies. Delete the object where this build renders the recorded digest, once no other failure stops a pass before the `-auth` step. Do not delete it on its own where it does not, because nothing would be written back, or where the message says that something changes what the operator writes, such as a CRD default or an admission webhook, because the next one would be changed too (design 34).
+**Note:** The route MAY be serving without authentication; the comparison cannot tell. The message says which way out applies. Delete the object where this build renders the recorded digest, once no other failure stops a pass before the `-auth` step. Do not delete it on its own where it does not, because nothing would be written back, or where the message says that something changes what the operator writes, such as a CRD default or an admission webhook, because the next one would likely be changed too (design 34).
 
 ### `AuthPolicyNotAttached`
 

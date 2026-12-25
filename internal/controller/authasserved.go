@@ -29,8 +29,8 @@ type servedComparison struct {
 	differs bool
 	// putBack says the operator wrote its own policy on this pass, or found it
 	// there, before comparing. An object that still differs is then one that
-	// something changes as the operator writes it, and a delete would have the
-	// next one changed too.
+	// something changes as the operator writes it, and after a delete the next
+	// one would likely be changed too.
 	putBack bool
 }
 
@@ -117,7 +117,7 @@ func notAsServedMessage(agent *assaydv1alpha1.Agent, runNS, appliedDigest string
 		msg += "Do not delete the object on its own: the operator writes no policy for an external Agent, so " +
 			"nothing would be written back and the route would be left with no policy. " + recreate
 	case changed && rendersDigest(agent, runNS, appliedDigest):
-		msg += "Do not delete the object on its own: the next one would be changed too, and the operator " +
+		msg += "Do not delete the object on its own: the next one would likely be changed too, and the operator " +
 			"trusts a policy it writes only when it reads that policy back unchanged. Find what changes it " +
 			"and stop that, and this report clears by itself. "
 	case rendersDigest(agent, runNS, appliedDigest):

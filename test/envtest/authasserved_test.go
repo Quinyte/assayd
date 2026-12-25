@@ -444,7 +444,7 @@ func (c *policyDeletedOnRead) Get(ctx context.Context, key client.ObjectKey, obj
 			gone := u.DeepCopy()
 			gone.SetName(key.Name)
 			gone.SetNamespace(key.Namespace)
-			if err := c.Client.Delete(ctx, gone); err != nil {
+			if err := c.Delete(ctx, gone); err != nil {
 				return err
 			}
 		}
@@ -532,7 +532,7 @@ func TestAPolicyChangedAsItIsWrittenIsNotToBeDeleted(t *testing.T) {
 		reconcileOnce(t, r, a)
 		readsNotAsServed(t, a, saysKeep)
 		mustContain(t, condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, notAsServed), "Ready",
-			cause, "the next one would be changed too")
+			cause, "the next one would likely be changed too")
 		mustNotContain(t, condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, notAsServed), "Ready",
 			"neither changes nor deletes the object")
 	}
@@ -566,6 +566,9 @@ func TestAPolicyChangedAsItIsWrittenIsNotToBeDeleted(t *testing.T) {
 	acceptPolicy(t, a.Namespace, a.Name)
 	reconcileOnce(t, r, a)
 	readsNothing(t, a)
+	// The recorded card lets the Lock credit an anonymous 401, so nothing but the
+	// change stops it.
+	recordCard(t, a)
 	r.Client = &policyChangedOnWrite{Client: k8s}
 	deletePolicy(t, a)
 	for i := 0; i < 6; i++ {
@@ -575,7 +578,7 @@ func TestAPolicyChangedAsItIsWrittenIsNotToBeDeleted(t *testing.T) {
 		}
 	}
 	if c := condition(liveAgent(t, a), assaydv1alpha1.CondReady); c == nil || c.Status != metav1.ConditionFalse ||
-		liveAgent(t, a).Status.Auth.Transaction == nil {
+		!strings.Contains(c.Message, "a write it made did not keep") {
 		t.Errorf("a delete was a way out after all; the message says it is not: %+v", c)
 	}
 }
