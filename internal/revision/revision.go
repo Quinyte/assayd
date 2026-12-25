@@ -197,6 +197,7 @@ type toolBind struct {
 	RateLimitPerMinute *int32   `json:"rateLimitPerMinute,omitempty"`
 	RequiresApproval   bool     `json:"requiresApproval,omitempty"`
 	CallerAuth         string   `json:"callerAuth,omitempty"`
+	HostPrefix         string   `json:"hostPrefix,omitempty"`
 }
 
 // budget and expose are behaviour, per A25. They were classified policy-surface
@@ -368,7 +369,7 @@ func project(spec assaydv1alpha1.AgentSpec) behaviour {
 	}
 
 	for _, t := range spec.Tools {
-		tb := toolBind{Name: t.Name, RequiresApproval: t.RequiresApproval, CallerAuth: string(t.CallerAuth)}
+		tb := toolBind{Name: t.Name, RequiresApproval: t.RequiresApproval, CallerAuth: string(t.CallerAuth), HostPrefix: t.HostPrefix}
 		if t.BackendRef != nil {
 			tb.BackendRefName = t.BackendRef.Name
 		}
@@ -430,7 +431,12 @@ func project(spec assaydv1alpha1.AgentSpec) behaviour {
 	// commutative max-price computation, knowledge to one route per binding. But
 	// kustomize, helm and kubectl round-trips all re-serialize lists, so hashing
 	// their order would re-gate on a no-op diff.
-	sort.Slice(b.Tools, func(i, j int) bool { return b.Tools[i].Name < b.Tools[j].Name })
+	sort.Slice(b.Tools, func(i, j int) bool {
+		if b.Tools[i].Name != b.Tools[j].Name {
+			return b.Tools[i].Name < b.Tools[j].Name
+		}
+		return b.Tools[i].HostPrefix < b.Tools[j].HostPrefix
+	})
 	sort.Strings(b.LLM.providersOrNil())
 	sort.Slice(b.Knowledge, func(i, j int) bool {
 		if b.Knowledge[i].Name != b.Knowledge[j].Name {

@@ -569,10 +569,16 @@ func parseToolTask(t *testing.T, body string) toolTask {
 
 func deployMCPServer(t *testing.T, ctx context.Context, ns, img string) {
 	t.Helper()
-	labels := map[string]string{"app": "mcpserver"}
+	deployMCPServerAs(t, ctx, ns, "mcpserver", img)
+}
+
+// deployMCPServerAs runs one MCP server behind a Service of that name.
+func deployMCPServerAs(t *testing.T, ctx context.Context, ns, name, img string) {
+	t.Helper()
+	labels := map[string]string{"app": name}
 	one := int32(1)
 	d := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: "mcpserver", Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &one,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
@@ -601,7 +607,7 @@ func deployMCPServer(t *testing.T, ctx context.Context, ns, img string) {
 	// route resolves, and every request gets 503 `mcp: no backends configured` —
 	// a healthy-looking backend with no targets. This line is the whole fix.
 	svc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "mcpserver", Namespace: ns, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels},
 		Spec: corev1.ServiceSpec{
 			Selector: labels,
 			Ports: []corev1.ServicePort{{

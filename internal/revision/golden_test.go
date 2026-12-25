@@ -63,6 +63,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 			RateLimitPerMinute: &hops, // reusing hops as int32
 			RequiresApproval:   true,
 			CallerAuth:         assaydv1alpha1.ToolCallerServiceAccountToken,
+			HostPrefix:         "claims",
 		}},
 		// One entry per ARM, for the same reason the Env list carries one per union
 		// arm: the arms are mutually exclusive within an entry, so a fixture with
@@ -121,6 +122,12 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // edit: either revert the change, or ship a migration that carries existing
 // revisions forward. Updating the constant to make the test pass is how a
 // cluster-wide rollout storm gets released.
+// COMPATIBLE EXTENSION (2026-12-25, design 35 #316). tools[].hostPrefix entered
+// the projection with omitempty. The constant moved from f35279f3a3 ONLY because
+// the fixture now sets the field;
+// TestClearingHostPrefixRestoresTheDigestBeforeIt pins that, so no existing
+// revision re-hashes.
+//
 // COMPATIBLE EXTENSION (2026-12-24, design 32 #81). tools[].callerAuth entered
 // the projection with omitempty. The constant moved from c15ebdece2 to f35279f3a3 ONLY because
 // the fixture now sets the field;
@@ -187,7 +194,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // migration costs nothing today. Taken after the first install it would need a
 // carry-forward that maps old hashes to new ones. Design 02 §3.3 records the
 // same thing so an implementer does not rediscover it from this file.
-const goldenDigest = "f35279f3a3"
+const goldenDigest = "6cfdc70c30"
 
 // goldenExternalDigest pins the external-agent shape, under the same rule.
 const goldenExternalDigest = "d998beaf43"
@@ -204,9 +211,21 @@ func TestGoldenDigest(t *testing.T) {
 // Mutation: drop omitempty on callerAuth.
 func TestClearingCallerAuthRestoresTheDigestBeforeIt(t *testing.T) {
 	spec := goldenSpec()
+	spec.Tools[0].HostPrefix = "" // design 35, which came later
 	spec.Tools[0].CallerAuth = ""
 	if got := HashWith(spec, "fixed"); got != "c15ebdece2" {
 		t.Errorf("without callerAuth the golden spec hashes to %q, want c15ebdece2, its value before the field existed", got)
+	}
+}
+
+// Design 35: an Agent that leaves hostPrefix unset keeps the revision it had
+// before the field existed.
+// Mutation: drop omitempty on hostPrefix.
+func TestClearingHostPrefixRestoresTheDigestBeforeIt(t *testing.T) {
+	spec := goldenSpec()
+	spec.Tools[0].HostPrefix = ""
+	if got := HashWith(spec, "fixed"); got != "f35279f3a3" {
+		t.Errorf("without hostPrefix the golden spec hashes to %q, want f35279f3a3, its value before the field existed", got)
 	}
 }
 

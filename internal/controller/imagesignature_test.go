@@ -124,6 +124,9 @@ func TestEveryConditionSetBuilderAssessesTheImageSignature(t *testing.T) {
 	// Early-exit paths share Reconcile's condition set to retain the tool
 	// withdrawal result. Their announcement is verified in envtest.
 	wantBuilders := map[string]bool{"Reconcile": true}
+	// One tool binding's own report (design 35). summarize copies one condition
+	// out of it into Reconcile's set, and it is never merged itself.
+	const neverMerged = "toolbindings.go:report"
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -150,7 +153,7 @@ func TestEveryConditionSetBuilderAssessesTheImageSignature(t *testing.T) {
 				}
 				return true
 			})
-			if !calls["newConditionSet"] {
+			if !calls["newConditionSet"] || name+":"+fn.Name.Name == neverMerged {
 				continue
 			}
 			delete(wantBuilders, fn.Name.Name)

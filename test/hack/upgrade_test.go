@@ -784,6 +784,12 @@ func TestUpgrade080Assertions(t *testing.T) {
 		{"after: no workload to compare", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "PRE_UPGRADE_WORKLOAD="},
 		{"after: the tool policy changed", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_ACTION=Require"},
 		{"after: the tool policy was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_UID=other"},
+		{"after: the tool route was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's tool route was replaced by the upgrade", true, "ROUTE_UID=other"},
+		{"after: no tool route to compare", "assert_080_after_upgrade", "True", "401", "the Agent's tool route was replaced by the upgrade", true, "PRE_UPGRADE_ROUTE_UID="},
+		{"after: the status record changed", "assert_080_after_upgrade", "True", "401", "the Agent's recorded tool publication changed after upgrade", true, "INTENT_FORMAT=other"},
+		{"after: the recorded intent changed", "assert_080_after_upgrade", "True", "401", "the Agent's recorded tool publication changed after upgrade", true, "INTENT=other"},
+		{"after: the recorded intent was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's recorded tool publication changed after upgrade", true, "INTENT_UID=other"},
+		{"after: no record to compare", "assert_080_after_upgrade", "True", "401", "the Agent's recorded tool publication changed after upgrade", true, "PRE_UPGRADE_PUBLICATION="},
 		{"after: not served", "assert_080_after_upgrade", "True", "401", "did not report Ready under API keys with its gate passed after upgrade", true, "SERVED=Degraded/False/apikey/True"},
 		{"after: keyed request refused", "assert_080_after_upgrade", "True", "401", "Keyed HTTP 503 body", true, "KEYED_STATUS=503"},
 		{"after: keyed 200 without a completed task", "assert_080_after_upgrade", "True", "401", "Gateway probe after upgrade", true, `KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_FAILED"}}}'`},
@@ -798,6 +804,8 @@ IMAGE=assayd-operator:upgrade-test
 PRE_UPGRADE_DIGEST=baseline-digest
 PRE_UPGRADE_WORKLOAD='deployment deploy-uid generation 2 pods pod-uid'
 PRE_UPGRADE_TOOL_POLICY='["policy-uid",{"action":"Allow"}]'
+PRE_UPGRADE_PUBLICATION='[{"intentFormat":"v1","materialName":"intent"},"intent-uid",{"intent":"one"}]'
+PRE_UPGRADE_ROUTE_UID=route-uid
 GATEWAY_NS=assayd-gateway
 TOOL_HOST=tools.example TOOLS_URL=http://gateway.assayd-gateway.svc.cluster.local:8081
 TOOL_STATUS="$3"
@@ -809,6 +817,7 @@ KEYED_STATUS=200
 KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-test"},"artifacts":[{"parts":[{"text":"echo: probe"}]}]}}'
 OPERATOR_IMAGE=assayd-operator:upgrade-test
 DEPLOY_GENERATION=2 POD_UID=pod-uid POLICY_UID=policy-uid POLICY_ACTION=Allow
+ROUTE_UID=route-uid INTENT_FORMAT=v1 INTENT=one INTENT_UID=intent-uid
 TOOL_BODY=$'data: echo: upgrade\n200'
 [ -z "$5" ] || eval "$5"
 sleep() { SECONDS=$((SECONDS + 301)); }
@@ -825,6 +834,11 @@ kubectl() {
     *"get agent upgrade-test"*"status.toolPolicy.routeName"*) echo 'tools-route' ;;
     *"-n assayd-gateway get agentgatewaypolicy tools-route -o json")
       echo '{"metadata":{"uid":"'"$POLICY_UID"'"},"spec":{"action":"'"$POLICY_ACTION"'"}}' ;;
+    *"get agent upgrade-test"*"{.status.toolPolicy}"*)
+      echo '{"materialName":"intent","routeUID":"'"$ROUTE_UID"'","intentFormat":"'"$INTENT_FORMAT"'"}' ;;
+    *"-n assayd-run-default get configmap intent -o json")
+      echo '{"metadata":{"uid":"'"$INTENT_UID"'"},"data":{"intent":"'"$INTENT"'"}}' ;;
+    *"-n assayd-gateway get httproute tools-route -o json") echo '{"metadata":{"uid":"'"$ROUTE_UID"'"}}' ;;
     *" -n default exec -i upgrade-probe -- curl "*"Host: tools.example"*"${TOOLS_URL}/mcp")
       [ -z "$(cat)" ] || return 2
       printf '%s' "$TOOL_BODY" ;;
@@ -867,6 +881,11 @@ func TestAssertCrdsOnlyAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, rest, _ := strings.Cut(string(agents), "\n")
+	oneBinding := `                - message: 'spec.tools holds at most one binding in this release (design
+                    30): native tool policy compiles one binding. Remove the extra
+                    bindings.'
+                  rule: self.size() <= 1
+`
 	for _, tt := range []struct {
 		name string
 		// published is what the release's Agent CRD said.
@@ -878,6 +897,9 @@ func TestAssertCrdsOnlyAdd(t *testing.T) {
 		{name: "the checkout adds a line", published: rest},
 		{name: "the checkout removes a line", published: string(agents) + "removed: true\n", want: "change or remove"},
 		{name: "the checkout changes a line", published: first + "x\n" + rest, want: "change or remove"},
+		{name: "the checkout replaces the rule for at most one tool binding", published: string(agents) + oneBinding},
+		{name: "the checkout replaces that rule and removes a line", published: string(agents) + oneBinding + "removed: true\n", want: "change or remove"},
+		{name: "the checkout replaces a rule that only looks like it", published: string(agents) + strings.Replace(oneBinding, "<= 1", "<= 2", 1), want: "change or remove"},
 		{name: "the checkout drops a file", published: string(agents), extraFile: true, want: "CRD files differ"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

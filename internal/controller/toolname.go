@@ -26,6 +26,15 @@ const (
 	// toolManagedHashLen is the length of the hash portion in the managed name.
 	toolManagedHashLen = 10
 
+	// The parts of a prefixed binding's object name (design 35). It carries 26
+	// hex digits of its hash, because a hostPrefix is free text and 10 digits
+	// are few enough to search for one that takes another Agent's object name.
+	// 28 + 1 + 16 + 1 + 10 + 6 = 62: a name without a hostPrefix is 63 long
+	// whenever its Agent's name is cut, so the two cannot be equal then.
+	toolPrefixedNameMaxAgent = 28
+	toolPrefixedHashSplit    = 16
+	toolPrefixedHashLen      = 26
+
 	// ToolsListenerName is the listener a tool policy route attaches to.
 	// Distinct from GatewayListenerName (the serving listener).
 	ToolsListenerName = "tools"
@@ -58,9 +67,34 @@ func ToolHostname(agentName, agentNamespace, suffix string) string {
 	return agentName + "." + agentNamespace + ".tools." + suffix
 }
 
-// ToolHostnameTooLong reports whether the tool hostname exceeds 253 characters.
-// Returns the hostname and true if it exceeds the limit.
-func ToolHostnameTooLong(agentName, agentNamespace, suffix string) (string, bool) {
+// ToolBindingObjectName names the route and policy of one binding. Without a
+// hostPrefix it is ToolManagedName. With one it is
+// <agent, cut to 28>-<16 hex>-<10 hex>-tools, from the SHA-256 of
+// <namespace>/<agent>/<hostPrefix>. The split keeps it inside the name pattern
+// that the chart's admission policy reserves.
+func ToolBindingObjectName(agentName, agentNamespace, hostPrefix string) string {
+	if hostPrefix == "" {
+		return ToolManagedName(agentName, agentNamespace)
+	}
+	sum := sha256.Sum256([]byte(agentNamespace + "/" + agentName + "/" + hostPrefix))
+	hash := hex.EncodeToString(sum[:])
+	return truncateName(agentName, toolPrefixedNameMaxAgent) + "-" + hash[:toolPrefixedHashSplit] + "-" +
+		hash[toolPrefixedHashSplit:toolPrefixedHashLen] + toolManagedNameSuffix
+}
+
+// ToolBindingHostname is the host of one binding: ToolHostname, behind the
+// binding's hostPrefix when it has one.
+func ToolBindingHostname(agentName, agentNamespace, hostPrefix, suffix string) string {
 	host := ToolHostname(agentName, agentNamespace, suffix)
+	if hostPrefix == "" {
+		return host
+	}
+	return hostPrefix + "." + host
+}
+
+// ToolHostnameTooLong reports whether a binding's hostname exceeds 253
+// characters. Returns the hostname and true if it exceeds the limit.
+func ToolHostnameTooLong(agentName, agentNamespace, hostPrefix, suffix string) (string, bool) {
+	host := ToolBindingHostname(agentName, agentNamespace, hostPrefix, suffix)
 	return host, len(host) > maxHostnameLen
 }

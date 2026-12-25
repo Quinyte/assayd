@@ -284,6 +284,9 @@ func TestToolBindingNewFieldsChangeDigest(t *testing.T) {
 		{field: "tools.callerAuth", mutate: func(s *assaydv1alpha1.AgentSpec) {
 			s.Tools[0].CallerAuth = assaydv1alpha1.ToolCallerServiceAccountToken
 		}},
+		{field: "tools.hostPrefix", mutate: func(s *assaydv1alpha1.AgentSpec) {
+			s.Tools[0].HostPrefix = "claims"
+		}},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			before := baseSpec()
@@ -296,6 +299,29 @@ func TestToolBindingNewFieldsChangeDigest(t *testing.T) {
 					"would reach production through no gate at all", tc.field)
 			}
 		})
+	}
+}
+
+// Design 35: the order of the bindings is not in the digest, and which server
+// is behind which hostPrefix is. Names may repeat, so the name alone does not
+// order them.
+// Mutation: sort by name alone, or leave hostPrefix out of the projection.
+func TestSeveralToolBindingsDigest(t *testing.T) {
+	binding := func(hostPrefix, backend string) assaydv1alpha1.ToolBinding {
+		return assaydv1alpha1.ToolBinding{Name: "mcp", HostPrefix: hostPrefix,
+			BackendRef: &assaydv1alpha1.ToolBackendRef{Name: backend}, AllowedTools: []string{"search"}}
+	}
+	hash := func(tools ...assaydv1alpha1.ToolBinding) string {
+		spec := baseSpec()
+		spec.Tools = tools
+		return HashWithFixed(spec)
+	}
+	want := hash(binding("docs", "docs-mcp"), binding("tickets", "tickets-mcp"))
+	if got := hash(binding("tickets", "tickets-mcp"), binding("docs", "docs-mcp")); got != want {
+		t.Error("reordering the bindings minted a new revision")
+	}
+	if got := hash(binding("tickets", "docs-mcp"), binding("docs", "tickets-mcp")); got == want {
+		t.Error("exchanging the two hostPrefixes minted no revision, so each host's calls would go to the other server unevaluated")
 	}
 }
 

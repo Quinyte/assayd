@@ -32,7 +32,7 @@ For production installs, see [docs/install.md](docs/install.md).
 ## What the gateway policy covers
 
 - **Access:** API-key authentication and group authorization. An attributable anonymous 401 shows only that the replica that answered refused unauthenticated access.
-- **Tools:** the allowlist and rate limit apply to the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, and only against an approved Backend. They cover only calls sent through the gateway.
+- **Tools:** the allowlist and rate limit apply to each complete `spec.tools` binding of the serving revision, with `requiresApproval` unset or false, and only against an approved Backend. They cover only calls sent through the gateway.
 - **Status:** the operator reads Accepted/Attached status from the gateway. `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy.
 
 ## What assayd does NOT try to be

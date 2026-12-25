@@ -1259,7 +1259,7 @@ func TestToolNamespaceMigrationPreservesCoordinatesUntilCleanup(t *testing.T) {
 // passes and restarts, including when the old route is already absent but the
 // policy is still held.
 //
-// Killing mutation: revokeTools clears status.ToolPolicy on route NotFound
+// Killing mutation: revokeTool clears status.ToolPolicy on route NotFound
 // before cleaning up the old policy.
 func TestToolNamespaceMigrationCoordinatesHeldThroughFinalizers(t *testing.T) {
 	const name = "ns-migrate-held"
@@ -1356,7 +1356,7 @@ func TestToolNamespaceMigrationCoordinatesHeldThroughFinalizers(t *testing.T) {
 	}
 
 	// CRITICAL: Coordinates must still be preserved even though route is absent.
-	// Without the Gap 1 fix, this would fail because revokeTools would clear
+	// Without the Gap 1 fix, this would fail because revokeTool would clear
 	// status.ToolPolicy on route NotFound before cleaning up the policy.
 	live = liveAgent(t, a)
 	if live.Status.ToolPolicy == nil || live.Status.ToolPolicy.RouteNamespace != oldNS {

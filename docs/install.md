@@ -8,7 +8,7 @@ This guide takes a fresh cluster to a working assayd install with the gateway en
 - **EvalSuite CRD absent**: `GatesSkipped=True/EvalSuiteCRDAbsent`.
 - **Admitted rollback pin**: `GatesBypassed=True/PinnedRollback` — unless the eval record already says Passed for that revision, in which case the pin serves without a bypass message.
 
-Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). From v0.6.0, with the gateway enabled, the operator also publishes a tool allowlist and an optional per-minute rate limit. It does so for the serving revision's complete `spec.tools` binding, with `requiresApproval` unset or false, against an [approved Backend](#approving-a-tool-backend). `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy. The operator attaches the tool route to the Gateway's `tools` listener from the Gateway namespace. On a bring-your-own Gateway, that listener must exist and admit routes from the Gateway namespace; the managed Gateway's `tools` listener does. The policy covers only calls an agent sends through the gateway, to the base URL in `gateway.url` with the tool host the [Agent contract](agent-contract.md#calling-an-mcp-tool) names, because agent egress is not restricted. No budget is enforced. Ingress NetworkPolicy is [opt-in](#optional-ingress-networkpolicy). See [Not shipped today](#9-not-shipped-today).
+Check the gate status before relying on it; see [status.md § Gate exceptions](status.md#gate-exceptions). From v0.6.0, with the gateway enabled, the operator also publishes a tool allowlist and an optional per-minute rate limit. It does so for each complete `spec.tools` binding of the serving revision, with `requiresApproval` unset or false, against an [approved Backend](#approving-a-tool-backend). `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy. The operator attaches the tool route to the Gateway's `tools` listener from the Gateway namespace. On a bring-your-own Gateway, that listener must exist and admit routes from the Gateway namespace; the managed Gateway's `tools` listener does. The policy covers only calls an agent sends through the gateway, to the base URL in `gateway.url` with the tool host the [Agent contract](agent-contract.md#calling-an-mcp-tool) names, because agent egress is not restricted. No budget is enforced. Ingress NetworkPolicy is [opt-in](#optional-ingress-networkpolicy). See [Not shipped today](#9-not-shipped-today).
 
 ## Prerequisites
 
@@ -840,7 +840,7 @@ For an existing Backend, read the current token with the helper above and update
 
 ## Evals and tools
 
-**An eval does not use the tool policy of the revision it tests.** An Agent has one tool route, and it follows the serving revision ([design 36](designs/36-evals-under-candidate-tool-policy.md)):
+**An eval does not use the tool policy of the revision it tests.** An Agent has one tool route for each binding, and it follows the serving revision ([design 36](designs/36-evals-under-candidate-tool-policy.md)):
 
 | Revision under test | Tools it reaches through the tool route during its evals |
 |---|---|
@@ -856,7 +856,76 @@ So a pass does not show that a new allowlist, Backend or caller token works. A c
 3. Wait for `ToolPolicyApplied=True`. If it stays `False` with a message that it waits for a serving route, the cause is on `Ready`, `PolicyCompileFailed` or `PolicyApplyIncomplete`. Otherwise its own reason and message say what is wrong.
 4. Add `spec.gates`. The serving revision keeps serving and is not evaluated: it reports `GatesPassed=False/ActiveRevisionNotEvaluated`. The next revision is held until it passes, with these tools.
 
-From the release after 0.8.0, `GatesPassed` says this for an Agent with the gateway enabled and a complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`. It says nothing while `status.activeRevision` is empty but the Agent's route exists, as after a status lost in a backup restore: an earlier revision may still be serving there. **Do not remove the gate in that state.** If the spec now names a different revision, that one would serve unevaluated in its place. `GatesPassed` also leaves out the way out above where `PolicyCompileFailed` is `True` for the A2A route, for example with `auth: oauth`: no route, and so no tool route, is published for that Agent with or without a gate.
+From the release after 0.8.0, `GatesPassed` says this for an Agent with the gateway enabled and at least one complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`. It says nothing while `status.activeRevision` is empty but the Agent's route exists, as after a status lost in a backup restore: an earlier revision may still be serving there. **Do not remove the gate in that state.** If the spec now names a different revision, that one would serve unevaluated in its place. `GatesPassed` also leaves out the way out above where `PolicyCompileFailed` is `True` for the A2A route, for example with `auth: oauth`: no route, and so no tool route, is published for that Agent with or without a gate.
+
+## Several tool servers for one Agent
+
+An Agent can have up to 8 bindings in `spec.tools`, one for each MCP server it needs ([design 35](designs/35-multiple-tool-bindings.md), [#316](https://github.com/Quinyte/assayd/issues/316)). **It is not in chart 0.8.0**: it needs a build from this repository, or the release after 0.8.0.
+
+```yaml
+spec:
+  tools:
+  - name: search                 # keeps the Agent's own tool host
+    backendRef:
+      name: search-mcp
+    allowedTools: [search_docs]
+  - name: tickets
+    hostPrefix: tickets          # gets a host of its own
+    backendRef:
+      name: tickets-mcp
+    allowedTools: [create_ticket]
+    rateLimitPerMinute: 30       # each binding has its own limit
+    callerAuth: ServiceAccountToken   # and its own caller check
+```
+
+Each binding has its own host, route, policy and caller check, so one server's grants never reach another:
+
+| Binding | Tool host | The agent finds it in |
+|---|---|---|
+| Without `hostPrefix`, at most one | `<agent>.<namespace>.tools.<suffix>` | `ASSAYD_TOOL_HOST` |
+| `hostPrefix: tickets` | `tickets.<agent>.<namespace>.tools.<suffix>` | `ASSAYD_TOOL_HOST_TICKETS` |
+
+**Before you add one:**
+
+1. **Apply the new CRDs.** The older CRD refuses a second binding. From a lone binding it drops `hostPrefix`, which is then served at the Agent's own host. `kubectl` refuses the unknown field by default; other clients may not.
+2. [Approve each Backend](#approving-a-tool-backend). Every binding needs `backendRef` and `allowedTools`, and none may set `requiresApproval`.
+3. **Change the agent.** It opens one MCP connection per binding: see [the agent contract](agent-contract.md#when-the-agent-has-several-tool-bindings-design-35).
+
+**What a change does:**
+
+- **Adding a binding** makes a new revision. Its host answers `404`, and `ToolPolicyApplied` is `False/ToolPolicyPending`, until that revision serves. For an Agent's first binding the reason is `ToolPolicyUnverifiable`, because the revision that serves has no record of any tools.
+- **Removing a binding cuts its tools off at once**, before the new revision is gated. The revision that still serves loses them, and does not get them back if the new one fails its gate. The other bindings stay. To avoid the gap, first promote an agent that no longer uses the tool.
+- **Changing, adding or dropping a `hostPrefix`** is a removal and an addition: the tool is gone until the new revision serves.
+- **Rolling back** to a revision from before a binding was added withdraws that binding.
+- **Every promotion interrupts all the Agent's tool routes briefly**, as it does for a single one.
+
+`ToolPolicyApplied` is `True` only when every binding is applied and nothing is left of a removed one. Otherwise it carries the reason of the first binding that fails, and its message gives the state of each, with the only Backend that the host of one that is not applied can reach. One that fails does not stop the others, unless what failed is shared, like the Gateway.
+
+### What several bindings do not do
+
+- **They do not limit what an Agent can do to one server.** Two bindings may name the same Backend, or two Backends one server. The Agent then has both allowlists, each with its own rate limit.
+- **They do not merge tool lists**, and one binding still reaches one server.
+- **An agent must send each token only to its own host.** Without `callerAuth` on the other host, the gateway passes the token on, and that server could use it on the first binding until it expires.
+- **A candidate still talks to the serving revision's servers.** If a revision changes which server a host stands for, its calls during the gate reach the old one. Add a binding instead of repointing one.
+- Without `callerAuth`, any Pod that reaches the gateway and knows a binding's host may use it.
+
+### Going back to chart 0.8.0
+
+Operator 0.8.0 knows one binding. It leaves the routes of the others forwarding and never withdraws them, and it cannot read what this version recorded for an Agent with a `hostPrefix`. Before you go back, for every such Agent:
+
+1. Remove every binding that has a `hostPrefix`.
+2. Wait until `status.toolPolicies` is empty.
+3. Wait until the revision without them serves: `status.activeRevision` has changed and `status.candidateRevision` is empty.
+
+This lists the Agents that are not ready to go back:
+
+```bash
+kubectl --context "${CONTEXT:?}" get agents -A -o json | jq -r '.items[] |
+  select(any(.spec.tools[]?; .hostPrefix) or ((.status.toolPolicies // []) != []) or
+    .status.toolPolicy.intentFormat == "assayd.dev/tool-intent-list/v1" or
+    ((.status.candidateRevision // "") != "")) |
+  "\(.metadata.namespace)/\(.metadata.name)"'
+```
 
 ## Checking who calls a tool
 
@@ -1035,8 +1104,8 @@ The `assayd-release` markers identify the published chart pull, install, upgrade
 
 See [docs/roadmap/v0.6.md §5](roadmap/v0.6.md#5-out-of-scope-for-v06):
 
-- Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled for one `spec.tools` binding; see [Approving a tool Backend](#approving-a-tool-backend)
-- More than one tool binding or target per Agent. One Agent being the only caller of its tools is [opt-in](#checking-who-calls-a-tool) and unreleased
+- Budgets at the gateway (`spec.budget` is refused at admission). The tool allowlist and rate limit are operator-compiled from `spec.tools`; see [Approving a tool Backend](#approving-a-tool-backend)
+- More than one MCP server behind one tool binding. [Several bindings](#several-tool-servers-for-one-agent) per Agent, and one Agent being [the only caller of its tools](#checking-who-calls-a-tool), are unreleased
 - Egress NetworkPolicy (the [opt-in policy](#optional-ingress-networkpolicy) restricts ingress only)
 - Card/image signature verification (`ImageSignatureUnverified` is True when reported, not guaranteed to be reported)
 - Paging on degraded conditions

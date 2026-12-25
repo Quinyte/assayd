@@ -76,8 +76,10 @@ Through the gateway, a caller reaches the agent with the `Host` header `<agent>.
 | Variable | Value | When |
 |---|---|---|
 | `ASSAYD_GATEWAY_URL` | The chart's `gateway.url`: where an agent sends outbound tool calls through the gateway. | Only when `gateway.url` is set. |
-| `ASSAYD_TOOL_HOST` | The Host header to use with `ASSAYD_GATEWAY_URL` for MCP tool calls: `<agent>.<namespace>.tools.<suffix>`. | Only when `gateway.url` is set AND the agent has a complete `spec.tools` binding (design 30). |
+| `ASSAYD_TOOL_HOST` | The Host header to use with `ASSAYD_GATEWAY_URL` for MCP tool calls: `<agent>.<namespace>.tools.<suffix>`. | Only when `gateway.url` is set AND the agent has a complete `spec.tools` binding without a `hostPrefix` (design 30). |
 | `ASSAYD_TOOL_TOKEN_FILE` | The path of a file holding the token to send with MCP tool calls. Read it for every request: Kubernetes replaces the token before its hour is up. | Only when `ASSAYD_TOOL_HOST` is set AND the binding sets `callerAuth: ServiceAccountToken` (design 32). |
+| `ASSAYD_TOOL_HOST_<PREFIX>` | The same, for the binding with that `hostPrefix`: `<hostPrefix>.<agent>.<namespace>.tools.<suffix>`. `<PREFIX>` is the prefix in upper case, with `-` as `_`: `hostPrefix: ticket-files` gives `ASSAYD_TOOL_HOST_TICKET_FILES`. | Only when `gateway.url` is set AND `spec.tools` has a complete binding with that `hostPrefix` ([design 35](designs/35-multiple-tool-bindings.md)). |
+| `ASSAYD_TOOL_TOKEN_FILE_<PREFIX>` | The path of that binding's own token. | Only when `ASSAYD_TOOL_HOST_<PREFIX>` is set AND that binding sets `callerAuth: ServiceAccountToken`. |
 
 **The `ASSAYD_` prefix is the operator's.** The Agent CRD refuses a `spec.runtime.env` name, or an `envFrom` prefix, that starts with `ASSAYD_`. The operator also appends its variables after yours, so its value wins in the container either way.
 
@@ -107,9 +109,20 @@ The responder speaks MCP 2025-06-18. The tool policy was also measured with test
 
 **`ASSAYD_GATEWAY_URL` unset means no tool calls.** The responder fails the task rather than calling anything else, and a real agent should too: it has no other address the gateway governs. Nothing enforces that, since no egress NetworkPolicy is created.
 
+### When the Agent has several tool bindings (design 35)
+
+Each binding in `spec.tools` has its own host, and behind it its own MCP server, allowlist, rate limit and caller check. Not in chart 0.8.0.
+
+- **Open one MCP connection per binding.** The endpoint is the same for all, `<ASSAYD_GATEWAY_URL>/mcp`; only the `Host` header picks the server. Tool lists are not merged. An agent written for one tool host needs a change to use a second.
+- **Send each token only to its own host.** The gateway answers `401` to another binding's token where the host checks callers. Where it does not, the gateway passes the token on, and that MCP server could use it on the first binding until it expires.
+- **A binding that the serving revision does not have is not served.** A gated candidate that adds one finds its host answering `404` during its evals. If a revision changes which server a host stands for, its calls during the gate still reach the old one, so add a binding rather than repoint one.
+- **Two bindings may name one MCP server.** The Agent then has both allowlists, each with its own rate limit.
+
+[Several tool servers for one Agent](install.md#several-tool-servers-for-one-agent) has the administrator's side.
+
 ### Tool policy limits (design 30)
 
-- **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Unless the binding sets `callerAuth`, any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
+- **Q1 (per-Agent, not caller isolation):** the policy is per Agent and binding, not per caller. Unless the binding sets `callerAuth`, any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
 - **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly ([#296](https://github.com/Quinyte/assayd/issues/296); an administrator can write a policy by hand, see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd)). The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
 - **Evals do not use a revision's own tool policy** ([design 36](designs/36-evals-under-candidate-tool-policy.md)): through the tool route they reach at most the tools of the revision serving at the time. While no revision serves yet there are none, because no tool route exists until one is published. `GatesPassed` says so. See [Evals and tools](install.md#evals-and-tools).
@@ -144,6 +157,7 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 | The MCP call: endpoint, headers, sequence, SSE handling | `callTool` in `test/responder/main.go`; measured through agentgateway 1.8.1 in `test/e2e/mcp_test.go` |
 | `ASSAYD_TOOL_HOST` priority over `MCP_TOOL_HOST` | `TestToolHostHeaderPriority` in `test/responder/main_test.go` |
 | The token is read from `ASSAYD_TOOL_TOKEN_FILE` for each request | `TestTheToolTokenIsReadForEveryRequest` in `test/responder/main_test.go` |
+| Several bindings: each host has its own server, tools, token and rate limit, and removing one leaves the other | `TestSeveralToolBindingsAreKeptApart` and `TestARemovedToolBindingStopsAlone` in `test/e2e/toolbindings_test.go` |
 | `401`, `403` and the token not reaching the MCP server | `TestAnOptedInAgentIsTheOnlyCallerOfItsTools` in `test/e2e/toolcaller_test.go` |
 | Denied tool (`-32602 unknown resource`) and removal from `tools/list` | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |
 | Throttled call (`result.isError: true`, rate-limit text) | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |

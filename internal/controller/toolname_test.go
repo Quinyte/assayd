@@ -104,7 +104,7 @@ func TestToolHostnameTooLong(t *testing.T) {
 	shortNS := "ns"
 
 	// A hostname that fits
-	host, tooLong := ToolHostnameTooLong(shortAgent, shortNS, shortSuffix)
+	host, tooLong := ToolHostnameTooLong(shortAgent, shortNS, "", shortSuffix)
 	if tooLong {
 		t.Errorf("hostname %q (len %d) reported as too long; 253 is the limit",
 			host, len(host))
@@ -112,7 +112,7 @@ func TestToolHostnameTooLong(t *testing.T) {
 
 	// A hostname that exceeds 253
 	longSuffix := strings.Repeat("x", 240) + ".com"
-	host, tooLong = ToolHostnameTooLong(shortAgent, shortNS, longSuffix)
+	host, tooLong = ToolHostnameTooLong(shortAgent, shortNS, "", longSuffix)
 	if !tooLong {
 		t.Errorf("hostname %q (len %d) NOT reported as too long; 253 is the limit",
 			host, len(host))

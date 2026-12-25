@@ -74,6 +74,11 @@ func callerCheckOf(t *testing.T, a *assaydv1alpha1.Agent) (rule, keys string) {
 	if policy == nil {
 		t.Fatal("there is no tool policy")
 	}
+	return callerCheckIn(t, policy)
+}
+
+func callerCheckIn(t *testing.T, policy *unstructured.Unstructured) (rule, keys string) {
+	t.Helper()
 	rules, _, _ := unstructured.NestedStringSlice(policy.Object, "spec", "traffic", "authorization", "policy", "matchExpressions")
 	providers, _, _ := unstructured.NestedSlice(policy.Object, "spec", "traffic", "jwtAuthentication", "providers")
 	if len(rules) == 0 && len(providers) == 0 {

@@ -81,6 +81,12 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 		// (WS-4a), so they are NOT seeded. Any leaf under those paths is
 		// classified by refusedByDesign below rather than by an admissible
 		// perturbation.
+		binding := assaydv1alpha1.ToolBinding{Name: "tool"}
+		if path == "spec.Tools[].HostPrefix" {
+			// Only a complete binding may have a hostPrefix (design 35).
+			binding.BackendRef = &assaydv1alpha1.ToolBackendRef{Name: "backend"}
+			binding.AllowedTools = []string{"echo"}
+		}
 		return assaydv1alpha1.AgentSpec{
 			Runtime: &assaydv1alpha1.AgentRuntime{
 				// Sandbox is NOT seeded: replicas>1 with a sandbox is an admission
@@ -89,7 +95,7 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 				// test is the profile itself.
 				Image: digest,
 			},
-			Tools: []assaydv1alpha1.ToolBinding{{Name: "tool"}},
+			Tools: []assaydv1alpha1.ToolBinding{binding},
 			Expose: &assaydv1alpha1.ExposeSpec{
 				A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: "oauth"},
 			},
