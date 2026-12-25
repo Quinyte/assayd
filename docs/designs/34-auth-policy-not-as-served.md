@@ -1,6 +1,6 @@
 # Design 34: report an auth policy that is no longer the one served
 
-- **Status**: **not approved.** Proposed on 2026-12-25, and nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: accepted by the owner on 2026-12-25 with its recommendations (§6), **not approved for implementation**. Building it is a separate decision, and nothing is built. Two critique rounds; no reviewer has read the answers to the second. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-25 · **Issue**: [#93](https://github.com/Quinyte/assayd/issues/93)
 - **Track**: ADR-0036 item 2. Design 03 is frozen (item 3), so this is its own page. It adds one report beside design 03 §3.2 and §3.3.3 and changes no rule in them.
 - **Charter**: slow plane only. No pod, primitive, CRD field, watch, API read or RBAC rule is added.
@@ -78,8 +78,10 @@ A throwaway version of the comparison reported every gap in the table and left t
 
 Two existing tests write a recorded digest that no object has, which the new rule reports. Their fixtures change, not what they assert (the note names them).
 
-## 6. Questions for the owner
+## 6. Owner decisions (2026-12-25)
 
-- **Q1: report this, and only report it?** Recommended: **yes**. It ends the case where a possibly open Agent says it is protected, and it matches your earlier decisions on the neighbouring reports. The costs: the Agent may stay open, and keep taking new revisions, until a person acts; a harmless edit after an upgrade also turns it `Ready=False`; and in that upgrade case the way out is to recreate the Agent.
-- **Q2: should the operator also take the object back by itself?** Recommended: **not now**. It needs a new status field and a wider ownership rule. Decide it after the report has shipped.
-- **Q3: build it in v0.9.0?** Recommended: **yes, once you accept the design**. It is small and adds no API. Building is a separate decision (roadmap v0.8, D4), recorded as an ADR-0036 amendment as for designs 32 and 33.
+The owner accepted this design as recommended.
+
+- **Q1: report this, and only report it. Decided: yes.** It ends the case where a possibly open Agent says it is protected, and it matches the owner's earlier decisions on the neighbouring reports. The costs, accepted with it: the Agent may stay open, and keep taking new revisions, until a person acts; a harmless edit after an upgrade also turns it `Ready=False`; and in that upgrade case the way out is to recreate the Agent.
+- **Q2: should the operator also take the object back by itself? Decided: not now.** It needs a new status field and a wider ownership rule. Decide it after the report has shipped.
+- **Q3: build it in v0.9.0? Still open.** Recommended: **yes**. It is small and adds no API. Accepting this design does not decide it (roadmap v0.8, D4). A yes is recorded as an ADR-0036 amendment, as for designs 32 and 33.
