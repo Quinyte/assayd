@@ -402,9 +402,9 @@ func TestThePartlyValidReportCarriesTheGatewaysMessage(t *testing.T) {
 // What seedStoredAbove's A80 block seeds and what the -auth step withdraws are
 // the same set in the direction that fails silently: a reason seeded and not
 // withdrawn survives the pass that re-derives it and NEVER CLEARS. The converse
-// does not hold and a80Carried does not claim it — GatewayAuthPolicy and
-// ForeignTrafficPolicy are withdrawn too, and are seeded by their own blocks
-// (A81, the review's MINOR 8).
+// does not hold and a80Carried does not claim it — GatewayAuthPolicy,
+// ForeignTrafficPolicy and design 34's AuthPolicyNotAsServed are withdrawn too,
+// and are seeded by their own blocks (A81, the review's MINOR 8).
 func TestSeedAndWithdrawAreTheSameSet(t *testing.T) {
 	for _, r := range []string{ReasonServingRouteNotAccepted, ReasonAuthPolicyNotAttached,
 		ReasonAPIKeySourceEmpty} {
@@ -417,7 +417,7 @@ func TestSeedAndWithdrawAreTheSameSet(t *testing.T) {
 				"and never clear, which is the fail-open direction", r)
 		}
 	}
-	for _, r := range []string{ReasonGatewayAuthPolicy, ReasonForeignTrafficPolicy} {
+	for _, r := range []string{ReasonGatewayAuthPolicy, ReasonForeignTrafficPolicy, ReasonAuthPolicyNotAsServed} {
 		if a80Carried(r) {
 			t.Errorf("A80's block seeds %s, which has a block of its own; it would be carried twice", r)
 		}
@@ -470,6 +470,11 @@ func TestPolicyApplyIncompleteNamesTheOutrankingCauseFirst(t *testing.T) {
 			ReasonAPIKeySourceEmpty, ReasonGatewayAuthPolicy, ReasonAPIKeySourceEmpty},
 		{"a foreign policy outranks an empty key source", ReasonAPIKeySourceEmpty,
 			ReasonForeignTrafficPolicy, ReasonForeignTrafficPolicy, ReasonAPIKeySourceEmpty},
+		// Design 34: it leads every reason it can stand beside.
+		{"a policy not as served outranks a foreign one", ReasonForeignTrafficPolicy,
+			ReasonAuthPolicyNotAsServed, ReasonAuthPolicyNotAsServed, ReasonForeignTrafficPolicy},
+		{"a foreign policy does not outrank one not as served", ReasonAuthPolicyNotAsServed,
+			ReasonForeignTrafficPolicy, ReasonAuthPolicyNotAsServed, ReasonForeignTrafficPolicy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conds := newConditionSet(1)

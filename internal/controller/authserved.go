@@ -860,7 +860,7 @@ func holdIncomplete(agent *assaydv1alpha1.Agent, conds *conditionSet, out *gatew
 //     assertion deleting this branch leaves the suite green (A81).
 //
 // The whole-restore runs ONLY when this pass has not already asserted a reason
-// §5 says keeps GovernanceSkipped — ForeignTrafficPolicy or GatewayAuthPolicy.
+// §5 says keeps GovernanceSkipped (governanceKeptAbove).
 // Carrying unconditionally overwrote the one reportForeign or
 // reportAboveServed wrote earlier on the same pass, so after a foreign
 // takeover of the -auth name PolicyApplyIncomplete and Ready named the foreign
@@ -884,8 +884,8 @@ func holdGovernance(agent *assaydv1alpha1.Agent, conds *conditionSet, fallback, 
 
 // appendGovernance is §3.2's reason order on GovernanceSkipped, by hand:
 // nothing orders that condition and the last writer wins, so a standing
-// ForeignTrafficPolicy or GatewayAuthPolicy keeps the REASON and the new claim
-// is appended to its message; with neither standing, the claim is the reason.
+// reason of governanceKeptAbove's keeps the REASON and the new claim is
+// appended to its message; with none standing, the claim is the reason.
 // Without it this judgement, which runs last, would silently retire W1's
 // GatewayAuthPolicy or §3.2's ForeignTrafficPolicy from the condition that
 // records the tier.
@@ -901,13 +901,14 @@ func appendGovernance(conds *conditionSet, reason, msg string) {
 
 // governanceKeptAbove says whether this pass has already asserted
 // GovernanceSkipped=True with a reason §5 says keeps the condition:
-// ForeignTrafficPolicy or GatewayAuthPolicy. appendGovernance and
-// holdGovernance both ask it, so a raised claim and a held one compose the same
-// way.
+// ForeignTrafficPolicy, GatewayAuthPolicy or design 34's AuthPolicyNotAsServed.
+// appendGovernance and holdGovernance both ask it, so a raised claim and a held
+// one compose the same way.
 func governanceKeptAbove(conds *conditionSet) bool {
 	c, ok := conds.get(assaydv1alpha1.CondGovernanceSkipped)
 	return ok && c.Status == metav1.ConditionTrue &&
-		(c.Reason == ReasonForeignTrafficPolicy || c.Reason == ReasonGatewayAuthPolicy)
+		(c.Reason == ReasonForeignTrafficPolicy || c.Reason == ReasonGatewayAuthPolicy ||
+			c.Reason == ReasonAuthPolicyNotAsServed)
 }
 
 // noteGovernance appends a note to GovernanceSkipped, keeping its status and
