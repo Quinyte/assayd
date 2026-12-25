@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# agent.yaml with a wrong answer. The edit mints a new revision, the suite fails
+# it, and the first revision keeps serving.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: adk
+spec:
+  runtime:
+    image: AGENT_IMAGE
+    env:
+      - name: AGENT_NAME
+        value: adk
+      - name: STAND_IN_ANSWER
+        value: Lyon
+  gates:
+    - evalSuiteRef: adk-suite
+  tools:
+    - name: mcp
+      backendRef:
+        name: mcp-tools
+      allowedTools:
+        - echo_text

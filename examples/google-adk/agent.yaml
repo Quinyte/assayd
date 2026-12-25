@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# The ADK agent: gated by adk-suite, and allowed one tool of the two that the
+# tool server offers.
+#
+# AGENT_IMAGE is yours to fill in, with a digest. The Agent CRD refuses this
+# file as it stands.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: adk
+spec:
+  runtime:
+    image: AGENT_IMAGE
+    env:
+      # agent.py names the ADK agent, and so its card, from this. The operator
+      # requires the card's name to equal metadata.name.
+      - name: AGENT_NAME
+        value: adk
+  gates:
+    - evalSuiteRef: adk-suite
+  tools:
+    - name: mcp
+      # The approved AgentgatewayBackend, in the Gateway's namespace.
+      backendRef:
+        name: mcp-tools
+      allowedTools:
+        - echo_text

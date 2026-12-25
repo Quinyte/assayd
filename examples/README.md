@@ -2,6 +2,8 @@
 
 A minimal example that shows assayd's core loop: a revision passes its EvalSuite and takes traffic; a bad revision fails and is held while the good one keeps serving.
 
+For an agent built with a framework, that also calls tools through the gateway, see the [Google ADK example](google-adk/README.md).
+
 ## Prerequisites
 
 - A Kubernetes cluster with:

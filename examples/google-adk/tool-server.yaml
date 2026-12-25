@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# test/mcpserver, an MCP server with two tools: echo_text and delete_everything
+# (which deletes nothing). TOOL_IMAGE is yours to fill in.
+#
+# This is the Service that docs/install.md's Backend example points at.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcpserver
+  namespace: assayd-gateway
+spec:
+  selector:
+    matchLabels:
+      app: mcpserver
+  template:
+    metadata:
+      labels:
+        app: mcpserver
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcpserver
+          image: TOOL_IMAGE
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcpserver
+  namespace: assayd-gateway
+spec:
+  selector:
+    app: mcpserver
+  ports:
+    - port: 8080
+      targetPort: 8080
+      # Without this agentgateway answers every tool call with 503.
+      appProtocol: agentgateway.dev/mcp
