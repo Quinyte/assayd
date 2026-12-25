@@ -194,6 +194,7 @@ func namedRefusalEvents(data []byte) ([]refusalEvent, error) {
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		var log struct {
 			Message   string    `json:"msg"`
+			Workload  string    `json:"kind"`
 			Group     string    `json:"controllerGroup"`
 			Kind      string    `json:"controllerKind"`
 			Namespace string    `json:"namespace"`
@@ -206,7 +207,7 @@ func namedRefusalEvents(data []byte) ([]refusalEvent, error) {
 			Error     string    `json:"error"`
 			Time      time.Time `json:"ts"`
 		}
-		if json.Unmarshal(line, &log) != nil || log.Message != "Deployment write refused by API server" ||
+		if json.Unmarshal(line, &log) != nil || log.Message != "workload write refused by API server" || log.Workload != "Deployment" ||
 			log.Group != "assayd.dev" || log.Kind != "Agent" || log.Namespace != RefusalAgentNamespace || log.Name != RefusalAgentName ||
 			log.Verb != "create" || log.Reason != "Forbidden" || log.Code != 403 || log.ID == "" || log.Time.IsZero() ||
 			!refusalRevision.MatchString(log.Revision) || log.Error != namedDeploymentRefusal(RefusalAgentName+"-"+log.Revision) {

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const refusalLog = `{"level":"info","ts":"2026-12-14T01:02:03Z","msg":"Deployment write refused by API server","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","Agent":{"name":"refused","namespace":"a3-refusal"},"namespace":"a3-refusal","name":"refused","reconcileID":"595f71b0-5656-4ec7-9f0f-577f9ba480d3","revision":"a13579bdf0","verb":"create","reason":"Forbidden","code":403,"error":"deployments.apps \"refused-a13579bdf0\" is forbidden: ValidatingAdmissionPolicy 'a3-workload-refusal' with binding 'a3-workload-refusal-binding' denied request: a3 fixture Deployment refusal"}` + "\n"
+const refusalLog = `{"level":"info","ts":"2026-12-14T01:02:03Z","msg":"workload write refused by API server","kind":"Deployment","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","Agent":{"name":"refused","namespace":"a3-refusal"},"namespace":"a3-refusal","name":"refused","reconcileID":"595f71b0-5656-4ec7-9f0f-577f9ba480d3","revision":"a13579bdf0","verb":"create","reason":"Forbidden","code":403,"error":"deployments.apps \"refused-a13579bdf0\" is forbidden: ValidatingAdmissionPolicy 'a3-workload-refusal' with binding 'a3-workload-refusal-binding' denied request: a3 fixture Deployment refusal"}` + "\n"
 
 var refusalRetryLog = strings.NewReplacer("2026-12-14T01:02:03Z", "2026-12-14T01:03:03Z", "595f71b0-5656-4ec7-9f0f-577f9ba480d3", "157a36b1-b0a0-4e20-9a3c-21bfb3797d00").Replace(refusalLog)
 
@@ -110,6 +110,9 @@ func TestPublishedAdmissionRequiresTransitionAndStableWindow(t *testing.T) {
 		}},
 		{name: "not a create", want: "refusal baseline", change: func(s *WorkloadRefusalSample) {
 			s.OperatorLog = []byte(strings.ReplaceAll(string(s.OperatorLog), `"verb":"create"`, `"verb":"update"`))
+		}},
+		{name: "refused workload is not a Deployment", want: "refusal baseline", change: func(s *WorkloadRefusalSample) {
+			s.OperatorLog = []byte(strings.ReplaceAll(string(s.OperatorLog), `"kind":"Deployment"`, `"kind":"ServiceAccount"`))
 		}},
 		{name: "wrong Agent log", want: "refusal baseline", change: func(s *WorkloadRefusalSample) {
 			s.OperatorLog = []byte(strings.ReplaceAll(string(s.OperatorLog), `"namespace":"a3-refusal"`, `"namespace":"another"`))
