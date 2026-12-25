@@ -4,7 +4,7 @@
 
 ## What is true today
 
-Evidence as of `main` at `d573c98` (2026-12-25), the operator code of v0.9.0-rc.2 (agentgateway 1.8.1, Gateway API v1.7.1; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 51774536179 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases, and `TestAnOptedInAgentSurvivesATokenKeyChange` reported `SKIP` there and `PASS` in its own phase. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy, and the token-key test's is that it needs a disposable k3d cluster. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
+Evidence as of `main` at `d573c98` (2026-12-25), the operator code of v0.9.0 (agentgateway 1.8.1, Gateway API v1.7.1; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 51774536179 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases, and `TestAnOptedInAgentSurvivesATokenKeyChange` reported `SKIP` there and `PASS` in its own phase. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy, and the token-key test's is that it needs a disposable k3d cluster. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
 
 | Capability | Ships & measured | Limits |
 |---|---|---|
@@ -43,7 +43,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 - **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#296](https://github.com/Quinyte/assayd/issues/296)). An administrator can write an egress policy by hand; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd).
 - **Knowledge-graph and drift work is designed, not built.** Designs are hypotheses until their Status line says otherwise.
 
-The disclosed security gaps are listed with their issues in the release notes: [v0.8.0](release-notes/v0.8.0.md#known-security-gaps), and the [v0.9.0 draft](release-notes/v0.9.0.md#known-security-gaps) for this candidate.
+The disclosed security gaps of v0.9.0 are listed with their issues in the [release notes](release-notes/v0.9.0.md#known-security-gaps).
 
 `docs/designs/02-agent-crd-operator.md` §5 is the authoritative list. `SECURITY.md` repeats it.
 
@@ -57,7 +57,7 @@ The disclosed security gaps are listed with their issues in the release notes: [
 
 ## Planned next
 
-v0.8.0 is the latest stable release ([plan](roadmap/v0.8.md), [release notes](release-notes/v0.8.0.md)). v0.9.0 is in release candidates ([draft notes](release-notes/v0.9.0.md)). It adds several tool bindings per Agent (#316) and the opt-in caller check on tools (#81), reports an auth policy changed under a served route (#93), evaluates agents that speak only JSON-RPC (#337), and says what an eval can reach (#317). Evaluating a candidate under its own tool policy is not built (#375). The rollback-pin eligibility half (#178) is still open.
+v0.9.0 ([release notes](release-notes/v0.9.0.md)) follows v0.8.0 ([plan](roadmap/v0.8.md), [release notes](release-notes/v0.8.0.md)). It adds several tool bindings per Agent (#316) and the opt-in caller check on tools (#81), reports an auth policy changed under a served route (#93), evaluates agents that speak only JSON-RPC (#337), and says what an eval can reach (#317). Evaluating a candidate under its own tool policy is not built (#375). The rollback-pin eligibility half (#178) is still open.
 
 ## Try it
 
