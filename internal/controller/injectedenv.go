@@ -4,6 +4,8 @@
 package controller
 
 import (
+	"strings"
+
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -29,6 +31,13 @@ const EnvToolHost = "ASSAYD_TOOL_HOST"
 // (design 32). It is set only for an Agent whose binding sets callerAuth. The
 // kubelet replaces the file, so an agent reads it for each request.
 const EnvToolTokenFile = "ASSAYD_TOOL_TOKEN_FILE"
+
+// toolBindingEnv is the name of a tool variable for a binding with this
+// hostPrefix (design 35). Two prefixes cannot give one name, because a DNS label
+// has neither upper case nor an underscore.
+func toolBindingEnv(name, hostPrefix string) string {
+	return name + "_" + strings.ToUpper(strings.ReplaceAll(hostPrefix, "-", "_"))
+}
 
 // injectedEnv returns the operator-owned variables for one workload.
 //
@@ -73,6 +82,12 @@ func injectedEnv(cfg InjectedEnvConfig) []corev1.EnvVar {
 	if cfg.ToolTokenFile != "" {
 		out = append(out, corev1.EnvVar{Name: EnvToolTokenFile, Value: cfg.ToolTokenFile})
 	}
+	for _, tool := range cfg.PrefixedTools {
+		out = append(out, corev1.EnvVar{Name: toolBindingEnv(EnvToolHost, tool.HostPrefix), Value: tool.Host})
+		if tool.TokenFile != "" {
+			out = append(out, corev1.EnvVar{Name: toolBindingEnv(EnvToolTokenFile, tool.HostPrefix), Value: tool.TokenFile})
+		}
+	}
 	return out
 }
 
@@ -92,6 +107,32 @@ type InjectedEnvConfig struct {
 	// ToolTokenFile is where the Agent's tool token is mounted (design 32). It
 	// is set per-Agent, only beside a ToolHost and only with callerAuth.
 	ToolTokenFile string
+	// PrefixedTools is the same for each binding with a hostPrefix (design 35),
+	// in hostPrefix order.
+	PrefixedTools []InjectedTool
+}
+
+// InjectedTool is what an Agent is told about one binding with a hostPrefix.
+type InjectedTool struct {
+	HostPrefix string
+	// Host is the Host header for this binding's calls.
+	Host string
+	// TokenFile is where its token is mounted, or "" without callerAuth.
+	TokenFile string
+}
+
+// toolTokens lists the tokens that the variables above point at.
+func (cfg InjectedEnvConfig) toolTokens() []toolToken {
+	var tokens []toolToken
+	if cfg.ToolTokenFile != "" {
+		tokens = append(tokens, toolToken{audience: cfg.ToolHost, path: toolTokenPath("")})
+	}
+	for _, tool := range cfg.PrefixedTools {
+		if tool.TokenFile != "" {
+			tokens = append(tokens, toolToken{audience: tool.Host, path: toolTokenPath(tool.HostPrefix)})
+		}
+	}
+	return tokens
 }
 
 // withInjectedEnv appends the operator's variables after the user's. Order is

@@ -12,6 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 )
 
 // Design 30 "Route and policy staging": render the managed HTTPRoute and
@@ -111,6 +113,17 @@ func RenderToolRoute(
 		}}
 	}
 
+	return route
+}
+
+// renderToolBindingRoute renders the route of one binding: RenderToolRoute
+// under the binding's own object name and host (design 35).
+func renderToolBindingRoute(agent *assaydv1alpha1.Agent, hostPrefix string, gw GatewayConfig, mode ToolRouteMode, backendName string) *gatewayv1.HTTPRoute {
+	route := RenderToolRoute(agent.Name, agent.Namespace, string(agent.UID), gw, mode, backendName)
+	route.Name = ToolBindingObjectName(agent.Name, agent.Namespace, hostPrefix)
+	route.Spec.Hostnames = []gatewayv1.Hostname{
+		gatewayv1.Hostname(ToolBindingHostname(agent.Name, agent.Namespace, hostPrefix, gw.HostnameSuffix)),
+	}
 	return route
 }
 

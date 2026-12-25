@@ -239,16 +239,16 @@ func runtimeCopy(in map[string]any) map[string]any {
 // The recorded intent is compared by checksum across an upgrade, so one written
 // before the field existed must keep its value, and opting in must change it.
 func TestToolIntentChecksumWithCallerAuth(t *testing.T) {
-	binding := &assaydv1alpha1.ToolBinding{
+	binding := assaydv1alpha1.ToolBinding{
 		Name: "mcp", BackendRef: &assaydv1alpha1.ToolBackendRef{Name: "backend"}, AllowedTools: []string{"echo"},
 	}
 	// Computed at v0.8.0 (ffc0d6b).
 	const before = "8044b3d3b14d186dbb1eee3512a031501b78cc4d3eec7b655202abbe6b2e7299"
-	if got := toolIntentChecksum(binding); got != before {
+	if got := toolIntentChecksum([]assaydv1alpha1.ToolBinding{binding}); got != before {
 		t.Errorf("without callerAuth the checksum is %s, want %s", got, before)
 	}
 	binding.CallerAuth = assaydv1alpha1.ToolCallerServiceAccountToken
-	if toolIntentChecksum(binding) == before {
+	if toolIntentChecksum([]assaydv1alpha1.ToolBinding{binding}) == before {
 		t.Error("callerAuth is not in the recorded intent")
 	}
 }

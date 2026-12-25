@@ -779,6 +779,48 @@ func TestNoTokenFileMeansNoAuthorizationHeader(t *testing.T) {
 	}
 }
 
+// Design 35: metadata.hostPrefix picks a binding's own host and token. The other
+// binding's are never used in their place.
+func TestTheHostPrefixPicksTheBinding(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"plain", "docs"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"-token"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var auth []string
+	mcp, seen := fakeMCP(t, fakeOpts{onRequest: func(r *http.Request) { auth = append(auth, r.Header.Get("Authorization")) }})
+	defer mcp.Close()
+	t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+	t.Setenv("ASSAYD_TOOL_HOST", "plain.test")
+	t.Setenv("ASSAYD_TOOL_TOKEN_FILE", filepath.Join(dir, "plain"))
+	t.Setenv("ASSAYD_TOOL_HOST_DOCS_V2", "docs.test")
+	t.Setenv("ASSAYD_TOOL_TOKEN_FILE_DOCS_V2", filepath.Join(dir, "docs"))
+	t.Setenv("ASSAYD_TOOL_HOST_OPEN", "open.test")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+	ask := func(prefix string) *http.Response {
+		return sendV1(t, srv.URL, `{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"x"}],`+
+			`"metadata":{"tool":"echo_text","hostPrefix":"`+prefix+`"}}}`)
+	}
+	for prefix, want := range map[string][2]string{
+		"docs-v2": {"docs.test", "Bearer docs-token"},
+		"open":    {"open.test", ""},
+	} {
+		*seen, auth = nil, nil
+		_ = ask(prefix).Body.Close()
+		if len(*seen) != 3 || !strings.Contains((*seen)[0], want[0]) || auth[0] != want[1] {
+			t.Errorf("hostPrefix %s: the requests were %v with %q; want host and token %q", prefix, *seen, auth, want)
+		}
+	}
+	*seen = nil
+	resp := ask("missing")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || len(*seen) != 0 {
+		t.Errorf("a hostPrefix with no variable got %d and sent %v; want 400 and nothing", resp.StatusCode, *seen)
+	}
+}
+
 // Each way the tool call can go wrong fails the TASK, with a message naming
 // what went wrong — never a COMPLETED task with an empty or wrong artifact.
 func TestEveryMCPFailureFailsTheTaskAndSaysWhy(t *testing.T) {

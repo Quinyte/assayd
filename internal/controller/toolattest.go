@@ -689,23 +689,22 @@ func (r *ToolAttestationRunnable) allToolRoutesWithdrawn(ctx context.Context) (b
 		return false, fmt.Errorf("list Agents for tool withdrawal: %w", err)
 	}
 	for i := range agents.Items {
-		tp := agents.Items[i].Status.ToolPolicy
-		if tp == nil {
-			continue
-		}
-		if tp.RouteNamespace == "" || tp.RouteName == "" || tp.RouteUID == "" {
-			return false, fmt.Errorf("cannot verify incomplete tool publication coordinates on Agent %s/%s", agents.Items[i].Namespace, agents.Items[i].Name)
-		}
-		key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
-		var route gatewayv1.HTTPRoute
-		if err := r.uncached.Get(ctx, key, &route); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
+		for _, prefix := range toolRecordPrefixes(&agents.Items[i].Status) {
+			tp := toolRecord(&agents.Items[i].Status, prefix)
+			if tp.RouteNamespace == "" || tp.RouteName == "" || tp.RouteUID == "" {
+				return false, fmt.Errorf("cannot verify incomplete tool publication coordinates on Agent %s/%s", agents.Items[i].Namespace, agents.Items[i].Name)
 			}
-			return false, fmt.Errorf("read published tool route %s: %w", key, err)
-		}
-		if route.UID != tp.RouteUID || routePublished(&route) || !toolWithdrawalConfirmed(&route) {
-			return false, nil
+			key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
+			var route gatewayv1.HTTPRoute
+			if err := r.uncached.Get(ctx, key, &route); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return false, fmt.Errorf("read published tool route %s: %w", key, err)
+			}
+			if route.UID != tp.RouteUID || routePublished(&route) || !toolWithdrawalConfirmed(&route) {
+				return false, nil
+			}
 		}
 	}
 	return true, nil

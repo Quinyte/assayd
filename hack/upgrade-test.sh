@@ -670,12 +670,33 @@ get_080_tool_policy() {
     get agentgatewaypolicy "${name}" -o json | jq -ecS '[.metadata.uid, .spec]'
 }
 
+# What the operator recorded for the published tool policy: its status record,
+# and the serving revision's intent. The route's UID is apart, because the
+# repair witness deletes the route.
+get_080_publication() {
+  local record name intent
+  record=$(get_upgrade_agent_field '{.status.toolPolicy}') || return 1
+  name=$(jq -er '.materialName' <<< "${record}") || return 1
+  intent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get configmap "${name}" -o json) || return 1
+  jq -ecS --argjson i "${intent}" '[del(.routeUID), $i.metadata.uid, ($i.data | select(length > 0))]' <<< "${record}"
+}
+
+get_080_route_uid() {
+  local name
+  name=$(get_upgrade_agent_field '{.status.toolPolicy.routeName}') || return 1
+  [ -n "${name}" ] || return 1
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${GATEWAY_NS}" \
+    get httproute "${name}" -o json | jq -er '.metadata.uid'
+}
+
 assert_080_unchanged() {
   [ -n "${PRE_UPGRADE_WORKLOAD}" ] && [ "$(get_080_workload)" = "${PRE_UPGRADE_WORKLOAD}" ] \
     || die "TEST 6 FAIL: the Agent's Deployment or Pods changed $1 upgrade: want ${PRE_UPGRADE_WORKLOAD}, got $(get_080_workload || true)"
   [ -n "${PRE_UPGRADE_TOOL_POLICY}" ] && [ "$(get_080_tool_policy)" = "${PRE_UPGRADE_TOOL_POLICY}" ] \
     || die "TEST 6 FAIL: the Agent's tool policy changed $1 upgrade: want ${PRE_UPGRADE_TOOL_POLICY}, got $(get_080_tool_policy || true)"
-  log "    PASS: the Agent's Deployment, Pods and tool policy are unchanged $1 upgrade"
+  [ -n "${PRE_UPGRADE_PUBLICATION}" ] && [ "$(get_080_publication)" = "${PRE_UPGRADE_PUBLICATION}" ] \
+    || die "TEST 6 FAIL: the Agent's recorded tool publication changed $1 upgrade: want ${PRE_UPGRADE_PUBLICATION}, got $(get_080_publication || true)"
+  log "    PASS: the Agent's Deployment, Pods, tool policy and recorded publication are unchanged $1 upgrade"
 }
 
 get_080_crd_versions() {
@@ -699,12 +720,19 @@ get_080_crd_apply_count() {
 # assert_crds_only_add <checkout> <published>: the checkout may add to the
 # published CRDs and may change nothing they already say. That is the premise
 # for expecting an Agent written for the published ones to be untouched.
+# One rule is excepted, word for word: at most one tool binding, which design
+# 35 replaces with rules that accept every Agent it accepted.
 assert_crds_only_add() {
-  local changes
+  local changes removed replaced
+  replaced="<                 - message: 'spec.tools holds at most one binding in this release (design
+<                     30): native tool policy compiles one binding. Remove the extra
+<                     bindings.'
+<                   rule: self.size() <= 1"
   [ "$(cd "$1" && ls)" = "$(cd "$2" && ls)" ] \
     || die "TEST 6 FAIL: checkout CRD files differ from v0.8.0's; update the CRD expectation"
   changes=$(diff -r "$2" "$1" || true)
-  if grep -q '^<' <<< "${changes}"; then
+  removed=$(grep '^<' <<< "${changes}" || true)
+  if [ -n "${removed}" ] && [ "${removed}" != "${replaced}" ]; then
     printf '%s\n' "${changes}" >&2
     die "TEST 6 FAIL: checkout CRDs change or remove what v0.8.0's say; update the CRD expectation"
   fi
@@ -720,6 +748,8 @@ assert_080_before_upgrade() {
   PRE_UPGRADE_DIGEST=$(get_active_revision_digest)
   PRE_UPGRADE_WORKLOAD=$(get_080_workload)
   PRE_UPGRADE_TOOL_POLICY=$(get_080_tool_policy)
+  PRE_UPGRADE_PUBLICATION=$(get_080_publication)
+  PRE_UPGRADE_ROUTE_UID=$(get_080_route_uid)
 }
 
 assert_080_after_upgrade() {
@@ -734,6 +764,9 @@ assert_080_after_upgrade() {
   assert_080_tool "the tool after upgrade" served ""
   assert_080_digest_unchanged after
   assert_080_unchanged after
+  [ -n "${PRE_UPGRADE_ROUTE_UID}" ] && [ "$(get_080_route_uid)" = "${PRE_UPGRADE_ROUTE_UID}" ] \
+    || die "TEST 6 FAIL: the Agent's tool route was replaced by the upgrade: want ${PRE_UPGRADE_ROUTE_UID}, got $(get_080_route_uid || true)"
+  log "    PASS: the Agent's tool route is the one that v0.8.0 made"
 }
 
 assert_080_digest_unchanged() {
@@ -790,7 +823,7 @@ opt_in_080() {
 
 run_080_upgrade() {
   local apply_step="$1" GW_SVC WRITER VALUES_080 OPERATOR_080_IMAGE TOOL_TOKEN KEY_HASH API_KEY SERVING_URL TOOLS_URL TOOL_HOST revision
-  local PRE_UPGRADE_DIGEST="" PRE_UPGRADE_WORKLOAD="" PRE_UPGRADE_TOOL_POLICY="" crd_versions crd_total
+  local PRE_UPGRADE_DIGEST="" PRE_UPGRADE_WORKLOAD="" PRE_UPGRADE_TOOL_POLICY="" PRE_UPGRADE_PUBLICATION="" PRE_UPGRADE_ROUTE_UID="" crd_versions crd_total
   local -a VALUES_ARGS
   log "  upgrade ${apply_step} CRD apply on ${CLUSTER_4}"
   create_kind_cluster_with_image "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_CREATED

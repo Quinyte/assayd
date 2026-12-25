@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
@@ -33,10 +33,10 @@ import (
 // Design 30: tool policy emission, lifecycle and teardown.
 //
 // Two hooks in the reconcile loop:
-// - Hook A (revokeTools): right after the finalizer is ensured, BEFORE early exits.
+// - Hook A (revokeTool): right after the finalizer is ensured, BEFORE early exits.
 //   It withdraws published routes when attestation reports loss, the Backend loses
 //   approval, the policy drifts, or the gateway is disabled.
-// - Hook B (reconcileTools): right after ensureRunNamespace succeeds. It stages the
+// - Hook B (reconcileTool): right after ensureRunNamespace succeeds. It stages the
 //   route PREPARED, writes the policy, and adds backendRefs when status tuples pass,
 //   attestation is effective, the Backend verifies, and no conflict blocks it.
 
@@ -94,6 +94,9 @@ const (
 
 // toolPolicyIntent is the canonical projection of one tool binding's intent.
 // Used for the material checksum and the policy rendering.
+//
+// A lone binding without a hostPrefix is recorded as this object by itself, the
+// bytes every release since v0.8.0 has written (toolIntentFormat).
 type toolPolicyIntent struct {
 	Name               string   `json:"name"`
 	BackendRef         string   `json:"backendRef"`
@@ -102,25 +105,94 @@ type toolPolicyIntent struct {
 	// CallerAuth is left out when unset, so an intent recorded before the field
 	// existed keeps its checksum (design 32).
 	CallerAuth assaydv1alpha1.ToolCallerAuth `json:"callerAuth,omitempty"`
+	HostPrefix string                        `json:"hostPrefix,omitempty"`
 }
 
-// toolIntentChecksum computes the SHA-256 of the canonical tool intent.
-func toolIntentChecksum(binding *assaydv1alpha1.ToolBinding) string {
-	if binding == nil || binding.BackendRef == nil {
+// toolIntentList is what is recorded for any other set of bindings (design 35,
+// toolIntentListFormat). Bindings is sorted by hostPrefix. A release that knows
+// only toolPolicyIntent finds no backendRef in it, and publishes nothing.
+type toolIntentList struct {
+	Format   string             `json:"format"`
+	Bindings []toolPolicyIntent `json:"bindings"`
+}
+
+// toolIntentFormatOf names the encoding that a set of bindings is recorded in.
+func toolIntentFormatOf(bindings []assaydv1alpha1.ToolBinding) string {
+	if len(bindings) == 1 && bindings[0].HostPrefix == "" {
+		return toolIntentFormat
+	}
+	return toolIntentListFormat
+}
+
+// encodeToolIntent returns the canonical tool intent of a revision, or nil when
+// it has none: no binding, or one that cannot be compiled.
+func encodeToolIntent(bindings []assaydv1alpha1.ToolBinding) []byte {
+	if len(bindings) == 0 {
+		return nil
+	}
+	intents := make([]toolPolicyIntent, 0, len(bindings))
+	for _, binding := range sortedToolBindings(bindings) {
+		if !toolBindingComplete(&binding) {
+			return nil
+		}
+		intents = append(intents, toolPolicyIntent{
+			Name:               binding.Name,
+			BackendRef:         binding.BackendRef.Name,
+			AllowedTools:       slices.Sorted(slices.Values(binding.AllowedTools)),
+			RateLimitPerMinute: binding.RateLimitPerMinute,
+			CallerAuth:         binding.CallerAuth,
+			HostPrefix:         binding.HostPrefix,
+		})
+	}
+	var recorded any = intents[0]
+	if format := toolIntentFormatOf(bindings); format != toolIntentFormat {
+		recorded = toolIntentList{Format: format, Bindings: intents}
+	}
+	data, _ := json.Marshal(recorded)
+	return data
+}
+
+// decodeToolIntent reads what encodeToolIntent wrote.
+func decodeToolIntent(data []byte) ([]assaydv1alpha1.ToolBinding, error) {
+	var list toolIntentList
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, err
+	}
+	switch list.Format {
+	case toolIntentListFormat:
+	case "":
+		var intent toolPolicyIntent
+		if err := json.Unmarshal(data, &intent); err != nil {
+			return nil, err
+		}
+		list.Bindings = []toolPolicyIntent{intent}
+	default:
+		return nil, fmt.Errorf("unknown tool intent format %q", list.Format)
+	}
+	bindings := make([]assaydv1alpha1.ToolBinding, 0, len(list.Bindings))
+	for _, intent := range list.Bindings {
+		if intent.BackendRef == "" || len(intent.AllowedTools) == 0 {
+			return nil, fmt.Errorf("tool intent of binding %q has no backendRef or no allowedTools", intent.Name)
+		}
+		bindings = append(bindings, assaydv1alpha1.ToolBinding{
+			Name:               intent.Name,
+			HostPrefix:         intent.HostPrefix,
+			BackendRef:         &assaydv1alpha1.ToolBackendRef{Name: intent.BackendRef},
+			AllowedTools:       intent.AllowedTools,
+			RateLimitPerMinute: intent.RateLimitPerMinute,
+			CallerAuth:         intent.CallerAuth,
+		})
+	}
+	return bindings, nil
+}
+
+// toolIntentChecksum computes the SHA-256 of the canonical tool intent, or ""
+// when there is none.
+func toolIntentChecksum(bindings []assaydv1alpha1.ToolBinding) string {
+	data := encodeToolIntent(bindings)
+	if data == nil {
 		return ""
 	}
-	sorted := make([]string, len(binding.AllowedTools))
-	copy(sorted, binding.AllowedTools)
-	sort.Strings(sorted)
-
-	intent := toolPolicyIntent{
-		Name:               binding.Name,
-		BackendRef:         binding.BackendRef.Name,
-		AllowedTools:       sorted,
-		RateLimitPerMinute: binding.RateLimitPerMinute,
-		CallerAuth:         binding.CallerAuth,
-	}
-	data, _ := json.Marshal(intent)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -145,17 +217,16 @@ func truncateName(name string, maxLen int) string {
 // approved. A pin only selects retained material; it never runs this path.
 func (r *AgentReconciler) snapshotToolIntent(ctx context.Context, agent *assaydv1alpha1.Agent,
 	runNS, rev, digest string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) {
-	binding := activeToolBinding(agent)
-	if binding == nil || binding.BackendRef == nil || len(binding.AllowedTools) == 0 || binding.RequiresApproval {
+	checksum := toolIntentChecksum(agent.Spec.Tools)
+	if checksum == "" {
 		return
 	}
-	checksum := toolIntentChecksum(binding)
 	if recorded := status.ToolIntentChecksums[digest]; recorded != "" && recorded != checksum {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
 			fmt.Sprintf("recorded tool intent checksum does not match revision %s", rev))
 		return
 	}
-	if _, err := r.ensureToolMaterial(ctx, agent, runNS, rev, digest, binding); err != nil {
+	if _, err := r.ensureToolMaterial(ctx, agent, runNS, rev, digest, agent.Spec.Tools); err != nil {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
 			fmt.Sprintf("cannot record tool intent for revision %s: %v", rev, err))
 		return
@@ -171,8 +242,8 @@ func (r *AgentReconciler) snapshotToolIntent(ctx context.Context, agent *assaydv
 // active revision, so withdrawal can still identify what was published.
 func pruneToolIntentChecksums(status *assaydv1alpha1.AgentStatus, owned []appsv1.Deployment, keep map[string]bool) bool {
 	retained := map[string]bool{status.ActiveRevisionDigest: true, status.CandidateRevisionDigest: true}
-	if status.ToolPolicy != nil {
-		retained[status.ToolPolicy.ServingDigest] = true
+	for _, hostPrefix := range toolRecordPrefixes(status) {
+		retained[toolRecord(status, hostPrefix).ServingDigest] = true
 	}
 	for _, workload := range owned {
 		if keep[workload.Labels[LabelRevision]] {
@@ -193,9 +264,9 @@ func pruneToolIntentChecksums(status *assaydv1alpha1.AgentStatus, owned []appsv1
 // Design 30: the ConfigMap holds the canonical tool intent and its checksum is
 // stored in status.toolPolicy.intentChecksum.
 func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
-	runNS, rev, revDigest string, binding *assaydv1alpha1.ToolBinding) (string, error) {
+	runNS, rev, revDigest string, bindings []assaydv1alpha1.ToolBinding) (string, error) {
 	name := ToolMaterialName(agent.Name, agent.Namespace, rev)
-	checksum := toolIntentChecksum(binding)
+	checksum := toolIntentChecksum(bindings)
 
 	labels := map[string]string{
 		MaterialAgentUIDLabel: string(agent.UID),
@@ -207,19 +278,7 @@ func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv
 		"assayd.dev/intent-checksum": checksum,
 	}
 
-	// Render the tool intent as JSON for the ConfigMap.
-	sorted := make([]string, len(binding.AllowedTools))
-	copy(sorted, binding.AllowedTools)
-	sort.Strings(sorted)
-
-	intent := toolPolicyIntent{
-		Name:               binding.Name,
-		BackendRef:         binding.BackendRef.Name,
-		AllowedTools:       sorted,
-		RateLimitPerMinute: binding.RateLimitPerMinute,
-		CallerAuth:         binding.CallerAuth,
-	}
-	data, _ := json.Marshal(intent)
+	data := encodeToolIntent(bindings)
 
 	key := types.NamespacedName{Namespace: runNS, Name: name}
 	var existing corev1.ConfigMap
@@ -263,7 +322,7 @@ func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv
 	return name, nil
 }
 
-// revokeTools is Hook A: runs right after finalizer is ensured, before early exits.
+// revokeTool is Hook A for one binding (toolPass calls it for each): runs right after finalizer is ensured, before early exits.
 // It uses only status.toolPolicy coordinates to withdraw published routes when:
 // - The Backend lost approval or re-attestation
 // - The policy drifted or went missing
@@ -273,17 +332,17 @@ func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv
 //
 // It verifies withdrawal (live stripped spec plus status at that generation, or
 // live absence). The attestation runnable verifies the full inventory before recovering.
-func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1.Agent,
+func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string,
 	status *assaydv1alpha1.AgentStatus, conds *conditionSet) error {
 
 	logger := log.FromContext(ctx).WithName("tool-policy")
 
 	// No published coordinates means nothing to revoke.
-	if status.ToolPolicy == nil || status.ToolPolicy.RouteName == "" {
+	tp := toolRecord(status, hostPrefix)
+	if tp == nil || tp.RouteName == "" {
 		return nil
 	}
 
-	tp := status.ToolPolicy
 	logger = logger.WithValues("route", tp.RouteName, "policy", tp.PolicyName)
 
 	// Check if revocation is needed.
@@ -291,7 +350,7 @@ func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1
 	var reason, message string
 
 	// 1. Gateway disablement does not remove the old external Gateway.
-	binding := activeToolBinding(agent)
+	binding := toolBindingFor(agent.Spec.Tools, hostPrefix)
 	if agent.Spec.Runtime == nil {
 		needsRevocation = true
 		reason = ReasonToolBindingUnsupported
@@ -362,7 +421,7 @@ func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1
 		// policy or replace the publication record after confirmation.
 		intact, callerKeys, err := r.recordedToolPolicyIntact(ctx, agent, tp)
 		if intact && err == nil {
-			return r.checkRecordedToolForwarding(ctx, agent, tp, callerKeys, conds)
+			return r.checkRecordedToolForwarding(ctx, agent, hostPrefix, tp, callerKeys, conds)
 		}
 		if _, withdrawErr := r.holdToolPolicyUntilWithdrawn(ctx, tp); withdrawErr != nil {
 			return errors.Join(err, withdrawErr)
@@ -386,7 +445,7 @@ func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, reason, message+" ("+waiting+")")
 			return nil
 		}
-		status.ToolPolicy = nil
+		setToolRecord(status, hostPrefix, nil)
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, reason, message)
 		return nil
 	}
@@ -414,7 +473,7 @@ func (r *AgentReconciler) revokeTools(ctx context.Context, agent *assaydv1alpha1
 				ReasonToolNameCollision, "route UID mismatch; "+waiting)
 			return nil
 		}
-		status.ToolPolicy = nil
+		setToolRecord(status, hostPrefix, nil)
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 			ReasonToolNameCollision, "route UID mismatch; clearing stale coordinates")
 		return nil
@@ -485,7 +544,7 @@ func toolWithdrawalConfirmed(route *gatewayv1.HTTPRoute) bool {
 // the live serving route. A pending rollout or a rollback pin can make the
 // Agent spec describe a different revision; neither is evidence of routing.
 func (r *AgentReconciler) committedToolIntent(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string) (
-	binding *assaydv1alpha1.ToolBinding, digest, materialName, reason, message string,
+	bindings []assaydv1alpha1.ToolBinding, digest, materialName, reason, message string,
 ) {
 	name, err := compiler.ServingRouteName(agent.Name)
 	if err != nil {
@@ -530,25 +589,21 @@ func (r *AgentReconciler) committedToolIntent(ctx context.Context, agent *assayd
 		cm.Annotations["assayd.dev/intent-checksum"] != checksum || fmt.Sprintf("%x", sha256.Sum256(data)) != checksum {
 		return nil, "", "", ReasonToolPolicyUnverifiable, "committed tool intent does not match its revision checksum or provenance"
 	}
-	var intent toolPolicyIntent
-	if err := json.Unmarshal(data, &intent); err != nil || intent.BackendRef == "" || len(intent.AllowedTools) == 0 {
+	bindings, err = decodeToolIntent(data)
+	if err != nil {
 		return nil, "", "", ReasonToolPolicyUnverifiable, "cannot decode committed tool intent"
 	}
-	return &assaydv1alpha1.ToolBinding{
-		Name: intent.Name, BackendRef: &assaydv1alpha1.ToolBackendRef{Name: intent.BackendRef},
-		AllowedTools: intent.AllowedTools, RateLimitPerMinute: intent.RateLimitPerMinute,
-		CallerAuth: intent.CallerAuth,
-	}, digest, materialName, "", ""
+	return bindings, digest, materialName, "", ""
 }
 
-// reconcileTools is Hook B: runs right after ensureRunNamespace succeeds.
+// reconcileTool is Hook B for one binding (toolPass calls it for each): runs right after ensureRunNamespace succeeds.
 // It stages the route PREPARED (no backendRefs), writes the policy, and adds
 // backendRefs ONLY when BOTH status tuples pass AND attestation is effective
 // AND the Backend verifies AND no conflict blocks it.
 //
 // Design 30 A1.1: a tool-policy problem never changes Ready, Degraded, or A2A
 // serving. A tool-only retry or error is handled independently by Reconcile.
-func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alpha1.Agent,
+func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string,
 	runNS string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (needsRequeue bool, err error) {
 
 	logger := log.FromContext(ctx).WithName("tool-policy")
@@ -560,11 +615,11 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	}
 
 	// Current spec decides whether tools are enabled, but not their intent.
-	binding := activeToolBinding(agent)
+	binding := toolBindingFor(agent.Spec.Tools, hostPrefix)
 
 	// With no binding, keep Hook A's report until withdrawal is confirmed.
 	if binding == nil {
-		if status.ToolPolicy == nil {
+		if toolRecord(status, hostPrefix) == nil {
 			conds.unset(assaydv1alpha1.CondToolPolicyApplied)
 		}
 		return false, nil
@@ -572,7 +627,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 
 	// Hook A owns withdrawal and teardown of old-namespace objects. While
 	// its coordinates remain, preserve both that record and its report.
-	if status.ToolPolicy != nil && status.ToolPolicy.RouteNamespace != r.Gateway.Namespace {
+	if tp := toolRecord(status, hostPrefix); tp != nil && tp.RouteNamespace != r.Gateway.Namespace {
 		return true, nil
 	}
 
@@ -597,10 +652,19 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		return false, nil
 	}
 
-	binding, servingDigest, materialName, reason, message := r.committedToolIntent(ctx, agent, runNS)
+	committed, servingDigest, materialName, reason, message := r.committedToolIntent(ctx, agent, runNS)
+	binding = toolBindingFor(committed, hostPrefix)
 	if binding == nil {
-		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy); err != nil {
+		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
+		if err != nil {
 			return false, err
+		}
+		if committed != nil {
+			reason, message = ReasonToolPolicyPending,
+				"the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted"
+			if !withdrawn {
+				message = "the serving revision does not have this binding; waiting for the Gateway to report withdrawal of its tool publication"
+			}
 		}
 		if reason == ReasonToolPolicyPending {
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending, message)
@@ -611,7 +675,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	}
 
 	// Check hostname length.
-	hostname, tooLong := ToolHostnameTooLong(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix)
+	hostname, tooLong := ToolHostnameTooLong(agent.Name, agent.Namespace, hostPrefix, r.Gateway.HostnameSuffix)
 	if tooLong {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 			ReasonToolHostnameTooLong,
@@ -644,7 +708,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	// Verify the Backend.
 	result := VerifyToolBackend(ctx, r.reader(), r.Gateway, binding.BackendRef.Name, token)
 	if !result.Approved {
-		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy); err != nil {
+		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix)); err != nil {
 			return false, err
 		}
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
@@ -653,7 +717,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	}
 
 	// Get the managed names.
-	routeName := ToolManagedName(agent.Name, agent.Namespace)
+	routeName := ToolBindingObjectName(agent.Name, agent.Namespace, hostPrefix)
 	policyName := routeName
 	agentUID := string(agent.UID)
 
@@ -695,13 +759,13 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 
 	// Design 32: who may call. Decided before the conflict checks, so that a
 	// route published without the check is withdrawn even while they cannot run.
-	caller, ok := r.resolveToolCaller(agent, runNS, binding, status.ToolPolicy, existingPolicy)
+	caller, ok := r.resolveToolCaller(agent, runNS, binding, toolRecord(status, hostPrefix), existingPolicy)
 	if !ok {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolCallerKeysUnavailable,
 			"callerAuth is set and the operator has not read the cluster's token issuer and keys yet, "+
 				"so this Agent has no tool route; if this lasts, the operator logs carry the error")
 		// The key reader wakes this Agent when it reads them.
-		_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
 		return false, err
 	}
 
@@ -732,7 +796,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 			ReasonToolPolicyOverridden,
 			fmt.Sprintf("foreign policy overrides tool rate limit: %v", conflictResult.OverridingPolicies))
-		_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
 		return false, err
 	}
 
@@ -743,7 +807,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		if len(overriding) > 0 {
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 				ReasonToolPolicyOverridden, callerOverrideMessage(overriding))
-			_, err := r.holdToolPolicyUntilWithdrawn(ctx, status.ToolPolicy)
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
 			return false, err
 		}
 		if len(tokenChecks) > 0 {
@@ -768,11 +832,11 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 
 	// Do not replace a policy or its recorded Backend before withdrawal,
 	// including on a same-revision repair or a same-name Backend replacement.
-	keepPublished := r.matchesPublishedToolRoute(agent, status.ToolPolicy, existingRoute, existingPolicy, binding, caller.check, servingDigest)
-	if previous := status.ToolPolicy; previous != nil && previous.RouteNamespace == r.Gateway.Namespace {
+	keepPublished := r.matchesPublishedToolRoute(agent, toolIntentChecksum(committed), toolRecord(status, hostPrefix), existingRoute, existingPolicy, binding, caller.check, servingDigest)
+	if previous := toolRecord(status, hostPrefix); previous != nil && previous.RouteNamespace == r.Gateway.Namespace {
 		desiredPolicy := r.renderToolPolicy(agent, binding, caller.check, routeName)
 		if previous.ServingDigest != servingDigest || previous.BackendUID != result.UID ||
-			previous.BackendSpecChecksum != result.SpecChecksum || previous.IntentFormat != toolIntentFormat ||
+			previous.BackendSpecChecksum != result.SpecChecksum || previous.IntentFormat != toolIntentFormatOf(committed) ||
 			previous.PolicyUID != existingPolicy.GetUID() ||
 			!reflect.DeepEqual(existingPolicy.Object["spec"], desiredPolicy.Object["spec"]) ||
 			(routePublished(existingRoute) && !keepPublished) {
@@ -794,7 +858,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	route := existingRoute
 	routeCreated := false
 	if !keepPublished {
-		route, routeCreated, err = r.ensurePreparedToolRoute(ctx, agent, existingRoute)
+		route, routeCreated, err = r.ensurePreparedToolRoute(ctx, agent, hostPrefix, existingRoute)
 		if err != nil {
 			return false, fmt.Errorf("ensure tool route: %w", err)
 		}
@@ -821,13 +885,13 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 		BackendName:         binding.BackendRef.Name,
 		BackendUID:          result.UID,
 		BackendSpecChecksum: result.SpecChecksum,
-		IntentFormat:        toolIntentFormat,
+		IntentFormat:        toolIntentFormatOf(committed),
 		ServingDigest:       servingDigest,
-		IntentChecksum:      toolIntentChecksum(binding),
+		IntentChecksum:      toolIntentChecksum(committed),
 		MaterialName:        materialName,
 	}
 
-	status.ToolPolicy = newTP
+	setToolRecord(status, hostPrefix, newTP)
 
 	// Write status to persist coordinates.
 	if err := r.writeStatus(ctx, agent, status); err != nil {
@@ -843,7 +907,7 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 	if readBack.UID != agent.UID || readBack.Generation != agent.Generation {
 		return false, nil
 	}
-	if !reflect.DeepEqual(readBack.Status.ToolPolicy, newTP) || readBack.Status.ToolIntentChecksums[servingDigest] != newTP.IntentChecksum {
+	if !reflect.DeepEqual(toolRecord(&readBack.Status, hostPrefix), newTP) || readBack.Status.ToolIntentChecksums[servingDigest] != newTP.IntentChecksum {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 			ReasonToolStatusNotKept,
 			"the live Agent no longer has the expected publication coordinates and revision intent checksum; check the installed Agent CRD")
@@ -952,15 +1016,14 @@ func (r *AgentReconciler) reconcileTools(ctx context.Context, agent *assaydv1alp
 
 // matchesPublishedToolRoute keeps only the recorded route with unchanged intent
 // and matching route and policy specs. An unrecorded backendRef is not credited.
-func (r *AgentReconciler) matchesPublishedToolRoute(agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus, route *gatewayv1.HTTPRoute, policy *unstructured.Unstructured, binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, digest string) bool {
+func (r *AgentReconciler) matchesPublishedToolRoute(agent *assaydv1alpha1.Agent, checksum string, tp *assaydv1alpha1.ToolPolicyStatus, route *gatewayv1.HTTPRoute, policy *unstructured.Unstructured, binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, digest string) bool {
 	if tp == nil || route.UID == "" || policy.GetUID() == "" || !route.DeletionTimestamp.IsZero() || policy.GetDeletionTimestamp() != nil ||
 		tp.RouteNamespace != route.Namespace || tp.RouteName != route.Name || tp.RouteUID != route.UID ||
 		tp.PolicyName != policy.GetName() || tp.PolicyUID != policy.GetUID() || tp.ServingDigest != digest ||
-		tp.BackendName != binding.BackendRef.Name || tp.IntentChecksum != toolIntentChecksum(binding) {
+		tp.BackendName != binding.BackendRef.Name || tp.IntentChecksum != checksum {
 		return false
 	}
-	uid := string(agent.UID)
-	desiredRoute := RenderToolRoute(agent.Name, agent.Namespace, uid, r.Gateway, ToolRoutePublished, binding.BackendRef.Name)
+	desiredRoute := renderToolBindingRoute(agent, binding.HostPrefix, r.Gateway, ToolRoutePublished, binding.BackendRef.Name)
 	// The HTTPRoute CRD defaults an omitted backend weight to one.
 	desiredRoute.Spec.Rules[0].BackendRefs[0].Weight = ptr(int32(1))
 	desiredPolicy := r.renderToolPolicy(agent, binding, check, route.Name)
@@ -968,8 +1031,8 @@ func (r *AgentReconciler) matchesPublishedToolRoute(agent *assaydv1alpha1.Agent,
 }
 
 // ensurePreparedToolRoute creates or updates a backendless tool HTTPRoute.
-func (r *AgentReconciler) ensurePreparedToolRoute(ctx context.Context, agent *assaydv1alpha1.Agent, checked *gatewayv1.HTTPRoute) (*gatewayv1.HTTPRoute, bool, error) {
-	desired := RenderToolRoute(agent.Name, agent.Namespace, string(agent.UID), r.Gateway, ToolRoutePrepared, "")
+func (r *AgentReconciler) ensurePreparedToolRoute(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string, checked *gatewayv1.HTTPRoute) (*gatewayv1.HTTPRoute, bool, error) {
+	desired := renderToolBindingRoute(agent, hostPrefix, r.Gateway, ToolRoutePrepared, "")
 	key := client.ObjectKeyFromObject(desired)
 	if checked.UID == "" {
 		if err := r.Create(ctx, desired); err != nil {
@@ -997,6 +1060,7 @@ func (r *AgentReconciler) renderToolPolicy(agent *assaydv1alpha1.Agent, binding 
 		limit = *binding.RateLimitPerMinute
 	}
 	policy := RenderToolPolicy(agent.Name, agent.Namespace, string(agent.UID), r.Gateway, binding.AllowedTools, limit, routeName)
+	policy.SetName(ToolBindingObjectName(agent.Name, agent.Namespace, binding.HostPrefix))
 	if check != nil {
 		AddToolCallerCheck(policy, *check)
 	}
@@ -1026,15 +1090,6 @@ func (r *AgentReconciler) ensureToolPolicy(ctx context.Context, agent *assaydv1a
 	return existing, false, nil
 }
 
-// activeToolBinding returns the first tool binding with a backendRef, or nil.
-// Design 30: tool intent comes from the ACTIVE revision's material.
-func activeToolBinding(agent *assaydv1alpha1.Agent) *assaydv1alpha1.ToolBinding {
-	if len(agent.Spec.Tools) == 0 {
-		return nil
-	}
-	return &agent.Spec.Tools[0]
-}
-
 // getGateway reads the exact Gateway live. The manager's default cache
 // would start a cluster-wide Gateway informer, outside the chart's RBAC.
 func (r *AgentReconciler) getGateway(ctx context.Context) (*gatewayv1.Gateway, error) {
@@ -1061,14 +1116,14 @@ func (r *AgentReconciler) listToolPolicies(ctx context.Context) ([]unstructured.
 	return list.Items, true
 }
 
-// revokeToolRoute is the teardown path for tool routes. Design 30:
+// revokeToolRoute is the teardown path for one binding's tool route. Design 30:
 // "Route first; verify LIVE ABSENCE before deleting the policy. Distinguish
 // absent CRD (skip) from failed read (retry). Cleanup runs independently of
 // run-namespace existence and gateway enablement."
 //
 // It returns what it is still waiting for, and "" once neither object remains.
-func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1alpha1.Agent) (string, error) {
-	tp := agent.Status.ToolPolicy
+func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string) (string, error) {
+	tp := toolRecord(&agent.Status, hostPrefix)
 	if tp == nil || tp.RouteName == "" {
 		return "", nil
 	}
@@ -1081,12 +1136,12 @@ func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1al
 	if err := r.reader().Get(ctx, routeKey, route); err != nil {
 		if apierrors.IsNotFound(err) {
 			// Route already gone; delete the policy.
-			return r.deleteToolPolicy(ctx, agent, tp)
+			return r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
 		}
 		if meta.IsNoMatchError(err) {
 			// CRD not installed; skip.
 			logger.Info("HTTPRoute CRD not installed; skipping tool route teardown")
-			return r.deleteToolPolicy(ctx, agent, tp)
+			return r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
 		}
 		return "", fmt.Errorf("read tool route %s: %w", routeKey, err)
 	}
@@ -1095,7 +1150,7 @@ func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1al
 	if route.UID != tp.RouteUID {
 		logger.Info("route UID mismatch; not ours, skipping delete",
 			"expected", tp.RouteUID, "found", route.UID)
-		return r.deleteToolPolicy(ctx, agent, tp)
+		return r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
 	}
 
 	// Delete the route.
@@ -1107,10 +1162,10 @@ func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1al
 	if err := r.reader().Get(ctx, routeKey, route); err != nil {
 		if apierrors.IsNotFound(err) {
 			// Route is gone; delete the policy.
-			return r.deleteToolPolicy(ctx, agent, tp)
+			return r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
 		}
 		if meta.IsNoMatchError(err) {
-			return r.deleteToolPolicy(ctx, agent, tp)
+			return r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
 		}
 		return "", fmt.Errorf("verify tool route absence %s: %w", routeKey, err)
 	}
@@ -1120,14 +1175,14 @@ func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1al
 }
 
 // deleteToolPolicy deletes the tool policy after the route is gone.
-func (r *AgentReconciler) deleteToolPolicy(ctx context.Context, agent *assaydv1alpha1.Agent,
+func (r *AgentReconciler) deleteToolPolicy(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string,
 	tp *assaydv1alpha1.ToolPolicyStatus) (string, error) {
 
 	logger := log.FromContext(ctx).WithName("tool-policy-teardown")
 
 	if tp.PolicyName == "" {
 		// No policy to delete; clear status.
-		return r.clearToolPolicyStatus(ctx, agent)
+		return r.clearToolPolicyStatus(ctx, agent, hostPrefix)
 	}
 
 	policyKey := types.NamespacedName{Namespace: tp.RouteNamespace, Name: tp.PolicyName}
@@ -1135,12 +1190,12 @@ func (r *AgentReconciler) deleteToolPolicy(ctx context.Context, agent *assaydv1a
 	if err := r.reader().Get(ctx, policyKey, policy); err != nil {
 		if apierrors.IsNotFound(err) {
 			// Policy already gone; clear status.
-			return r.clearToolPolicyStatus(ctx, agent)
+			return r.clearToolPolicyStatus(ctx, agent, hostPrefix)
 		}
 		if meta.IsNoMatchError(err) {
 			// CRD not installed; skip.
 			logger.Info("AgentgatewayPolicy CRD not installed; skipping policy teardown")
-			return r.clearToolPolicyStatus(ctx, agent)
+			return r.clearToolPolicyStatus(ctx, agent, hostPrefix)
 		}
 		return "", fmt.Errorf("read tool policy %s: %w", policyKey, err)
 	}
@@ -1149,7 +1204,7 @@ func (r *AgentReconciler) deleteToolPolicy(ctx context.Context, agent *assaydv1a
 	if policy.GetUID() != tp.PolicyUID {
 		logger.Info("policy UID mismatch; not ours, skipping delete",
 			"expected", tp.PolicyUID, "found", policy.GetUID())
-		return r.clearToolPolicyStatus(ctx, agent)
+		return r.clearToolPolicyStatus(ctx, agent, hostPrefix)
 	}
 
 	// Delete the policy.
@@ -1158,7 +1213,7 @@ func (r *AgentReconciler) deleteToolPolicy(ctx context.Context, agent *assaydv1a
 	}
 	if err := r.reader().Get(ctx, policyKey, policy); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return r.clearToolPolicyStatus(ctx, agent)
+			return r.clearToolPolicyStatus(ctx, agent, hostPrefix)
 		}
 		return "", fmt.Errorf("verify tool policy absence %s: %w", policyKey, err)
 	}
@@ -1209,15 +1264,15 @@ func (r *AgentReconciler) cleanupToolPolicy(ctx context.Context, tp *assaydv1alp
 	return "waiting for old policy deletion", nil
 }
 
-// clearToolPolicyStatus clears status.toolPolicy and returns "" to indicate done.
-func (r *AgentReconciler) clearToolPolicyStatus(ctx context.Context, agent *assaydv1alpha1.Agent) (string, error) {
-	if agent.Status.ToolPolicy == nil {
+// clearToolPolicyStatus clears one binding's publication record and returns "" to indicate done.
+func (r *AgentReconciler) clearToolPolicyStatus(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string) (string, error) {
+	if toolRecord(&agent.Status, hostPrefix) == nil {
 		return "", nil
 	}
 
 	// Use a status patch to clear the field.
 	status := agent.Status.DeepCopy()
-	status.ToolPolicy = nil
+	setToolRecord(status, hostPrefix, nil)
 	agent.Status = *status
 	if err := r.Status().Update(ctx, agent); err != nil {
 		return "", fmt.Errorf("clear tool policy status: %w", err)
