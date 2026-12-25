@@ -20,7 +20,7 @@ const (
 	evalToolNotice = "Evals do not use a revision's own tool policy; through the tool route they reach at " +
 		"most the tools of the revision serving at the time, and none if none was"
 	firstToolNotice = "No revision is serving, so this one has no tool route during its evals; if its suite " +
-		"needs a tool, publish it once without the gate, then add the gate"
+		"needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate"
 )
 
 // noticeIs fails unless GatesPassed has the status and reason, ends as it
@@ -187,6 +187,37 @@ func TestTheEvalToolNoticeTellsAHeldFirstRevisionTheWayOut(t *testing.T) {
 	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalPairAlreadyFailed, true, true)
 }
 
+// S5: status was lost while a revision was published. status.activeRevision is
+// empty, and yet that revision serves with its tools, so neither sentence is
+// known to hold, and "publish it once without the gate" would replace a
+// serving revision with an unevaluated one. Nothing is said.
+func TestTheEvalToolNoticeIsWithheldWhereTheServingRecordWasLost(t *testing.T) {
+	const name = "notice-lost"
+	a, r, _ := servedNoneAgent(t, name, completeToolBinding)
+	putSuite(t, a.Namespace, "smoke", echo("a", "one"))
+	stub := newA2AStub()
+	r.EvalSuiteInstalled = func() bool { return true }
+	r.CardClient = stub
+	g := &evalRig{ns: a.Namespace, name: name, a: a, r: r, e: newEvalController(t, stub), stub: stub}
+	mustEdit(t, a, func(a *assaydv1alpha1.Agent) {
+		a.Spec.Gates = []assaydv1alpha1.GateRef{{EvalSuiteRef: "smoke"}}
+	})
+	g.agentPass(t)
+
+	writeAgentStatus(t, a, func(st *assaydv1alpha1.AgentStatus) { *st = assaydv1alpha1.AgentStatus{} })
+	_, dB := toImage(t, g, imageB)
+	if got := liveAgent(t, a).Status; got.ActiveRevision != "" || got.CandidateRevisionDigest != dB {
+		t.Fatalf("setup: B is not a candidate beside an empty active revision: %+v", got)
+	}
+	rt := servingRoute(t, a.Namespace, name)
+	if rt == nil || len(rt.Spec.Rules) != 1 || len(rt.Spec.Rules[0].BackendRefs) != 1 {
+		t.Fatalf("setup: the earlier revision's route is not published: %+v", rt)
+	}
+	noticeIs(t, a, metav1.ConditionFalse, controller.ReasonEvalRunning, false, false)
+	g.agentPass(t)
+	noticeIs(t, a, metav1.ConditionFalse, controller.ReasonEvalRunning, false, false)
+}
+
 // S3: no notice where no tool policy will be compiled for the revision. Each
 // row fails one condition alone.
 func TestTheEvalToolNoticeIsAbsentWithNoToolPolicyToSpeakOf(t *testing.T) {
@@ -220,6 +251,53 @@ func TestTheEvalToolNoticeIsAbsentWithNoToolPolicyToSpeakOf(t *testing.T) {
 			noticeIs(t, g.a, metav1.ConditionTrue, controller.ReasonEvalPassed, false, false)
 		})
 	}
+}
+
+// S4 for the reader the notice speaks to: a first revision that failed its
+// gate. The gate comes off, the revision serves with its tool route, and the
+// gate put back leaves it serving, unevaluated, and holds the next one.
+func TestTheWayOutWorksForAFirstRevisionThatFailed(t *testing.T) {
+	mustCreateApprovedBackend(t, "notice-backend", "mcp.example.com", 8080)
+	g := firstGatedRig(t, "notice-out", completeToolBinding, evalCase("a", "one", "nope", ""))
+	driveUntil(t, g, "the Failed verdict", verdictFor(g.dgst, assaydv1alpha1.EvalVerdictFailed))
+	g.agentPass(t)
+	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalFailed, true, true)
+	if rt := toolRouteExists(t, g.ns, g.name); rt != nil {
+		t.Fatalf("a held first revision has a tool route: %+v", rt.Spec)
+	}
+
+	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) { a.Spec.Gates = nil })
+	g.agentPass(t)
+	acceptRoute(t, g.ns, g.name)
+	g.agentPass(t)
+	for i := 0; i < 2; i++ {
+		acceptToolRoute(t, g.ns, g.name)
+		acceptToolPolicy(t, g.ns, g.name)
+		g.agentPass(t)
+	}
+	if !activeIs(g.dgst)(liveAgent(t, g.a)) {
+		t.Fatalf("the revision does not serve without its gate: %+v", liveAgent(t, g.a).Status)
+	}
+	published := func(when string) {
+		t.Helper()
+		rt := toolRouteExists(t, g.ns, g.name)
+		if rt == nil || len(rt.Spec.Rules) != 1 || len(rt.Spec.Rules[0].BackendRefs) != 1 {
+			t.Fatalf("%s: the tool route is not published: %+v", when, rt)
+		}
+	}
+	published("with the gate removed")
+
+	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) {
+		a.Spec.Gates = []assaydv1alpha1.GateRef{{EvalSuiteRef: "smoke"}}
+	})
+	g.agentPass(t)
+	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonActiveRevisionNotEvaluated, false, false)
+	_, dB := toImage(t, g, imageB)
+	if got := liveAgent(t, g.a).Status; got.ActiveRevisionDigest != g.dgst || got.CandidateRevisionDigest != dB {
+		t.Fatalf("the next revision is not held for the gate: %+v", got)
+	}
+	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalRunning, true, false)
+	published("while the next revision is held")
 }
 
 // S4, a control on the way out the notice names: a first revision published

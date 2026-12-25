@@ -744,8 +744,9 @@ reasons:
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy, and, while `status.activeRevision`
       is empty, with a second saying that this revision has no tool route during
-      its evals and how to publish one first (design 36). `Ready` never carries
-      either.
+      its evals and how to publish it unevaluated first (design 36). Neither is
+      there where `status.activeRevision` is empty but the serving route exists,
+      as after a lost status, or cannot be read. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -787,8 +788,9 @@ reasons:
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy, and, while `status.activeRevision`
       is empty, with a second saying that this revision has no tool route during
-      its evals and how to publish one first (design 36). `Ready` never carries
-      either.
+      its evals and how to publish it unevaluated first (design 36). Neither is
+      there where `status.activeRevision` is empty but the serving route exists,
+      as after a lost status, or cannot be read. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -921,8 +923,9 @@ reasons:
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy, and, while `status.activeRevision`
       is empty, with a second saying that this revision has no tool route during
-      its evals and how to publish one first (design 36). `Ready` never carries
-      either.
+      its evals and how to publish it unevaluated first (design 36). Neither is
+      there where `status.activeRevision` is empty but the serving route exists,
+      as after a lost status, or cannot be read. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       A candidate whose address the eval controller cannot derive reads

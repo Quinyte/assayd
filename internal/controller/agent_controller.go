@@ -659,7 +659,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 		gate = gateDecision{}
 	case gating == gateEnforced:
 		gate = r.gateFor(ctx, &agent, status, desired, desiredDigest, ready)
-		gate.toolNotice = r.evalToolNotice(&agent, status.ActiveRevision)
+		gate.toolNotice = r.evalToolNotice(ctx, &agent, status.ActiveRevision)
 	}
 
 	r.phaseRollout(ctx, logger, &agent, status, conds, runNS, pin, pinWhy, gating,
@@ -1453,7 +1453,7 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 			// status.activeRevision was just set, so this is never the
 			// notice for a first revision with none serving.
 			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(agent),
-				r.evalToolNotice(agent, status.ActiveRevision))
+				r.evalToolNotice(ctx, agent, status.ActiveRevision))
 		case gating == gateNone && findCondition(agent.Status.Conditions, string(assaydv1alpha1.CondGatesPassed)) != nil:
 			// A removed gate's GatesPassed, naming the revision now active
 			// (Q9, A5). On a pass that promotes, assessGates named

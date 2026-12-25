@@ -844,18 +844,19 @@ For an existing Backend, read the current token with the helper above and update
 
 | Revision under test | Tools it reaches through the tool route during its evals |
 |---|---|
-| The Agent's **first** revision, with a gate | **None.** The route is published only after the gate passes |
-| A later revision | At most those of the revision serving at the time: its allowlist and its Backend |
+| A gated revision while **no revision serves yet**: the Agent's first, or its replacement if that one failed | **None.** The route is published only after a revision passes |
+| A gated revision while another one serves | At most those of the serving revision: its allowlist and its Backend |
 
 So a pass does not show that a new allowlist, Backend or caller token works. A case that needs a tool the serving revision lacks fails, whatever the new revision allows.
 
-**If a first revision's suite needs a tool, publish it once without the gate:**
+**If no revision serves yet and the suite needs a tool, publish one revision without the gate:**
 
-1. Apply the Agent with its `spec.tools` binding and no `spec.gates`. **This revision serves without an evaluation**, and reports `GatesSkipped=True/NoGatesDeclared`.
-2. Wait for `ToolPolicyApplied=True`.
-3. Add `spec.gates`. The serving revision keeps serving and is not evaluated: it reports `GatesPassed=False/ActiveRevisionNotEvaluated`. The next revision is held until it passes, with these tools.
+1. [Approve its Backend](#approving-a-tool-backend) first. While no revision serves, `ToolPolicyApplied` reports only that it waits for a serving route, so a missing or unapproved Backend does not show.
+2. Apply the Agent with its `spec.tools` binding and no `spec.gates`, or remove `spec.gates` from the held one. **This revision serves without an evaluation, even if it has failed one**, and reports `GatesSkipped=True/NoGatesDeclared`.
+3. Wait for `ToolPolicyApplied=True`. If it stays `False`, its reason and message say what is wrong.
+4. Add `spec.gates`. The serving revision keeps serving and is not evaluated: it reports `GatesPassed=False/ActiveRevisionNotEvaluated`. The next revision is held until it passes, with these tools.
 
-From the release after 0.8.0, `GatesPassed` says this for an Agent with the gateway enabled and a complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`.
+From the release after 0.8.0, `GatesPassed` says this for an Agent with the gateway enabled and a complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`. It says nothing while `status.activeRevision` is empty but the Agent's route exists, as after a status lost in a backup restore: an earlier revision may still be serving there. **Do not remove the gate in that state.** It would replace that revision with an unevaluated one.
 
 ## Checking who calls a tool
 

@@ -134,25 +134,39 @@ const (
 	evalToolNoticeText = ". Evals do not use a revision's own tool policy; through the tool route they " +
 		"reach at most the tools of the revision serving at the time, and none if none was"
 	firstRevisionToolNoticeText = ". No revision is serving, so this one has no tool route during its " +
-		"evals; if its suite needs a tool, publish it once without the gate, then add the gate"
+		"evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate"
 )
 
 // evalToolNotice is what GatesPassed adds about tools, or "" where the
 // operator compiles no tool policy for this spec: the gateway is off, or the
 // binding is absent or incomplete (design 36 §2). It is computed from the
-// spec, the gateway setting and status.activeRevision alone, so it reads the
-// same on every later pass and after a restart. It says nothing of what one
-// past run reached, because nothing records that.
-func (r *AgentReconciler) evalToolNotice(agent *assaydv1alpha1.Agent, activeRevision string) string {
+// spec, the gateway setting, status.activeRevision and, where that is empty,
+// the serving route, so it reads the same on every later pass and after a
+// restart. It says nothing of what one past run reached, because nothing
+// records that.
+//
+// The serving route is first written after a promotion, so an empty
+// status.activeRevision beside one is a lost status, not a first revision: an
+// earlier revision may still serve, with its tools, and "publish it once without the gate" would put an unevaluated
+// revision in its place. Nothing is said then, nor where the route cannot be
+// read (design 36 A1).
+func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alpha1.Agent,
+	activeRevision string) string {
 	binding := activeToolBinding(agent)
 	if !r.Gateway.Enabled || binding == nil || binding.BackendRef == nil ||
 		len(binding.AllowedTools) == 0 || binding.RequiresApproval {
 		return ""
 	}
-	if activeRevision == "" {
-		return evalToolNoticeText + firstRevisionToolNoticeText
+	if activeRevision != "" {
+		return evalToolNoticeText
 	}
-	return evalToolNoticeText
+	// As in gateFor, "-serving" leaves room for every admitted name.
+	name, _ := compiler.ServingRouteName(agent.Name)
+	route, err := r.currentServingRoute(ctx, agent, RunNamespaceName(agent.Namespace), name)
+	if err != nil || route != nil {
+		return ""
+	}
+	return evalToolNoticeText + firstRevisionToolNoticeText
 }
 
 // gateInput is everything decideGate reads, gathered by the reconciler.
