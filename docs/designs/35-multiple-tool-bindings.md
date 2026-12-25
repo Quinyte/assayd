@@ -1,6 +1,6 @@
 # Design 35: several tool bindings per Agent
 
-- **Status**: **not approved**, and **not passed**: the second of two critique rounds ended in REVISE. Its findings are answered in this text, but no independent reviewer has read those answers. Under ADR-0036 item 2 the scope is now cut unless the owner decides otherwise (§6 Q1). Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **not approved — failed its critique rounds, and the scope was cut** ([round 1](reviews/35-critique-r1.md), [round 2](reviews/35-critique-r2.md), [round 3](reviews/35-critique-r3.md)). Round 2 was the last that ADR-0036 item 2 allows. On 2026-12-25 the owner allowed one more, on the answers to round 2 only, with #316 to be cut if it found a major problem. It found one. **Nothing in this design is built, and an Agent still has at most one tool binding.** The page is kept as a starting point. Whoever takes it up must first answer round 3's findings, which are **not** answered below. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#316](https://github.com/Quinyte/assayd/issues/316) (roadmap v0.8 row C1, moved to v0.9.0) · **Date**: 2026-12-25
 - **Charter**: slow plane. The operator writes more of the objects it already writes, one set per binding. No Pods, primitives or stateful dependencies are added.
 
@@ -69,6 +69,8 @@ tools:
 
 ## 5. Evidence owed before this is called done
 
+Round 3 found that T12 can pass while its rule is broken (M1). The table is as that round read it.
+
 Each row runs through the operator's own objects and the real controller, in `test/e2e`, unless it says otherwise. T1 to T3 are roadmap row C1's own conditions.
 
 | # | Assertion | Falsifier (a mutation that must fail the row) |
@@ -89,11 +91,14 @@ Each row runs through the operator's own objects and the real controller, in `te
 
 ## 6. Questions for the owner
 
-- **Q1: what now, after a second round that did not pass?** The rule is to cut: roadmap row C1 says "If it fails, it is cut, not grown", and one binding per Agent stays. The other way is an exception to ADR-0036 item 2, as design 30 had. Recommended: **the exception, for one more round that reads only the answers to round 2**, and the cut if that round finds a MAJOR. Round 2 did not fault the model. One of its three MAJORs was answered by a longer name in place of a check, and the other two by stating a rule and testing it.
+- **Q1: what after a second round that did not pass?** Answered by the owner on 2026-12-25: one more round, and the cut if it found a major problem. It did.
+
+The others were not decided, and matter only if this is taken up again.
+
 - **Q2: one host per binding, marked by `hostPrefix`?** Recommended: yes. It is the only shape found where a missing route cannot reach another server, and where existing Agents do not change.
 - **Q3: does removing a binding cut it off at once?** Recommended: yes, as today. The alternative is to wait for the new revision's promotion. That spares the serving revision, but a server someone wants cut off now would stay reachable until a gate passes.
 - **Q4: at most 8 bindings?** Recommended: yes. The number is a judgement, not a measurement. Each binding adds several live reads to every pass, and raising a maximum later breaks nobody.
-- **Q5: build it in v0.9.0?** Recommended: yes, but only if the round in Q1 passes. It then needs an ADR-0036 amendment that admits it to v0.x scope and approves its first slice, which would be this whole page.
+- **Q5: build it in v0.9.0?** It was cut from v0.9.0 with Q1. Building it later needs a design that passes, and then an ADR-0036 amendment that admits it to v0.x scope and approves its first slice, which would be this whole page.
 
 ## 7. What it does NOT do (to be stated in the install, status and agent-contract text)
 
