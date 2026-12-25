@@ -100,6 +100,8 @@ func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 	oldKey := inNode(t, node, "", "cat", k3sServiceKey)
 	newKey := newServiceKey(t)
 
+	keepDNSHosts(t, ctx, node)
+
 	// The new key signs, and the old one still verifies.
 	changed := f.changeServiceKey(t, ctx, node, newKey+oldKey)
 	f.reachesGatewayAgain(t, ctx, name, 5*time.Minute)
@@ -149,6 +151,55 @@ func (f *toolCallers) changeServiceKey(t *testing.T, ctx context.Context, node, 
 	}
 	t.Fatalf("the API server did not come back: %v", last)
 	return restarted
+}
+
+// keepDNSHosts stops restarts of node from deleting the hosts file the cluster's
+// DNS server mounts. If k3d's entry was in that file, it fails the test at its
+// end when the entry is gone.
+//
+// k3d adds that file, the key NodeHosts, to the manifest k3s applied for its DNS
+// server. When k3s starts again it puts its own manifest back, without that key,
+// and applies it. The key is in k3s's record of what it applied last and not in
+// what it applies now, so k3s deletes it, and adds it again only when it next
+// handles a Node. That can be minutes later on an idle node. Until then a DNS
+// server Pod that has not mounted the file stays in ContainerCreating, and while
+// it is the only one no Pod can look up a cluster name.
+//
+// k3s does not apply a manifest that has a file of its name and ".skip" next to
+// it. The file stays: without it k3s would apply the manifest within seconds.
+func keepDNSHosts(t *testing.T, ctx context.Context, node string) {
+	t.Helper()
+	// k3d writes this name into NodeHosts and k3s does not, so after a deletion it
+	// stays away, also when k3s has added the key again.
+	const fromK3d = "host.k3d.internal"
+	hosts := func() (string, error) {
+		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var cm corev1.ConfigMap
+		err := k8s.Get(bounded, client.ObjectKey{Namespace: "kube-system", Name: "coredns"}, &cm)
+		return cm.Data["NodeHosts"], err
+	}
+	before, err := hosts()
+	if err != nil {
+		t.Fatalf("read the hosts file of the cluster's DNS server: %v", err)
+	}
+	inNode(t, node, "", "touch", "/var/lib/rancher/k3s/server/manifests/coredns.yaml.skip")
+	if !strings.Contains(before, fromK3d) {
+		t.Logf("whether a restart deletes the DNS server's hosts file is NOT CHECKED: it has no %s to begin with: %q", fromK3d, before)
+		return
+	}
+	t.Cleanup(func() {
+		after, err := hosts()
+		if err != nil {
+			t.Logf("whether a restart deleted the DNS server's hosts file is NOT CHECKED: %v", err)
+			return
+		}
+		if !strings.Contains(after, fromK3d) {
+			t.Errorf("the hosts file of the cluster's DNS server lost the entry k3d put there, so it was deleted or replaced during this test. "+
+				"k3s does that when it applies coredns.yaml again after a restart, which coredns.yaml.skip should have stopped. "+
+				"Without the file the DNS server may not start for minutes.\nbefore: %q\nafter: %q", before, after)
+		}
+	})
 }
 
 // reachesGatewayAgain waits until a new probe Pod gets any HTTP answer from

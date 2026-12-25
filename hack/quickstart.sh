@@ -68,6 +68,31 @@ check_tools() {
   fi
 }
 
+# Stop before anything is created when Docker is installed but its daemon does
+# not answer (#347). check_tools only proves the client is on PATH. Without
+# this the run got as far as the state directory, failed in `kind create
+# cluster`, and left that directory behind, so the next run refused to start
+# until it was removed by hand.
+#
+# `docker info` is the same probe the --delete path uses. It fails for any
+# reason the daemon cannot be reached (stopped, wrong context, no permission on
+# the socket), so docker's own message is printed and not replaced by a guess.
+check_docker_running() {
+  local err
+  if err="$(docker info 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  echo "error: Docker is installed but not running, or cannot be reached." >&2
+  if [[ -n "${err}" ]]; then
+    echo "       docker info said: ${err}" >&2
+  fi
+  echo "       Start Docker and try again. Nothing was created." >&2
+  # Nothing exists to delete, so the failure trap's delete instructions would
+  # send the reader to clean up a cluster that was never made.
+  trap - EXIT
+  exit 1
+}
+
 # Print how to delete the cluster.
 print_delete_instructions() {
   echo ""
@@ -277,6 +302,7 @@ else
 fi
 
 check_tools
+check_docker_running
 
 # Refuse to run if the cluster already exists.
 if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
