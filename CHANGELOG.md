@@ -9,9 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Nothing yet. -->
 
+## [0.9.0-rc.2]
+
+The second release candidate for v0.9.0. It corrects the release check that stopped v0.9.0-rc.1. The operator, the chart's templates and the CRDs are the same as in v0.9.0-rc.1, whose entry below lists the changes since v0.8.0. See [release notes](docs/release-notes/v0.9.0-rc.2.md). This is not the stable v0.9.0 release.
+
+### Fixed
+
+- **The release gate reads the operator's current log for a refused workload.** The Kubernetes 1.33 check waited for a line that the operator had reworded, so the v0.9.0-rc.1 release run stopped there. A test now gives the check what a running operator logs and reports.
+
 ## [0.9.0-rc.1]
 
-The first release candidate for v0.9.0. An Agent can use several MCP servers and be the only caller of its tools, the eval gate reaches agents that speak only JSON-RPC, and an auth policy changed under a served route is reported. The Agent CRD and the operator's permissions change. See [release notes](docs/release-notes/v0.9.0-rc.1.md). This is not the stable v0.9.0 release.
+The first release candidate for v0.9.0. An Agent can use several MCP servers and be the only caller of its tools, the eval gate reaches agents that speak only JSON-RPC, and an auth policy changed under a served route is reported. The Agent CRD and the operator's permissions change. See [release notes](docs/release-notes/v0.9.0-rc.1.md). This is not the stable v0.9.0 release. The tag exists, but its release run stopped at the Kubernetes 1.33 check, so it has no GitHub prerelease.
 
 ### Added
 
@@ -275,7 +283,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.9.0-rc.1...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.9.0-rc.2...HEAD
+[0.9.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0-rc.2
 [0.9.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0-rc.1
 [0.8.0]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0
 [0.8.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.2

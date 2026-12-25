@@ -246,7 +246,7 @@ func admissionDryRefusal() string {
 
 func admissionLog(at time.Time, id string) string {
 	detail := `deployments.apps "refused-a13579bdf0" is forbidden: ` + admissionCause
-	return fmt.Sprintf(`{"level":"info","ts":%q,"msg":"Deployment write refused by API server","controllerGroup":"assayd.dev","controllerKind":"Agent","namespace":"a3-refusal","name":"refused","reconcileID":%q,"revision":"a13579bdf0","verb":"create","reason":"Forbidden","code":403,"error":%q}`+"\n", at.Format(time.RFC3339), id, detail)
+	return fmt.Sprintf(`{"level":"info","ts":%q,"msg":"workload write refused by API server","kind":"Deployment","controllerGroup":"assayd.dev","controllerKind":"Agent","namespace":"a3-refusal","name":"refused","reconcileID":%q,"revision":"a13579bdf0","verb":"create","reason":"Forbidden","code":403,"error":%q}`+"\n", at.Format(time.RFC3339), id, detail)
 }
 
 func TestPublishedFloorAdmissionComposition(t *testing.T) {

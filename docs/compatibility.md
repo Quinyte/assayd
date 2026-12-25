@@ -1,6 +1,6 @@
-# Compatibility in v0.9.0-rc.1
+# Compatibility in v0.9.0-rc.2
 
-This prerelease adds fields to the Agent CRD and permissions to the operator's ClusterRole. The EvalSuite CRD, the admission policies and the Kubernetes floor are unchanged from v0.8.0. See the [candidate release notes](release-notes/v0.9.0-rc.1.md) and [Upgrading](#upgrading).
+This prerelease adds fields to the Agent CRD and permissions to the operator's ClusterRole. The EvalSuite CRD, the admission policies and the Kubernetes floor are unchanged from v0.8.0. See the [candidate release notes](release-notes/v0.9.0-rc.2.md) and [Upgrading](#upgrading).
 
 ## API
 
@@ -14,7 +14,7 @@ v0.7.0 changes no CRD schema: its `crds/` are byte-identical to v0.6.0's. It doe
 
 ## Platform and integrations
 
-| Surface | v0.9.0-rc.1 scope |
+| Surface | v0.9.0-rc.2 scope |
 |---|---|
 | Kubernetes | The chart declares **1.33.0** as its floor ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)), so Helm refuses 1.30–1.32. CI measures the floor on every code change: `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` are required checks. The k3d and kind lanes run **1.35.x**. Validation ratcheting, which the Agent CRD's transition rules rely on, is GA from 1.33. |
 | Gateway | Optional and off by default. The tested stack is standard Gateway API **v1.7.1** and agentgateway **1.8.1**; v0.8.0 was tested with Gateway API v1.6.3. These are test pins, not a guarantee about other combinations. Install the gateway controller and its CRDs separately; see [install prerequisites](install.md#prerequisites). The agentgateway contract checks (`make conformance-cluster`) run in CI weekly and on pull requests that change the pins. |
@@ -33,9 +33,9 @@ v0.9.0 changes no admission policy. v0.8.0 refuses operations that v0.7.0 admitt
 
 ## Upgrading
 
-Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.9.0-rc.1, check the published chart with the `--version 0.9.0-rc.1` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
+Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.9.0-rc.2, check the published chart with the `--version 0.9.0-rc.2` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
 
-**Check your cluster version first.** Chart 0.9.0-rc.1 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check your cluster version first.** Chart 0.9.0-rc.2 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
 **The operator needs new permissions.** From v0.9.0 its ClusterRole has `get`, `create` and `delete` on `serviceaccounts`, and `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart grants them. If you manage the role yourself, add them before you upgrade.
 
