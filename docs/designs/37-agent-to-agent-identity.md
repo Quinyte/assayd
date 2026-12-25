@@ -55,7 +55,7 @@ The names use a new concern, `agents`, in the operator's naming rule. Agent name
 - **Removing a caller stops its new calls once the proxy has applied the change.** A stream that is already open runs on (measured).
 - **Promotion and rollback.** The route points at the serving revision and moves after the Agent's own route, so for a moment the two can serve different revisions.
 - **Removing the list** deletes the route, then the policy. Deleting the Agent withdraws both of its routes before its Pods go. With the gateway disabled nothing is published, a published agents route is withdrawn as a tool route is, and the condition says so. A host longer than 253 characters is refused in the condition, as for tools.
-- **A Gateway-level policy** with `inheritance: Override` and an authorization rule can remove ours, so the route is withdrawn with reason `AgentCallersOverridden`. One that adds another credential check can refuse listed callers, so it is reported.
+- **Other policies**, covered in the same three places as design 32 §4. An HTTP authorization policy with `inheritance: Override` on the Gateway, its serving listener **or this route** can remove our rule, so the route is withdrawn with reason `AgentCallersOverridden`. Any other policy there that adds a credential check can refuse listed callers, so it is reported and not withdrawn.
 
 **How a refused call is reported:**
 
@@ -83,7 +83,7 @@ Measured so far: the proxy only, from a config file, with tokens signed by a tes
 | D6 | Promote and roll back the called Agent under calls: the agents host follows the serving revision. After a rollback, a caller removed before it still gets 403 | Leave the route on the first revision; take the list from the revision |
 | D7 | On a throwaway cluster, rotate the signing key: a new-key token is admitted, and a removed key's token gets 401 | Stop the re-read |
 | D8 | Upgrade from the published release before this one, with two live Agents, one of them using `callerAuth`: same revisions, Pod UIDs, routes and policies, and no `AgentCallersApplied`. Then set both fields: D1 to D3 hold | Put the absent fields in the digest; render a tool policy's one subject as a list |
-| D9 | With an `Override` authorization policy on the Gateway, the agents route is withdrawn; with a Gateway-level API-key check, it is reported. Design 32's C9 covers `Require`, the issuer and the audience, because the same function renders them | Remove either check |
+| D9 | With an `Override` authorization policy on the Gateway, and then a newer one on the agents route, that route is withdrawn; with a Gateway-level API-key check, it is reported. Design 32's C9 covers `Require`, the issuer and the audience, because the same function renders them | Remove the check for either target; remove the report |
 | D10 | An Agent with both `callerAuth` and `spec.agents` mounts both kinds of token under one ServiceAccount, and each works only at its own host | Give both volumes one audience |
 | D11 | envtest: no keys, no published route; a restart with no keys keeps a published one; a removed caller withdraws the route while the current spec cannot be resolved; turning the gateway off withdraws a published one; removing the list, and deleting the Agent, remove the route and the policy; a list with `auth: none` or `spec.external` is refused | Publish first; withdraw at restart; skip the early comparison; leave it published; leave the objects; drop either rule |
 

@@ -16,3 +16,5 @@ A second independent reviewer checked the revision against the source and round 
 | m5 | MINOR | Still longer than design 32, and two arguments are made twice. | The repeats were cut. It is still longer than one page. |
 
 Round 1's findings were judged answered, except M2, m6 and m9, which M2, m1, m2 and m5 above continue.
+
+**Changed after the reviews (2026-12-25), and not independently reviewed.** §4 named only a Gateway-level `Override` policy. Design 32 §4 covers one on the Gateway, its listener or the route itself, and nothing makes the agents route different. §4 now names the same three places, and D9 has the route case, as design 32's C10 does.
