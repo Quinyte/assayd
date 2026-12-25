@@ -1641,6 +1641,9 @@ if [[ "$1" == "rand" ]]; then
   exit 0
 fi
 if [[ "$1" == "dgst" ]]; then
+  # Read the key as the real one does: without it the script's own echo can
+  # hit a closed pipe, and pipefail ends the script before it reaches jq.
+  cat >/dev/null
   echo "SHA2-256(stdin)= d6468a4a3b1987b2675ef2112ad8b77b1b2a21afaa53efd5019973eab31a0b6c"
   exit 0
 fi
