@@ -1,0 +1,97 @@
+# agentgateway 1.8.1 proxy, file config, no controller. A row marked ok had its expected answer written before the run.
+# (HTTP code, the servers that saw the tool call). A = the Agent's own host, B = the host with a prefix.
+
+== M1 one host per binding, a different allowlist on each
+A lists                                                                    ('200', ['echo_text']) ok
+B lists                                                                    ('200', ['delete_everything']) ok
+A calls its tool; server                                                   ('200', ['A']) ok
+B calls its tool; server                                                   ('200', ['B']) ok
+A calls B's tool: servers that saw it                                      [] ok
+  its HTTP code                                                            '400' recorded
+B calls A's tool: servers that saw it                                      [] ok
+  its HTTP code                                                            '400' recorded
+a host no binding has                                                      ('404', []) ok
+   control: the same list on both routes
+B now runs echo_text                                                       ('200', ['B']) ok
+== M2 take one binding away
+B with no backend: servers that saw it                                     [] ok
+  its HTTP code                                                            '500' recorded
+A still runs its tool                                                      ('200', ['A']) ok
+A still refuses B's tool                                                   [] ok
+B route deleted                                                            ('404', []) ok
+B route deleted, a tool A allows                                           ('404', []) ok
+A still runs its tool                                                      ('200', ['A']) ok
+A still refuses B's tool                                                   [] ok
+A route deleted instead, B still runs its tool                             ('200', ['B']) ok
+  and A answers                                                            ('404', []) ok
+== M3 the other model: one host, a path per binding
+/tickets reaches B                                                         ('200', ['B']) ok
+/tickets with no backend                                                   ('500', []) recorded
+/tickets route deleted: the call is answered by                            ('200', ['A']) recorded
+== M4 a caller token per binding
+A with A's token                                                           ('200', ['A']) ok
+B with B's token                                                           ('200', ['B']) ok
+neither server was sent a token                                            [False, False] ok
+B with A's token                                                           ('401', []) ok
+A with B's token                                                           ('401', []) ok
+B with no token                                                            ('401', []) ok
+only A checks: B with no token                                             ('200', ['B']) ok
+only A checks: A with no token                                             ('401', []) ok
+only A checks: A's token sent to B by mistake reaches server B             True recorded
+  and server B cannot use its own token on A                               ('401', []) ok
+== M5 a rate limit of three calls on each binding, one source address
+five calls on A: which reached the server                                  [True, True, True, False, False] ok
+  the refusal                                                              '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"rate limit exceeded (retry after 599s; limit 3, remaining 0)"}],"isError":true}}' recorded
+then five calls on B                                                       [True, True, True, False, False] ok
+control: one route with both hosts, five calls on A                        [True, True, True, False, False] ok
+  then five on B                                                           [False, False, False, False, False] ok
+
+unexpected rows: 0
+
+== M6 the CRD rules on a real API server (envtest), and a Pod with two token sources
+--- API server 1.36.2 (envtest)
+CRD with a unique-name rule: REFUSED CustomResourceDefinition.apiextensions.k8s.io "agents.assayd.dev" is invalid: spec.validation.openAPIV3Schema.properties[spec].properties[tools].x-kubernetes-validations[3].rule: Forbidden: estimated rule cost exceeds budget by factor of 2.0x (try simplifying the rule, or adding maxItems, max
+CRD with the three rules: accepted
+one binding, name only (today's shape)                  accepted
+one binding, no prefix                                  accepted
+one binding with a prefix                               accepted
+one with and one without                                accepted
+two with prefixes, none without                         accepted
+two without a prefix                                    refused by its own message (one binding without a prefix)
+the same prefix twice                                   refused by its own message (prefix used twice)
+second one has no backendRef                            refused by its own message (every binding complete)
+second one has no allowedTools                          refused by its own message (every binding complete)
+second one asks for approval                            refused by its own message (every binding complete)
+prefix with a dot                                       refused by the field pattern
+prefix in upper case                                    refused by the field pattern
+eight                                                   accepted
+nine                                                    refused by maxItems 8
+Pod, two token sources, token and bindings/p1           accepted
+Pod, control: both at the path token                    accepted
+--- API server 1.33.0 (envtest)
+CRD with a unique-name rule: REFUSED CustomResourceDefinition.apiextensions.k8s.io "agents.assayd.dev" is invalid: spec.validation.openAPIV3Schema.properties[spec].properties[tools].x-kubernetes-validations[3].rule: Forbidden: estimated rule cost exceeds budget by factor of 2.0x (try simplifying the rule, or adding maxItems, max
+CRD with the three rules: accepted
+one binding, name only (today's shape)                  accepted
+one binding, no prefix                                  accepted
+one binding with a prefix                               accepted
+one with and one without                                accepted
+two with prefixes, none without                         accepted
+two without a prefix                                    refused by its own message (one binding without a prefix)
+the same prefix twice                                   refused by its own message (prefix used twice)
+second one has no backendRef                            refused by its own message (every binding complete)
+second one has no allowedTools                          refused by its own message (every binding complete)
+second one asks for approval                            refused by its own message (every binding complete)
+prefix with a dot                                       refused by the field pattern
+prefix in upper case                                    refused by the field pattern
+eight                                                   accepted
+nine                                                    refused by maxItems 8
+Pod, two token sources, token and bindings/p1           accepted
+Pod, control: both at the path token                    accepted
+--- API server 1.36.2, the list keyed by name instead
+list keyed by name: CRD accepted
+list keyed by name, two names                           accepted
+list keyed by name, the same name twice                 refused: spec.tools[1]: Duplicate value: {"name":"svc"}
+--- API server 1.33.0, the list keyed by name instead
+list keyed by name: CRD accepted
+list keyed by name, two names                           accepted
+list keyed by name, the same name twice                 refused: spec.tools[1]: Duplicate value: map[string]interface {}{"name":"svc"}
