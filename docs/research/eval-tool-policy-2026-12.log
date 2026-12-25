@@ -1,0 +1,50 @@
+# docs/research/eval-tool-policy-2026-12.md, raw output. 2026-12-25.
+=== T1: envtest, assayd 185ee1a (throwaway probe test, printed rows only)
+ROW first gated revision, case in flight | active="" evaluated="f0f1190a69" | host in evaluated Pod=probe36.t-testzzdesign36-98d101.tools.assayd.internal | live route -> (no route) | live policy=(no policy) | ToolPolicyApplied=False/ToolPolicyPending: waiting for a committed A2A serving route
+ROW first gated revision verdict=Passed score=1/1
+ROW first gated revision, after promotion | active="f0f1190a69" evaluated="f0f1190a69" | host in evaluated Pod=probe36.t-testzzdesign36-98d101.tools.assayd.internal | live route -> probe36-old  | live policy=map[mcp:map[authorization:map[action:Require policy:map[matchExpressions:[mcp.tool.name == "read"]]]]] | ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "mcp" with backend probe36-old; the caller is not checked
+ROW first gated revision GatesPassed=True/EvalPassed: revision f0f1190a69 (digest f0f1190a69aa478595dd9f80e853e6ba4034d70d590042820480ac8f215141d9) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1
+ROW second revision with other tools, case in flight | active="f0f1190a69" evaluated="f54a1fbe1e" | host in evaluated Pod=probe36.t-testzzdesign36-98d101.tools.assayd.internal | live route -> probe36-old  | live policy=map[mcp:map[authorization:map[action:Require policy:map[matchExpressions:[mcp.tool.name == "read"]]]]] | ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "mcp" with backend probe36-old; the caller is not checked
+ROW second revision with other tools verdict=Passed score=1/1
+ROW second revision with other tools, after promotion | active="f54a1fbe1e" evaluated="f54a1fbe1e" | host in evaluated Pod=probe36.t-testzzdesign36-98d101.tools.assayd.internal | live route -> probe36-new  | live policy=map[mcp:map[authorization:map[action:Require policy:map[matchExpressions:[mcp.tool.name == "refund"]]]]] | ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "mcp" with backend probe36-new; the caller is not checked
+ROW second revision with other tools GatesPassed=True/EvalPassed: revision f54a1fbe1e (digest f54a1fbe1e0b5c4fcb61cefe5171b62ec1e5744367c217d8e36f8a1c759f2915) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1
+--- PASS: TestZZDesign36 (4.01s)
+ok  	github.com/Quinyte/assayd/test/envtest	11.174s
+
+=== P1 to P5: agentgateway 1.8.1 proxy (E1, E7: P1. E2: P2. E3: P3. E4, E5: P4. E6: P5)
+## E1 one Agent, two hosts, one MCP server
+today: the candidate Pod uses the serving host: tools          ('200', ['echo_text']) ok
+  the candidate host with no route                             '404' ok
+serving host lists                                             ('200', ['echo_text']) ok
+candidate host lists                                           ('200', ['delete_everything']) ok
+serving host: echo_text / delete_everything                    ('ran', 'refused') ok
+candidate host: echo_text / delete_everything                  ('refused', 'ran') ok
+## E2 the caller check, one audience per host, same ServiceAccount
+token for the serving host at: serving, candidate              ('ran', '401') ok
+token for the candidate host at: serving, candidate            ('401', 'ran') ok
+no token at: serving, candidate                                ('401', '401') ok
+other ServiceAccount, candidate audience                       '403' ok
+a session opened at the candidate host, used at the serving host ('404', 'session not found') ok
+## E3 the rate limit, three calls each
+candidate: 5 calls                                             ['ran', 'ran', 'ran', 'limited', 'limited'] ok
+serving after that: 4 calls                                    ['ran', 'ran', 'ran', 'limited'] ok
+## E4 serving calls while the candidate route comes and goes
+serving calls over 30 changes to the candidate route           {'ran': 518}
+candidate route with no backend                                '500'
+## E5 promotion as built today: one host, route withdrawn, policy replaced, route republished
+echo_text calls across it, 1 s withdrawn                       {'ran': 20, '500': 1083, 'refused': 28}
+## E6 alternative: one host, rule reads the Pod name in the token
+candidate Pod lists                                            ('200', ['delete_everything']) ok
+serving Pod lists                                              ('200', ['echo_text']) ok
+token with no Pod claim lists                                  ('200', []) ok
+## E7 the longest host
+length                                                         250
+a 250-character host lists                                     ('200', ['echo_text']) ok
+
+=== P6
+## E8 one plain GET to the candidate host, no token, no session
+no route                                                       '404' ok
+route, no backend                                              '500' ok
+route with its backend                                         '406 client must accept text/event-stream'
+the same with the caller check                                 '401 authentication failed'
+three GETs, then a tool call, one call allowed                 'ran' ok
