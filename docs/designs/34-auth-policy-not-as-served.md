@@ -1,6 +1,6 @@
 # Design 34: report an auth policy that is no longer the one served
 
-- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 6).** The first slice is the whole of this document as merged with that amendment. Built for v0.9.0. Two critique rounds; no reviewer read the answers to the second. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 7).** The first slice is the whole of this document as merged with that amendment. Built for v0.9.0. Two critique rounds; no reviewer read the answers to the second. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-25 · **Issue**: [#93](https://github.com/Quinyte/assayd/issues/93)
 - **Track**: ADR-0036 item 2. Design 03 is frozen (item 3), so this is its own page. It adds one report beside design 03 §3.2 and §3.3.3 and changes no rule in them.
 - **Charter**: slow plane only. No pod, primitive, CRD field, watch, API read or RBAC rule is added.
@@ -87,4 +87,4 @@ The owner accepted this design as recommended.
 
 - **Q1: report this, and only report it. Decided: yes.** It ends the case where a possibly open Agent says it is protected, and it matches the owner's earlier decisions on the neighbouring reports. The costs, accepted with it: the Agent may stay open, and keep taking new revisions, until a person acts; a harmless edit after an upgrade also turns it `Ready=False`; and in that upgrade case the way out is to recreate the Agent.
 - **Q2: should the operator also take the object back by itself? Decided: not now.** It needs a new status field and a wider ownership rule. Decide it after the report has shipped.
-- **Q3: build it in v0.9.0? Decided: yes** (ADR-0036 Amendment 6). It is small and adds no API. [#365](https://github.com/Quinyte/assayd/issues/365), where the `ForeignTrafficPolicy` message gives the wrong one of §2's two ways out, is fixed in the same pull request.
+- **Q3: build it in v0.9.0? Decided: yes** (ADR-0036 Amendment 7). It is small and adds no API. [#365](https://github.com/Quinyte/assayd/issues/365), where the `ForeignTrafficPolicy` message gives the wrong one of §2's two ways out, is fixed in the same pull request.

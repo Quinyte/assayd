@@ -112,7 +112,8 @@ The responder speaks MCP 2025-06-18. The tool policy was also measured with test
 - **Q1 (per-Agent, not caller isolation):** the policy is per Agent, not per caller. Unless the binding sets `callerAuth`, any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
 - **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly ([#296](https://github.com/Quinyte/assayd/issues/296); an administrator can write a policy by hand, see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd)). The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
-- **Publication is verified at the control plane:** a candidate's evals cannot exercise the tool policy it will inherit. `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
+- **Evals do not use a revision's own tool policy** ([design 36](designs/36-evals-under-candidate-tool-policy.md)): through the tool route they reach at most the tools of the revision serving at the time. While no revision serves yet there are none, because no tool route exists until one is published. `GatesPassed` says so. See [Evals and tools](install.md#evals-and-tools).
+- **Publication is verified at the control plane:** `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
 
 ### When the Agent must prove who it is (design 32)
 
@@ -121,7 +122,7 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 - **Read the file for each request.** A value read once stops working within the hour.
 - **Do not log the token, and send it only to `ASSAYD_GATEWAY_URL`.** The tools listener is plain HTTP. Whoever copies the token can call this Agent's tools until it expires, up to an hour plus 60 seconds, even after the Pod is gone.
 - **The gateway uses `Authorization` for this check**, so your agent cannot send its own `Authorization` header to the MCP server.
-- **The eval gate does not catch a missing token.** A candidate's evals run under the serving revision's policy. An agent that never sends its token can pass them, be promoted, and then lose its tools.
+- **The eval gate does not catch a missing token.** A candidate's evals run under the serving revision's policy, or with no tool route at all where none serves. An agent that never sends its token can pass them, be promoted, and then have no tools.
 - **The Pod runs as its own ServiceAccount**, not `default`. Image pull secrets attached to `default` stop applying.
 
 [Checking who calls a tool](install.md#checking-who-calls-a-tool) has the administrator's side and the rest of the limits.

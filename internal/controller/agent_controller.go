@@ -659,6 +659,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 		gate = gateDecision{}
 	case gating == gateEnforced:
 		gate = r.gateFor(ctx, &agent, status, desired, desiredDigest, ready)
+		gate.toolNotice = r.evalToolNotice(ctx, &agent, status.ActiveRevision)
 	}
 
 	r.phaseRollout(ctx, logger, &agent, status, conds, runNS, pin, pinWhy, gating,
@@ -1449,7 +1450,10 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 			fmt.Sprintf("revision %s is serving", desired))
 		switch {
 		case gating == gateEnforced:
-			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(agent))
+			// status.activeRevision was just set, so this is never the
+			// notice for a first revision with none serving.
+			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(agent),
+				r.evalToolNotice(ctx, agent, status.ActiveRevision))
 		case gating == gateNone && findCondition(agent.Status.Conditions, string(assaydv1alpha1.CondGatesPassed)) != nil:
 			// A removed gate's GatesPassed, naming the revision now active
 			// (Q9, A5). On a pass that promotes, assessGates named
@@ -2665,18 +2669,20 @@ func specPinDigest(agent *assaydv1alpha1.Agent) string {
 // §1.1); beside a pin the message says only that it serves by pin. A revert
 // or pin to a revision that passed reads EvalPassed after a later run start
 // has replaced the pair, if passed[] still holds it (A25.5, A29.1). passed[]
-// keeps no score, and the message says so.
-func assessPromotedGate(c *conditionSet, e *assaydv1alpha1.EvalStatus, desired, desiredDigest, specPin string) {
+// keeps no score, and the message says so. Both forms of EvalPassed end with
+// toolNotice, evalToolNotice's text (design 36 §2).
+func assessPromotedGate(c *conditionSet, e *assaydv1alpha1.EvalStatus, desired, desiredDigest, specPin,
+	toolNotice string) {
 	if e != nil && e.Verdict == assaydv1alpha1.EvalVerdictPassed && e.RevisionDigest == desiredDigest {
 		c.set(assaydv1alpha1.CondGatesPassed, metav1.ConditionTrue, ReasonEvalPassed,
-			fmt.Sprintf("revision %s (digest %s) passed suite %s (digest %s), score %s",
-				desired, desiredDigest, e.Suite, e.SuiteDigest, e.Score))
+			fmt.Sprintf("revision %s (digest %s) passed suite %s (digest %s), score %s%s",
+				desired, desiredDigest, e.Suite, e.SuiteDigest, e.Score, toolNotice))
 		return
 	}
 	if p := passedEntry(e, desiredDigest); p != nil {
 		c.set(assaydv1alpha1.CondGatesPassed, metav1.ConditionTrue, ReasonEvalPassed,
 			fmt.Sprintf("revision %s (digest %s) passed against suite digest %s, as status.eval.passed[] "+
-				"records; passed[] keeps no score", desired, desiredDigest, p.SuiteDigest))
+				"records; passed[] keeps no score%s", desired, desiredDigest, p.SuiteDigest, toolNotice))
 		return
 	}
 	// Say what status.eval records, not why: a gate added after the revision
