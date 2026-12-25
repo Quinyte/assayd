@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+# What agent.py imports. requirements.txt is this, resolved and hashed.
+google-adk[a2a,mcp]==2.17.1

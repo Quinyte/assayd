@@ -1,6 +1,6 @@
 # Design 37: which Agents may call an Agent
 
-- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 5)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 4)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#342](https://github.com/Quinyte/assayd/issues/342) · **Date**: 2026-12-25
 - **Track**: ADR-0036 item 2. Designs 03 and 16 are frozen (item 3), so this is its own page.
 - **Charter**: slow plane. The operator writes Kubernetes objects and gateway policy; agentgateway does the checking. No Pods, primitives or stateful dependencies are added.
