@@ -199,7 +199,7 @@ const floorInstallCases = `  'kubectl version --client -o json')
     /bin/cp "$9" "$fixture/used-values"
     [[ "$scenario" != install-failed ]] ;;
   'helm '*' list '*)
-    ns=default status=deployed version=0.8.0-rc.1 revision=1 app=0.8.0-rc.1
+    ns=default status=deployed version=0.9.0-rc.1 revision=1 app=0.9.0-rc.1
     case "$scenario" in
       no-release) printf '[]'; exit 0 ;;
       release-namespace) ns=other ;;
@@ -564,7 +564,7 @@ func floorInstallRecipes(t *testing.T, bin string) compiledFloorRecipes {
 		}
 	}
 	for doc, data := range map[string][]byte{"install.md": install, "supply-chain.md": supply} {
-		writeFloorFile(t, filepath.Join(dir, "docs", doc), []byte(strings.ReplaceAll(string(data), version, "0.8.0-rc.1")), 0o600)
+		writeFloorFile(t, filepath.Join(dir, "docs", doc), []byte(strings.ReplaceAll(string(data), version, "0.9.0-rc.1")), 0o600)
 	}
 	for _, fixture := range []string{"examples/echo-suite.yaml", "examples/echo-agent.yaml", "examples/bad-revision.yaml"} {
 		data, err := os.ReadFile(filepath.Join(root, fixture))
@@ -574,7 +574,7 @@ func floorInstallRecipes(t *testing.T, bin string) compiledFloorRecipes {
 		writeFloorFile(t, filepath.Join(dir, fixture), data, 0o600)
 	}
 	digest := "sha256:" + strings.Repeat("a", 64)
-	cmd := exec.Command(filepath.Join(bin, "release-pin"), "recipes", dir, "v0.8.0-rc.1", strings.Repeat("b", 40), digest, digest)
+	cmd := exec.Command(filepath.Join(bin, "release-pin"), "recipes", dir, "v0.9.0-rc.1", strings.Repeat("b", 40), digest, digest)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("compile typed Path A fixture: %v\n%s", err, out)

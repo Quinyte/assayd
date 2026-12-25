@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- Nothing yet. -->
+
+## [0.9.0-rc.1]
+
+The first release candidate for v0.9.0. An Agent can use several MCP servers and be the only caller of its tools, the eval gate reaches agents that speak only JSON-RPC, and an auth policy changed under a served route is reported. The Agent CRD and the operator's permissions change. See [release notes](docs/release-notes/v0.9.0-rc.1.md). This is not the stable v0.9.0 release.
+
 ### Added
 
 - **A [Google ADK example](examples/google-adk/README.md).** An agent built with Google's Agent Development Kit, with its default A2A settings, passes the gate, is published, makes one tool call the gateway allows and one it refuses. A stand-in model answers, so it needs no model API key. The k3d e2e runs it from the example's own manifests. ([#338](https://github.com/Quinyte/assayd/issues/338))
+- **An [example EvalSuite with several checks](examples/multi-check-suite.yaml).** Four cases, two with `contains` and two with `equals`, for the echo example. The echo agent passes all four and the example's bad revision fails all four. ([#345](https://github.com/Quinyte/assayd/issues/345))
 - **An Agent can be the only caller of its tools.** Set `callerAuth: ServiceAccountToken` on a `spec.tools` binding and the operator runs that Agent as its own ServiceAccount, puts a one-hour token in a file named by `ASSAYD_TOOL_TOKEN_FILE`, and has the gateway refuse every other caller on that Agent's tool route. Off by default. The agent must send the token, so it needs a code change. The operator needs `get`, `create` and `delete` on `serviceaccounts`, and `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart grants them. If you manage the operator's ClusterRole yourself, add them before you upgrade: deleting any Agent now looks for its ServiceAccount. See [Checking who calls a tool](docs/install.md#checking-who-calls-a-tool) for the setup and its limits. ([#81](https://github.com/Quinyte/assayd/issues/81))
 - **An Agent can use several MCP servers.** `spec.tools` takes up to 8 bindings. One may keep the Agent's own tool host; each other one sets a `hostPrefix` and gets a host, route, allowlist, rate limit and caller check of its own. The agent finds them in `ASSAYD_TOOL_HOST_<PREFIX>` and `ASSAYD_TOOL_TOKEN_FILE_<PREFIX>`. Removing a binding withdraws that one at once and leaves the others. `ToolPolicyApplied` is `True` only when every binding is applied, and names the ones that are not. The agent opens one connection per binding, so it needs a code change to use a second. **Before going back to 0.8.0**, remove every binding with a `hostPrefix` and wait for the revision without them to serve. See [Several tool servers for one Agent](docs/install.md#several-tool-servers-for-one-agent). ([#316](https://github.com/Quinyte/assayd/issues/316))
 - **The tool allowlist and rate limit are tested on MCP 2026-07-28.** The e2e lists, calls and is refused tools as a client on that version, through the policy the operator emits. The operator and the policy did not change. See [design 30 A2](docs/designs/30-native-tool-policy.md). ([#339](https://github.com/Quinyte/assayd/issues/339))
@@ -22,11 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Agent CRD gains `spec.tools[].hostPrefix` and `status.toolPolicies`**, and its rule for at most one binding is replaced by rules for several. Apply the CRDs before the chart upgrade. An Agent with one binding keeps its revision, its Pods, its tool route and its policy. ([#316](https://github.com/Quinyte/assayd/issues/316))
 - **The Agent CRD gains `spec.tools[].callerAuth`.** Apply the CRDs before the chart upgrade, as before. An API server with the older CRD drops the field, and the Agent's status then says `the caller is not checked`. An Agent that does not set the field keeps its revision, its Pods and its tool policy. ([#81](https://github.com/Quinyte/assayd/issues/81))
 - **The tested Gateway API version is v1.7.1**, from v1.6.3, still the standard channel and with agentgateway 1.8.1 unchanged. The e2e, the quickstart, the conformance clusters and the install guide all install it. The v1.7.1 bundle's own admission policy refuses Gateway API CRDs older than v1.7.0, so returning to an earlier bundle means removing that policy first. Its HTTPRoute and GRPCRoute schemas also refuse two rules with the same `name` in one route. Upstream v1.7.1 fixes a security issue in the experimental `ExternalAuth` route filter, which assayd neither installs nor writes.
+- **A release describes its chart to [Artifact Hub](https://artifacthub.io).** The chart has a README, and annotations that name its CRDs and operator image. A release candidate is marked as a prerelease. After the GitHub Release exists, the workflow also pushes the file that claims the listing. See [supply chain](docs/supply-chain.md).
 - **The [kagent guide](docs/guides/kagent.md) is measured on kagent v1.1.1**, from v1.0.1, on Kubernetes 1.35 and 1.37. All six policy checks gave the same results as before.
 
 ### Fixed
 
 - **`ForeignTrafficPolicy` no longer says to delete an Agent's own auth policy where nothing would be written back.** After an operator upgrade that renders another policy than the one recorded, a status restored under another UID, a refused `Adopt`, or an edit from `runtime` to `external`, the message now says not to delete it on its own, and gives the way out that works. Where a delete is the way out, it says to fix any other failure the Agent reports first. The report is also no longer dropped while an env source does not resolve, or after that edit. ([#365](https://github.com/Quinyte/assayd/issues/365))
+- **`make quickstart` stops before it creates anything when Docker is not running**, or cannot be reached, and prints Docker's own error. Before, it left a state directory that the next run refused. ([#347](https://github.com/Quinyte/assayd/issues/347))
 - The kagent guide's wrong-group check sent no key, so it returned `401` where the guide expects `403`. It now sends the wrong group's key.
 - **A release run no longer stops at the first refused read of public Release metadata.** Both checks that read it anonymously ask again after a timeout, an HTTP 403 or 429, or a server error. They wait a minute, or until GitHub's hourly limit resets or for the seconds it asks if that is longer, with at most three attempts and 65 minutes of waiting. Every attempt that is retried or given up on is logged with GitHub's status and rate-limit headers, or as a timeout. Every other answer still fails at once, and a tag or digest mismatch is never retried. See [supply chain](docs/supply-chain.md). ([#341](https://github.com/Quinyte/assayd/issues/341))
 
@@ -266,7 +275,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.9.0-rc.1...HEAD
+[0.9.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0-rc.1
 [0.8.0]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0
 [0.8.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.2
 [0.8.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.7.0...v0.8.0-rc.1
