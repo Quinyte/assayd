@@ -75,6 +75,6 @@
 
 **The human's decisions, on 2026-12-25.**
 - Design 35 may have a third round, on the answers to round 2 only. That round found a major problem.
-- Its findings are fixed for v0.9.0 instead of cutting the scope, and the fixed design has a fourth round.
+- Its findings are fixed for v0.9.0 instead of cutting the scope, and the fixed design has a fourth round. That round passed (`docs/designs/reviews/35-critique-r4.md`).
 
 **What it does not change.** This is not an approval: accepting design 35, admitting it to v0.x scope and building it are still the human's to decide. The exception covers design 35 only. Item 2 stands for every other design.
