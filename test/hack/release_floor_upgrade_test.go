@@ -25,38 +25,36 @@ import (
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// The recorded published v0.7.0 image index and its linux/amd64 child.
+// The recorded published v0.8.0 image index and its linux/amd64 child.
 const (
-	upgradeBaselineImage = "sha256:a4a69425cba5ee57e4f95e76ac6cb3fa33f3d0784119595bc53a224694a2c638"
-	upgradeBaselineAMD64 = "sha256:bc2a883a36172f693f18fc8768a2bc81e5507fcacf80ccfc4043f2923e773412"
+	upgradeBaselineImage = "sha256:19f0cec046f07d4db63402a22f21c443ca9a75752cafc84f8f5d55e03c181330"
+	upgradeBaselineAMD64 = "sha256:22021c3f86ec8c09d0e7a0adcc0785339322862c4968d12a7f14c63c8ee772b2"
 )
 
 func upgradeHandoffs(t *testing.T, fixture string, compiled compiledFloorRecipes, scenario string) (target, baseline, targetArchive, baselineArchive string) {
 	t.Helper()
 	baseline = filepath.Join(fixture, "baseline")
-	baselineArchive = filepath.Join(baseline, "oci", "by-digest", "assayd-0.7.0.tgz")
+	baselineArchive = filepath.Join(baseline, "oci", "by-digest", "assayd-0.8.0.tgz")
 	if err := os.MkdirAll(filepath.Dir(baselineArchive), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldBytes := floorChart(t, "0.7.0")
+	oldBytes := floorChart(t, "0.8.0")
 	writeFloorFile(t, baselineArchive, oldBytes, 0o600)
-	// The exact canonical legacy record from read_public_release_record.
+	// The exact canonical v0.8.0 record from read_public_release_record.
 	// Only the archive bytes and their local SHA-256 are hermetic stand-ins.
 	oldRecord := map[string]any{
-		"schema": 1, "repository": "Quinyte/assayd", "tag": "v0.7.0", "run_id": nil,
-		"commit": "ce4fe37a7cc2be0d4fe77332f31baa7654789971", "image_digest": upgradeBaselineImage,
-		"chart_digest": "sha256:49afd329e1136dcfeb3be777724d99e5442c6d11bc58a92a97201ce641488f70",
+		"schema": 1, "repository": "Quinyte/assayd", "tag": "v0.8.0", "run_id": "51636321296",
+		"commit": "ffc0d6b914725c014f821543fbe18dc0dffae1bd", "image_digest": upgradeBaselineImage,
+		"chart_digest": "sha256:fa8475c45dd319f35254d734ad7d73360e47824a4103c3da907627cf2c26fd31",
 	}
 	switch scenario {
 	case "other-baseline":
-		oldRecord["tag"], oldRecord["run_id"] = "v0.6.0", "99"
-	case "baseline-null-other-legacy-tag":
-		oldRecord["tag"] = "v0.6.0"
-	case "baseline-null-rc":
-		oldRecord["tag"] = "v0.7.0-rc.1"
+		oldRecord["tag"], oldRecord["run_id"] = "v0.7.0", "99"
+	case "baseline-null-legacy-tag", "target-null-legacy-tag":
+		oldRecord["tag"], oldRecord["run_id"] = "v0.7.0", nil
 	case "baseline-null-modern-tag":
-		oldRecord["tag"] = "v0.7.1"
-	case "baseline-null-wrong-schema":
+		oldRecord["run_id"] = nil
+	case "baseline-wrong-schema":
 		oldRecord["schema"] = 2
 	case "baseline-run-id-missing":
 		delete(oldRecord, "run_id")
@@ -87,6 +85,9 @@ func upgradeHandoffs(t *testing.T, fixture string, compiled compiledFloorRecipes
 	target, targetArchive = floorInstallHandoff(t, fixture, scenario, func(m map[string]any) {
 		archive := m["verified_chart"].(string)
 		switch scenario {
+		case "other-series":
+			m["record"].(map[string]any)["tag"] = "v0.8.0-rc.1"
+			m["release_url"] = "https://github.com/Quinyte/assayd/releases/tag/v0.8.0-rc.1"
 		case "target-null-modern-tag":
 			m["record"].(map[string]any)["run_id"] = nil
 		case "target-null-legacy-tag":
@@ -125,11 +126,11 @@ func TestPublishedUpgradeRejectsWrongInputsBeforeTools(t *testing.T) {
 	const invalid = "missing or invalid release provenance"
 	const invalidBaseline = "read verified upgrade baseline: " + invalid
 	for _, tc := range []struct{ scenario, want string }{
-		{"other-baseline", "expected v0.7.0"},
-		{"baseline-null-other-legacy-tag", invalidBaseline},
-		{"baseline-null-rc", invalidBaseline},
+		{"other-baseline", "upgrade baseline: expected v0.8.0, got v0.7.0"},
+		{"other-series", "upgrade supports the v0.9.0 release series, got v0.8.0-rc.1"},
+		{"baseline-null-legacy-tag", invalidBaseline},
 		{"baseline-null-modern-tag", invalidBaseline},
-		{"baseline-null-wrong-schema", invalidBaseline},
+		{"baseline-wrong-schema", invalidBaseline},
 		{"baseline-run-id-missing", invalidBaseline},
 		{"baseline-run-id-empty", invalidBaseline},
 		{"baseline-run-id-number", invalidBaseline},
@@ -167,6 +168,59 @@ func TestPublishedUpgradeRejectsWrongInputsBeforeTools(t *testing.T) {
 	}
 }
 
+// The row's release series and baseline are reviewed by hand, and a release run
+// is the first place that a stale pair would show. Hold them to the changelog,
+// whose predecessor of the newest release is what the launcher verifies.
+func TestTheUpgradeRowMatchesTheChangelog(t *testing.T) {
+	tools := t.TempDir()
+	for _, tool := range []string{"release-floor", "release-pin"} {
+		buildFloorTool(t, tools, tool)
+	}
+	changelog := filepath.Join(repoRoot(t), "CHANGELOG.md")
+	data, err := os.ReadFile(changelog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heading := regexp.MustCompile(`(?m)^## \[([0-9][^\]]*)\]`).FindSubmatch(data)
+	if heading == nil {
+		t.Fatal("CHANGELOG.md names no release")
+	}
+	newest := "v" + string(heading[1])
+	out, err := exec.CommandContext(t.Context(), filepath.Join(tools, "release-pin"), "previous-stable", changelog, newest).Output()
+	if err != nil {
+		t.Fatalf("select the release before %s: %v", newest, err)
+	}
+	previous := strings.TrimSpace(string(out))
+	fixture, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same image in both is refused right after the series and the baseline
+	// are accepted, and before any tool runs.
+	target, baseline, _, _ := upgradeHandoffs(t, fixture, floorInstallRecipes(t, tools), "same-image")
+	for dir, tag := range map[string]string{target: newest, baseline: previous} {
+		file := filepath.Join(dir, "consumer.json")
+		var handoff map[string]any
+		if err := json.Unmarshal(readMCPTestFile(t, file), &handoff); err != nil {
+			t.Fatal(err)
+		}
+		handoff["record"].(map[string]any)["tag"] = tag
+		handoff["release_url"] = "https://github.com/Quinyte/assayd/releases/tag/" + tag
+		edited, err := json.Marshal(handoff)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFloorFile(t, file, edited, 0o600)
+	}
+	cmd := exec.CommandContext(t.Context(), filepath.Join(tools, "release-floor"), "upgrade", target, baseline, fixture, filepath.Join(fixture, "not-a-socket"))
+	cmd.Env = []string{"PATH=" + fixture, "TMPDIR=" + fixture}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err == nil || !strings.Contains(stderr.String(), "distinct verified") {
+		t.Fatalf("the upgrade row does not accept %s after %s: move upgradeSeries and upgradeBaselineTag in hack/release-floor/upgrade.go: %v %s", newest, previous, err, stderr.String())
+	}
+}
+
 func TestPublishedUpgrade(t *testing.T) {
 	tools := t.TempDir()
 	for _, tool := range []string{"release-floor", "release-pin", "release-operator"} {
@@ -178,7 +232,7 @@ func TestPublishedUpgrade(t *testing.T) {
 		apply, upgrade       bool
 	}{
 		{"complete", "", true, true},
-		{"wrong-baseline-runtime", "verify running upgrade operator for v0.7.0: operator-image-id: exit status 1", false, false},
+		{"wrong-baseline-runtime", "verify running upgrade operator for v0.8.0: operator-image-id: exit status 1", false, false},
 		{"history-pending", "latest deployed assayd Helm revision 1", false, false},
 		{"namespace-omitted", "omits stored Namespace extra-owned", false, false},
 		{"empty-stored", "namespace gate stored release", false, false},
@@ -295,9 +349,9 @@ const upgradeCases = `  'helm '*' install assayd '*)
     [[ $(<"$fixture/used-values") == *'"profile":"local"'* && $(<"$fixture/used-values") != *'"image"'* ]] || exit 71 ;;
   'helm '*' history assayd -n default --max 1 -o json')
     [[ -f "$fixture/proxy-last-rpc" && -f "$fixture/auth-before" ]] || exit 71
-    version=0.7.0 revision=1 status=deployed
+    version=0.8.0 revision=1 status=deployed
     if [[ -f "$fixture/upgraded" ]]; then
-      version=0.8.0-rc.1 revision=2
+      version=0.9.0-rc.1 revision=2
       if [[ "$scenario" == helm-revision-not-advanced ]]; then revision=1; fi
     elif [[ "$scenario" == history-pending ]]; then status=pending-upgrade; fi
     printf '[{"chart":"assayd-%s","app_version":"%s","revision":%s,"status":"%s"}]' "$version" "$version" "$revision" "$status" ;;

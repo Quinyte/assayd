@@ -89,7 +89,7 @@ func TestFloorSupervisorRequiresDockerDisposal(t *testing.T) {
 			}
 			if tc.diagnostic == "" {
 				cluster := string(floorCallCluster(t, calls))
-				want := "release floor: v0.8.0-rc.1 sha256:" + strings.Repeat("a", 64) + " on v1.32.11\n" +
+				want := "release floor: v0.9.0-rc.1 sha256:" + strings.Repeat("a", 64) + " on v1.32.11\n" +
 					"Error: INSTALLATION FAILED: chart requires kubeVersion: >=1.33.0-0 which is incompatible with Kubernetes v1.32.11\n" +
 					"release floor: no assayd release or scoped workload before or after; created CRDs: agents.assayd.dev, evalsuites.assayd.dev\n" +
 					"release floor: confirmed kind cluster " + cluster + " absent after cleanup\nPASS a3:below-floor\n"

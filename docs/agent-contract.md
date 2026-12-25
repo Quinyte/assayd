@@ -111,7 +111,7 @@ The responder speaks MCP 2025-06-18. The tool policy was also measured with test
 
 ### When the Agent has several tool bindings (design 35)
 
-Each binding in `spec.tools` has its own host, and behind it its own MCP server, allowlist, rate limit and caller check. Not in chart 0.8.0.
+Each binding in `spec.tools` has its own host, and behind it its own MCP server, allowlist, rate limit and caller check. New in 0.9.0.
 
 - **Open one MCP connection per binding.** The endpoint is the same for all, `<ASSAYD_GATEWAY_URL>/mcp`; only the `Host` header picks the server. Tool lists are not merged. An agent written for one tool host needs a change to use a second.
 - **Send each token only to its own host.** The gateway answers `401` to another binding's token where the host checks callers. Where it does not, the gateway passes the token on, and that MCP server could use it on the first binding until it expires.

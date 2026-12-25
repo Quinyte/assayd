@@ -269,7 +269,7 @@ An Agent that needs several MCP servers has one binding for each: see [Several t
 
 ### Tool calls are refused after setting `callerAuth`
 
-[Checking who calls a tool](install.md#checking-who-calls-a-tool) describes the setup. It is not in chart 0.8.0.
+[Checking who calls a tool](install.md#checking-who-calls-a-tool) describes the setup. It is new in 0.9.0.
 
 | What the agent gets | Likely cause |
 |---|---|

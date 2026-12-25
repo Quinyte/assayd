@@ -415,7 +415,7 @@ func floorHandoff(t *testing.T, fixture, scenario string) (string, string) {
 			t.Fatal(err)
 		}
 	}
-	archiveBytes := floorChart(t, "0.8.0-rc.1")
+	archiveBytes := floorChart(t, "0.9.0-rc.1")
 	if err := os.WriteFile(archiveFile, archiveBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func floorHandoff(t *testing.T, fixture, scenario string) (string, string) {
 		"-n", "{RELEASE_NS}", "-f", "{VALUES_FILE}", "--timeout", "5m"}}
 	argv := step["argv"].([]string)
 	steps := []any{step}
-	url := "https://github.com/Quinyte/assayd/releases/tag/v0.8.0-rc.1"
+	url := "https://github.com/Quinyte/assayd/releases/tag/v0.9.0-rc.1"
 	switch scenario {
 	case "recipe-exec":
 		argv[0] = "sh"
@@ -442,7 +442,7 @@ func floorHandoff(t *testing.T, fixture, scenario string) (string, string) {
 		url = "https://example.org/"
 	}
 	handoff := map[string]any{
-		"record": map[string]any{"schema": 1, "repository": "Quinyte/assayd", "tag": "v0.8.0-rc.1",
+		"record": map[string]any{"schema": 1, "repository": "Quinyte/assayd", "tag": "v0.9.0-rc.1",
 			"commit": strings.Repeat("b", 40), "run_id": "100", "chart_digest": digest, "image_digest": digest},
 		"release_url": url, "verified_chart": archive, "image_linux_amd64_digest": digest,
 		"archive_sha256": fmt.Sprintf("sha256:%x", sha256.Sum256(archiveBytes)),

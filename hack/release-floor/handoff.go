@@ -93,14 +93,10 @@ func readVerifiedArtifacts(dir string) (consumer, error) {
 		return c, fmt.Errorf("invalid consumer.json: %w", err)
 	}
 	r := c.Record
-	// The verified v0.7.0 baseline has schema 1 but no recorded run ID.
-	// release-record.sh emits explicit null for that legacy tag only. Keep
-	// the raw value so a missing field cannot satisfy the exception.
-	validRunID := r.Tag == upgradeBaselineTag && bytes.Equal(r.RunID, []byte("null"))
-	if !validRunID {
-		var id string
-		validRunID = json.Unmarshal(r.RunID, &id) == nil && runID.MatchString(id)
-	}
+	// release-record.sh writes a null run ID for the legacy v0.7.0 record only.
+	// It decodes to an empty string here, so that release is refused.
+	var id string
+	validRunID := json.Unmarshal(r.RunID, &id) == nil && runID.MatchString(id)
 	if r.Schema != 1 || r.Repository != "Quinyte/assayd" || !releaseTag.MatchString(r.Tag) ||
 		!commitSHA.MatchString(r.Commit) || !validRunID || !digest.MatchString(r.ChartDigest) || c.ReleaseURL != releaseURL+r.Tag {
 		return c, fmt.Errorf("missing or invalid release provenance")
@@ -123,10 +119,6 @@ func readHandoff(dir string) (consumer, []string, error) {
 	c, err := readVerifiedArtifacts(dir)
 	if err != nil {
 		return c, nil, err
-	}
-	// The legacy tag is allowed as a verified upgrade baseline, never as a target.
-	if c.Record.Tag == upgradeBaselineTag {
-		return c, nil, fmt.Errorf("missing or invalid release provenance")
 	}
 	var recipe struct {
 		Steps []struct {

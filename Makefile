@@ -155,9 +155,9 @@ release-workflow: ## a dispatch publishes only the tag it was started from; noth
 	@set -euo pipefail; \
 	tmpfile=$$(mktemp); \
 	trap 'rm -f "$$tmpfile"' EXIT; \
-	go test -json ./test/hack/... -count=1 -timeout=5m -run '^TestPublishedFloorInstall$$/^wrong-runtime$$|^TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr$$|^TestPublishedUpgrade$$/^wrong-baseline-runtime$$' \
+	go test -json ./test/hack/... -count=1 -timeout=5m -run '^TestPublishedFloorInstall$$/^wrong-runtime$$|^TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr$$|^TestPublishedUpgrade$$/^wrong-baseline-runtime$$|^TestTheUpgradeRowMatchesTheChangelog$$' \
 		| tee "$$tmpfile" | jq --unbuffered -rj '.Output // empty'; \
-	jq -ers '($$ARGS.positional - [.[] | select(.Action == "pass").Test]) | if length == 0 then "release-workflow: all 8 operator diagnostic cases passed" else error("release-workflow: missing PASS events for " + join(", ") + "; check the focused -run selector and subtest names") end' "$$tmpfile" --args \
+	jq -ers '($$ARGS.positional - [.[] | select(.Action == "pass").Test]) | if length == 0 then "release-workflow: all 9 focused cases passed" else error("release-workflow: missing PASS events for " + join(", ") + "; check the focused -run selector and subtest names") end' "$$tmpfile" --args \
 		TestPublishedFloorInstall/wrong-runtime \
 		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/arbitrary_category \
 		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/multiline_stderr \
@@ -165,7 +165,8 @@ release-workflow: ## a dispatch publishes only the tag it was started from; noth
 		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/unterminated_category \
 		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/different_exit_status \
 		TestPublishedFloorInstallSuppressesUnrecognizedIdentityStderr/stdout_on_failure \
-		TestPublishedUpgrade/wrong-baseline-runtime
+		TestPublishedUpgrade/wrong-baseline-runtime \
+		TestTheUpgradeRowMatchesTheChangelog
 
 # Vendored CRD schemas for kubeconform (see test/chart/testdata/schemas/README.md).
 # Gateway API v1.7.1 is pinned to match hack/lib.sh GWAPI_VERSION.

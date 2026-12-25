@@ -1,6 +1,6 @@
-# Compatibility in v0.8.0
+# Compatibility in v0.9.0-rc.1
 
-v0.8.0 refuses operations v0.7.0 admitted and changes how an Agent is deleted. The API schemas and Kubernetes floor are unchanged from v0.7.0. Admission now also holds `DELETE` on the reserved objects (see [Admission](#admission)), and deleting an Agent drains its Pods before teardown. See the [release notes](release-notes/v0.8.0.md).
+This prerelease adds fields to the Agent CRD and permissions to the operator's ClusterRole. The EvalSuite CRD, the admission policies and the Kubernetes floor are unchanged from v0.8.0. See the [candidate release notes](release-notes/v0.9.0-rc.1.md) and [Upgrading](#upgrading).
 
 ## API
 
@@ -8,21 +8,23 @@ v0.8.0 refuses operations v0.7.0 admitted and changes how an Agent is deleted. T
 
 Deprecations and breaking changes are announced in the [changelog](../CHANGELOG.md) and in the corresponding release notes, with the migration or replacement when one exists. For a deprecated field, the notice also belongs in its CRD field description, surfaced by `kubectl explain`. There is no fixed number of releases between notice and removal in this alpha API. See the [v0.7.0 upgrade notes](release-notes/v0.7.0.md#before-you-upgrade) for concrete examples.
 
+v0.9.0 adds `spec.tools[].hostPrefix`, `spec.tools[].callerAuth` and `status.toolPolicies` to the Agent CRD, and allows 8 entries in `spec.tools` instead of one. It removes no field, and a binding that v0.8.0 accepted needs no edit. An Agent whose served auth policy is no longer the one the operator recorded now reads `Ready=False` with the reason `AuthPolicyNotAsServed`, including in cases v0.8.0 did not report.
+
 v0.7.0 changes no CRD schema: its `crds/` are byte-identical to v0.6.0's. It does change one status behaviour. The existing reason `WorkloadRejected` now covers every non-transient create or update refusal the API server returns, not only `Invalid` ones; before, other refusals (such as a `Forbidden` from RBAC, an admission policy or a webhook) wrote no status. Transient errors still return for retry. The one exception is a `Forbidden` create carrying `NamespaceTerminatingCause` that a live read confirms: it reads `Pending/RunNamespaceUnavailable`. See the [condition reference](reference/conditions.md).
 
 ## Platform and integrations
 
-| Surface | Scope unchanged from v0.7.0 |
+| Surface | v0.9.0-rc.1 scope |
 |---|---|
 | Kubernetes | The chart declares **1.33.0** as its floor ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)), so Helm refuses 1.30–1.32. CI measures the floor on every code change: `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` are required checks. The k3d and kind lanes run **1.35.x**. Validation ratcheting, which the Agent CRD's transition rules rely on, is GA from 1.33. |
-| Gateway | Optional and off by default. v0.8.0 was tested with standard Gateway API **v1.6.3** and agentgateway **1.8.1**. `main` and the install guide have since moved to Gateway API **v1.7.1**, with agentgateway unchanged. These are test pins, not a guarantee about other combinations. Install the gateway controller and its CRDs separately; see [install prerequisites](install.md#prerequisites). The agentgateway contract checks (`make conformance-cluster`) run in CI weekly and on pull requests that change the pins. |
+| Gateway | Optional and off by default. The tested stack is standard Gateway API **v1.7.1** and agentgateway **1.8.1**; v0.8.0 was tested with Gateway API v1.6.3. These are test pins, not a guarantee about other combinations. Install the gateway controller and its CRDs separately; see [install prerequisites](install.md#prerequisites). The agentgateway contract checks (`make conformance-cluster`) run in CI weekly and on pull requests that change the pins. |
 | Ingress NetworkPolicy | Opt-in. Enforcement depends on the CNI: k3d verifies it, and kind's default CNI leaves it unverified. Policies are additive. assayd's policy does not restrict egress, and assayd writes no egress policy; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd). |
 | Operator artifact | The release workflow builds Linux amd64 and arm64 and pins the published chart to the image digest. It verifies its own signatures against the exact tag identity. Verify the published artifacts with the [supply-chain procedure](supply-chain.md#verify-a-release). |
 | kagent | One manually governed route was measured with kagent **v1.1.1** and Substrate **v1.1.0**, on Kubernetes 1.35 and 1.37. This is not external Agent registration or revision gating. See the [kagent guide](guides/kagent.md). |
 
 ## Admission
 
-v0.8.0 refuses operations that v0.7.0 admitted. Check any automation that performs them before you upgrade.
+v0.9.0 changes no admission policy. v0.8.0 refuses operations that v0.7.0 admitted: if you upgrade from a chart older than 0.8.0, check any automation that performs them first.
 
 | Newly refused | Who is refused | Who is still admitted |
 |---|---|---|
@@ -31,12 +33,16 @@ v0.8.0 refuses operations that v0.7.0 admitted. Check any automation that perfor
 
 ## Upgrading
 
-Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.8.0, check the published chart with the `--version 0.8.0` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
+Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.9.0-rc.1, check the published chart with the `--version 0.9.0-rc.1` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
 
-**Check your cluster version first.** Chart 0.8.0 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check your cluster version first.** Chart 0.9.0-rc.1 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
-**Agent deletion now drains, and Agent Pods restart once.** From v0.8.0 deleting an Agent withdraws its route, waits for the Gateway to confirm, then drains its Pods for up to `operator.drainDeadline` (default `5m`) before the Agent is gone, and a withdrawal that is never confirmed holds the Agent with `FinalizationStalled` ([design 02 A88](designs/02-agent-crd-operator.md), #183). Automation that expects `kubectl delete agent` to return in seconds should allow for the deadline, or set it lower. The agent pod template's grace changes with the deadline, so the upgrade restarts each Agent's desired revision once. The operator's ClusterRole gains `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events for the two Warning Events teardown emits.
+**The operator needs new permissions.** From v0.9.0 its ClusterRole has `get`, `create` and `delete` on `serviceaccounts`, and `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart grants them. If you manage the role yourself, add them before you upgrade.
 
-Render the target chart with your overrides and compare its Namespaces with the stored manifest of the deployed revision. Stop before applying CRDs or upgrading if the render omits any stored Namespace. Use [the namespace preservation procedure](install.md#changing-namespace-settings-on-an-existing-release) to plan a separate migration; otherwise Helm can delete that Namespace and its contents. Apply the new CRDs explicitly before `helm upgrade`, because Helm does not update the CRDs in `crds/`. The CRDs are unchanged from v0.7.0, but the step is the procedure for every release. The release verification gate exercises the upgrade from the published v0.7.0 chart.
+**An agent that speaks only JSON-RPC may be evaluated on upgrade.** A candidate held with `EvalBindingUnsupported` for that reason is sent its suite automatically, with whatever model spend and tool calls its cases cause.
+
+**From a chart older than 0.8.0, Agent deletion now drains and Agent Pods restart once.** From v0.8.0 deleting an Agent withdraws its route, waits for the Gateway to confirm, then drains its Pods for up to `operator.drainDeadline` (default `5m`) before the Agent is gone, and a withdrawal that is never confirmed holds the Agent with `FinalizationStalled` ([design 02 A88](designs/02-agent-crd-operator.md), #183). Automation that expects `kubectl delete agent` to return in seconds should allow for the deadline, or set it lower. The agent pod template's grace changes with the deadline, so that upgrade restarts each Agent's desired revision once. In v0.8.0 the operator's ClusterRole gained `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events for the two Warning Events teardown emits.
+
+Render the target chart with your overrides and compare its Namespaces with the stored manifest of the deployed revision. Stop before applying CRDs or upgrading if the render omits any stored Namespace. Use [the namespace preservation procedure](install.md#changing-namespace-settings-on-an-existing-release) to plan a separate migration; otherwise Helm can delete that Namespace and its contents. Apply the new CRDs explicitly before `helm upgrade`, because Helm does not update the CRDs in `crds/`. v0.9.0's Agent CRD has new fields, so without this step the API server drops `hostPrefix` and `callerAuth` and refuses a second binding. The release verification gate exercises the upgrade from the published v0.8.0 chart. To go back, follow [Going back to chart 0.8.0](install.md#going-back-to-chart-080) first.
 
 For the current limits of the gateway, eval gate and workload trust model, see [project status](status.md) and [security policy](../SECURITY.md). This document does not promise a maintenance or backport schedule.

@@ -14,7 +14,10 @@ import (
 )
 
 const (
-	upgradeBaselineTag = "v0.7.0"
+	// Move both for each release series. TestTheUpgradeRowMatchesTheChangelog
+	// fails while they differ from the newest release in CHANGELOG.md.
+	upgradeSeries      = "v0.9.0"
+	upgradeBaselineTag = "v0.8.0"
 	upgradeServer      = "v1.35.0"
 	upgradeNodeImage   = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
 	upgradeOperator    = "assayd-agent-operator"
@@ -38,15 +41,15 @@ func runUpgrade(ctx context.Context, dir, baselineDir, checkout, socket string, 
 	}
 	// The launcher selects and verifies the changelog predecessor. This row
 	// has reviewed compatibility only for this release series and predecessor.
-	if base, _, _ := strings.Cut(target.Record.Tag, "-rc."); base != "v0.8.0" {
-		return "", fmt.Errorf("upgrade supports the v0.8.0 release series")
+	if base, _, _ := strings.Cut(target.Record.Tag, "-rc."); base != upgradeSeries {
+		return "", fmt.Errorf("upgrade supports the %s release series, got %s", upgradeSeries, target.Record.Tag)
 	}
 	baseline, err := readVerifiedArtifacts(baselineDir)
 	if err != nil {
 		return "", fmt.Errorf("read verified upgrade baseline: %w", err)
 	}
 	if baseline.Record.Tag != upgradeBaselineTag {
-		return "", fmt.Errorf("upgrade baseline: expected v0.7.0")
+		return "", fmt.Errorf("upgrade baseline: expected %s, got %s", upgradeBaselineTag, baseline.Record.Tag)
 	}
 	p, err := target.readPathA()
 	if err != nil {
