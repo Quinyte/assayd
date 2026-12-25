@@ -746,7 +746,8 @@ reasons:
       is empty, with a second saying that this revision has no tool route during
       its evals and how to publish it unevaluated first (design 36). Neither is
       there where `status.activeRevision` is empty but the serving route exists,
-      as after a lost status, or cannot be read. `Ready` never carries either.
+      as after a lost status, or cannot be read. The second is also left out
+      where the A2A route's auth does not compile. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -790,7 +791,8 @@ reasons:
       is empty, with a second saying that this revision has no tool route during
       its evals and how to publish it unevaluated first (design 36). Neither is
       there where `status.activeRevision` is empty but the serving route exists,
-      as after a lost status, or cannot be read. `Ready` never carries either.
+      as after a lost status, or cannot be read. The second is also left out
+      where the A2A route's auth does not compile. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -925,7 +927,8 @@ reasons:
       is empty, with a second saying that this revision has no tool route during
       its evals and how to publish it unevaluated first (design 36). Neither is
       there where `status.activeRevision` is empty but the serving route exists,
-      as after a lost status, or cannot be read. `Ready` never carries either.
+      as after a lost status, or cannot be read. The second is also left out
+      where the A2A route's auth does not compile. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       A candidate whose address the eval controller cannot derive reads

@@ -4,12 +4,17 @@
 package envtest
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
+	"github.com/Quinyte/assayd/internal/compiler"
 	"github.com/Quinyte/assayd/internal/controller"
 	"github.com/Quinyte/assayd/internal/revision"
 )
@@ -187,13 +192,54 @@ func TestTheEvalToolNoticeTellsAHeldFirstRevisionTheWayOut(t *testing.T) {
 	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalPairAlreadyFailed, true, true)
 }
 
+// S6: the way out needs a serving route, and an Agent whose A2A auth does not
+// compile gets none, gate or no gate. Following the advice would skip the
+// evaluation and publish no tools, so only the first sentence is there.
+func TestTheEvalToolNoticeOffersNoWayOutThatCannotWork(t *testing.T) {
+	g := firstGatedRig(t, "notice-oauth", func(a *assaydv1alpha1.Agent) {
+		completeToolBinding(a)
+		a.Spec.Expose = &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Auth: "oauth"}}
+	}, evalCase("a", "one", "nope", ""))
+	condIs(t, g.a, assaydv1alpha1.CondPolicyCompileFailed, metav1.ConditionTrue, controller.ReasonAuthInputAbsent)
+	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalRunning, true, false)
+}
+
+// S5, the route that cannot be read: here the name is taken by another
+// Agent's route, which currentServingRoute answers with an error.
+func TestTheEvalToolNoticeIsWithheldWhereTheServingRouteCannotBeRead(t *testing.T) {
+	g := firstGatedRig(t, "notice-taken", completeToolBinding, echo("a", "one"))
+	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalRunning, true, true)
+	name, err := compiler.ServingRouteName(g.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Create(context.Background(), &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: runNS(g.ns), Labels: map[string]string{
+			controller.LabelAgent: "other", controller.LabelAgentNamespace: "other-ns",
+			controller.LabelAgentUID: "uid-of-another-agent",
+		}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)}); err == nil {
+		t.Fatal("setup: the colliding route was not refused")
+	}
+	noticeIs(t, g.a, metav1.ConditionFalse, controller.ReasonEvalRunning, false, false)
+}
+
 // S5: status was lost while a revision was published. status.activeRevision is
-// empty, and yet that revision serves with its tools, so neither sentence is
-// known to hold, and "publish it once without the gate" would replace a
-// serving revision with an unevaluated one. Nothing is said.
+// empty, and yet that revision's A2A and tool routes are still published, so
+// neither sentence is known to hold, and "publish it once without the gate"
+// would replace a serving revision with an unevaluated one. Nothing is said.
 func TestTheEvalToolNoticeIsWithheldWhereTheServingRecordWasLost(t *testing.T) {
 	const name = "notice-lost"
+	mustCreateApprovedBackend(t, "notice-backend", "mcp.example.com", 8080)
 	a, r, _ := servedNoneAgent(t, name, completeToolBinding)
+	for i := 0; i < 2; i++ {
+		acceptToolRoute(t, a.Namespace, name)
+		acceptToolPolicy(t, a.Namespace, name)
+		reconcileOnce(t, r, a)
+	}
 	putSuite(t, a.Namespace, "smoke", echo("a", "one"))
 	stub := newA2AStub()
 	r.EvalSuiteInstalled = func() bool { return true }
@@ -212,6 +258,10 @@ func TestTheEvalToolNoticeIsWithheldWhereTheServingRecordWasLost(t *testing.T) {
 	rt := servingRoute(t, a.Namespace, name)
 	if rt == nil || len(rt.Spec.Rules) != 1 || len(rt.Spec.Rules[0].BackendRefs) != 1 {
 		t.Fatalf("setup: the earlier revision's route is not published: %+v", rt)
+	}
+	if tr := toolRouteExists(t, a.Namespace, name); tr == nil || len(tr.Spec.Rules) != 1 ||
+		len(tr.Spec.Rules[0].BackendRefs) != 1 {
+		t.Fatalf("setup: the earlier revision's tool route is not published: %+v", tr)
 	}
 	noticeIs(t, a, metav1.ConditionFalse, controller.ReasonEvalRunning, false, false)
 	g.agentPass(t)

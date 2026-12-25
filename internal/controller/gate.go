@@ -146,10 +146,13 @@ const (
 // records that.
 //
 // The serving route is first written after a promotion, so an empty
-// status.activeRevision beside one is a lost status, not a first revision: an
-// earlier revision may still serve, with its tools, and "publish it once without the gate" would put an unevaluated
-// revision in its place. Nothing is said then, nor where the route cannot be
-// read (design 36 A1).
+// status.activeRevision beside one means that the status was lost or not yet
+// written, not that this is a first revision. An earlier revision may still
+// serve with its tools, and the way out could put an unevaluated revision in
+// its place. Nothing is said then, nor where the route cannot be read. The way
+// out is also left off where the serving route's own inputs do not compile:
+// removing the gate would activate the revision and publish no route, so it
+// would skip the evaluation and still give no tools (design 36 A1).
 func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alpha1.Agent,
 	activeRevision string) string {
 	binding := activeToolBinding(agent)
@@ -162,9 +165,13 @@ func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alp
 	}
 	// As in gateFor, "-serving" leaves room for every admitted name.
 	name, _ := compiler.ServingRouteName(agent.Name)
-	route, err := r.currentServingRoute(ctx, agent, RunNamespaceName(agent.Namespace), name)
+	runNS := RunNamespaceName(agent.Namespace)
+	route, err := r.currentServingRoute(ctx, agent, runNS, name)
 	if err != nil || route != nil {
 		return ""
+	}
+	if !desiredAuth(agent, runNS).compiles() {
+		return evalToolNoticeText
 	}
 	return evalToolNoticeText + firstRevisionToolNoticeText
 }
