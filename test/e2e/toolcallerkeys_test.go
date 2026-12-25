@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Quinyte/assayd/internal/controller"
 	"github.com/Quinyte/assayd/internal/revision"
@@ -101,12 +102,12 @@ func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 
 	// The new key signs, and the old one still verifies.
 	changed := f.changeServiceKey(t, ctx, node, newKey+oldKey)
+	f.reachesGatewayAgain(t, ctx, name, 5*time.Minute)
 	waitAvailable(t, ctx, workload, 5*time.Minute)
 	after := mint()
 	if keyID(t, after) == keyID(t, before) {
 		t.Fatal("the cluster still signs with the first key, so nothing below measures a key change")
 	}
-	f.probe = startProbePod(t, ctx, "probe-keys")
 	f.settles(t, ctx, name, after, 200, "a token of the new key")
 	t.Logf("a token of the new key was admitted %s after the node was restarted", time.Since(changed).Round(time.Second))
 	f.answers(t, ctx, name, before, 200, "a token of the first key, which the cluster still publishes")
@@ -115,8 +116,8 @@ func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 
 	// The old key is gone.
 	changed = f.changeServiceKey(t, ctx, node, newKey)
+	f.reachesGatewayAgain(t, ctx, name, 5*time.Minute)
 	waitAvailable(t, ctx, workload, 5*time.Minute)
-	f.probe = startProbePod(t, ctx, "probe-keys")
 	f.settles(t, ctx, name, before, 401, "a token of the dropped key")
 	t.Logf("a token of the dropped key was refused %s after the node was restarted", time.Since(changed).Round(time.Second))
 	f.settles(t, ctx, name, mint(), 200, "control: a token of the key in use")
@@ -148,6 +149,67 @@ func (f *toolCallers) changeServiceKey(t *testing.T, ctx context.Context, node, 
 	}
 	t.Fatalf("the API server did not come back: %v", last)
 	return restarted
+}
+
+// reachesGatewayAgain waits until a new probe Pod gets any HTTP answer from
+// agent's tool route, and leaves that Pod in f.probe.
+//
+// k3d drains a node it stops, so a restart starts every Pod again, the cluster's
+// DNS server and the gateway among them. A k3s 1.33 node was also seen to crash
+// and restart once more a few seconds after it answered /readyz. Until all of
+// that is over a request fails for reasons that say nothing about its token, so
+// those failures are kept out of the time a row gives a token to settle.
+//
+// A Pod that gets no answer for a minute is replaced, and the log says so: if
+// only the replacement gets one, the first Pod's own network was at fault.
+func (f *toolCallers) reachesGatewayAgain(t *testing.T, ctx context.Context, agent string, bound time.Duration) {
+	t.Helper()
+	start := time.Now()
+	var last error
+	for time.Since(start) < bound {
+		if f.probe, last = newProbePod(ctx, "probe-keys"); last != nil {
+			t.Logf("no probe Pod %s after the API server was ready: %v", time.Since(start).Round(time.Second), last)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		for tried := time.Now(); time.Since(tried) < time.Minute && time.Since(start) < bound; time.Sleep(time.Second) {
+			if last = f.send(t, ctx, agent, "", "tools/list", nil).err; last == nil {
+				t.Logf("a Pod reached the gateway by name %s after the API server was ready", time.Since(start).Round(time.Second))
+				return
+			}
+		}
+		t.Logf("a probe Pod got no answer from the gateway in a minute (curl's exit code 6 is a name lookup): %v\n%s", last, f.podStates(ctx))
+	}
+	t.Fatalf("no Pod reached the gateway in the %s after the API server was ready, so no token was tried: %v\n%s",
+		time.Since(start).Round(time.Second), last, f.podStates(ctx))
+}
+
+// podStates lists the Pods a request to the gateway needs, for a failure.
+func (f *toolCallers) podStates(ctx context.Context) string {
+	var b strings.Builder
+	for _, ns := range []string{"kube-system", f.gwNS, f.runNS, callerNS} {
+		var pods corev1.PodList
+		if err := k8s.List(ctx, &pods, client.InNamespace(ns)); err != nil {
+			fmt.Fprintf(&b, "%s: %v\n", ns, err)
+			continue
+		}
+		for i := range pods.Items {
+			p := &pods.Items[i]
+			ready, restarts, waiting := false, int32(0), ""
+			for _, c := range p.Status.Conditions {
+				ready = ready || c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+			}
+			for _, cs := range p.Status.ContainerStatuses {
+				restarts += cs.RestartCount
+				if cs.State.Waiting != nil {
+					waiting += " " + cs.State.Waiting.Reason
+				}
+			}
+			fmt.Fprintf(&b, "%s/%s: %s ready=%t restarts=%d ip=%s deleting=%t%s\n",
+				ns, p.Name, p.Status.Phase, ready, restarts, p.Status.PodIP, p.DeletionTimestamp != nil, waiting)
+		}
+	}
+	return b.String()
 }
 
 // inNode runs a command in the node's container. Its input and its output can
