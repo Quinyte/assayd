@@ -160,6 +160,7 @@ REG_NAME="assayd-e2e-registry"
 REG_PORT="5111"
 RESPONDER_REPO="assayd-responder"
 MCPSERVER_REPO="assayd-mcpserver"
+ADK_REPO="assayd-adk"
 # Pinned, not floated. agentgateway is the component every governance claim in
 # this project rests on, and design 03 is written against a specific release.
 # The versions themselves live in lib.sh (GWAPI_VERSION, AGW_VERSION).
@@ -366,6 +367,22 @@ if [ -z "${MCPSERVER_DIGEST}" ]; then
 fi
 export ASSAYD_E2E_MCP_IMAGE="k3d-${REG_NAME}:${REG_PORT}/${MCPSERVER_REPO}@${MCPSERVER_DIGEST}"
 echo "    mcpserver: ${ASSAYD_E2E_MCP_IMAGE}"
+
+echo "==> building and pushing the Google ADK example (examples/google-adk)"
+# Built the way its guide says, from its own directory. pip fetches only what
+# requirements.txt names, by hash.
+docker build ${DOCKER_BUILD_NETWORK:+--network "${DOCKER_BUILD_NETWORK}"} \
+  -t "localhost:${REG_PORT}/${ADK_REPO}:${IMAGE_TAG}" examples/google-adk
+docker push "localhost:${REG_PORT}/${ADK_REPO}:${IMAGE_TAG}" >/dev/null
+ADK_DIGEST="$(docker inspect \
+  --format '{{index .RepoDigests 0}}' \
+  "localhost:${REG_PORT}/${ADK_REPO}:${IMAGE_TAG}" | cut -d@ -f2)"
+if [ -z "${ADK_DIGEST}" ]; then
+  echo "ERROR: could not read the ADK example's repo digest after pushing" >&2
+  exit 1
+fi
+export ASSAYD_E2E_ADK_IMAGE="k3d-${REG_NAME}:${REG_PORT}/${ADK_REPO}@${ADK_DIGEST}"
+echo "    adk: ${ASSAYD_E2E_ADK_IMAGE}"
 fi
 
 case "${DISTRO}" in
