@@ -1,6 +1,6 @@
 # Design 35: several tool bindings per Agent
 
-- **Status**: **passed its fourth critique round on 2026-12-25; proposed, not approved.** Accepting it and building it are the owner's to decide (§6). Nothing in it is built, and an Agent still has at most one tool binding. Rounds 1 and 2 ended in REVISE ([round 1](reviews/35-critique-r1.md), [round 2](reviews/35-critique-r2.md)), and round 2 was the last that ADR-0036 item 2 allows. On 2026-12-25 the owner allowed a third, on the answers to round 2 only. It ended in REVISE too ([round 3](reviews/35-critique-r3.md)). The same day the owner had its findings fixed here and allowed a fourth, on the whole page (ADR-0036 Amendment 6). It passed, with three minor findings answered here ([round 4](reviews/35-critique-r4.md)). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 6)**, to be built in v0.9.0. The first slice is the whole of this document as merged with that amendment. Nothing is built yet, and an Agent still has at most one tool binding. Rounds 1 and 2 ended in REVISE ([round 1](reviews/35-critique-r1.md), [round 2](reviews/35-critique-r2.md)), and round 2 was the last that ADR-0036 item 2 allows. On 2026-12-25 the owner allowed a third, on the answers to round 2 only. It ended in REVISE too ([round 3](reviews/35-critique-r3.md)). The same day the owner had its findings fixed here and allowed a fourth, on the whole page (ADR-0036 Amendment 6). It passed, with three minor findings answered here ([round 4](reviews/35-critique-r4.md)). The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#316](https://github.com/Quinyte/assayd/issues/316) (roadmap v0.8 row C1, moved to v0.9.0) · **Date**: 2026-12-25
 - **Charter**: slow plane. The operator writes more of the objects it already writes, one set per binding. No Pods, primitives or stateful dependencies are added.
 
@@ -88,16 +88,13 @@ Each row runs through the operator's own objects and the real controller, in `te
 | T13 | envtest, with the chart's admission policy: a hand-written route that takes a prefixed binding's host, or its object name, is refused | An object name outside the reserved pattern |
 | T14 | unit: a prefixed binding's object name carries 26 hex digits of its hash, has at most 62 characters for the longest Agent name, and fits the reserved pattern | Use today's 10-digit helper; cut the Agent's name to 29 |
 
-## 6. Questions for the owner
+## 6. Questions for the owner, answered on 2026-12-25
 
-- **Q1: what after a second round that did not pass?** Answered by the owner on 2026-12-25: a third round, and then, when that one found a major problem, fix it for v0.9.0 and have a fourth. The fourth passed.
-
-Not decided yet:
-
-- **Q2: one host per binding, marked by `hostPrefix`?** Recommended: yes. It is the only shape found where a missing route cannot reach another server, and where existing Agents do not change.
-- **Q3: does removing a binding cut it off at once?** Recommended: yes, as today. The alternative is to wait for the new revision's promotion. That spares the serving revision, but a server someone wants cut off now would stay reachable until a gate passes.
-- **Q4: at most 8 bindings?** Recommended: yes. The number is a judgement, not a measurement. Each binding adds several live reads to every pass, and raising a maximum later breaks nobody.
-- **Q5: accept it, and build it in v0.9.0?** Building it needs an ADR-0036 amendment that admits it to v0.x scope and approves its first slice, which is this whole page.
+- **Q1: what after a second round that did not pass?** A third round, and then, when that one found a major problem, fix it for v0.9.0 and have a fourth. The fourth passed.
+- **Q2: one host per binding, marked by `hostPrefix`?** **Yes**, as recommended. It is the only shape found where a missing route cannot reach another server, and where existing Agents do not change.
+- **Q3: does removing a binding cut it off at once?** **Yes**, as recommended, and as today. The alternative is to wait for the new revision's promotion. That spares the serving revision, but a server someone wants cut off now would stay reachable until a gate passes.
+- **Q4: at most 8 bindings?** **Yes**, as recommended. The number is a judgement, not a measurement. Each binding adds several live reads to every pass, and raising a maximum later breaks nobody.
+- **Q5: accept it, and build it in v0.9.0?** **Yes** (ADR-0036 Amendment 6).
 
 ## 7. What it does NOT do (to be stated in the install, status and agent-contract text)
 
