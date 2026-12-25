@@ -29,6 +29,7 @@ For an agent built with a framework, that also calls tools through the gateway, 
 | File | What it does |
 |------|--------------|
 | `echo-suite.yaml` | An EvalSuite with one case: message "hello", expect contains "echo: hello" |
+| `multi-check-suite.yaml` | An EvalSuite with four cases that uses both kinds of check, `contains` and `equals`. The walkthrough below does not use it |
 | `echo-agent.yaml` | An Agent running the echo responder, gated by the suite |
 | `bad-revision.yaml` | A patch that changes the answer prefix so the agent fails its case |
 | `api-key.sh` | Generates a random API key and writes it to the run namespace |

@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# A suite with several checks, of both kinds. A suite holds 1 to 20 cases. This
+# one sets no spec.metrics, so a revision passes only if every case passes.
+#
+# The two kinds of check:
+#   contains  the answer text has this phrase somewhere in it
+#   equals    the answer text is exactly this, with nothing before or after
+# Both compare case-sensitively and change nothing in the answer first: no
+# trimming, no lowercasing. A case sets exactly one of the two.
+#
+# The echo agent in echo-agent.yaml answers "echo: <message>" and passes all
+# four. The agent in bad-revision.yaml answers "wrong: <message>" and fails all
+# four.
+#
+# A case whose message already satisfies its own expectation is refused when
+# the suite is applied, because an agent that repeats its input would pass it.
+# That is why no case below expects only the words it sends.
+#
+# To gate the echo agent on this suite and not on echo-suite.yaml, apply this
+# file and set the Agent's spec.gates[0].evalSuiteRef to multi-check-suite.
+# The revision that is already serving is not evaluated again: the suite is
+# first used on the next revision you apply.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: multi-check-suite
+spec:
+  dataset:
+    cases:
+      # contains: the answer may hold more than the phrase.
+      - id: contains-greeting
+        message: "hello"
+        expect:
+          contains: "echo: hello"
+      # contains: a phrase from the start of a longer answer.
+      - id: contains-phrase
+        message: "the quick brown fox"
+        expect:
+          contains: "echo: the quick"
+      # equals: the whole answer, and nothing else.
+      - id: equals-whole-answer
+        message: "ping"
+        expect:
+          equals: "echo: ping"
+      # equals: capitals and punctuation must match too.
+      - id: equals-keeps-case-and-punctuation
+        message: "Hello, World!"
+        expect:
+          equals: "echo: Hello, World!"
