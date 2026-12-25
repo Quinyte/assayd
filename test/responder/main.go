@@ -404,13 +404,23 @@ func handler() http.Handler {
 		if tool, _ := m.Metadata["tool"].(string); tool != "" {
 			// Design 30: use ASSAYD_TOOL_HOST (operator-injected) as the Host header.
 			// Fall back to MCP_TOOL_HOST for backward compatibility in tests.
-			toolHost := os.Getenv("ASSAYD_TOOL_HOST")
+			toolHost, tokenFile := os.Getenv("ASSAYD_TOOL_HOST"), os.Getenv("ASSAYD_TOOL_TOKEN_FILE")
 			if toolHost == "" {
 				toolHost = os.Getenv("MCP_TOOL_HOST")
 			}
+			// Design 35: metadata.hostPrefix picks the binding with that prefix,
+			// by the variables the operator gives it. There is no fallback.
+			if prefix, _ := m.Metadata["hostPrefix"].(string); prefix != "" {
+				suffix := "_" + strings.ToUpper(strings.ReplaceAll(prefix, "-", "_"))
+				toolHost, tokenFile = os.Getenv("ASSAYD_TOOL_HOST"+suffix), os.Getenv("ASSAYD_TOOL_TOKEN_FILE"+suffix)
+				if toolHost == "" {
+					refuse(w, "ASSAYD_TOOL_HOST"+suffix+" is not set")
+					return
+				}
+			}
 			t := &task{ID: newID("task"), ContextID: contextID,
 				Metadata: map[string]string{"agent": name, "gateway": gateway, "tool": tool}}
-			result, err := callTool(r.Context(), gateway, toolHost, tool,
+			result, err := callTool(r.Context(), gateway, toolHost, tokenFile, tool,
 				strings.Join(texts, " "))
 			if err != nil {
 				// FAILED, not a 400: the request was a valid SendMessageRequest and
@@ -604,7 +614,7 @@ const (
 // The reply may be JSON or Server-Sent Events and the caller cannot choose:
 // agentgateway answers a successful MCP exchange as SSE even when the upstream
 // answered JSON, and answers its own errors as bare JSON.
-func callTool(ctx context.Context, gatewayURL, host, tool, text string) (string, error) {
+func callTool(ctx context.Context, gatewayURL, host, tokenFile, tool, text string) (string, error) {
 	if gatewayURL == "" {
 		return "", fmt.Errorf("ASSAYD_GATEWAY_URL is not set, and this agent sends tool calls " +
 			"nowhere but the gateway")
@@ -624,8 +634,8 @@ func callTool(ctx context.Context, gatewayURL, host, tool, text string) (string,
 		}
 		// Design 32: the kubelet replaces this file as the token nears its
 		// expiry, so it is read for every request and never kept.
-		if file := os.Getenv("ASSAYD_TOOL_TOKEN_FILE"); file != "" {
-			token, err := os.ReadFile(file)
+		if tokenFile != "" {
+			token, err := os.ReadFile(tokenFile)
 			if err != nil {
 				return nil, nil, fmt.Errorf("read the tool token: %w", err)
 			}

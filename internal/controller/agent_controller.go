@@ -480,15 +480,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 
 	// Withdraw using the recorded publication before trying to resolve the
 	// next revision's material. That revision may never become materializable.
-	if err := r.revokeTools(ctx, &agent, status, conds); err != nil {
-		logger.Error(err, "cannot check or withdraw recorded tool publication")
-		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
-			"cannot check or withdraw the recorded tool publication; see operator logs")
-		toolRetry = true
-	} else if status.ToolPolicy != nil && (!r.Gateway.Enabled || agent.Spec.Runtime == nil) {
-		// No enabled tool watch is required to finish an old publication.
-		toolRetry = true
-	}
+	tools := newToolPass(&agent)
+	toolRetry = tools.revoke(ctx, r, status, conds)
 
 	// An external agent runs elsewhere: there is no workload to materialize. The
 	// rest of its lifecycle (OAuth client, card fetch, gateway route) belongs to
@@ -535,14 +528,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// It stages the route PREPARED, writes the policy, and adds backendRefs when
 	// status tuples pass, attestation is effective, the Backend verifies, and no
 	// conflict blocks it.
-	if r.Gateway.Enabled && !toolRetry {
-		toolRetry, err = r.reconcileTools(ctx, &agent, runNS, status, conds)
-		if err != nil {
-			logger.Error(err, "cannot reconcile tool publication")
-			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
-				"cannot reconcile the tool publication; see operator logs")
-			toolRetry = true
-		}
+	if r.Gateway.Enabled {
+		toolRetry = tools.publish(ctx, r, runNS, status, conds) || toolRetry
 	}
 
 	owned, err := r.ownedWorkloads(ctx, &agent, runNS)
@@ -1545,6 +1532,11 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 			// so a missing-policy Lock's AuthPolicyMissing keeps the condition
 			// where the write error used to replace it.
 			raiseIncomplete(conds, reason, msg)
+			// Design 34's report leads on all four conditions, or a lasting route
+			// error would hide on Ready that the route may be open.
+			if w := gw.withhold; w != nil && w.reason == ReasonAuthPolicyNotAsServed {
+				reason, msg = w.reason, w.message+" | "+reason+": "+msg
+			}
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, reason, msg)
 			// Assert Degraded, do not merely set the phase. CondDegraded is owned
 			// and non-sticky, so a path that sets the phase without the condition
@@ -1596,7 +1588,7 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 					"a race and is retried: %v", tx.Kind, tx.Stage, rerr)}})
 		} else if w := gw.withhold; w != nil && (w.reason == ReasonGatewayAuthPolicy ||
 			w.reason == ReasonServingRouteNotAccepted || w.reason == ReasonAuthPolicyNotAttached ||
-			w.reason == ReasonAPIKeySourceEmpty) {
+			w.reason == ReasonAPIKeySourceEmpty || leadsNotAsServed(conds)) {
 			// W1 on a served Agent, which reconcileGateway re-derives on a lost
 			// race too: Ready stays withheld for the pass (design 03 A75).
 			// A80 widens this arm to its two reasons, which is the one change
@@ -1604,7 +1596,9 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 			// empty slot or a refused Adopt none of the other two arms fires,
 			// so a restored report would come back beside Ready=True — the
 			// defect one path over. A86's key-source half holds its claim on
-			// a lost race too, and is admitted for the same reason.
+			// a lost race too, and is admitted for the same reason. Design 34's is
+			// asked of the condition, because a compile failure beside it keeps the
+			// withhold.
 			withholdReady(status, conds, gw)
 		}
 		status.Conditions = conds.merge(agent.Status.Conditions)
@@ -1713,6 +1707,10 @@ func (r *AgentReconciler) reconcileExternal(ctx context.Context, agent *assaydv1
 	// happen to run here. An external agent is the case where an ungoverned tier
 	// matters most: nothing about it is in this cluster except the record.
 	r.assessGovernance(conds, status)
+	// An Agent edited from runtime to external keeps the route it published, and
+	// no later pass reads its policy.
+	r.seedForeign(agent, status, conds)
+	r.seedNotAsServed(agent, status, conds)
 	assessImageSignature(agent, conds)
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
@@ -2182,6 +2180,11 @@ func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *as
 	r.assessSandbox(agent, conds)
 	r.assessTaskState(agent, status, conds)
 	r.assessGovernance(conds, status)
+	// This path returns before seedStoredAbove, and an unresolved source can last
+	// for as long as nobody creates it. Neither report of a policy that is not
+	// this Agent's own as served may read as cleared for that long.
+	r.seedForeign(agent, status, conds)
+	r.seedNotAsServed(agent, status, conds)
 	assessImageSignature(agent, conds)
 
 	names := make([]string, 0, len(unresolved))
@@ -2502,8 +2505,8 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			},
 		},
 	}
-	if injected.ToolTokenFile != "" {
-		withToolToken(&workload.Spec.Template.Spec, ToolCallerAccountName(agent.Name), injected.ToolHost)
+	if tokens := injected.toolTokens(); len(tokens) > 0 {
+		withToolTokens(&workload.Spec.Template.Spec, ToolCallerAccountName(agent.Name), tokens)
 	}
 	return workload
 }
@@ -2512,15 +2515,26 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 // when the gateway is enabled and the tool binding is complete (design 30).
 func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEnvConfig {
 	cfg := r.InjectedEnv
-	// Design 30: ASSAYD_TOOL_HOST is injected only when the gateway URL is set
-	// and the tool binding is complete (backendRef and allowedTools present).
-	if r.Gateway.Enabled && cfg.GatewayURL != "" && len(agent.Spec.Tools) > 0 {
-		binding := &agent.Spec.Tools[0]
-		if binding.BackendRef != nil && len(binding.AllowedTools) > 0 && !binding.RequiresApproval {
-			cfg.ToolHost = ToolHostname(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix)
-			if binding.CallerAuth != "" {
-				cfg.ToolTokenFile = ToolTokenFile
-			}
+	// Design 30: a tool host is injected only when the gateway URL is set and
+	// the tool binding is complete (backendRef and allowedTools present).
+	if !r.Gateway.Enabled || cfg.GatewayURL == "" {
+		return cfg
+	}
+	for _, binding := range sortedToolBindings(agent.Spec.Tools) {
+		if !toolBindingComplete(&binding) {
+			continue
+		}
+		tool := InjectedTool{
+			HostPrefix: binding.HostPrefix,
+			Host:       ToolBindingHostname(agent.Name, agent.Namespace, binding.HostPrefix, r.Gateway.HostnameSuffix),
+		}
+		if binding.CallerAuth != "" {
+			tool.TokenFile = toolTokenMountDir + "/" + toolTokenPath(binding.HostPrefix)
+		}
+		if binding.HostPrefix == "" {
+			cfg.ToolHost, cfg.ToolTokenFile = tool.Host, tool.TokenFile
+		} else {
+			cfg.PrefixedTools = append(cfg.PrefixedTools, tool)
 		}
 	}
 	return cfg
@@ -2799,9 +2813,11 @@ func (r *AgentReconciler) collectGarbage(
 	for k := range keep {
 		toolKeep[k] = true
 	}
-	if status.ToolPolicy != nil && len(status.ToolPolicy.ServingDigest) == 64 {
-		// The recorded tool publication can outlive the A2A active revision.
-		toolKeep[status.ToolPolicy.ServingDigest[:revision.HashLength]] = true
+	for _, hostPrefix := range toolRecordPrefixes(status) {
+		// A recorded tool publication can outlive the A2A active revision.
+		if digest := toolRecord(status, hostPrefix).ServingDigest; len(digest) == 64 {
+			toolKeep[digest[:revision.HashLength]] = true
+		}
 	}
 	if err := r.collectToolMaterial(ctx, agent, runNS, toolKeep); err != nil {
 		return err
@@ -2995,20 +3011,26 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 	return ctrl.Result{}, nil
 }
 
-// finalizeToolRoute revokes design 30's tool route from status.toolPolicy's
-// coordinates, outside the gateway.enabled guard. An absent CRD is skipped; a
+// finalizeToolRoute revokes design 30's tool routes from the coordinates in
+// status, outside the gateway.enabled guard. An absent CRD is skipped; a
 // failed read is retried.
 func (r *AgentReconciler) finalizeToolRoute(ctx context.Context, agent *assaydv1alpha1.Agent) (ctrl.Result, bool, error) {
-	if agent.Status.ToolPolicy == nil || agent.Status.ToolPolicy.RouteName == "" {
-		return ctrl.Result{}, true, nil
+	// Every route is withdrawn even while one is held up or errors (design 35).
+	var held string
+	var errs error
+	for _, hostPrefix := range toolRecordPrefixes(&agent.Status) {
+		waiting, err := r.revokeToolRoute(ctx, agent, hostPrefix)
+		errs = errors.Join(errs, err)
+		if waiting != "" && held == "" {
+			held = waiting
+		}
 	}
-	waiting, err := r.revokeToolRoute(ctx, agent)
-	if err != nil {
-		return ctrl.Result{}, false, err
+	if errs != nil {
+		return ctrl.Result{}, false, errs
 	}
-	if waiting != "" {
+	if held != "" {
 		return ctrl.Result{RequeueAfter: teardownPendingRequeue}, false,
-			r.reportTeardownWaiting(ctx, agent, waiting)
+			r.reportTeardownWaiting(ctx, agent, held)
 	}
 	return ctrl.Result{}, true, nil
 }

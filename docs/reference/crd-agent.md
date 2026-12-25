@@ -35,7 +35,7 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 31 rules on 12 schema
+never for an array item's schema, and never for the root — so of this CRD's 33 rules on 12 schema
 nodes the tables carry 9 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
@@ -250,9 +250,13 @@ this spec computes to (ADR-0031 decision 2).<br/>
         <td>[]object</td>
         <td>
           Tools grants MCP tool servers. This is the only agent-facing connector
-surface (ADR-0009).<br/>
+surface (ADR-0009).
+
+Each binding is served at a tool host of its own, with its own allowlist,
+rate limit and caller check (design 35). With two or more bindings, all
+but one need a hostPrefix.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>self.size() &lt;= 1: spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.</li></ul>
+            <i>Validations</i>:<ul><li>self.filter(t, !has(t.hostPrefix)).size() &lt;= 1: at most one entry of spec.tools may leave out hostPrefix: that one is served at the Agent&#39;s own tool host. Set a different hostPrefix on each of the others.</li><li>self.all(t, !has(t.hostPrefix) || self.filter(o, has(o.hostPrefix) &amp;&amp; o.hostPrefix == t.hostPrefix).size() == 1): two entries of spec.tools have the same hostPrefix, and each needs a tool host of its own. Change one of them.</li><li>(self.size() &lt;= 1 &amp;&amp; self.all(t, !has(t.hostPrefix))) || self.all(t, has(t.backendRef) &amp;&amp; has(t.allowedTools) &amp;&amp; !(has(t.requiresApproval) &amp;&amp; t.requiresApproval)): with two or more entries, or any hostPrefix, every entry of spec.tools needs backendRef and allowedTools, and none may set requiresApproval: true, which is not supported yet. Complete or remove it.</li></ul>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -2324,9 +2328,22 @@ With ServiceAccountToken, the Agent runs as a ServiceAccount of its own,
 and its tool route refuses every call that does not carry that
 ServiceAccount's token. The agent must send the token in the file named by
 ASSAYD_TOOL_TOKEN_FILE, read again for each request; an agent that does
-not loses its tools (design 32).<br/>
+not loses its tools (design 32). With a hostPrefix the variable is
+ASSAYD_TOOL_TOKEN_FILE_<PREFIX>, and its token works at that host only.<br/>
           <br/>
             <i>Enum</i>: ServiceAccountToken<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>hostPrefix</b></td>
+        <td>string</td>
+        <td>
+          HostPrefix gives this binding a tool host of its own,
+<hostPrefix>.<agent>.<namespace>.tools.<suffix>, which the agent finds in
+ASSAYD_TOOL_HOST_<PREFIX>: the prefix in upper case, with - as _. One
+binding may leave it out, and is served at the Agent's own tool host, in
+ASSAYD_TOOL_HOST. Changing it takes the tool away until the new revision
+is promoted (design 35).<br/>
         </td>
         <td>false</td>
       </tr><tr>
@@ -2607,12 +2624,23 @@ The published revision's checksum is retained until withdrawal.<br/>
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b><a href="#agentstatustoolpoliciesindex">toolPolicies</a></b></td>
+        <td>[]object</td>
+        <td>
+          ToolPolicies is the same record for each binding with a hostPrefix
+(design 35). An entry stays until its route is withdrawn, so one whose
+binding is gone from the spec is a withdrawal that has not finished.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b><a href="#agentstatustoolpolicy">toolPolicy</a></b></td>
         <td>object</td>
         <td>
           ToolPolicy is the publication coordinates for the tool policy (design 30).
 It is used for cleanup after gateway.namespace changes and to refuse
-publication when the read-back lacks coordinates.<br/>
+publication when the read-back lacks coordinates.
+
+It is the record of the binding without a hostPrefix (design 35).<br/>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -3598,6 +3626,127 @@ this operator's create, or as read from the object when it was adopted.<br/>
 </div>
 
 
+#### Agent.status.toolPolicies[index]
+<sup><sup>[↩ Parent](#agentstatus)</sup></sup>
+
+
+
+PrefixedToolPolicyStatus is the publication record of one tool binding that
+has a hostPrefix (design 35).
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.status.toolPolicies[index]. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>hostPrefix</b></td>
+        <td>string</td>
+        <td>
+          HostPrefix is the binding's hostPrefix.<br/>
+        </td>
+        <td>true</td>
+      </tr><tr>
+        <td><b>backendName</b></td>
+        <td>string</td>
+        <td>
+          BackendName is the AgentgatewayBackend's name the route's backendRef names.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>backendSpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          BackendSpecChecksum is the SHA-256 of the approved Backend spec.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>backendUID</b></td>
+        <td>string</td>
+        <td>
+          BackendUID is the AgentgatewayBackend's UID when the route was published.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>intentChecksum</b></td>
+        <td>string</td>
+        <td>
+          IntentChecksum is the SHA-256 of the tool intent ConfigMap's content.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>intentFormat</b></td>
+        <td>string</td>
+        <td>
+          IntentFormat identifies the encoding used for the published tool intent.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>materialName</b></td>
+        <td>string</td>
+        <td>
+          MaterialName is the tool intent ConfigMap's name in the run namespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyName</b></td>
+        <td>string</td>
+        <td>
+          PolicyName is the managed AgentgatewayPolicy's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policySpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          PolicySpecChecksum is the SHA-256 of the intended tool policy spec.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyUID</b></td>
+        <td>string</td>
+        <td>
+          PolicyUID is the managed AgentgatewayPolicy's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeName</b></td>
+        <td>string</td>
+        <td>
+          RouteName is the managed HTTPRoute's name in RouteNamespace.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeNamespace</b></td>
+        <td>string</td>
+        <td>
+          RouteNamespace is the Gateway namespace where the route and policy live.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeUID</b></td>
+        <td>string</td>
+        <td>
+          RouteUID is the managed HTTPRoute's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>servingDigest</b></td>
+        <td>string</td>
+        <td>
+          ServingDigest is the full revision digest whose tool intent is published.<br/>
+        </td>
+        <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
+
 #### Agent.status.toolPolicy
 <sup><sup>[↩ Parent](#agentstatus)</sup></sup>
 
@@ -3606,6 +3755,8 @@ this operator's create, or as read from the object when it was adopted.<br/>
 ToolPolicy is the publication coordinates for the tool policy (design 30).
 It is used for cleanup after gateway.namespace changes and to refuse
 publication when the read-back lacks coordinates.
+
+It is the record of the binding without a hostPrefix (design 35).
 
 <div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.status.toolPolicy. Scroll or use the arrow keys to pan.">
 <table>
@@ -3716,7 +3867,7 @@ publication when the read-back lacks coordinates.
 
 ## Every validation rule
 
-All 31 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
+All 33 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3822,10 +3973,22 @@ oldSelf.hasValue()
 [Fields of `Agent.spec`](#agentspec)
 
 ```cel
-self.size() <= 1
+self.filter(t, !has(t.hostPrefix)).size() <= 1
 ```
 
-> spec.tools holds at most one binding in this release (design 30): native tool policy compiles one binding. Remove the extra bindings.
+> at most one entry of spec.tools may leave out hostPrefix: that one is served at the Agent's own tool host. Set a different hostPrefix on each of the others.
+
+```cel
+self.all(t, !has(t.hostPrefix) || self.filter(o, has(o.hostPrefix) && o.hostPrefix == t.hostPrefix).size() == 1)
+```
+
+> two entries of spec.tools have the same hostPrefix, and each needs a tool host of its own. Change one of them.
+
+```cel
+(self.size() <= 1 && self.all(t, !has(t.hostPrefix))) || self.all(t, has(t.backendRef) && has(t.allowedTools) && !(has(t.requiresApproval) && t.requiresApproval))
+```
+
+> with two or more entries, or any hostPrefix, every entry of spec.tools needs backendRef and allowedTools, and none may set requiresApproval: true, which is not supported yet. Complete or remove it.
 
 ### Rules on `Agent.spec.card.path`
 

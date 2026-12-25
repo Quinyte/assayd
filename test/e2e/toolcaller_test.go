@@ -65,32 +65,8 @@ type toolCallers struct {
 // Tokens are minted by the cluster's own TokenRequest, for the ServiceAccounts
 // the operator made. They go to curl on stdin and are never logged.
 func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
-	requireCluster(t)
-	requireOperator(t)
-	img := responderImage(t)
-	mcpImg := os.Getenv("ASSAYD_E2E_MCP_IMAGE")
-	if mcpImg == "" {
-		t.Fatal("ASSAYD_E2E_MCP_IMAGE is unset; `make e2e` builds the MCP server")
-	}
-	gwNS, gwName := requireGateway(t)
-	suffix := os.Getenv("ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX")
-	if suffix == "" {
-		t.Fatal("ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX unset; the harness tells the chart what it is")
-	}
 	ctx := context.Background()
-	ensureNamespace(t, ctx, callerNS)
-	deployMCPServer(t, ctx, gwNS, mcpImg)
-	clients, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gw := fmt.Sprintf("http://%s.%s.svc.cluster.local", gatewayService(t, ctx, gwNS, gwName), gwNS)
-	f := &toolCallers{gwNS: gwNS, gwName: gwName, suffix: suffix, clients: clients,
-		runNS: controller.RunNamespaceName(callerNS), mcpURL: gw + ":8081/mcp", a2aURL: gw + ":8080" + a2aSendMessage}
-	t.Cleanup(func() {
-		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: callerNS, Name: "probe-caller"}})
-	})
-	f.probe = startProbePod(t, ctx, "probe-caller")
+	f, img, _ := newToolCallers(t, ctx, "probe-caller")
 
 	// Callera's own token, for its own tools. It is minted per use, so that no
 	// row depends on one that another row's delay has aged.
@@ -337,6 +313,38 @@ func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
 	})
 }
 
+// newToolCallers starts the MCP server, and a probe Pod named probe. It also
+// returns the images of the responder and of the MCP server.
+func newToolCallers(t *testing.T, ctx context.Context, probe string) (f *toolCallers, img, mcpImg string) {
+	t.Helper()
+	requireCluster(t)
+	requireOperator(t)
+	img = responderImage(t)
+	mcpImg = os.Getenv("ASSAYD_E2E_MCP_IMAGE")
+	if mcpImg == "" {
+		t.Fatal("ASSAYD_E2E_MCP_IMAGE is unset; `make e2e` builds the MCP server")
+	}
+	gwNS, gwName := requireGateway(t)
+	suffix := os.Getenv("ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX")
+	if suffix == "" {
+		t.Fatal("ASSAYD_E2E_GATEWAY_HOSTNAME_SUFFIX unset; the harness tells the chart what it is")
+	}
+	ensureNamespace(t, ctx, callerNS)
+	deployMCPServer(t, ctx, gwNS, mcpImg)
+	clients, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := fmt.Sprintf("http://%s.%s.svc.cluster.local", gatewayService(t, ctx, gwNS, gwName), gwNS)
+	f = &toolCallers{gwNS: gwNS, gwName: gwName, suffix: suffix, clients: clients,
+		runNS: controller.RunNamespaceName(callerNS), mcpURL: gw + ":8081/mcp", a2aURL: gw + ":8080" + a2aSendMessage}
+	t.Cleanup(func() {
+		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: callerNS, Name: probe}})
+	})
+	f.probe = startProbePod(t, ctx, probe)
+	return f, img, mcpImg
+}
+
 func callerAgent(name, img string) *assaydv1alpha1.Agent {
 	return &assaydv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: callerNS},
@@ -405,6 +413,12 @@ func (a toolAnswer) tools() []string {
 // one. The answer of the gateway or the MCP server never carries the token.
 func (f *toolCallers) send(t *testing.T, ctx context.Context, agent, token, method string, params map[string]any) toolAnswer {
 	t.Helper()
+	return f.sendTo(t, ctx, f.host(agent), token, method, params)
+}
+
+// sendTo is send for a tool host named in full.
+func (f *toolCallers) sendTo(t *testing.T, ctx context.Context, host, token, method string, params map[string]any) toolAnswer {
+	t.Helper()
 	msg := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
 	if params != nil {
 		msg["params"] = params
@@ -421,7 +435,7 @@ func (f *toolCallers) send(t *testing.T, ctx context.Context, agent, token, meth
 	defer cancel()
 	out, err := f.probe.execWithInput(bounded, fmt.Sprintf(`curl -sS --max-time 10 %s-H 'Host: %s' -H 'Content-Type: application/json' `+
 		`-H 'Accept: application/json, text/event-stream' --data '%s' -w '\n%%{http_code}' '%s'`,
-		bearer, f.host(agent), raw, f.mcpURL), input)
+		bearer, host, raw, f.mcpURL), input)
 	if err != nil {
 		return toolAnswer{err: err}
 	}
@@ -437,7 +451,12 @@ func (f *toolCallers) send(t *testing.T, ctx context.Context, agent, token, meth
 // since the route last settled.
 func (f *toolCallers) answers(t *testing.T, ctx context.Context, agent, token string, want int, why string) {
 	t.Helper()
-	got := f.send(t, ctx, agent, token, "tools/list", nil)
+	f.hostAnswers(t, ctx, f.host(agent), token, want, why)
+}
+
+func (f *toolCallers) hostAnswers(t *testing.T, ctx context.Context, host, token string, want int, why string) {
+	t.Helper()
+	got := f.sendTo(t, ctx, host, token, "tools/list", nil)
 	if got.err != nil || got.code != want {
 		t.Errorf("%s: want %d, got %s", why, want, got)
 		return
@@ -448,10 +467,15 @@ func (f *toolCallers) answers(t *testing.T, ctx context.Context, agent, token st
 // settles waits until the gateway has read a change: five answers in a row.
 func (f *toolCallers) settles(t *testing.T, ctx context.Context, agent, token string, want int, why string) {
 	t.Helper()
+	f.hostSettles(t, ctx, f.host(agent), token, want, why)
+}
+
+func (f *toolCallers) hostSettles(t *testing.T, ctx context.Context, host, token string, want int, why string) {
+	t.Helper()
 	var got toolAnswer
 	run := 0
 	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); {
-		if got = f.send(t, ctx, agent, token, "tools/list", nil); got.err == nil && got.code == want {
+		if got = f.sendTo(t, ctx, host, token, "tools/list", nil); got.err == nil && got.code == want {
 			if run++; run == 5 {
 				t.Logf("%s: %d", why, got.code)
 				return
@@ -464,28 +488,43 @@ func (f *toolCallers) settles(t *testing.T, ctx context.Context, agent, token st
 	t.Fatalf("%s: never settled on %d; last answer %s", why, want, got)
 }
 
+// serverLogged returns the first line of one MCP server's own log that carries
+// marker, or "".
+func (f *toolCallers) serverLogged(t *testing.T, ctx context.Context, server, marker string) string {
+	t.Helper()
+	var pods corev1.PodList
+	if err := k8s.List(ctx, &pods, client.InNamespace(f.gwNS), client.MatchingLabels{"app": server}); err != nil {
+		t.Fatalf("list %s's Pods: %v", server, err)
+	}
+	for _, p := range pods.Items {
+		raw, err := f.clients.CoreV1().Pods(f.gwNS).GetLogs(p.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+		if err != nil {
+			continue // the Pod of an earlier test, going away
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, marker) {
+				return line
+			}
+		}
+	}
+	return ""
+}
+
 // serverSaw returns the MCP server's own log line for the call that carried
 // marker.
 func (f *toolCallers) serverSaw(t *testing.T, ctx context.Context, marker string) string {
 	t.Helper()
+	return f.waitServerLogged(t, ctx, "mcpserver", marker)
+}
+
+func (f *toolCallers) waitServerLogged(t *testing.T, ctx context.Context, server, marker string) string {
+	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
-		var pods corev1.PodList
-		if err := k8s.List(ctx, &pods, client.InNamespace(f.gwNS), client.MatchingLabels{"app": "mcpserver"}); err != nil {
-			t.Fatalf("list the MCP server's Pods: %v", err)
-		}
-		for _, p := range pods.Items {
-			raw, err := f.clients.CoreV1().Pods(f.gwNS).GetLogs(p.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
-			if err != nil {
-				continue // the Pod of an earlier test, going away
-			}
-			for _, line := range strings.Split(string(raw), "\n") {
-				if strings.Contains(line, marker) {
-					return line
-				}
-			}
+		if line := f.serverLogged(t, ctx, server, marker); line != "" {
+			return line
 		}
 	}
-	t.Fatalf("the MCP server never logged the call %s", marker)
+	t.Fatalf("%s never logged the call %s", server, marker)
 	return ""
 }
 
@@ -511,14 +550,22 @@ func (f *toolCallers) reachesServer(t *testing.T, ctx context.Context, agent, to
 // gave its Pod.
 func (f *toolCallers) asker(t *testing.T, ctx context.Context, agent string) func(tool, text string) toolTask {
 	t.Helper()
+	ask := f.bindingAsker(t, ctx, agent)
+	return func(tool, text string) toolTask { return ask("", tool, text) }
+}
+
+// bindingAsker is asker for an Agent with several bindings: hostPrefix says
+// which one the Agent is to use.
+func (f *toolCallers) bindingAsker(t *testing.T, ctx context.Context, agent string) func(hostPrefix, tool, text string) toolTask {
+	t.Helper()
 	assertRouteAccepted(t, ctx, waitForPublishedRoute(t, ctx, agent, 3*time.Minute), "")
 	host := emittedHostname(t, agent, callerNS)
 	askThroughGateway(t, ctx, agent+"-key", f.a2aURL, host, sendMessage("key check"))
 	n := 0
-	return func(tool, text string) toolTask {
+	return func(hostPrefix, tool, text string) toolTask {
 		n++
-		body := fmt.Sprintf(`{"message":{"messageId":"e2e-%d","role":"ROLE_USER","parts":[{"text":%q}],"metadata":{"tool":%q}}}`,
-			time.Now().UnixNano(), text, tool)
+		body := fmt.Sprintf(`{"message":{"messageId":"e2e-%d","role":"ROLE_USER","parts":[{"text":%q}],"metadata":{"tool":%q,"hostPrefix":%q}}}`,
+			time.Now().UnixNano(), text, tool, hostPrefix)
 		return parseToolTask(t, httpInClusterHostKey(t, ctx, fmt.Sprintf("%s-tool-%d", agent, n), f.a2aURL, host, permittedKey, body))
 	}
 }
@@ -708,10 +755,15 @@ func (f *toolCallers) editManaged(t *testing.T, ctx context.Context, agent, what
 // policy stays. The returned function starts it again and waits for it.
 func (f *toolCallers) stopOperator(t *testing.T, ctx context.Context) (start func()) {
 	t.Helper()
-	key := client.ObjectKey{Namespace: operatorNS, Name: operatorDeploy}
+	return f.stopDeployment(t, ctx, client.ObjectKey{Namespace: operatorNS, Name: operatorDeploy})
+}
+
+// stopDeployment is stopOperator for any Deployment.
+func (f *toolCallers) stopDeployment(t *testing.T, ctx context.Context, key client.ObjectKey) (start func()) {
+	t.Helper()
 	var d appsv1.Deployment
 	if err := k8s.Get(ctx, key, &d); err != nil {
-		t.Fatalf("read the operator's Deployment: %v", err)
+		t.Fatalf("read Deployment %s: %v", key, err)
 	}
 	was := ptr(int32(1))
 	if d.Spec.Replicas != nil && *d.Spec.Replicas > 0 {
@@ -734,7 +786,7 @@ func (f *toolCallers) stopOperator(t *testing.T, ctx context.Context) (start fun
 		started = true
 		background := context.Background()
 		if err := scale(background, *was); err != nil {
-			t.Errorf("start the operator again: %v", err)
+			t.Errorf("start %s again: %v", key, err)
 			return
 		}
 		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
@@ -744,19 +796,19 @@ func (f *toolCallers) stopOperator(t *testing.T, ctx context.Context) (start fun
 				return
 			}
 		}
-		t.Errorf("the operator did not become available again")
+		t.Errorf("%s did not become available again", key)
 	}
 	t.Cleanup(start)
 	if err := scale(ctx, 0); err != nil {
-		t.Fatalf("stop the operator: %v", err)
+		t.Fatalf("stop %s: %v", key, err)
 	}
 	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
 		var pods corev1.PodList
-		if err := k8s.List(ctx, &pods, client.InNamespace(operatorNS), client.MatchingLabels(d.Spec.Selector.MatchLabels)); err == nil && len(pods.Items) == 0 {
+		if err := k8s.List(ctx, &pods, client.InNamespace(key.Namespace), client.MatchingLabels(d.Spec.Selector.MatchLabels)); err == nil && len(pods.Items) == 0 {
 			return start
 		}
 	}
-	t.Fatal("the operator's Pods never went away")
+	t.Fatalf("the Pods of %s never went away", key)
 	return start
 }
 

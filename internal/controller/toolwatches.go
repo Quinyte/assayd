@@ -46,7 +46,7 @@ import (
 // AgentToolBackendIndex indexes Agents by the Backend name they reference.
 // An Agent appears in this index if:
 // - spec.tools[].backendRef.name names a Backend, OR
-// - status.toolPolicy.backendName names a Backend (a published route)
+// - a publication record in status names a Backend (a published route)
 const AgentToolBackendIndex = "assayd.dev/tool-backend"
 
 // agentToolBackend extracts Backend names for the index.
@@ -58,7 +58,7 @@ func agentToolBackend(o client.Object) []string {
 	var names []string
 	seen := map[string]bool{}
 
-	// From spec: active tool binding's backendRef
+	// From spec: each tool binding's backendRef
 	for _, tb := range agent.Spec.Tools {
 		if tb.BackendRef != nil && tb.BackendRef.Name != "" && !seen[tb.BackendRef.Name] {
 			names = append(names, tb.BackendRef.Name)
@@ -67,9 +67,8 @@ func agentToolBackend(o client.Object) []string {
 	}
 
 	// From status: published route's backend
-	if agent.Status.ToolPolicy != nil && agent.Status.ToolPolicy.BackendName != "" {
-		name := agent.Status.ToolPolicy.BackendName
-		if !seen[name] {
+	for _, hostPrefix := range toolRecordPrefixes(&agent.Status) {
+		if name := toolRecord(&agent.Status, hostPrefix).BackendName; name != "" && !seen[name] {
 			names = append(names, name)
 			seen[name] = true
 		}
@@ -245,37 +244,22 @@ func (r *AgentReconciler) toolAgents(ctx context.Context, why string) []reconcil
 	for i := range agents.Items {
 		a := &agents.Items[i]
 		// Enqueue if has tool binding or published tool policy
-		hasToolBinding := len(a.Spec.Tools) > 0 && a.Spec.Tools[0].BackendRef != nil
-		hasToolPolicy := a.Status.ToolPolicy != nil && a.Status.ToolPolicy.RouteName != ""
-		if hasToolBinding || hasToolPolicy {
+		if usesToolGateway(a) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 		}
 	}
 	return out
 }
 
-// gatewayToToolAgents maps a Gateway change to Agents with tool bindings.
+// gatewayToToolAgents maps a Gateway change to Agents with
+// tool bindings or published tool routes.
 func (r *AgentReconciler) gatewayToToolAgents(ctx context.Context, gw *gatewayv1.Gateway) []reconcile.Request {
 	// Only the assayd Gateway matters.
 	if gw.Name != r.Gateway.Name || gw.Namespace != r.Gateway.Namespace {
 		return nil
 	}
 
-	// List all Agents with tool bindings.
-	var agents assaydv1alpha1.AgentList
-	if err := r.List(ctx, &agents); err != nil {
-		log.FromContext(ctx).Error(err, "list Agents for Gateway change")
-		return nil
-	}
-
-	out := make([]reconcile.Request, 0)
-	for i := range agents.Items {
-		a := &agents.Items[i]
-		if len(a.Spec.Tools) > 0 {
-			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
-		}
-	}
-	return out
+	return r.toolAgents(ctx, "Gateway change")
 }
 
 // foreignPolicyToAgents maps a policy change in the Gateway namespace to Agents
@@ -314,9 +298,7 @@ func (r *AgentReconciler) foreignPolicyToAgents(ctx context.Context, o client.Ob
 	out := make([]reconcile.Request, 0)
 	for i := range agents.Items {
 		a := &agents.Items[i]
-		hasPublishedToolRoute := a.Status.ToolPolicy != nil && a.Status.ToolPolicy.RouteName != ""
-		hasActiveToolBinding := len(a.Spec.Tools) > 0 && a.Spec.Tools[0].BackendRef != nil
-		if hasPublishedToolRoute || hasActiveToolBinding {
+		if usesToolGateway(a) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 		}
 	}

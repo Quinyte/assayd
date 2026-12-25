@@ -360,6 +360,7 @@ func TestQuickstartArgParsing(t *testing.T) {
 //
 //	STUB_CURL_FAIL=1: curl writes partial response then exits 28
 //	STUB_HEADER_INTERRUPT=1: simulate interrupted header write (triggers cleanup)
+//	STUB_DOCKER_DOWN=1: `docker info` and `kind create` fail as they do with the daemon stopped
 func quickstartStubScript(logFile, stateDir, pidFile string) string {
 	return fmt.Sprintf(`#!/bin/bash
 # Unified stub for quickstart.sh testing. Dispatches on basename and argv.
@@ -383,7 +384,16 @@ case "$tool" in
     case "$1" in
       ps) echo "stub-container-id-1234567890abcdef" ;;
       rm|rmi) exit 0 ;;
-      info) exit 0 ;;
+      info)
+        # STUB_DOCKER_DOWN=1: installed, but the daemon does not answer.
+        if [[ "${STUB_DOCKER_DOWN:-}" == "1" ]]; then
+          # Real docker prints its client block on stdout even when it fails.
+          echo "Client: Docker Engine - Community"
+          echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2
+          exit 1
+        fi
+        exit 0
+        ;;
       images) echo "assayd-operator:quickstart-stub" ;;
       version) echo '{"Server":{"Arch":"amd64"}}' ;;
       pull) exit 0 ;;
@@ -395,6 +405,12 @@ case "$tool" in
     case "$1" in
       get) echo "" ;;  # no existing clusters
       create)
+        # With the daemon down kind cannot make its node container, which is
+        # where an unguarded run used to fail.
+        if [[ "${STUB_DOCKER_DOWN:-}" == "1" ]]; then
+          echo "ERROR: failed to create cluster: failed to list nodes: command \"docker ps\" failed" >&2
+          exit 1
+        fi
         # Create the kubeconfig file kind would create
         for ((i=1; i<=$#; i++)); do
           if [[ "${!i}" == "--kubeconfig" ]]; then
@@ -740,5 +756,172 @@ echo "  kubectl patch ..."
 				}
 			}
 		})
+	}
+}
+
+// TestQuickstartStopsWhenDockerIsNotRunning covers #347. Docker installed but
+// stopped used to get past check_tools, fail in `kind create cluster`, and
+// leave the state directory behind, so the next run refused to start until the
+// reader removed it by hand.
+//
+// The run must stop BEFORE it creates anything, say what to do, and leave
+// nothing that blocks the next run. The second half of the test is that next
+// run, with the daemon answering again and no cleanup in between.
+func TestQuickstartStopsWhenDockerIsNotRunning(t *testing.T) {
+	root := repoRoot(t)
+	scriptPath := filepath.Join(root, "hack", "quickstart.sh")
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+
+	tempDir := t.TempDir()
+	logFile := filepath.Join(tempDir, "stub.log")
+	pidFile := filepath.Join(tempDir, "pf.pid")
+	tmpState := filepath.Join(tempDir, "state")
+	stateDir := filepath.Join(tmpState, "assayd-quickstart-stub-test")
+	mustWrite := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(logFile, "", 0644)
+	if err := os.MkdirAll(tmpState, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	stubPath := filepath.Join(tempDir, "stub")
+	mustWrite(stubPath, quickstartStubScript(logFile, stateDir, pidFile), 0755)
+	for _, tool := range []string{"docker", "kind", "kubectl", "helm", "curl", "jq", "openssl", "make", "go"} {
+		if err := os.Symlink(stubPath, filepath.Join(tempDir, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, util := range []string{"grep", "cat", "sed", "awk", "head", "tail", "sort", "rm",
+		"mkdir", "date", "seq", "sleep", "kill", "wait", "tr", "wc", "mktemp", "basename",
+		"dirname", "touch", "tee", "cut", "chmod", "printf"} {
+		if realPath, _ := exec.LookPath(util); realPath != "" {
+			_ = os.Symlink(realPath, filepath.Join(tempDir, util))
+		}
+	}
+	// What the second, successful run reads from its working directory.
+	mustWrite(filepath.Join(tempDir, "examples", "api-key.sh"), `#!/bin/bash
+echo "API Key (save this — it is not stored anywhere):"
+echo "  deadbeefcafe1234567890abcdef1234567890abcdef1234567890abcdef1234"
+`, 0755)
+	mustWrite(filepath.Join(tempDir, "examples", "echo-suite.yaml"), "kind: EvalSuite", 0644)
+	mustWrite(filepath.Join(tempDir, "examples", "echo-agent.yaml"), "kind: Agent", 0644)
+	mustWrite(filepath.Join(tempDir, "examples", "bad-revision.yaml"), "kind: Agent", 0644)
+	mustWrite(filepath.Join(tempDir, "charts", "assayd", "values-quickstart.yaml"), "", 0644)
+	mustWrite(filepath.Join(tempDir, "charts", "assayd", "crds", "crd.yaml"), "kind: CustomResourceDefinition", 0644)
+	mustWrite(filepath.Join(tempDir, "Dockerfile"), "FROM scratch", 0644)
+
+	// The stand-in port-forward of the second run must not outlive the test,
+	// whichever assertion ends it.
+	t.Cleanup(func() {
+		if pidData, err := os.ReadFile(pidFile); err == nil {
+			if pid := strings.TrimSpace(string(pidData)); pid != "" {
+				_ = exec.Command("kill", "-9", pid).Run()
+			}
+		}
+	})
+
+	run := func(dockerDown bool) (stdout, stderr string, err error) {
+		env := []string{"PATH=" + tempDir, "TMPDIR=" + tmpState, "HOME=" + tempDir, "CLUSTER=stub-test"}
+		if dockerDown {
+			env = append(env, "STUB_DOCKER_DOWN=1")
+		}
+		var outBuf, errBuf strings.Builder
+		cmd := exec.Command(bashPath, scriptPath)
+		cmd.Dir = tempDir
+		cmd.Env = env
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err = cmd.Run()
+		return outBuf.String(), errBuf.String(), err
+	}
+
+	// 1. Docker installed, daemon stopped.
+	stdout, out, runErr := run(true)
+	exitErr, ok := runErr.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Fatalf("with Docker stopped the quickstart must exit 1; got %v\nstdout:\n%s\nstderr:\n%s", runErr, stdout, out)
+	}
+	// The whole message is an error, so it goes to stderr and nothing to stdout.
+	if stdout != "" {
+		t.Errorf("an error belongs on stderr; stdout had:\n%s", stdout)
+	}
+	// docker's stdout (its client block) is not part of the reason it failed.
+	if strings.Contains(out, "Client:") {
+		t.Errorf("docker's stdout leaked into the message; got:\n%s", out)
+	}
+	for _, want := range []string{"Docker", "not running", "Start Docker", "try again", "Nothing was created."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the message should tell the reader to start Docker and try again; missing %q in:\n%s", want, out)
+		}
+	}
+	// It names its evidence: what docker itself said.
+	if !strings.Contains(out, "Cannot connect to the Docker daemon") {
+		t.Errorf("the message should carry docker's own error; got:\n%s", out)
+	}
+	// Nothing exists to delete, so it must not send the reader off to clean up.
+	if strings.Contains(out, "To delete the cluster") {
+		t.Errorf("no cluster was created, so the delete instructions are wrong here; got:\n%s", out)
+	}
+	// Nothing was created: no state directory, and no tool ran past the probe.
+	if _, err := os.Lstat(stateDir); !os.IsNotExist(err) {
+		t.Errorf("state directory %s was left behind (stat err: %v); the next run would refuse to start", stateDir, err)
+	}
+	logData, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(logData), "[\"docker\",\"info\"]\n"; got != want {
+		t.Errorf("the run must stop at the Docker probe, before any other tool;\n got calls:\n%s want:\n%s", got, want)
+	}
+
+	// 2. The reader starts Docker and runs it again, with no cleanup.
+	stdout, out, runErr = run(false)
+	if runErr != nil {
+		t.Fatalf("the run after Docker was started must work without a cleanup: %v\nstdout:\n%s\nstderr:\n%s", runErr, stdout, out)
+	}
+	if !strings.Contains(stdout, "QUICKSTART COMPLETE") {
+		t.Errorf("expected QUICKSTART COMPLETE on the second run; got:\n%s", stdout)
+	}
+}
+
+// A machine with no docker at all is told the tool is missing, not that Docker
+// is "installed but not running": the tool check runs before the daemon probe.
+func TestQuickstartMissingDockerIsNotReportedAsStopped(t *testing.T) {
+	scriptPath := filepath.Join(repoRoot(t), "hack", "quickstart.sh")
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash not found: %v", err)
+	}
+	tempDir := t.TempDir()
+	logFile := filepath.Join(tempDir, "commands.log")
+	createFailClosedStubs(t, tempDir, logFile)
+	if err := os.Remove(filepath.Join(tempDir, "docker")); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(bashPath, scriptPath)
+	cmd.Env = []string{"PATH=" + tempDir, "TMPDIR=" + tempDir, "HOME=" + tempDir, "CLUSTER=stub-test"}
+	out, runErr := cmd.CombinedOutput()
+	if runErr == nil {
+		t.Fatalf("expected failure with docker missing; got:\n%s", out)
+	}
+	if !strings.Contains(string(out), "required tools not found: docker") {
+		t.Errorf("the message should name the missing tool; got:\n%s", out)
+	}
+	if strings.Contains(string(out), "not running") {
+		t.Errorf("docker is absent, not stopped; got:\n%s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(tempDir, "assayd-quickstart-stub-test")); !os.IsNotExist(err) {
+		t.Errorf("a state directory was created although a tool is missing (stat err: %v)", err)
 	}
 }

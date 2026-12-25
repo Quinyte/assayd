@@ -21,6 +21,10 @@ import (
 
 const toolIntentFormat = "assayd.dev/tool-intent/v1"
 
+// toolIntentListFormat is the encoding for several bindings, or for one with a
+// hostPrefix (design 35).
+const toolIntentListFormat = "assayd.dev/tool-intent-list/v1"
+
 func toolPolicySpecChecksum(spec any) (string, error) {
 	data, err := json.Marshal(spec)
 	if err != nil {
@@ -81,7 +85,7 @@ func (r *AgentReconciler) toolGatewayCanReport(ctx context.Context, route *gatew
 
 // checkRecordedToolForwarding checks the live route before candidate material
 // is resolved. Staging repeats the conflict check against its own intended route.
-func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent,
+func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string,
 	tp *assaydv1alpha1.ToolPolicyStatus, callerKeys ToolCallerKeySet, conds *conditionSet,
 ) error {
 	key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
@@ -99,7 +103,7 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 		return nil
 	}
 	uid := string(agent.UID)
-	expected := RenderToolRoute(agent.Name, agent.Namespace, uid, r.Gateway, ToolRoutePublished, tp.BackendName)
+	expected := renderToolBindingRoute(agent, hostPrefix, r.Gateway, ToolRoutePublished, tp.BackendName)
 	expected.Spec.Rules[0].BackendRefs[0].Weight = ptr(int32(1))
 	if !reflect.DeepEqual(route.Spec, expected.Spec) {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending,
@@ -180,7 +184,7 @@ func (r *AgentReconciler) holdToolPolicyUntilWithdrawn(ctx context.Context, tp *
 func (r *AgentReconciler) publishToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent,
 	tp *assaydv1alpha1.ToolPolicyStatus, binding *assaydv1alpha1.ToolBinding, check *ToolCallerCheck, token string,
 ) (published bool, err error) {
-	if r.ToolAttestation == nil || tp.IntentFormat != toolIntentFormat || tp.BackendUID == "" || tp.BackendSpecChecksum == "" {
+	if r.ToolAttestation == nil || tp.IntentFormat == "" || tp.BackendUID == "" || tp.BackendSpecChecksum == "" {
 		return false, nil
 	}
 	allowed, err := r.ToolAttestation.PublishIfCurrent(ctx, token, func() error {
@@ -193,7 +197,7 @@ func (r *AgentReconciler) publishToolForwarding(ctx context.Context, agent *assa
 			return err
 		}
 		uid := string(agent.UID)
-		prepared := RenderToolRoute(agent.Name, agent.Namespace, uid, r.Gateway, ToolRoutePrepared, "")
+		prepared := renderToolBindingRoute(agent, binding.HostPrefix, r.Gateway, ToolRoutePrepared, "")
 		if route.UID != tp.RouteUID || !route.DeletionTimestamp.IsZero() || route.Labels[LabelAgentUID] != uid ||
 			!reflect.DeepEqual(route.Spec, prepared.Spec) || CheckToolRouteStatus(&route, r.Gateway) != ToolRouteConverged {
 			return nil
@@ -207,7 +211,7 @@ func (r *AgentReconciler) publishToolForwarding(ctx context.Context, agent *assa
 			!reflect.DeepEqual(policy.Object["spec"], expected.Object["spec"]) || CheckToolPolicyStatus(policy, r.Gateway) != ToolPolicyConverged {
 			return nil
 		}
-		desired := RenderToolRoute(agent.Name, agent.Namespace, uid, r.Gateway, ToolRoutePublished, tp.BackendName)
+		desired := renderToolBindingRoute(agent, binding.HostPrefix, r.Gateway, ToolRoutePublished, tp.BackendName)
 		route.Spec = desired.Spec
 		if err := r.Update(ctx, &route); err != nil {
 			return err

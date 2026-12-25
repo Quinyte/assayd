@@ -250,6 +250,28 @@ reasons:
       The route goes on serving WITHOUT AUTHENTICATION while this stands. The
       condition says so; nothing closes the hole by withdrawing traffic.
 
+  - reason: AuthPolicyNotAsServed
+    state: >-
+      A served API-key Agent has no transaction in the slot, and its
+      `<agent>-auth` policy exists and does not digest to
+      `status.auth.appliedDigest` after the operator put back what it may: its
+      `assayd.dev` labels or its `spec` were changed, or another object took its
+      name. A pass that could not compare keeps the last report, and so does an
+      Agent edited from `runtime` to `external`, whose policy no pass reads.
+    operator: >-
+      Sets `PolicyApplyIncomplete=True` and `GovernanceSkipped=True`, withholds
+      `Ready`, phase `Degraded`. It does not delete the object, and changes only
+      one it may put back. It raises nothing where `ForeignTrafficPolicy` names the same object.
+    traffic: not-withdrawn
+    note: >-
+      The route MAY be serving without authentication; the comparison cannot
+      tell. The message says which way out applies. Delete the object where this
+      build renders the recorded digest, once no other failure stops a pass
+      before the `-auth` step. Do not delete it on its own where it does not,
+      because nothing would be written back, or where the message says that
+      something changes what the operator writes, such as a CRD default or an
+      admission webhook, because the next one would likely be changed too (design 34).
+
   - reason: AuthPolicyNotAttached
     state: >-
       A served `<agent>-auth` exists, carries the Agent's UID and renders to the
@@ -739,8 +761,8 @@ reasons:
       digests. The candidate is held, not deleted, until a new spec supersedes
       it or the suite's digest changes (design 16 Q2). Removing the gate
       promotes it (Q9).
-      Where the gateway is enabled and the Agent's `spec.tools` binding is
-      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      Where the gateway is enabled and any of the Agent's `spec.tools` bindings
+      is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy, and, while `status.activeRevision`
       is empty, with a second saying that this revision has no tool route during
@@ -784,8 +806,8 @@ reasons:
       serves, and goes `False/EvalFailed` where none does. A pair in `failed[]`
       is not evaluated again; the message says an edit to the suite gives a new
       pair, which the record does not hold.
-      Where the gateway is enabled and the Agent's `spec.tools` binding is
-      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      Where the gateway is enabled and any of the Agent's `spec.tools` bindings
+      is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy, and, while `status.activeRevision`
       is empty, with a second saying that this revision has no tool route during
@@ -816,8 +838,8 @@ reasons:
       and the score; from a `passed[]` entry it names the entry's suite digest
       and says `passed[]` keeps no score. It is set only when that record
       exists, never merely because the promotion branch ran.
-      Where the gateway is enabled and the Agent's `spec.tools` binding is
-      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      Where the gateway is enabled and any of the Agent's `spec.tools` bindings
+      is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy (design 36): a pass does not
       show that the revision works under the policy it now serves with.
@@ -920,8 +942,8 @@ reasons:
       it never says how many are done, so a case's record leaves the Agent
       reconciler's status write a no-op, and it does not say a case is being
       sent.
-      Where the gateway is enabled and the Agent's `spec.tools` binding is
-      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      Where the gateway is enabled and any of the Agent's `spec.tools` bindings
+      is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
       the message ends with a sentence saying that evals
       do not use a revision's own tool policy, and, while `status.activeRevision`
       is empty, with a second saying that this revision has no tool route during
@@ -1097,6 +1119,9 @@ reasons:
       foreign policy. A policy in a run namespace is the operator's to delete
       as well as to write (design 07 A11), so removing it is a break-glass
       delete as the operator's own identity, `kubectl --as` its ServiceAccount.
+      Do not delete a policy at the Agent's own `<agent>-auth` name unless the
+      message says to: after some upgrades and restores, under a refused
+      `Adopt`, and for an external Agent, nothing would be written back.
 
   - reason: GateDetectionUnwired
     state: >-
@@ -1856,12 +1881,23 @@ reasons:
 
   - reason: ToolBindingComplete
     state: >-
-      The tool binding has backendRef, allowedTools, and optionally rateLimitPerMinute,
-      and the route and policy are published and confirmed in live spec/status.
+      Every binding in `spec.tools` has backendRef, allowedTools, and optionally
+      rateLimitPerMinute, each one's route and policy are published with the
+      serving revision's content and confirmed in live spec/status, and no
+      publication record of a removed binding remains (design 35).
     operator: >-
       Sets `ToolPolicyApplied=True` with this reason. Does not change Ready,
       Degraded or A2A serving.
     traffic: not-withdrawn
+    note: >-
+      Every reason on `ToolPolicyApplied` is about one binding. With several,
+      the condition carries the reason of the first one that fails, the binding
+      without a `hostPrefix` before the others, and its message gives each
+      binding's state, with the only Backend that the host of one that is not
+      applied can reach. A withdrawal stops the failing binding only, unless the cause is
+      shared. A pass that stops before the tool steps leaves the condition as it
+      was, so compare its `observedGeneration` with the Agent's
+      `metadata.generation`.
 
   - reason: ToolBindingIncomplete
     state: >-
@@ -1909,7 +1945,8 @@ reasons:
 
   - reason: ToolHostnameTooLong
     state: >-
-      The tool hostname (<agent>.<namespace>.tools.<suffix>) exceeds 253 characters.
+      The tool hostname, <agent>.<namespace>.tools.<suffix> with the binding's
+      `hostPrefix` and a dot before it where it has one, exceeds 253 characters.
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
       Degraded or A2A serving. No route or policy is emitted.
@@ -1969,13 +2006,17 @@ reasons:
   - reason: ToolPolicyPending
     state: >-
       The tool route or policy has no current status yet — absent entry, missing
-      condition, or observedGeneration behind (design 30 A1.1).
+      condition, or observedGeneration behind (design 30 A1.1). Or the serving
+      revision does not have this binding: it was added after that revision, or
+      `spec.release` pins one from before it (design 35).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
       Degraded or A2A serving.
     traffic: not-withdrawn
     note: >-
-      This is the initial state before the route and policy converge.
+      This is the initial state before the route and policy converge. A
+      binding that the serving revision does not have is not served: if an
+      earlier revision had published it, its route is withdrawn.
 
   - reason: ToolPolicyRejected
     state: >-
@@ -2004,8 +2045,9 @@ reasons:
 
   - reason: ToolStatusNotKept
     state: >-
-      The Agent CRD is too old to keep status.toolPolicy, so the read-back
-      after persisting coordinates fails (design 30 A1.1).
+      The Agent CRD is too old to keep status.toolPolicy, or
+      status.toolPolicies for a binding with a `hostPrefix`, so the read-back
+      after persisting coordinates fails (design 30 A1.1, design 35).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not publish any
       tool route or policy. Does not change Ready, Degraded or A2A serving.

@@ -240,6 +240,7 @@ The chart's `gateway.managed: true`, together with `gateway.enabled: true` and t
 | `PolicyApplyIncomplete` | `AuthRecordNotKept` | The Agent CRD predates `status.auth` |
 | `PolicyApplyIncomplete` | `ServingRouteNotAccepted` | The Gateway reports `Accepted=False` or `ResolvedRefs=False` on the route at current generation |
 | `PolicyApplyIncomplete` | `AuthPolicyNotAttached` | Read the condition message—this can mean not attached, or attached but only partly valid |
+| `PolicyApplyIncomplete` | `AuthPolicyNotAsServed` | The Agent's own auth policy was changed or replaced and the operator may not put it back, so the route may be open without authentication. The message says which way out applies: **do not delete the policy unless it says to** |
 | `GovernanceSkipped` | `AuthVerifiedOnOneReplica` | One probe proves one gateway replica |
 | `GovernanceSkipped` | `AuthPolicyNotAttached` | Read the condition message for the specific cause |
 | `GatesSkipped` | `NoGatesDeclared` | The Agent has no `spec.gates` |
@@ -264,7 +265,7 @@ spec:
     # rateLimitPerMinute: 60    # optional
 ```
 
-The operator writes the tool route and policy for the serving revision, not the Backend. It publishes them only when the Backend is approved and `requiresApproval` is unset or false. A legacy binding with only a `name` is still accepted, but publishes no native route or policy. The agent calls the tool as [Calling an MCP tool](agent-contract.md#calling-an-mcp-tool) describes. The old 0.5.0 manual walkthrough is retired: its Gateway manifest does not admit the operator's tool routes.
+An Agent that needs several MCP servers has one binding for each: see [Several tool servers for one Agent](install.md#several-tool-servers-for-one-agent). The operator writes the tool route and policy for the serving revision, not the Backend. It publishes them only when the Backend is approved and `requiresApproval` is unset or false. A legacy binding with only a `name` is still accepted, but publishes no native route or policy. The agent calls the tool as [Calling an MCP tool](agent-contract.md#calling-an-mcp-tool) describes. The old 0.5.0 manual walkthrough is retired: its Gateway manifest does not admit the operator's tool routes.
 
 ### Tool calls are refused after setting `callerAuth`
 
@@ -276,6 +277,8 @@ The operator writes the tool route and policy for the serving revision, not the 
 | `403` | The token is valid but belongs to another ServiceAccount. Each Agent can use only its own tool host. |
 | `500` | The operator has withdrawn the tool route, which then has no backend. Read `ToolPolicyApplied` on the Agent. |
 | `404` | The operator has not made a tool route for this Agent, or the request names another host. Read `ToolPolicyApplied`, and send `ASSAYD_TOOL_HOST` as the `Host`. |
+
+An Agent with [several bindings](install.md#several-tool-servers-for-one-agent) has one host and one token for each. A `401` can also mean that it sent one binding's token to another's host. The message on `ToolPolicyApplied` gives each binding's state.
 
 Start with the condition:
 

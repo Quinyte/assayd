@@ -36,6 +36,9 @@ const (
 	toolTokenVolume   = "assayd-tool-token"
 	toolTokenMountDir = "/var/run/secrets/assayd.dev/tool-token"
 	toolTokenFileName = "token"
+	// The token of a binding with a hostPrefix is in this directory, under the
+	// hostPrefix. A hostPrefix may be "token", so it cannot sit beside the file.
+	toolTokenBindingsDir = "bindings"
 
 	// ToolTokenFile is the value of ASSAYD_TOOL_TOKEN_FILE.
 	ToolTokenFile = toolTokenMountDir + "/" + toolTokenFileName
@@ -56,7 +59,7 @@ type ToolCallerCheck struct {
 	ToolCallerKeySet
 	// Subject is the token subject of the Agent's own ServiceAccount.
 	Subject string
-	// Audience is the Agent's tool hostname.
+	// Audience is the tool hostname of the binding.
 	Audience string
 }
 
@@ -149,7 +152,7 @@ func (r *AgentReconciler) resolveToolCaller(agent *assaydv1alpha1.Agent, runNS s
 		check: &ToolCallerCheck{
 			ToolCallerKeySet: keys,
 			Subject:          "system:serviceaccount:" + runNS + ":" + account,
-			Audience:         ToolHostname(agent.Name, agent.Namespace, r.Gateway.HostnameSuffix),
+			Audience:         ToolBindingHostname(agent.Name, agent.Namespace, binding.HostPrefix, r.Gateway.HostnameSuffix),
 		},
 		report: report,
 	}, true
@@ -221,7 +224,7 @@ func (e *foreignServiceAccountError) Error() string {
 // The read is live: a cached one would need list and watch on every
 // ServiceAccount in the cluster.
 func (r *AgentReconciler) ensureToolCallerAccount(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string) error {
-	if r.injectedEnvFor(agent).ToolTokenFile == "" {
+	if len(r.injectedEnvFor(agent).toolTokens()) == 0 {
 		return nil
 	}
 	key := client.ObjectKey{Namespace: runNS, Name: ToolCallerAccountName(agent.Name)}
@@ -269,26 +272,42 @@ func (r *AgentReconciler) deleteToolCallerAccount(ctx context.Context, agent *as
 	return nil
 }
 
-// withToolToken makes a pod spec run as the Agent's own ServiceAccount and
-// mounts its tool token. Every defaulted field is set, because the pod spec is
-// compared exactly.
+// toolToken is one token the Agent's Pods get: whom it is made out to, and its
+// file under toolTokenMountDir.
+type toolToken struct{ audience, path string }
+
+// toolTokenPath is a binding's token file under toolTokenMountDir (design 35).
+func toolTokenPath(hostPrefix string) string {
+	if hostPrefix == "" {
+		return toolTokenFileName
+	}
+	return toolTokenBindingsDir + "/" + hostPrefix
+}
+
+// withToolTokens makes a pod spec run as the Agent's own ServiceAccount and
+// mounts its tool tokens, one per binding that sets callerAuth. Every defaulted
+// field is set, because the pod spec is compared exactly.
 //
 // The mode is 0644: the kubelet narrows it to 0600 and hands the file to the
 // container's user where runAsUser is set, and an image that names its own user
 // could not read a 0600 file.
-func withToolToken(spec *corev1.PodSpec, account, audience string) {
+func withToolTokens(spec *corev1.PodSpec, account string, tokens []toolToken) {
 	spec.ServiceAccountName = account
+	sources := make([]corev1.VolumeProjection, 0, len(tokens))
+	for _, token := range tokens {
+		sources = append(sources, corev1.VolumeProjection{
+			ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+				Audience:          token.audience,
+				ExpirationSeconds: ptr(ToolTokenLifetimeSeconds),
+				Path:              token.path,
+			},
+		})
+	}
 	spec.Volumes = append(spec.Volumes, corev1.Volume{
 		Name: toolTokenVolume,
 		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 			DefaultMode: ptr(int32(0o644)),
-			Sources: []corev1.VolumeProjection{{
-				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-					Audience:          audience,
-					ExpirationSeconds: ptr(ToolTokenLifetimeSeconds),
-					Path:              toolTokenFileName,
-				},
-			}},
+			Sources:     sources,
 		}},
 	})
 	spec.Containers[0].VolumeMounts = append(spec.Containers[0].VolumeMounts, corev1.VolumeMount{

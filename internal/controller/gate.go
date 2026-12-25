@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -138,8 +139,8 @@ const (
 )
 
 // evalToolNotice is what GatesPassed adds about tools, or "" where the
-// operator compiles no tool policy for this spec: the gateway is off, or the
-// binding is absent or incomplete (design 36 §2). It is computed from the
+// operator compiles no tool policy for this spec: the gateway is off, or no
+// binding is complete (design 36 §2). It is computed from the
 // spec, the gateway setting, status.activeRevision and, where that is empty,
 // the serving route, so it reads the same on every later pass and after a
 // restart. It says nothing of what one past run reached, because nothing
@@ -155,9 +156,10 @@ const (
 // would skip the evaluation and still give no tools (design 36 A1).
 func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alpha1.Agent,
 	activeRevision string) string {
-	binding := activeToolBinding(agent)
-	if !r.Gateway.Enabled || binding == nil || binding.BackendRef == nil ||
-		len(binding.AllowedTools) == 0 || binding.RequiresApproval {
+	complete := slices.ContainsFunc(agent.Spec.Tools, func(binding assaydv1alpha1.ToolBinding) bool {
+		return toolBindingComplete(&binding)
+	})
+	if !r.Gateway.Enabled || !complete {
 		return ""
 	}
 	if activeRevision != "" {
