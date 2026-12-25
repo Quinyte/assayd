@@ -99,6 +99,10 @@ type gateDecision struct {
 	reason      string
 	message     string
 	readyReason string
+	// toolNotice is evalToolNotice's text for the pass. It is kept apart from
+	// message because Ready reuses message, and the notice is GatesPassed's
+	// alone (design 36 §2).
+	toolNotice string
 }
 
 // report sets GatesPassed from a decision that holds and names a reason. The
@@ -108,10 +112,47 @@ type gateDecision struct {
 // a new Agent, or keep an earlier candidate's reason (design 16 §1.1). A
 // satisfied decision, or an unwired reconciler's, which carries no reason,
 // sets nothing.
+//
+// The three reasons that speak of a run, going on or failed, end with
+// toolNotice. The others name something that stops a run from starting or
+// going on, and say what to do about that instead.
 func (d gateDecision) report(c *conditionSet) {
-	if !d.satisfied && d.reason != "" {
-		c.set(assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, d.reason, d.message)
+	if d.satisfied || d.reason == "" {
+		return
 	}
+	message := d.message
+	switch d.reason {
+	case ReasonEvalRunning, ReasonEvalFailed, ReasonEvalPairAlreadyFailed:
+		message += d.toolNotice
+	}
+	c.set(assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, d.reason, message)
+}
+
+// Design 36 §2's two sentences, each with the full stop that ends the message
+// it follows.
+const (
+	evalToolNoticeText = ". Evals do not use a revision's own tool policy; through the tool route they " +
+		"reach at most the tools of the revision serving at the time, and none if none was"
+	firstRevisionToolNoticeText = ". No revision is serving, so this one has no tool route during its " +
+		"evals; if its suite needs a tool, publish it once without the gate, then add the gate"
+)
+
+// evalToolNotice is what GatesPassed adds about tools, or "" where the
+// operator compiles no tool policy for this spec: the gateway is off, or the
+// binding is absent or incomplete (design 36 §2). It is computed from the
+// spec, the gateway setting and status.activeRevision alone, so it reads the
+// same on every later pass and after a restart. It says nothing of what one
+// past run reached, because nothing records that.
+func (r *AgentReconciler) evalToolNotice(agent *assaydv1alpha1.Agent, activeRevision string) string {
+	binding := activeToolBinding(agent)
+	if !r.Gateway.Enabled || binding == nil || binding.BackendRef == nil ||
+		len(binding.AllowedTools) == 0 || binding.RequiresApproval {
+		return ""
+	}
+	if activeRevision == "" {
+		return evalToolNoticeText + firstRevisionToolNoticeText
+	}
+	return evalToolNoticeText
 }
 
 // gateInput is everything decideGate reads, gathered by the reconciler.

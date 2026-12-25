@@ -838,6 +838,25 @@ For an existing Backend, read the current token with the helper above and update
 
 **Re-attestation:** if the admission binding is recreated (deleted and re-created), or if the operator observes its authority has lapsed, every existing approval is invalidated. Backends must be re-labelled with the new token. The operator reports `ToolBackendNotReattested` for Backends whose label does not match the current token.
 
+## Evals and tools
+
+**An eval does not use the tool policy of the revision it tests.** An Agent has one tool route, and it follows the serving revision ([design 36](designs/36-evals-under-candidate-tool-policy.md)):
+
+| Revision under test | Tools it reaches through the tool route during its evals |
+|---|---|
+| The Agent's **first** revision, with a gate | **None.** The route is published only after the gate passes |
+| A later revision | At most those of the revision serving at the time: its allowlist and its Backend |
+
+So a pass does not show that a new allowlist, Backend or caller token works. A case that needs a tool the serving revision lacks fails, whatever the new revision allows.
+
+**If a first revision's suite needs a tool, publish it once without the gate:**
+
+1. Apply the Agent with its `spec.tools` binding and no `spec.gates`. **This revision serves without an evaluation**, and reports `GatesSkipped=True/NoGatesDeclared`.
+2. Wait for `ToolPolicyApplied=True`.
+3. Add `spec.gates`. The serving revision keeps serving and is not evaluated: it reports `GatesPassed=False/ActiveRevisionNotEvaluated`. The next revision is held until it passes, with these tools.
+
+From the release after 0.8.0, `GatesPassed` says this for an Agent with the gateway enabled and a complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`.
+
 ## Checking who calls a tool
 
 By default, any Pod that reaches the gateway and knows an Agent's tool host gets that Agent's tools. `callerAuth` makes the Agent the only caller the gateway accepts on its own tool route ([design 32](designs/32-tool-caller-identity.md), [#81](https://github.com/Quinyte/assayd/issues/81)). It is off unless an Agent asks for it, and **it is not in chart 0.8.0**: it needs a build from this repository, or the release after 0.8.0.
