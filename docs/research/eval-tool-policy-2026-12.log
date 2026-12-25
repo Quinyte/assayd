@@ -45,4 +45,5 @@ no route                                                       '404' ok
 route, no backend                                              '500' ok
 route with its backend                                         '406 client must accept text/event-stream'
 the same with the caller check                                 '401 authentication failed'
+caller check, and no backend                                   '401 authentication failed'
 three GETs, then a tool call, one call allowed                 'ran' ok

@@ -6,7 +6,7 @@ Two questions, asked before design 36 relies on the answers ([#317](https://gith
 - **assayd:** main at `185ee1a`
 - **agentgateway:** the `agentgateway-linux-amd64` binary from the v1.8.1 GitHub release. Its SHA-256 matches the published checksum (`69ed119d…b191`).
 - **MCP server:** `test/mcpserver`, tools `echo_text` and `delete_everything`.
-- **Raw output:** [`eval-tool-policy-2026-12.log`](eval-tool-policy-2026-12.log). `ok` marks a row that gave the answer written beside it in the script. For four rows of P1 to P3 that answer was corrected after a first run: the gateway refuses a tool with 400 and answers a throttled call with 200 and a message, and the script had expected other codes. The rows without `ok` had no expected answer. The log is from the last of three runs; an earlier one put the revision straight in front of the serving host and gave the same answers.
+- **Raw output:** [`eval-tool-policy-2026-12.log`](eval-tool-policy-2026-12.log). `ok` marks a row that gave the answer written beside it in the script. For four rows of P1 to P3 that answer was corrected after a first run: the gateway refuses a tool with 400 and answers a throttled call with 200 and a message, and the script had expected other codes. The rows without `ok` had no expected answer. The log is from the last of three runs, except E8, which was run again with one more row. An earlier one put the revision straight in front of the serving host and gave the same answers.
 
 **Scope.** T1 ran the operator's two controllers against a real API server (envtest, Kubernetes 1.36.2). There was no kubelet and no gateway: the test wrote the Deployment status, the route status and the policy status, and a stub answered the eval's message. P1 to P6 ran the gateway's proxy from a config file, with no agentgateway controller, no Kubernetes and token keys made for the test. So nothing here shows how the controller turns two `AgentgatewayPolicy` objects into those rules, how long a new route takes to reach the proxy after its status converges, or a real agent calling a tool during an eval. One proxy.
 
@@ -32,7 +32,7 @@ The serving host's route allows `echo_text`. The candidate's route, on `f54a1fbe
 | serving | `echo_text` | ran | refused (400) |
 | candidate | `delete_everything` | ran | refused (400) |
 
-With no candidate route, the candidate host answers 404. A 252-character host in the longest form design 36 allows was routed.
+With no candidate route, the candidate host answers 404. A 252-character host in design 36's form was routed; the limit is 253.
 
 ## P2: the caller check, with one audience per host
 
@@ -75,5 +75,6 @@ One plain `GET` to the candidate host, with no session, no token and no event-st
 | published, backend withdrawn | 500 |
 | published | 406 |
 | published, with the caller check | 401 |
+| backend withdrawn, with the caller check | 401 |
 
-Three of these spent nothing from an allowance of one call. The answers come from the one proxy that was asked. Whether the MCP server sees the request was not recorded.
+So with the caller check on, the answer does not tell a route that forwards from one that does not, and design 36 does not use it. The last row was added after the design's first review. Three requests to a published route spent nothing from an allowance of one call. The answers come from the one proxy that was asked. Whether the MCP server sees the request was not recorded.
