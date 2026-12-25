@@ -739,6 +739,15 @@ reasons:
       digests. The candidate is held, not deleted, until a new spec supersedes
       it or the suite's digest changes (design 16 Q2). Removing the gate
       promotes it (Q9).
+      Where the gateway is enabled and the Agent's `spec.tools` binding is
+      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      the message ends with a sentence saying that evals
+      do not use a revision's own tool policy, and, while `status.activeRevision`
+      is empty, with a second saying that this revision has no tool route during
+      its evals and how to publish it unevaluated first (design 36). Neither is
+      there where `status.activeRevision` is empty but the serving route exists,
+      as after a lost status, or cannot be read. The second is also left out
+      where the A2A route's auth does not compile. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -775,6 +784,15 @@ reasons:
       serves, and goes `False/EvalFailed` where none does. A pair in `failed[]`
       is not evaluated again; the message says an edit to the suite gives a new
       pair, which the record does not hold.
+      Where the gateway is enabled and the Agent's `spec.tools` binding is
+      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      the message ends with a sentence saying that evals
+      do not use a revision's own tool policy, and, while `status.activeRevision`
+      is empty, with a second saying that this revision has no tool route during
+      its evals and how to publish it unevaluated first (design 36). Neither is
+      there where `status.activeRevision` is empty but the serving route exists,
+      as after a lost status, or cannot be read. The second is also left out
+      where the A2A route's auth does not compile. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -798,6 +816,11 @@ reasons:
       and the score; from a `passed[]` entry it names the entry's suite digest
       and says `passed[]` keeps no score. It is set only when that record
       exists, never merely because the promotion branch ran.
+      Where the gateway is enabled and the Agent's `spec.tools` binding is
+      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      the message ends with a sentence saying that evals
+      do not use a revision's own tool policy (design 36): a pass does not
+      show that the revision works under the policy it now serves with.
     traffic: not-withdrawn
 
   - reason: EvalPaused
@@ -897,6 +920,15 @@ reasons:
       it never says how many are done, so a case's record leaves the Agent
       reconciler's status write a no-op, and it does not say a case is being
       sent.
+      Where the gateway is enabled and the Agent's `spec.tools` binding is
+      complete (`backendRef`, `allowedTools`, no `requiresApproval`),
+      the message ends with a sentence saying that evals
+      do not use a revision's own tool policy, and, while `status.activeRevision`
+      is empty, with a second saying that this revision has no tool route during
+      its evals and how to publish it unevaluated first (design 36). Neither is
+      there where `status.activeRevision` is empty but the serving route exists,
+      as after a lost status, or cannot be read. The second is also left out
+      where the A2A route's auth does not compile. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       A candidate whose address the eval controller cannot derive reads
