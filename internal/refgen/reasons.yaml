@@ -1850,6 +1850,31 @@ reasons:
       Degraded or A2A serving. No route or policy is emitted.
     traffic: not-withdrawn
 
+  - reason: ToolCallerKeysUnavailable
+    state: >-
+      The serving revision sets `callerAuth`, and the operator has never read a
+      usable token issuer and key set from the API server, nor found them in a
+      tool policy it recorded for this Agent (design 32).
+    operator: >-
+      Sets `ToolPolicyApplied=False` with this reason. Withdraws a tool route
+      published without the check, and publishes none. Looks again as soon as
+      the keys are read, which is tried every 60 seconds; the operator logs carry
+      the error. Does not change Ready, Degraded or A2A serving.
+    traffic: withdrawn
+
+  - reason: ToolCallerServiceAccountNotOwned
+    state: >-
+      A ServiceAccount named `assayd-agent-<Agent name>` exists in the run
+      namespace without this Agent's UID label, so the operator did not create it
+      for this Agent (design 32).
+    operator: >-
+      Never adopts, changes or deletes it. Sets `Ready=False` and
+      `Degraded=True` with this reason and phase `Degraded`, does not create the
+      revision's Deployment, returns before the gateway step, and re-checks after
+      `RefusedServiceRecheck` (one minute). It stands until someone deletes the
+      ServiceAccount or the binding drops `callerAuth`.
+    traffic: not-withdrawn
+
   - reason: ToolHostnameTooLong
     state: >-
       The tool hostname (<agent>.<namespace>.tools.<suffix>) exceeds 253 characters.
@@ -1890,7 +1915,10 @@ reasons:
   - reason: ToolPolicyOverridden
     state: >-
       A foreign policy with a local rate limiter targets the managed route or
-      the Gateway/tools listener (design 30 limiter override detection).
+      the Gateway/tools listener (design 30 limiter override detection). Or the
+      serving revision sets `callerAuth`, and an HTTP authorization policy with
+      `inheritance: Override` targets one of the three, so it can remove the
+      check on who calls (design 32).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason, naming the overriding
       policy. Withdraws the tool route. Does not change Ready, Degraded or
@@ -2012,7 +2040,8 @@ reasons:
   - reason: WorkloadRejected
     state: >-
       The API server answered this operator's create or update of the Deployment
-      it rendered for a revision with a status error that is not on the
+      it rendered for a revision, or its create of the ServiceAccount that
+      Deployment runs as (design 32), with a status error that is not on the
       transient list `ServiceRejected` names. That is an Invalid render, a
       Forbidden from an admission policy or webhook over `deployments`, and
       equally an RBAC Forbidden or an Unauthorized on the write. A refused READ

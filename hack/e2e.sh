@@ -624,8 +624,9 @@ EOF
 fi
 
 echo "==> running e2e suite"
-# The suite took 962 to 1001 seconds in CI before the ADK example was added.
-ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 30m -v ${E2E_RUN:+-run "${E2E_RUN}"}
+# 40 minutes: design 32's rows wait out a ten-minute token, the shortest the API
+# server gives, plus the gateway's 60-second allowance.
+ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 40m -v ${E2E_RUN:+-run "${E2E_RUN}"}
 
 # The direct-Service tests require the ordinary opt-out tier. Test ingress
 # afterwards, on a disposable cluster: the policy is retained when disabled.
@@ -658,5 +659,19 @@ if [ "${DISTRO}" = "k3d" ] && [ "${ASSAYD_E2E_GATEWAY:-1}" = "1" ] &&
     kubectl -n "${OPERATOR_NS}" rollout status deployment/assayd-agent-operator --timeout=5m
     ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE=enforced \
       go test ./test/e2e/... -count=1 -timeout 10m -v -run '^TestTheGatewayIsTheOnlyWayIn$'
+  fi
+fi
+
+# Design 32 C7: change the key the cluster signs service account tokens with,
+# under an Agent whose tools check them. It restarts the node twice, so it is
+# last, and only on a cluster nobody else is using.
+if [ "${DISTRO}" = "k3d" ] && [ "${ASSAYD_E2E_GATEWAY:-1}" = "1" ] &&
+   { [ -z "${E2E_RUN:-}" ] || [[ TestAnOptedInAgentSurvivesATokenKeyChange =~ ${E2E_RUN} ]]; }; then
+  if [ "${CLUSTER_IS_OURS}" != "1" ] && [ "${ASSAYD_E2E_DISPOSABLE_CLUSTER:-0}" != "1" ]; then
+    echo "==> a changed token key UNVERIFIED: unset CLUSTER to run it on a disposable k3d cluster"
+  else
+    echo "==> changing the cluster's service account signing key under an opted-in Agent"
+    ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= ASSAYD_E2E_KEY_ROTATION_NODE="k3d-${CLUSTER}-server-0" \
+      go test ./test/e2e/... -count=1 -timeout 25m -v -run '^TestAnOptedInAgentSurvivesATokenKeyChange$'
   fi
 fi

@@ -233,3 +233,26 @@ spec:
 ```
 
 The operator writes the tool route and policy for the serving revision, not the Backend. It publishes them only when the Backend is approved and `requiresApproval` is unset or false. A legacy binding with only a `name` is still accepted, but publishes no native route or policy. The agent calls the tool as [Calling an MCP tool](agent-contract.md#calling-an-mcp-tool) describes. The old 0.5.0 manual walkthrough is retired: its Gateway manifest does not admit the operator's tool routes.
+
+### Tool calls are refused after setting `callerAuth`
+
+[Checking who calls a tool](install.md#checking-who-calls-a-tool) describes the setup. It is not in chart 0.8.0.
+
+| What the agent gets | Likely cause |
+|---|---|
+| `401` | No token, an expired one, or one for another audience. The agent must read `ASSAYD_TOOL_TOKEN_FILE` for each request and send `Authorization: Bearer <token>`. If the variable is missing from the Pod, check that the chart sets `gateway.url`. |
+| `403` | The token is valid but belongs to another ServiceAccount. Each Agent can use only its own tool host. |
+| `500` | The operator has withdrawn the tool route, which then has no backend. Read `ToolPolicyApplied` on the Agent. |
+| `404` | The operator has not made a tool route for this Agent, or the request names another host. Read `ToolPolicyApplied`, and send `ASSAYD_TOOL_HOST` as the `Host`. |
+
+Start with the condition:
+
+```bash
+kubectl -n "${NS:?}" get agent "${AGENT:?}" \
+  -o jsonpath='{range .status.conditions[?(@.type=="ToolPolicyApplied")]}{.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+- **The message says `the caller is not checked`** although you set the field: first check that the revision with the field is the one serving. The message describes the serving revision, so it stays while the new one waits for its evals, or while `spec.release` pins an older one. If it is serving, look for `callerAuth` in `kubectl get agent -o yaml`. If it is gone, the API server has the older Agent CRD and dropped it. Apply the CRDs, then set the field again.
+- **`ToolCallerKeysUnavailable`:** the operator has not read the cluster's token issuer and public keys yet. If it lasts more than a minute, the operator's logs carry the error. Check that the operator's ClusterRole still allows `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`.
+- **`ToolPolicyOverridden`:** another `AgentgatewayPolicy` on the Gateway, its `tools` listener or this route sets `strategy.inheritance: Override` with an authorization rule, which can remove the check. Remove it or change it to the default inheritance.
+- **`Ready=False` with `ToolCallerServiceAccountNotOwned`:** a ServiceAccount named `assayd-agent-<name>` was already in the run namespace. The operator does not take it over. Check who made it, delete it, and the operator makes its own within a minute.

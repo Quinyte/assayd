@@ -304,7 +304,25 @@ type ToolBinding struct {
 	// gateway consumes (design 22).
 	// +optional
 	RequiresApproval bool `json:"requiresApproval,omitempty"`
+
+	// CallerAuth makes the gateway check who calls these tools. Unset, any Pod
+	// that reaches the gateway and knows this Agent's tool host may call them.
+	// With ServiceAccountToken, the Agent runs as a ServiceAccount of its own,
+	// and its tool route refuses every call that does not carry that
+	// ServiceAccount's token. The agent must send the token in the file named by
+	// ASSAYD_TOOL_TOKEN_FILE, read again for each request; an agent that does
+	// not loses its tools (design 32).
+	// +optional
+	CallerAuth ToolCallerAuth `json:"callerAuth,omitempty"`
 }
+
+// ToolCallerAuth is how a tool binding's caller proves who it is.
+// +kubebuilder:validation:Enum=ServiceAccountToken
+type ToolCallerAuth string
+
+// ToolCallerServiceAccountToken: a Kubernetes service account token made out to
+// the Agent's own tool host.
+const ToolCallerServiceAccountToken ToolCallerAuth = "ServiceAccountToken"
 
 // ToolBackendRef names an AgentgatewayBackend in the Gateway namespace.
 type ToolBackendRef struct {

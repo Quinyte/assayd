@@ -43,8 +43,10 @@ type datedClaim struct {
 // ADR-0034 Amendment 7) and A89 (2026-09-28, implementing D8's (R1); ADR-0034
 // Amendment 7 carries an italic note and no new amendment), and 16's first
 // slice (ADR-0024 Amendment 1, 2026-09-14), design 30's first slice, which is
-// the whole of design 30 (ADR-0036 Amendment 1, 2026-12-07), and design 33's first
-// slice, which is the whole of design 33 (ADR-0036 Amendment 2, 2026-12-24). Every other design number,
+// the whole of design 30 (ADR-0036 Amendment 1, 2026-12-07), design 33's first
+// slice, which is the whole of design 33 (ADR-0036 Amendment 2, 2026-12-24), and
+// design 32's first slice, which is the whole of design 32 (ADR-0036 Amendment 3,
+// 2026-12-24). Every other design number,
 // including one that does not exist yet, is not approved.
 //
 // Changing this table is recording a human decision. Do it only in the change
@@ -61,6 +63,7 @@ var humanApprovedParts = []grant{
 	{"03", "A86", "2026-09-24"},         // design 03 §11 A86, with D6 answered K1; ADR-0034 Amendment 7
 	{"03", "A89", "2026-09-28"},         // design 03 §11 A89, implementing D8's (R1); a note in ADR-0034 Amendment 7
 	{"30", "first slice", "2026-12-07"}, // design 30, the whole document as its first slice; ADR-0036 Amendment 1
+	{"32", "first slice", "2026-12-24"}, // design 32, the whole document as its first slice; ADR-0036 Amendment 3
 	{"33", "first slice", "2026-12-24"}, // design 33, the whole document as its first slice; ADR-0036 Amendment 2
 }
 

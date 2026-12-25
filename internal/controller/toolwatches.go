@@ -12,6 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -23,7 +24,8 @@ import (
 
 // Design 30 §Watches: tool policy watches.
 //
-// Four watches enqueue Agents whose tool policy may need to change:
+// Four watches, and design 32's key reader, enqueue Agents whose tool policy may
+// need to change:
 // (a) AgentgatewayBackends in the Gateway namespace → Agents whose active binding
 //     names the Backend, or whose status.toolPolicy.backendName names it.
 // (b) ConfigMap/<operator-ns>/assayd-tool-attestation → every Agent with a tool
@@ -32,6 +34,8 @@ import (
 // (d) AgentgatewayPolicies in the Gateway namespace → Agents with published tool
 //     routes or active tool bindings, so that foreign limiter policies trigger
 //     live conflict detection (design 30's "Limiter override detection").
+// (e) the cluster's token issuer and keys → every Agent with a tool binding or a
+//     published tool route (design 32).
 //
 // Watch (d) is DISTINCT from gatewaywiring.go's policy watch, which filters to
 // Agent-labelled policies and maps by those labels. A foreign limiter policy —
@@ -173,7 +177,7 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		return nil, err
 	}
 
-	return []source.Source{
+	sources := []source.Source{
 		// (a) Backend changes → Agents that name the Backend
 		source.Kind[client.Object](backendCache, NewAgentgatewayBackend(),
 			handler.EnqueueRequestsFromMapFunc(r.backendToAgents)),
@@ -186,7 +190,17 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		// (d) Policy changes → Agents with published tool routes or active bindings
 		source.Kind[client.Object](policyCache, NewAgentgatewayPolicy(),
 			handler.EnqueueRequestsFromMapFunc(r.foreignPolicyToAgents)),
-	}, nil
+	}
+	// (e) Token issuer or key changes → all Agents with tool bindings (design 32)
+	if keys, ok := r.ToolCallerKeys.(interface {
+		Changed() <-chan event.GenericEvent
+	}); ok {
+		sources = append(sources, source.Channel(keys.Changed(),
+			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+				return r.toolAgents(ctx, "token key change")
+			})))
+	}
+	return sources, nil
 }
 
 // backendToAgents maps a Backend change to Agents that reference it.
@@ -216,11 +230,14 @@ func (r *AgentReconciler) attestationToAgents(ctx context.Context, cm *corev1.Co
 	if cm.Name != ToolAttestationConfigMap || cm.Namespace != r.OperatorNamespace {
 		return nil
 	}
+	return r.toolAgents(ctx, "attestation change")
+}
 
-	// List all Agents with tool bindings or published tool routes.
+// toolAgents lists the Agents with a tool binding or a published tool route.
+func (r *AgentReconciler) toolAgents(ctx context.Context, why string) []reconcile.Request {
 	var agents assaydv1alpha1.AgentList
 	if err := r.List(ctx, &agents); err != nil {
-		log.FromContext(ctx).Error(err, "list Agents for attestation change")
+		log.FromContext(ctx).Error(err, "list Agents for "+why)
 		return nil
 	}
 
@@ -279,7 +296,8 @@ func (r *AgentReconciler) foreignPolicyToAgents(ctx context.Context, o client.Ob
 	// Labels do not prove a policy is managed. Filter by the features the
 	// tool conflict check actually reads, including foreign labelled objects.
 	policy, ok := o.(*unstructured.Unstructured)
-	if !ok || (!hasLocalRateLimit(policy) && !hasMCPAuthorization(policy)) {
+	if !ok || (!hasLocalRateLimit(policy) && !hasMCPAuthorization(policy) &&
+		!hasTraffic(policy, "authorization") && !hasTraffic(policy, "jwtAuthentication")) {
 		return nil
 	}
 

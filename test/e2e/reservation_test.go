@@ -72,7 +72,20 @@ func intruderClient(t *testing.T, ctx context.Context, ns string) client.Client 
 	if err != nil {
 		t.Fatalf("impersonating %s: %v", user, err)
 	}
-	return c
+	// A grant takes effect when the authorizer has seen the binding, not when
+	// the create returns. A write before then is refused by RBAC, which is not
+	// admission's refusal, so wait for it.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "create", Namespace: ns}}}
+		err := c.Create(ctx, review)
+		if err == nil && review.Status.Allowed {
+			return c
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s was granted configmaps in %s and never allowed to create one: %v", user, ns, err)
+		}
+	}
 }
 
 // ensureRunNamespace makes sure assayd-e2e's run namespace exists, by giving
