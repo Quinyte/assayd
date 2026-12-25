@@ -79,9 +79,13 @@ const (
 	ReasonAuthLockUnverified        = "AuthLockUnverified"
 	ReasonAuthPolicyMissing         = "AuthPolicyMissing"
 	ReasonForeignTrafficPolicy      = "ForeignTrafficPolicy"
-	ReasonPolicyWriteFailed         = "PolicyWriteFailed"
-	ReasonAuthTargetUnrenderable    = "AuthTargetUnrenderable"
-	ReasonAuthRecordNotKept         = "AuthRecordNotKept"
+	// AuthPolicyNotAsServed: a served API-key Agent's <agent>-auth exists and
+	// is not the object status.auth.appliedDigest records, and the operator may
+	// not put it back (design 34). A GovernanceSkipped reason too.
+	ReasonAuthPolicyNotAsServed  = "AuthPolicyNotAsServed"
+	ReasonPolicyWriteFailed      = "PolicyWriteFailed"
+	ReasonAuthTargetUnrenderable = "AuthTargetUnrenderable"
+	ReasonAuthRecordNotKept      = "AuthRecordNotKept"
 	// GatewayAuthPolicy: a Create or Lock holds at ProbingAfter while
 	// something on the assayd Gateway could answer the probe; and, on
 	// GovernanceSkipped and PolicyApplyIncomplete, a served API-key Agent
@@ -173,6 +177,9 @@ type gatewayOutcome struct {
 	// selector from: reassertServedPolicy's second return, under §3.2's UID
 	// guard ALONE, never the digest guard (authkeysource.go).
 	keyPolicy keySourcePolicy
+	// asServed is design 34's comparison of the served `<agent>-auth` with
+	// status.auth.appliedDigest, after any re-assert this pass made.
+	asServed servedComparison
 }
 
 // authDesire is what the current spec's -auth compiles to, and whether any
@@ -361,6 +368,9 @@ func (r *AgentReconciler) reconcileGateway(ctx context.Context, agent *assaydv1a
 	if err == nil {
 		reportForeign(agent, runNS, status, conds, &out)
 	}
+	// After reportForeign, whose report of this same object stands alone, and
+	// before every report this one outranks. It runs on an errored pass too.
+	r.reportNotAsServed(agent, runNS, status, conds, &out, err)
 	if err == nil || transientRouteWrite(err) {
 		// It only reads, so a lost race does not stop it: W1 must not clear
 		// for a pass (A75).
@@ -420,7 +430,7 @@ func (r *AgentReconciler) reportAboveServed(ctx context.Context, agent *assaydv1
 	if auth.Mode == string(compiler.AuthModeAPIKey) && len(above.widening) > 0 {
 		msg := above.wideningMessage(r.Gateway)
 		if c, ok := conds.get(assaydv1alpha1.CondGovernanceSkipped); ok && c.Status == metav1.ConditionTrue &&
-			c.Reason == ReasonForeignTrafficPolicy {
+			(c.Reason == ReasonForeignTrafficPolicy || c.Reason == ReasonAuthPolicyNotAsServed) {
 			conds.set(assaydv1alpha1.CondGovernanceSkipped, metav1.ConditionTrue, c.Reason,
 				c.Message+" | "+ReasonGatewayAuthPolicy+": "+msg)
 		} else {
@@ -432,6 +442,10 @@ func (r *AgentReconciler) reportAboveServed(ctx context.Context, agent *assaydv1
 		return
 	}
 	if auth.Mode == string(compiler.AuthModeAPIKey) && above.unlisted {
+		if c, ok := conds.get(assaydv1alpha1.CondGovernanceSkipped); ok && c.Reason == ReasonAuthPolicyNotAsServed {
+			noteGovernance(conds, ReasonGatewayAuthPolicy+": "+above.unlistedMessage())
+			return
+		}
 		conds.set(assaydv1alpha1.CondGovernanceSkipped, metav1.ConditionTrue, ReasonGatewayAuthPolicy,
 			above.unlistedMessage())
 		return
@@ -477,21 +491,7 @@ func (r *AgentReconciler) seedStoredAbove(agent *assaydv1alpha1.Agent, status *a
 			conds.carry(carried(c))
 		}
 	}
-	// A ForeignTrafficPolicy, which only the -auth step detects too, is
-	// carried the same way: its GovernanceSkipped, which assessGovernance has
-	// just overwritten, and its PolicyApplyIncomplete, where W1 or a hold
-	// beside it is stored under its reason.
-	for _, t := range []assaydv1alpha1.ConditionType{assaydv1alpha1.CondGovernanceSkipped,
-		assaydv1alpha1.CondPolicyApplyIncomplete} {
-		c := meta.FindStatusCondition(agent.Status.Conditions, string(t))
-		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonForeignTrafficPolicy {
-			continue
-		}
-		if _, set := conds.get(t); set && t == assaydv1alpha1.CondPolicyApplyIncomplete {
-			continue
-		}
-		conds.carry(carried(*c))
-	}
+	r.seedForeign(agent, status, conds)
 	// A80's two reasons, in a block of their own rather than an addition to
 	// the W1 block below: that block returns unless status.auth.mode is apikey
 	// AND no transaction is in the slot, which excludes a served `auth: none`
@@ -511,7 +511,8 @@ func (r *AgentReconciler) seedStoredAbove(agent *assaydv1alpha1.Agent, status *a
 			conds.carry(carried(*c))
 		}
 	}
-	if auth := status.Auth; auth == nil || auth.Mode != string(compiler.AuthModeAPIKey) || auth.Transaction != nil {
+	r.seedNotAsServed(agent, status, conds)
+	if !servesAPIKeyIdle(status) {
 		return
 	}
 	gs := meta.FindStatusCondition(agent.Status.Conditions, string(assaydv1alpha1.CondGovernanceSkipped))
@@ -524,6 +525,30 @@ func (r *AgentReconciler) seedStoredAbove(agent *assaydv1alpha1.Agent, status *a
 		if _, ok := conds.get(assaydv1alpha1.CondPolicyApplyIncomplete); !ok {
 			conds.carry(carried(*c))
 		}
+	}
+}
+
+// seedForeign carries a ForeignTrafficPolicy, which only the -auth step detects:
+// its GovernanceSkipped, which assessGovernance has just overwritten, and its
+// PolicyApplyIncomplete, where W1 or a hold beside it is stored under its reason.
+// The advice is rebuilt, because it can have turned since it was stored.
+func (r *AgentReconciler) seedForeign(agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentStatus,
+	conds *conditionSet) {
+	if !r.Gateway.Enabled {
+		return
+	}
+	for _, t := range []assaydv1alpha1.ConditionType{assaydv1alpha1.CondGovernanceSkipped,
+		assaydv1alpha1.CondPolicyApplyIncomplete} {
+		c := meta.FindStatusCondition(agent.Status.Conditions, string(t))
+		if c == nil || c.Status != metav1.ConditionTrue || c.Reason != ReasonForeignTrafficPolicy {
+			continue
+		}
+		if _, set := conds.get(t); set && t == assaydv1alpha1.CondPolicyApplyIncomplete {
+			continue
+		}
+		held := carried(*c)
+		held.Message = rebuiltForeign(held.Message, agent, RunNamespaceName(agent.Namespace), status)
+		conds.carry(held)
 	}
 }
 
@@ -544,7 +569,7 @@ const carriedNote = " | carried as the last pass that derived it stored it — f
 func carriedReason(reason string) bool {
 	return reason == ReasonGatewayAuthPolicy || reason == ReasonForeignTrafficPolicy ||
 		reason == ReasonServingRouteNotAccepted || reason == ReasonAuthPolicyNotAttached ||
-		reason == ReasonAPIKeySourceEmpty
+		reason == ReasonAPIKeySourceEmpty || reason == ReasonAuthPolicyNotAsServed
 }
 
 // a80Carried is the predicate of seedStoredAbove's A80 block: A80's two
@@ -554,8 +579,8 @@ func carriedReason(reason string) bool {
 // by the -auth step on the way in — and that is the direction that fails
 // silently: a reason seeded and not withdrawn survives the pass that
 // re-derives it and never clears. It does NOT enforce the converse, and must
-// not: GatewayAuthPolicy and ForeignTrafficPolicy are withdrawn too and are
-// seeded by their own blocks above. The conjunction therefore reduces to the
+// not: GatewayAuthPolicy, ForeignTrafficPolicy and AuthPolicyNotAsServed are
+// withdrawn too and are seeded by their own blocks. The conjunction therefore reduces to the
 // disjunction today, and it is written this way so that dropping a reason from
 // carriedReason drops it from the seed as well rather than splitting the two
 // lists. TestSeedAndWithdrawAreTheSameSet is the pin.
@@ -609,8 +634,13 @@ func heldAbove(conds *conditionSet) bool {
 // Gateway-level policy may widen the route, a refused route reaches nothing,
 // a policy the Gateway reports broken may not be enforcing — and none of them
 // depends on the key source, so each outranks it.
-var incompleteOrder = []string{ReasonAuthPolicyMissing, ReasonForeignTrafficPolicy, ReasonGatewayAuthPolicy,
-	ReasonServingRouteNotAccepted, ReasonAuthPolicyNotAttached, ReasonAPIKeySourceEmpty}
+//
+// Design 34's AuthPolicyNotAsServed comes just before ForeignTrafficPolicy, so
+// that it leads every reason it can stand beside: the Agent's own policy is not
+// the one that was served, whatever else targets the route. It never stands
+// beside AuthPolicyMissing, which needs that policy to be absent.
+var incompleteOrder = []string{ReasonAuthPolicyMissing, ReasonAuthPolicyNotAsServed, ReasonForeignTrafficPolicy,
+	ReasonGatewayAuthPolicy, ReasonServingRouteNotAccepted, ReasonAuthPolicyNotAttached, ReasonAPIKeySourceEmpty}
 
 func incompleteRank(reason string) int {
 	for i, r := range incompleteOrder {
@@ -647,6 +677,79 @@ func withholdInOrder(out *gatewayOutcome, reason, msg string) {
 	}
 }
 
+// onlyAtTheAuthStep qualifies every advice to delete a policy at this Agent's
+// own -auth name. A pass that stops earlier, on a pin or a run namespace, for as
+// long as its cause lasts, writes nothing back, and a report can stand over such
+// passes.
+const onlyAtTheAuthStep = "Only a pass that reaches the -auth step writes it, so fix any other failure " +
+	"this Agent reports before deleting anything"
+
+// foreignHeadEnd ends the part of a ForeignTrafficPolicy message that says what
+// was found. The advice follows it. v0.8.0 stored the same words, so the first
+// pass after an upgrade can replace the advice of a message it carries.
+const foreignHeadEnd = "by name and label. "
+
+// foreignAdvice is what a ForeignTrafficPolicy report tells its reader to do,
+// which turns on whether deleting a policy at this Agent's own -auth name makes
+// the operator write its own there (issue #365).
+func foreignAdvice(agent *assaydv1alpha1.Agent, runNS string, status *assaydv1alpha1.AgentStatus, atOwnName bool) string {
+	const remove = "Remove it (design 03 §3.2)"
+	if !atOwnName {
+		return remove
+	}
+	name, _ := compiler.AuthPolicyName(agent.Name)
+	own := fmt.Sprintf(". %s/%s sits at this Agent's own -auth name and does not carry its UID, so it is "+
+		"not re-asserted. ", runNS, name)
+	keep := func(why string) string {
+		return "Remove any that is not at this Agent's own -auth name (design 03 §3.2)" + own +
+			"Do not delete it on its own: " + why + ". Delete the Agent, then that policy, then create the " +
+			"Agent again. This is an outage"
+	}
+	tx := authTransaction(status)
+	// What would be written back is the transaction's target while one is in the
+	// slot, and otherwise the Lock's, which is the digest on record.
+	written := func() string {
+		if tx != nil {
+			return tx.TargetDigest
+		}
+		return status.Auth.AppliedDigest
+	}
+	switch {
+	case tx != nil && tx.Kind == TxAdopt:
+		return keep("the operator writes no policy while this Agent's Adopt is refused, so a published " +
+			"route would be left with none")
+	case !writesOwnPolicy(status):
+		return remove
+	case agent.Spec.External != nil:
+		return keep("the operator writes no policy for an external Agent, so a published route would be " +
+			"left with none of this Agent's")
+	case !rendersDigest(agent, runNS, written()):
+		return keep("this operator renders another policy than the one status.auth records, because of an " +
+			"upgrade or a status restored under another UID, so nothing would be written back, and a " +
+			"published route would be left with no policy of this Agent's")
+	}
+	return remove + own + "If it was this Agent's policy with its UID label removed, delete it: the operator " +
+		"then writes this Agent's own policy there, for a served Agent by the Lock of a missing policy. " +
+		onlyAtTheAuthStep
+}
+
+// rebuiltForeign is a stored ForeignTrafficPolicy message with the advice that is
+// true now, keeping the causes and notes appended after the advice.
+func rebuiltForeign(msg string, agent *assaydv1alpha1.Agent, runNS string, status *assaydv1alpha1.AgentStatus) string {
+	head, rest, ok := strings.Cut(msg, foreignHeadEnd)
+	if !ok {
+		return msg
+	}
+	if _, beside, more := strings.Cut(rest, " | "); more {
+		rest = " | " + beside
+	} else {
+		rest = ""
+	}
+	found, _, _ := strings.Cut(head, ": ")
+	return head + foreignHeadEnd +
+		foreignAdvice(agent, runNS, status, foreignAtOwnName(strings.Split(found, ", "), agent, runNS)) + rest
+}
+
 // reportForeign is §3.2's report of a `traffic` policy on this Agent's route
 // that the operator did not emit: PolicyApplyIncomplete and GovernanceSkipped,
 // both reason ForeignTrafficPolicy, naming each. It withholds Ready. It
@@ -667,14 +770,8 @@ func reportForeign(agent *assaydv1alpha1.Agent, runNS string, status *assaydv1al
 		"per restart, so this Agent's -auth cannot be claimed while it stands, and no probe answer "+
 		"is taken. A route not yet published is not published, a published route is not "+
 		"withdrawn, and the operator never deletes it, because it is not this Agent's <agent>-auth "+
-		"by name and label. Remove it (design 03 §3.2)", strings.Join(out.foreign, ", "))
-	if foreignAtOwnName(out.foreign, agent, runNS) && writesOwnPolicy(status) {
-		own, _ := compiler.AuthPolicyName(agent.Name)
-		msg += fmt.Sprintf(". %s/%s sits at this Agent's own -auth name and does not carry its UID, so it "+
-			"is not re-asserted. If it was this Agent's policy with its UID label removed, delete it: "+
-			"the operator then writes this Agent's own policy there, for a served Agent by the Lock "+
-			"of a missing policy", runNS, own)
-	}
+		"%s%s", strings.Join(out.foreign, ", "), foreignHeadEnd,
+		foreignAdvice(agent, runNS, status, foreignAtOwnName(out.foreign, agent, runNS)))
 	// One condition carries every failing path (§3.3.1), in A75's order.
 	raiseIncomplete(conds, ReasonForeignTrafficPolicy, msg)
 	if tx := authTransaction(status); tx == nil || tx.Kind != TxAdopt {
@@ -1668,7 +1765,8 @@ func (r *AgentReconciler) reconcileServed(ctx context.Context, agent *assaydv1al
 		}
 		// Re-asserted before the route, so that a promotion never moves the
 		// route's backendRef while the policy has been changed out of band.
-		p, live, err := r.reassertServedPolicy(ctx, agent, runNS, status.Auth)
+		p, live, cmp, err := r.reassertServedPolicy(ctx, agent, runNS, status.Auth)
+		out.asServed = cmp
 		if err != nil {
 			return out, &gatewayError{reason: ReasonPolicyWriteFailed, err: err}
 		}
@@ -2421,30 +2519,37 @@ func (r *AgentReconciler) authPolicyPresent(ctx context.Context, agent *assaydv1
 // written, where this pass re-asserted it. The key-source half takes its
 // selector from it and deliberately skips the digest guard, which an upgrade
 // that changes the render fails permanently (case 20 (n)).
+//
+// Its THIRD return is design 34's comparison of the object as this pass LEAVES
+// it with appliedDigest, whichever guard stopped the re-assert. A failed read, a
+// failed write or an absent object compares nothing: PolicyWriteFailed reports
+// the first two, and the next pass's Lock the third.
 func (r *AgentReconciler) reassertServedPolicy(ctx context.Context, agent *assaydv1alpha1.Agent,
-	runNS string, auth *assaydv1alpha1.AuthStatus) (judged, live *unstructured.Unstructured, err error) {
+	runNS string, auth *assaydv1alpha1.AuthStatus) (judged, live *unstructured.Unstructured, cmp servedComparison, err error) {
 	recorded, err := compiler.AuthPolicy(compiler.AuthInput{AgentName: agent.Name,
 		AgentNamespace: agent.Namespace, AgentUID: agent.UID, RunNamespace: runNS})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, cmp, err
 	}
 	digest, err := compiler.Digest(recorded)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, cmp, err
 	}
 	existing := NewAgentgatewayPolicy()
 	switch err := r.Get(ctx, types.NamespacedName{Namespace: runNS, Name: recorded.GetName()}, existing); {
 	case apierrors.IsNotFound(err):
-		return nil, nil, nil
+		// Deleted since authPolicyPresent read it: the next pass Locks. Nothing
+		// was compared, so a stored report stands until then.
+		return nil, nil, cmp, nil
 	case err != nil:
-		return nil, nil, fmt.Errorf("read policy %s in %s: %w", recorded.GetName(), runNS, err)
+		return nil, nil, cmp, fmt.Errorf("read policy %s in %s: %w", recorded.GetName(), runNS, err)
 	}
 	if existing.GetLabels()[LabelAgentUID] != string(agent.UID) {
 		// Not this Agent's by the name-and-label rule: reported as
 		// ForeignTrafficPolicy, and neither taken over nor deleted (§3.2).
 		log.FromContext(ctx).Info("not re-asserting a policy at this Agent's -auth name that does not "+
 			"carry its UID", "policy", recorded.GetName())
-		return nil, nil, nil
+		return nil, nil, compareAsServed(existing, auth.AppliedDigest), nil
 	}
 	if digest != auth.AppliedDigest {
 		// What this build renders is not what was served, so the served policy
@@ -2452,13 +2557,15 @@ func (r *AgentReconciler) reassertServedPolicy(ctx context.Context, agent *assay
 		log.FromContext(ctx).Info("not re-asserting the served -auth policy: this operator renders a "+
 			"different digest than status.auth records", "policy", recorded.GetName(),
 			"recorded", auth.AppliedDigest, "rendered", digest)
-		return nil, existing, nil
+		return nil, existing, compareAsServed(existing, auth.AppliedDigest), nil
 	}
 	written, err := r.writeAuthPolicy(ctx, agent, existing, recorded, digest)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, cmp, err
 	}
-	return written, written, nil
+	cmp = compareAsServed(written, auth.AppliedDigest)
+	cmp.putBack = true
+	return written, written, cmp, nil
 }
 
 // refuseAdopt is `Adopt`, refused (§3.3.3): no policy is written, and the

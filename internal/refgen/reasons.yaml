@@ -250,6 +250,28 @@ reasons:
       The route goes on serving WITHOUT AUTHENTICATION while this stands. The
       condition says so; nothing closes the hole by withdrawing traffic.
 
+  - reason: AuthPolicyNotAsServed
+    state: >-
+      A served API-key Agent has no transaction in the slot, and its
+      `<agent>-auth` policy exists and does not digest to
+      `status.auth.appliedDigest` after the operator put back what it may: its
+      `assayd.dev` labels or its `spec` were changed, or another object took its
+      name. A pass that could not compare keeps the last report, and so does an
+      Agent edited from `runtime` to `external`, whose policy no pass reads.
+    operator: >-
+      Sets `PolicyApplyIncomplete=True` and `GovernanceSkipped=True`, withholds
+      `Ready`, phase `Degraded`. It does not delete the object, and changes only
+      one it may put back. It raises nothing where `ForeignTrafficPolicy` names the same object.
+    traffic: not-withdrawn
+    note: >-
+      The route MAY be serving without authentication; the comparison cannot
+      tell. The message says which way out applies. Delete the object where this
+      build renders the recorded digest, once no other failure stops a pass
+      before the `-auth` step. Do not delete it on its own where it does not,
+      because nothing would be written back, or where the message says that
+      something changes what the operator writes, such as a CRD default or an
+      admission webhook, because the next one would likely be changed too (design 34).
+
   - reason: AuthPolicyNotAttached
     state: >-
       A served `<agent>-auth` exists, carries the Agent's UID and renders to the
@@ -1097,6 +1119,9 @@ reasons:
       foreign policy. A policy in a run namespace is the operator's to delete
       as well as to write (design 07 A11), so removing it is a break-glass
       delete as the operator's own identity, `kubectl --as` its ServiceAccount.
+      Do not delete a policy at the Agent's own `<agent>-auth` name unless the
+      message says to: after some upgrades and restores, under a refused
+      `Adopt`, and for an external Agent, nothing would be written back.
 
   - reason: GateDetectionUnwired
     state: >-

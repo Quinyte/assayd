@@ -1545,6 +1545,11 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 			// so a missing-policy Lock's AuthPolicyMissing keeps the condition
 			// where the write error used to replace it.
 			raiseIncomplete(conds, reason, msg)
+			// Design 34's report leads on all four conditions, or a lasting route
+			// error would hide on Ready that the route may be open.
+			if w := gw.withhold; w != nil && w.reason == ReasonAuthPolicyNotAsServed {
+				reason, msg = w.reason, w.message+" | "+reason+": "+msg
+			}
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, reason, msg)
 			// Assert Degraded, do not merely set the phase. CondDegraded is owned
 			// and non-sticky, so a path that sets the phase without the condition
@@ -1596,7 +1601,7 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 					"a race and is retried: %v", tx.Kind, tx.Stage, rerr)}})
 		} else if w := gw.withhold; w != nil && (w.reason == ReasonGatewayAuthPolicy ||
 			w.reason == ReasonServingRouteNotAccepted || w.reason == ReasonAuthPolicyNotAttached ||
-			w.reason == ReasonAPIKeySourceEmpty) {
+			w.reason == ReasonAPIKeySourceEmpty || leadsNotAsServed(conds)) {
 			// W1 on a served Agent, which reconcileGateway re-derives on a lost
 			// race too: Ready stays withheld for the pass (design 03 A75).
 			// A80 widens this arm to its two reasons, which is the one change
@@ -1604,7 +1609,9 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 			// empty slot or a refused Adopt none of the other two arms fires,
 			// so a restored report would come back beside Ready=True — the
 			// defect one path over. A86's key-source half holds its claim on
-			// a lost race too, and is admitted for the same reason.
+			// a lost race too, and is admitted for the same reason. Design 34's is
+			// asked of the condition, because a compile failure beside it keeps the
+			// withhold.
 			withholdReady(status, conds, gw)
 		}
 		status.Conditions = conds.merge(agent.Status.Conditions)
@@ -1713,6 +1720,10 @@ func (r *AgentReconciler) reconcileExternal(ctx context.Context, agent *assaydv1
 	// happen to run here. An external agent is the case where an ungoverned tier
 	// matters most: nothing about it is in this cluster except the record.
 	r.assessGovernance(conds, status)
+	// An Agent edited from runtime to external keeps the route it published, and
+	// no later pass reads its policy.
+	r.seedForeign(agent, status, conds)
+	r.seedNotAsServed(agent, status, conds)
 	assessImageSignature(agent, conds)
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
@@ -2182,6 +2193,11 @@ func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *as
 	r.assessSandbox(agent, conds)
 	r.assessTaskState(agent, status, conds)
 	r.assessGovernance(conds, status)
+	// This path returns before seedStoredAbove, and an unresolved source can last
+	// for as long as nobody creates it. Neither report of a policy that is not
+	// this Agent's own as served may read as cleared for that long.
+	r.seedForeign(agent, status, conds)
+	r.seedNotAsServed(agent, status, conds)
 	assessImageSignature(agent, conds)
 
 	names := make([]string, 0, len(unresolved))

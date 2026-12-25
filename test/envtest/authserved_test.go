@@ -1152,11 +1152,7 @@ func TestAnUnknownReadingHoldsAStandingReport(t *testing.T) {
 		// What an upgrade does: this build renders a digest status.auth does
 		// not record, so §5's precondition excludes the policy and the pass
 		// reads no policy status at all.
-		live := liveAgent(t, a)
-		live.Status.Auth.AppliedDigest = strings.Repeat("e", 64)
-		if err := k8s.Status().Update(context.Background(), live); err != nil {
-			t.Fatalf("move status.auth.appliedDigest off this build's render: %v", err)
-		}
+		servedByAnOlderRender(t, a)
 		reconcileOnce(t, r, a)
 
 		c := condIs(t, a, assaydv1alpha1.CondPolicyApplyIncomplete, metav1.ConditionTrue, "AuthPolicyNotAttached")
