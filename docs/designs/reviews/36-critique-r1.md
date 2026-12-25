@@ -1,6 +1,6 @@
 # Design 36 critique, round 1 of 2 (2026-12-25)
 
-An independent reviewer read the page cold and checked it against the code and the 1.8.1 proxy in a copy of the repository. **Verdict: REVISE** (0 BLOCKER, 7 MAJOR, 9 MINOR), for both slices. The model, one host per revision, stands. The revision answers mostly by cutting: the presence request and the withdrawal on failure are gone.
+An independent reviewer read the page cold and checked it against the code and the 1.8.1 proxy in a copy of the repository. **Verdict: REVISE** (0 BLOCKER, 7 MAJOR, 9 MINOR), for both slices. The model, one host per revision, stands. Section and row numbers below are those of the text round 2 read; slice 2 was cut after it. The revision answers mostly by cutting: the presence request and the withdrawal on failure are gone.
 
 | # | Severity | Finding | Answer in the revision |
 |---|---|---|---|

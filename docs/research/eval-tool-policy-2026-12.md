@@ -32,7 +32,7 @@ The serving host's route allows `echo_text`. The candidate's route, on `f54a1fbe
 | serving | `echo_text` | ran | refused (400) |
 | candidate | `delete_everything` | ran | refused (400) |
 
-With no candidate route, the candidate host answers 404. A 252-character host in design 36's form was routed; the limit is 253.
+With no candidate route, the candidate host answers 404. A 252-character host in the form design 36's cut slice would use was routed; the limit is 253.
 
 ## P2: the caller check, with one audience per host
 
@@ -77,4 +77,4 @@ One plain `GET` to the candidate host, with no session, no token and no event-st
 | published, with the caller check | 401 |
 | backend withdrawn, with the caller check | 401 |
 
-So with the caller check on, the answer does not tell a route that forwards from one that does not, and design 36 does not use it. The last row was added after the design's first review. Three requests to a published route spent nothing from an allowance of one call. The answers come from the one proxy that was asked. Whether the MCP server sees the request was not recorded.
+So with the caller check on, the answer does not tell a route that forwards from one that does not, which design 36 §4 records. The last row was added after the design's first review. Three requests to a published route spent nothing from an allowance of one call. The answers come from the one proxy that was asked. Whether the MCP server sees the request was not recorded.
