@@ -1,6 +1,6 @@
 # Design 36: say that evals do not use the candidate's own tool policy
 
-- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 5)**, to be built in v0.9.0. The first slice is the whole of this document as merged with that amendment. Nothing is built yet. Two critique rounds ([round 1](reviews/36-critique-r1.md), [round 2](reviews/36-critique-r2.md)). Round 2 passed §2. It did not pass an opt-in tool host per revision, so that part was cut (ADR-0036 item 2) and §4 keeps what a later attempt needs. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 5)**, to be built in v0.9.0. The first slice is the whole of this document as merged with that amendment. §2 is built, with S1 to S6 in `test/envtest/evaltoolnotice_test.go`. A1 (2026-12-25) changes §2 after the review of that code, and is decided, not approved. Two critique rounds ([round 1](reviews/36-critique-r1.md), [round 2](reviews/36-critique-r2.md)). Round 2 passed §2. It did not pass an opt-in tool host per revision, so that part was cut (ADR-0036 item 2) and §4 keeps what a later attempt needs. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-25 · **Issue**: [#317](https://github.com/Quinyte/assayd/issues/317)
 - **Track**: ADR-0036 item 2. Roadmap v0.8 D2 authorized this page and not a build. ADR-0036 Amendment 5 approves it and puts it in scope. The limit accepted in Amendment 1 stays.
 - **Stands on**: at most one tool binding per Agent, as built.
@@ -25,9 +25,10 @@ The owner accepted the limit. Its wording speaks of the policy a candidate "will
 Say it where the verdict is read. This applies where the gateway is enabled and the Agent's binding is complete: `backendRef`, `allowedTools` and no `requiresApproval`.
 
 - **`GatesPassed` ends with one fixed sentence** for the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`, the last from either of its two sources: `evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was`.
-- **While no revision is active, the first three add the way out**: `no revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, then add the gate`. That first revision then serves without an evaluation, and the docs say so.
+- **While no revision is active, the first three add the way out**: `no revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate` (A1). The docs say so too.
 - **Only `GatesPassed` carries them.** `Ready` reuses the gate's message today and keeps its present text.
-- **Both come from the spec, the gateway setting and `status.activeRevision` alone**, so they hold on every later pass and after a restart. Neither says what one past run reached, because nothing records that.
+- **Where `status.activeRevision` is empty and the serving route exists, neither is there** (A1): the status was lost or not yet written, and an earlier revision may still serve. Where the A2A route's auth does not compile, the second sentence alone is left out.
+- **Both come from the spec, the gateway setting, `status.activeRevision` and that route alone**, so they hold on every later pass and after a restart. Neither says what one past run reached, because nothing records that.
 - **Docs.** `docs/agent-contract.md` says that evals run under the serving revision's policy, which is wrong for a first revision, and is corrected. `docs/reference/conditions.md`, `docs/status.md` and `docs/install.md` gain the first-revision case and the way out.
 
 **Failure modes.** Text only: no verdict, promotion, route or policy changes, and nothing new can hold a rollout. On upgrade the message changes once on each Agent it applies to.
@@ -39,7 +40,9 @@ Say it where the verdict is read. This applies where the gateway is enabled and 
 | S1 | envtest: the fixed sentence is on each of the four reasons, on `EvalPassed` from the recorded pair and from `passed[]`, and again after a further pass and a restart | Write it only on the pass that promotes; leave out one source |
 | S2 | envtest: the second is there with no active revision, and not with one | Always add it; leave out the check |
 | S3 | envtest: neither is there with no binding, an incomplete one, or the gateway disabled, and `Ready` never carries them | Drop each condition in turn |
-| S4 | envtest: a first revision published without a gate gets its tool route, and the gate added afterwards holds the next revision | A control: today's code should pass it |
+| S4 | envtest: a first revision published without a gate gets its tool route, and the gate added afterwards holds the next revision. Also from a first revision that failed its gate (A1) | A control: today's code should pass it |
+| S5 | envtest: neither is there after a status is lost while a revision is published (A1). Nor where the route cannot be read. Mutation-checked | Drop the route check |
+| S6 | envtest: with `auth: oauth`, which does not compile, only the first sentence is there (A1). Mutation-checked | Drop the compile check |
 
 Round 2's reviewer built a throwaway version of the two sentences. They were true in each state it reached.
 
@@ -72,3 +75,13 @@ It also has a cost: a task still running on the old revision loses its tools at 
 - It does not test a candidate's tool policy. A wrong allowlist can still pass, now with a notice.
 - It does not say what tools one past run could reach.
 - It does not stop an agent calling an MCP server directly (#296).
+
+## Amendments
+
+### A1 (2026-12-25): a lost status, and a way out that costs or fails
+
+Two reviews of §2's code found three faults in §2 as approved. The third fix has not been reviewed.
+
+- **The second sentence was false after a lost status.** It was decided from an empty `status.activeRevision` alone. Reproduced in envtest: with the status cleared, as a backup restore can do, the earlier revision's A2A route and tool route were still published while the message said that no revision was serving. Its advice would have replaced that revision with an unevaluated one. The serving route is first written after a promotion, so where one exists beside an empty `status.activeRevision`, or cannot be read, neither sentence is there. A leftover route that serves nothing hides them too: silence is the safe side.
+- **The way out did not say that it skips the evaluation.** The sentence is also shown to the owner of a revision that failed. It now says `which serves it unevaluated`.
+- **The way out was offered where it cannot work.** With `expose.a2a.auth: oauth`, which this build does not compile, removing the gate activates the revision and publishes no A2A route, so no tool route either. Reproduced in envtest. The second sentence is left out where the A2A route's own inputs do not compile.
