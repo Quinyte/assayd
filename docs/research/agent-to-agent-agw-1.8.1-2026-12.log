@@ -1,0 +1,80 @@
+# agentgateway 1.8.1 proxy (sha256 69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191), 2026-12-25
+# tokens are signed by a test key; a number is an HTTP status; ok = matches the answer written down before the run; ports cut
+
+## P1 one route, both credentials in Authorization
+both strict, allow either  [key, agent token, none, junk, other-group key, other agent] [401, 401, 401, 401, 401, 401] 
+both strict, require one rule with ||  [key, agent token, none, junk, other-group key, other agent] [401, 401, 401, 401, 401, 401] 
+both optional, allow either  [key, agent token, none, junk, other-group key, other agent] [401, 200, 403, 401, 401, 403] 
+both optional, require one rule with ||  [key, agent token, none, junk, other-group key, other agent] [401, 200, 403, 401, 401, 403] 
+both permissive, allow either  [key, agent token, none, junk, other-group key, other agent] [200, 200, 403, 403, 403, 403] 
+both permissive, require one rule with ||  [key, agent token, none, junk, other-group key, other agent] [200, 200, 403, 403, 403, 403] 
+## P2 one route, token in its own header
+key strict, token strict (location)  [key, agent token, none, junk key, junk token, other agent] [401, 401, 401, 401, 401, 401] 
+key strict, token optional (location)  [key, agent token, none, junk key, junk token, other agent] [200, 401, 401, 401, 401, 401] 
+key optional, token optional (location)  [key, agent token, none, junk key, junk token, other agent] [200, 200, 403, 401, 401, 403] 
+
+## A1 a second route on the same listener, its own host
+listed agent, right audience                                                           200            ok
+  the called agent receives an Authorization header                                    False          ok
+second listed agent                                                                    200            ok
+agent not on the list, right audience                                                  403            ok
+listed name, another run namespace                                                     403            ok
+listed agent, token for another agent                                                  401            ok
+listed agent, token for the tool host                                                  401            ok
+no token                                                                               401            ok
+not a token                                                                            401            ok
+unknown signing key                                                                    401            ok
+the API key, right group                                                               401            ok
+a subject that starts with a listed one                                                403            ok
+expired 2 minutes ago                                                                  401            ok
+## A2 the API key address, unchanged beside it
+API key, right group                                                                   200            ok
+API key, other group                                                                   403            ok
+no key                                                                                 401            ok
+agent token for the agents host                                                        401            ok
+agent token for this host                                                              401            ok
+## A3 what a refused caller is told
+no token: HTTP/1.1 401 Unauthorized | www-authenticate: Bearer; content-type: text/plain; content-length: 21 | body 'authentication failed'
+not on the list: HTTP/1.1 403 Forbidden | content-type: text/plain; content-length: 20 | body 'authorization failed'
+wrong audience: HTTP/1.1 401 Unauthorized | www-authenticate: Bearer error="invalid_token", error_description="The bearer token is invalid"; content-type: text/plain; content-length: 21 | body 'authentication failed'
+API key address, no key: HTTP/1.1 401 Unauthorized | content-type: text/plain; content-length: 21 | body 'authentication failed'
+## A4 the proxy log for these
+2026-12-25T03:30:50.906650Z	error	request gateway=default/default listener=http route=run/g src.addr=127.0.0.1 http.method=POST http.host=pricing.team.agents.assayd.internal http.path=/message:send http.version=HTTP/1.1 http.status=403 jwt.sub=system:serviceaccount:assayd-run-team:assayd-agent-stranger protocol=http error="authorization failed" reason=Authorization duration=0ms agentgateway.user="system:serviceaccount:assayd-run-team:assayd-agent-stranger"
+token text in the log: False
+## A5 controls
+no subject rule: agent not on the list                                                 200            ok
+another policy with a different audience wins: our rule refuses                        403            ok
+planner taken off the list                                                             403            ok
+buyer still on it                                                                      200            ok
+## A6 the caller name passed on to the called agent
+header the agent sees, caller sent "forged"                                            'system:serviceaccount:assayd-run-team:assayd-agent-planner' ok
+without it, a forged header reaches the agent                                          'forged'       ok
+## A7 a stream open while the route is withdrawn and published again
+a new call while withdrawn                                                             500            
+API key caller while withdrawn                                                         200            ok
+a new call after                                                                       200            ok
+token from the new key                                                                 200            ok
+events the open stream got, of 12                                                      12             ok
+planner removed while its stream is open: a new call                                   403            ok
+  events its open stream still got, of 12                                              12             ok
+## A8 a list as long as the CRD allows
+last of 64 listed agents                                                               200            ok
+rule length                                                                            7612           
+unexpected rows: 0
+
+## P3 one address, two routes: the second is chosen by a request header, both checks strict
+right key                                                                              200            ok
+no credential                                                                          401            ok
+listed agent token, with the header                                                    200            ok
+agent not on the list, with the header                                                 403            ok
+no token, with the header                                                              401            ok
+right key, with the header                                                             401            ok
+listed agent token, without the header                                                 401            ok
+## A9 no agents route at all: the called agent has no list, or does not exist
+agents address                                                                         404            ok
+## A10 the second listed agent at the API key address
+its token                                                                              401            ok
+## A11 the longest rule the names allow: 64 names of 52 characters, a run namespace of 63
+last of 64                                                                             200            ok
+rule length                                                                            10044          
+unexpected rows: 0

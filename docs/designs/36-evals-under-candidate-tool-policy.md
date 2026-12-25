@@ -1,8 +1,8 @@
 # Design 36: say that evals do not use the candidate's own tool policy
 
-- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 6)**, to be built in v0.9.0. The first slice is the whole of this document as merged with that amendment. §2 is built, with S1 to S6 in `test/envtest/evaltoolnotice_test.go`. A1 (2026-12-25) changes §2 after the review of that code, and is decided, not approved. Two critique rounds ([round 1](reviews/36-critique-r1.md), [round 2](reviews/36-critique-r2.md)). Round 2 passed §2. It did not pass an opt-in tool host per revision, so that part was cut (ADR-0036 item 2) and §4 keeps what a later attempt needs. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 5)**, to be built in v0.9.0. The first slice is the whole of this document as merged with that amendment. §2 is built, with S1 to S6 in `test/envtest/evaltoolnotice_test.go`. A1 (2026-12-25) changes §2 after the review of that code, and is decided, not approved. Two critique rounds ([round 1](reviews/36-critique-r1.md), [round 2](reviews/36-critique-r2.md)). Round 2 passed §2. It did not pass an opt-in tool host per revision, so that part was cut (ADR-0036 item 2) and §4 keeps what a later attempt needs. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-25 · **Issue**: [#317](https://github.com/Quinyte/assayd/issues/317)
-- **Track**: ADR-0036 item 2. Roadmap v0.8 D2 authorized this page and not a build. ADR-0036 Amendment 6 approves it and puts it in scope. The limit accepted in Amendment 1 stays.
+- **Track**: ADR-0036 item 2. Roadmap v0.8 D2 authorized this page and not a build. ADR-0036 Amendment 5 approves it and puts it in scope. The limit accepted in Amendment 1 stays.
 - **Stands on**: at most one tool binding per Agent, as built.
 - **Charter**: slow plane only. No pod, primitive, dependency or API field is added.
 
