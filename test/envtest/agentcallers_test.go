@@ -657,6 +657,32 @@ func TestARouteThatCannotBeRemovedIsNotReportedAsClosed(t *testing.T) {
 	}
 }
 
+// Once the route is gone nothing can be called there, so a policy that cannot be
+// deleted is not reported as a route that may take calls.
+func TestAPolicyThatCannotBeDeletedIsNotReportedAsAnOpenRoute(t *testing.T) {
+	a, r, _ := calledAgent(t, "callee-policyleft", "orders")
+	editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Expose.A2A.AgentCallers = nil })
+	reconcileOnce(t, r, a)
+	reportAgentsRoute(t, a, metav1.ConditionTrue)
+	refusing := &failPolicyDelete{Client: r.Client}
+	r.Client = refusing
+	reconcileOnce(t, r, a)
+	if !refusing.failed || agentsRouteOf(t, a) != nil || agentsPolicyOf(t, a) == nil {
+		t.Fatalf("setup: delete refused %v, route %v, policy %v", refusing.failed, agentsRouteOf(t, a), agentsPolicyOf(t, a))
+	}
+	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	if !strings.Contains(c.Message, "route for other Agents is gone") || !strings.Contains(c.Message, "policy could not be deleted (an error of another class)") {
+		t.Errorf("message %q", c.Message)
+	}
+	reconcileOnce(t, r, a)
+	if agentsPolicyOf(t, a) != nil {
+		t.Error("the policy was not deleted on the next pass")
+	}
+	if c := meta.FindStatusCondition(liveAgent(t, a).Status.Conditions, string(assaydv1alpha1.CondAgentCallersApplied)); c != nil {
+		t.Errorf("the condition is still there: %+v", c)
+	}
+}
+
 func TestDeletingAnAgentRemovesItsAgentsRouteAndPolicy(t *testing.T) {
 	ctx := context.Background()
 	a, r, _ := calledAgent(t, "callee-delete", "orders")

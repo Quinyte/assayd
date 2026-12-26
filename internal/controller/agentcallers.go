@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -348,6 +349,11 @@ func (r *AgentReconciler) checkAgentCallers(ctx context.Context, agent *assaydv1
 		}
 		waiting, err := r.removeAgentCallers(ctx, agent, runNS, rec)
 		switch {
+		case errors.Is(err, errOnlyAgentsPolicyLeft):
+			log.FromContext(ctx).Error(err, "remove the agents route's policy")
+			noAgentCallers(conds, reason, cause+", so its route for other Agents is gone, but that route's policy could not be "+
+				"deleted ("+readErrorClass(err)+"). This is retried")
+			return true
 		case err != nil:
 			log.FromContext(ctx).Error(err, "remove the agents route")
 			noAgentCallers(conds, ReasonAgentCallersUnverifiable, cause+", but its route for other Agents could not be "+
@@ -745,6 +751,10 @@ func (r *AgentReconciler) gatewayStillReports(ctx context.Context, route *gatewa
 	return gw.DeletionTimestamp.IsZero(), nil
 }
 
+// errOnlyAgentsPolicyLeft marks an error met once the route is absent, when
+// nothing can be called there any more.
+var errOnlyAgentsPolicyLeft = errors.New("the agents route is gone and its policy is not")
+
 // deleteAgentCallers deletes the route, and the policy once the route is absent.
 // It returns the object whose delete something else holds, "" once neither
 // remains.
@@ -765,6 +775,16 @@ func (r *AgentReconciler) deleteAgentCallers(ctx context.Context, agent *assaydv
 			return heldBy("HTTPRoute", route), nil
 		}
 	}
+	held, err := r.deleteAgentsPolicy(ctx, agent, runNS, rec)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errOnlyAgentsPolicyLeft, err)
+	}
+	return held, nil
+}
+
+// deleteAgentsPolicy is deleteAgentCallers' last step.
+func (r *AgentReconciler) deleteAgentsPolicy(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string,
+	rec *assaydv1alpha1.AgentCallersStatus) (string, error) {
 	policy, err := r.agentsPolicy(ctx, runNS, rec.PolicyName)
 	if err != nil || policy == nil || !isAgentsPolicyOf(agent, rec, policy) {
 		return "", err

@@ -201,11 +201,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersHostnameTooLong` (`internal/controller/agentcallers.go:39`)
+**Constant:** `ReasonAgentCallersHostnameTooLong` (`internal/controller/agentcallers.go:40`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -219,11 +219,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=True`
 
-**Constant:** `ReasonAgentCallersApplied` (`internal/controller/agentcallers.go:35`)
+**Constant:** `ReasonAgentCallersApplied` (`internal/controller/agentcallers.go:36`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:502` in `publishAgentCallers()` — constant at the call site
+- `internal/controller/agentcallers.go:508` in `publishAgentCallers()` — constant at the call site
 
 **Referenced by a test:** `test/e2e/agentcallers_test.go`, `test/envtest/agentcallers_test.go`
 
@@ -237,11 +237,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersNameCollision` (`internal/controller/agentcallers.go:40`)
+**Constant:** `ReasonAgentCallersNameCollision` (`internal/controller/agentcallers.go:41`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -257,11 +257,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersOverridden` (`internal/controller/agentcallers.go:38`)
+**Constant:** `ReasonAgentCallersOverridden` (`internal/controller/agentcallers.go:39`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/e2e/agentcallers_test.go`, `test/envtest/agentcallers_test.go`
 
@@ -275,12 +275,12 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersPending` (`internal/controller/agentcallers.go:36`)
+**Constant:** `ReasonAgentCallersPending` (`internal/controller/agentcallers.go:37`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
-- `internal/controller/agentcallers.go:813` in `withdrawAgentCallers()` — constant at the call site
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:833` in `withdrawAgentCallers()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -296,11 +296,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersPolicyRefused` (`internal/controller/agentcallers.go:42`)
+**Constant:** `ReasonAgentCallersPolicyRefused` (`internal/controller/agentcallers.go:43`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -314,11 +314,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersRouteNotAccepted` (`internal/controller/agentcallers.go:41`)
+**Constant:** `ReasonAgentCallersRouteNotAccepted` (`internal/controller/agentcallers.go:42`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -332,11 +332,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonAgentCallersUnverifiable` (`internal/controller/agentcallers.go:37`)
+**Constant:** `ReasonAgentCallersUnverifiable` (`internal/controller/agentcallers.go:38`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -824,11 +824,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `AgentCallersApplied=False`
 
-**Constant:** `ReasonCallerKeysUnavailable` (`internal/controller/agentcallers.go:34`)
+**Constant:** `ReasonCallerKeysUnavailable` (`internal/controller/agentcallers.go:35`)
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
 **Referenced by a test:** `test/envtest/agentcallers_test.go`
 
@@ -1647,7 +1647,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agentcallers.go:466` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 - `internal/controller/httproute.go:712` in `assessGovernance()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/httproute_unit_test.go`, `test/e2e/gateway_test.go`, `test/envtest/agentcallers_test.go`, `test/envtest/httproute_test.go`, `test/envtest/service_test.go`
