@@ -51,7 +51,7 @@ On GitHub, open a pull request from your branch to `Quinyte/assayd:main`. Put `C
 
 ### What happens next
 
-CI runs, among other jobs, `make verify` (generated files match), `make vet`, `make unit`, `make race`, `make envtest`, `make chart`, `make conformance`, `make docs`, and two e2e lanes. Locally, `make test` is the pre-commit gate. A reviewer will check the diff against `AGENTS.md` rule 1: **if you add a test, break the thing it tests and show that the test fails.** A test that passes both ways measures nothing.
+CI runs, among other jobs, `make verify` (generated files match), `make vet`, `make unit`, `make race`, `make envtest`, `make chart`, `make conformance`, `make docs`, and the e2e lanes. Locally, `make test` is the pre-commit gate. A reviewer will check the diff against `AGENTS.md` rule 1: **if you add a test, break the thing it tests and show that the test fails.** A test that passes both ways measures nothing.
 
 ---
 
