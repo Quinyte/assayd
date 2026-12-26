@@ -23,7 +23,8 @@
 #   7. Upgrade the published 0.9.0 release with two live API-key Agents, one of
 #      which proves itself to its tools. The upgrade must change no revision,
 #      Pod, route or policy. Then one lists the other as a caller, and only
-#      then is it answered (design 37 D8, #382).
+#      then is it answered (design 37 D8, #382). The calls come from a copy of
+#      the caller's Pod, with the token and address the operator injected.
 #
 # TEST 3 runs on a separate cluster because TEST 2's teardown leaves
 # assayd-run-default and HEAD CRDs, which would make TEST 3's install inherit
@@ -63,7 +64,7 @@ EVAL_SUITE_TTL=30
 CHART_080_DIGEST="sha256:fa8475c45dd319f35254d734ad7d73360e47824a4103c3da907627cf2c26fd31"
 OPERATOR_080_DIGEST="sha256:19f0cec046f07d4db63402a22f21c443ca9a75752cafc84f8f5d55e03c181330"
 
-# v0.9.0's, from its release notes (TEST 7).
+# v0.9.0's, from its GitHub release (TEST 7).
 CHART_090="0.9.0"
 CHART_090_DIGEST="sha256:4c866ad4438d46d8b3ccdd98d3900e54454c35b0cba196475e83bf47a886fd24"
 OPERATOR_090_DIGEST="sha256:f1a4ecc26befc8fc59e67c7feb9612f26a59c55105f5111e77f30c5c42ce4816"
@@ -1008,6 +1009,8 @@ BKEOF
 # Sets API_KEY, which the caller declares.
 create_upgrade_api_key() {
   local KEY_HASH
+  # The operator creates the namespace when it first reconciles an Agent.
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" wait --for=create namespace/assayd-run-default --timeout=120s >/dev/null
   # A disposable key source for the default namespace's Agent, as in docs/install.md.
   API_KEY=$(openssl rand -hex 32)
   KEY_HASH=$(printf '%s' "${API_KEY}" | shasum -a 256 | awk '{print $1}')
@@ -1092,7 +1095,6 @@ spec:
       rateLimitPerMinute: 60
 AGENTEOF
 
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" wait --for=create namespace/assayd-run-default --timeout=120s >/dev/null
   create_upgrade_api_key
 
   # A policy an opted-in route would be withdrawn for (design 32 §3). It admits
@@ -1192,20 +1194,21 @@ get_090_snapshot() {
     {agents: ($a.items | map({key: id, value: [.metadata.uid, .status.activeRevision, .status.activeRevisionDigest]}) | from_entries),
      deployments: ($d.items | map({key: id, value: [.metadata.uid, .metadata.generation]}) | from_entries),
      pods: ($p.items | map({key: id, value: .metadata.uid}) | from_entries),
-     routes: ($r.items | map({key: id, value: {uid: .metadata.uid, spec}}) | from_entries),
-     policies: ($g.items | map({key: id, value: {uid: .metadata.uid, spec}}) | from_entries)} |
+     routes: ($r.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries),
+     policies: ($g.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries)} |
     select((.agents | length) == 2 and (.deployments | length) == 2 and (.pods | length) == 2 and
       (.routes | length) == 4 and (.policies | length) == 4 and all(.agents[][]; . != null and . != ""))'
 }
 
-# The same without the UIDs of the tool routes, which the repair witness
-# deletes. Only the operator's tool routes are in the gateway's namespace.
+# The same without the UIDs and generations of the tool routes, which the repair
+# witness deletes. Only the operator's tool routes are in the gateway's
+# namespace.
 get_090_snapshot_repaired() {
-  get_090_snapshot | without_tool_route_uids
+  get_090_snapshot | without_tool_route_identity
 }
 
-without_tool_route_uids() {
-  jq -eS --arg ns "${GATEWAY_NS}/" '.routes |= with_entries(if .key | startswith($ns) then del(.value.uid) else . end)'
+without_tool_route_identity() {
+  jq -eS --arg ns "${GATEWAY_NS}/" '.routes |= with_entries(if .key | startswith($ns) then del(.value.uid, .value.generation) else . end)'
 }
 
 # assert_090_unchanged <when> <expected> <reading function>
@@ -1287,6 +1290,7 @@ probe_090_call() {
         stdin) token=$(cat) ;;
         none) token= ;;
       esac
+      [ "$1" = none ] || [ -n "${token}" ] || { echo "the $1 token is empty" >&2; exit 1; }
       { [ -z "${token}" ] || printf "header = \"Authorization: Bearer %s\"\n" "${token}"; } |
         curl --config - -sS --max-time 8 -w "\n%{http_code}" -H "Host: ${2##*/}" -H "A2A-Version: 1.0" \
           -H "Content-Type: application/json" \
@@ -1301,25 +1305,49 @@ probe_090_call() {
   echo "${code}"
 }
 
-# assert_090_call <what> <expected> <credential>
+# assert_090_call <what> <expected> <credential>: waits for the route, but a call
+# that is answered before it is refused is a failure.
 assert_090_call() {
-  if ! wait_for_value "$2" 120 probe_090_call "$3" < /dev/null; then
-    kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o yaml >&2 || true
-    die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents"
-  fi
+  local out deadline=$(( SECONDS + 120 ))
+  while out=$(probe_090_call "$3" < /dev/null); [ "${out}" != "$2" ]; do
+    if [ "${out}" = answered ] || [ "${SECONDS}" -ge "${deadline}" ]; then
+      kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o yaml >&2 || true
+      die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents, got ${out}"
+    fi
+    sleep 2
+  done
+  log "    PASS: $1: $2"
+}
+
+# assert_090_call_now <what> <expected> <credential>: one call, once the route has
+# settled, because a refusal that comes only after a while is a failure.
+assert_090_call_now() {
+  local out
+  out=$(probe_090_call "$3")
+  [ "${out}" = "$2" ] || die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents, got ${out}"
   log "    PASS: $1: $2"
 }
 
 # assert_090_minted_call <what> <expected> <audience, empty for the API server's>
 assert_090_minted_call() {
-  local token out
+  local token
   token=$(mint_080_token assayd-run-default assayd-agent-upgrade-caller "$3")
-  out=$(probe_090_call stdin <<< "${token}")
-  [ "${out}" = "$2" ] || die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents, got ${out}"
-  log "    PASS: $1: $2"
+  assert_090_call_now "$1" "$2" stdin <<< "${token}"
 }
 
-# D1 to D3 on Agents that lived through the upgrade.
+# Prints "stripped" when the policy at the called Agent's address for Agents
+# checks a token and does not pass it on.
+get_090_token_forwarding() {
+  local name
+  name=$(UPGRADE_AGENT=upgrade-called; get_upgrade_agent_field '{.status.agentCallers.policyName}') || return 1
+  [ -n "${name}" ] || return 1
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get agentgatewaypolicy "${name}" -o json |
+    jq -er '.spec.traffic.jwtAuthentication | if . == null then empty elif .preserveToken then "forwarded" else "stripped" end'
+}
+
+# D1 to D3 on Agents that lived through the upgrade. The published echo image
+# cannot say whether it was sent a token, so that part of D1 is read from the
+# policy; test/e2e/agentcallers_test.go shows that none arrives.
 call_between_090_agents() {
   local caller_digest called_digest called_workload
   log "  having upgrade-caller call upgrade-called"
@@ -1338,8 +1366,10 @@ call_between_090_agents() {
   assert_090_call "an Agent that is not listed" 403 own
   list_090_caller upgrade-caller
   assert_090_call "the same Agent, once it is listed" answered own
-  assert_090_call "its token for its tools" 401 tool
-  assert_090_call "no token" 401 none
+  [ "$(get_090_token_forwarding)" = stripped ] || die "TEST 7 FAIL: the policy does not keep the caller's token from the called Agent"
+  log "    PASS: the policy keeps the caller's token from the called Agent"
+  assert_090_call_now "its token for its tools" 401 tool < /dev/null
+  assert_090_call_now "no token" 401 none < /dev/null
   # The first token shows that one minted here is good, so the audience is what
   # the other two are refused for.
   assert_090_minted_call "its token for that Agent, minted by the API server" answered upgrade-called.default.agents.assayd.internal
@@ -1417,7 +1447,7 @@ AGENTSEOF
   # Until then, "unchanged" could mean "not looked at yet".
   for UPGRADE_AGENT in upgrade-called upgrade-caller; do repair_080_tool_route; done
   assert_090_serving after-repair
-  assert_090_unchanged "after HEAD reconciled both" "$(without_tool_route_uids <<< "${before}")" get_090_snapshot_repaired
+  assert_090_unchanged "after HEAD reconciled both" "$(without_tool_route_identity <<< "${before}")" get_090_snapshot_repaired
   [ "$(get_090_caller_reports)" = none ] \
     || die "TEST 7 FAIL: an Agent that lists no callers reports AgentCallersApplied or status.agentCallers"
   log "    PASS: neither Agent reports AgentCallersApplied"
@@ -2160,7 +2190,8 @@ echo "TEST 7: Upgrade from ${CHART_090} with two live Agents, one with callerAut
 echo "  - Installed v0.9.0 by OCI digest; applied the checkout CRDs, then Helm upgrade to HEAD"
 echo "  - Same revisions, Deployments, Pods, routes and policies, and no AgentCallersApplied"
 echo "  - HEAD repaired both Agents' deleted tool HTTPRoutes and changed nothing else"
-echo "  - With spec.agents and agentCallers set: 403 while another Agent was listed, answered once it was listed"
+echo "  - With spec.agents and agentCallers set, from a copy of the caller's Pod: 403 while another Agent was listed, answered once it was listed"
+echo "  - The called Agent's policy does not pass the token on. That none arrives is shown by the e2e suite, not here"
 echo "  - Its token for its tools, for another Agent and for the API server, and no token: 401. API-key callers were still served"
 echo ""
 fi

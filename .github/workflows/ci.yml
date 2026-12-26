@@ -568,7 +568,8 @@ jobs:
   upgrade:
     name: upgrade (kind)
     runs-on: ubuntu-latest
-    # 8m07s measured on Colima; leave headroom for cold image pulls/builds.
+    # 11 minutes on main in December 2026, before TEST 7; leave headroom for cold
+    # image pulls and builds.
     timeout-minutes: 25
     needs: changes
     if: needs.changes.outputs.code != 'false'

@@ -287,17 +287,31 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 			})
 		}
 		f.agentSees(t, ctx, host, token(listedOne), "marker", "one", "before any change, the first revision")
+		var before assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKey{Namespace: callerNS, Name: calledAgent}, &before); err != nil {
+			t.Fatal(err)
+		}
 		watch := f.watchCaller(t, ctx, host, token(listedOne))
 		second := revision.MustHash(mark("two"))
 		if second == first {
 			t.Fatal("the edit made no revision, so nothing below is measured")
 		}
 		f.agentSees(t, ctx, host, token(listedOne), "marker", "two", "after a new revision, that revision")
+		pin := func(digest string) {
+			editAgent(t, ctx, calledAgent, func(s *assaydv1alpha1.AgentSpec) {
+				s.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: digest}
+			})
+		}
+		pin(before.Status.ActiveRevisionDigest)
+		f.agentSees(t, ctx, host, token(listedOne), "marker", "one", "pinned back to the first revision, that revision")
+		f.agentAnswers(t, ctx, host, token(listedTwo), 403, "pinned back, the caller removed before it")
+		pin("")
+		f.agentSees(t, ctx, host, token(listedOne), "marker", "two", "with the pin gone, the second revision")
 		if back := revision.MustHash(mark("one")); back != first {
 			t.Fatalf("the edit back is revision %s, not the first, %s", back, first)
 		}
 		f.agentSees(t, ctx, host, token(listedOne), "marker", "one", "after going back, the first revision")
-		t.Logf("a listed caller, through both moves: %s", watch())
+		t.Logf("a listed caller, through every move: %s", watch())
 		f.agentAnswers(t, ctx, host, token(listedTwo), 403, "after going back, the caller removed before it")
 	})
 
