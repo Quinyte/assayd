@@ -60,7 +60,7 @@ The disclosed security gaps of v0.9.0 are listed with their issues in the [relea
 
 v0.9.0 ([release notes](release-notes/v0.9.0.md)) follows v0.8.0 ([plan](roadmap/v0.8.md), [release notes](release-notes/v0.8.0.md)). It adds several tool bindings per Agent (#316) and the opt-in caller check on tools (#81), reports an auth policy changed under a served route (#93), evaluates agents that speak only JSON-RPC (#337), and says what an eval can reach (#317). Evaluating a candidate under its own tool policy is not built (#375). The rollback-pin eligibility half (#178) is still open.
 
-The v0.10.0 plan is in [roadmap/v0.10.md](roadmap/v0.10.md). The end-to-end tests also run on Kubernetes 1.37 (#384). Agent-to-agent identity is built; its upgrade test is not (#382). Not built yet: the rollback check (#178, #161).
+The v0.10.0 plan is in [roadmap/v0.10.md](roadmap/v0.10.md). The end-to-end tests also run on Kubernetes 1.37 (#384). Agent-to-agent identity is built, with its upgrade from v0.9.0 tested (#382). Not built yet: the rollback check (#178, #161).
 
 ## Try it
 

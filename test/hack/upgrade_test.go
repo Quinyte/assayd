@@ -871,6 +871,144 @@ kubectl() {
 	}
 }
 
+// Design 37 D8: "nothing changed" has to notice each thing that could.
+// The setup is a jq filter over the cluster that the second reading sees.
+func TestUpgrade090Unchanged(t *testing.T) {
+	const unchanged = "revisions, Deployments, Pods, routes and policies are unchanged after"
+	const changed = "Agents that use neither new field changed after"
+	for _, tt := range []struct {
+		name, read, change, want string
+		fail                     bool
+	}{
+		{"nothing changed", "get_090_snapshot", ".", unchanged, false},
+		{"only what a reconcile writes", "get_090_snapshot", `.agents[0].metadata.resourceVersion = "2" | .httproute[0].status = {seen: true}`, unchanged, false},
+		{"a new revision", "get_090_snapshot", `.agents[0].status.activeRevision = "other"`, changed, true},
+		{"a new digest", "get_090_snapshot", `.agents[1].status.activeRevisionDigest = "other"`, changed, true},
+		{"an Agent was replaced", "get_090_snapshot", `.agents[0].metadata.uid = "other"`, changed, true},
+		{"a Deployment was written", "get_090_snapshot", `.deploy[1].metadata.generation = 2`, changed, true},
+		{"a Deployment was replaced", "get_090_snapshot", `.deploy[0].metadata.uid = "other"`, changed, true},
+		{"a Pod was replaced", "get_090_snapshot", `.pods[1].metadata.uid = "other"`, changed, true},
+		{"a Pod was added", "get_090_snapshot", `.pods += [.pods[0] | .metadata.name = "third"]`, changed, true},
+		{"a route was replaced", "get_090_snapshot", `.httproute[0].metadata.uid = "other"`, changed, true},
+		{"a route was written", "get_090_snapshot", `.httproute[3].spec.host = "other"`, changed, true},
+		{"a route was added", "get_090_snapshot", `.httproute += [.httproute[0] | .metadata.name = "fifth"]`, changed, true},
+		{"a policy was replaced", "get_090_snapshot", `.agentgatewaypolicy[3].metadata.uid = "other"`, changed, true},
+		{"a policy was written", "get_090_snapshot", `.agentgatewaypolicy[0].spec.host = "other"`, changed, true},
+		{"after the repair: the tool route was replaced", "get_090_snapshot_repaired", `.httproute[2].metadata.uid = "other"`, unchanged, false},
+		{"after the repair: the tool route was written", "get_090_snapshot_repaired", `.httproute[2].spec.host = "other"`, changed, true},
+		{"after the repair: the Agent's own route was replaced", "get_090_snapshot_repaired", `.httproute[0].metadata.uid = "other"`, changed, true},
+		{"after the repair: a tool policy was replaced", "get_090_snapshot_repaired", `.agentgatewaypolicy[2].metadata.uid = "other"`, changed, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run090(t, tt.change, `
+before=$(CHANGE=. "$3") || exit 9
+assert_090_unchanged "after the upgrade" "$before" "$3"
+`, tt.read)
+			if (err != nil) != tt.fail || !strings.Contains(out, tt.want) {
+				t.Fatalf("expected failure=%t and %q; got %v\n%s", tt.fail, tt.want, err, out)
+			}
+		})
+	}
+
+	// A reading that misses something is no baseline: it could only be compared
+	// with one that misses the same.
+	for name, change := range map[string]string{
+		"one Agent": `.agents |= .[:1]`, "an Agent with no revision": `.agents[0].status = {}`,
+		"one Deployment": `.deploy |= .[:1]`, "one Pod": `.pods |= .[:1]`,
+		"three routes": `.httproute |= .[:3]`, "three policies": `.agentgatewaypolicy |= .[:3]`,
+	} {
+		t.Run("no baseline from "+name, func(t *testing.T) {
+			if out, err := run090(t, change, `get_090_snapshot`); err == nil {
+				t.Fatalf("the reading succeeded:\n%s", out)
+			}
+		})
+	}
+	if out, err := run090(t, ".", `assert_090_unchanged "after the upgrade" "" get_090_snapshot`); err == nil {
+		t.Fatalf("an empty baseline was accepted:\n%s", out)
+	}
+}
+
+// Neither new field is set, so neither status field may appear.
+func TestUpgrade090CallerReports(t *testing.T) {
+	for _, tt := range []struct{ name, change, want string }{
+		{"no report", ".", "none"},
+		{"a condition", `.agents[1].status.conditions += [{type: "AgentCallersApplied", status: "False"}]`, "present"},
+		{"a status record", `.agents[0].status.agentCallers = {routeName: "r"}`, "present"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run090(t, tt.change, `get_090_caller_reports`)
+			if err != nil || strings.TrimSpace(out) != tt.want {
+				t.Fatalf("got %q, %v; want %q", out, err, tt.want)
+			}
+		})
+	}
+	if out, err := run090(t, `.agents |= .[:1]`, `get_090_caller_reports`); err == nil {
+		t.Fatalf("one Agent was enough:\n%s", out)
+	}
+}
+
+// Only a completed task of the called Agent is an answer.
+func TestUpgrade090CallOutcome(t *testing.T) {
+	const task = `{"task":{"status":{"state":"%s"},"metadata":{"agent":"%s"},"artifacts":[{"parts":[{"text":"%s"}]}]}}` + "\n%s"
+	for _, tt := range []struct{ name, response, want string }{
+		{"answered", fmt.Sprintf(task, "TASK_STATE_COMPLETED", "upgrade-called", "echo: call", "200"), "answered"},
+		{"a failed task", fmt.Sprintf(task, "TASK_STATE_FAILED", "upgrade-called", "echo: call", "200"), "200 without the called Agent's answer"},
+		{"another Agent's answer", fmt.Sprintf(task, "TASK_STATE_COMPLETED", "upgrade-caller", "echo: call", "200"), "200 without the called Agent's answer"},
+		{"another answer", fmt.Sprintf(task, "TASK_STATE_COMPLETED", "upgrade-called", "other", "200"), "200 without the called Agent's answer"},
+		{"refused", "denied\n403", "403"},
+		{"an answer with another status", fmt.Sprintf(task, "TASK_STATE_COMPLETED", "upgrade-called", "echo: call", "503"), "503"},
+		{"no connection", "", "transport-error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run090(t, ".", `RESPONSE="$3"; probe_090_call own`, tt.response)
+			if err != nil || strings.TrimSpace(out) != tt.want {
+				t.Fatalf("got %q, %v; want %q", out, err, tt.want)
+			}
+		})
+	}
+}
+
+// run090 sources the upgrade script over a stub cluster of two Agents, changed
+// by a jq filter, and runs the given shell with args from $3 on.
+func run090(t *testing.T, change, shell string, args ...string) (string, error) {
+	t.Helper()
+	argv := append([]string{"-s", "--", filepath.Join(repoRoot(t), "hack", "upgrade-test.sh"), change}, args...)
+	cmd := exec.Command("bash", argv...)
+	cmd.Stdin = strings.NewReader(`
+set -euo pipefail
+source "$1"
+export ACTIVE_KUBECONFIG=/fake/kubeconfig CHANGE="$2"
+GATEWAY_NS=assayd-gateway
+CLUSTER=$(jq -n '
+  def object($ns; $name): {metadata: {namespace: $ns, name: $name, uid: "\($name)-uid", generation: 1, resourceVersion: "1"}, spec: {host: $name}};
+  def pair($ns): [object($ns; "one"), object($ns; "two")];
+  {agents: (pair("default") | map(.status = {activeRevision: "r", activeRevisionDigest: "d", conditions: [{type: "Ready", status: "True"}]})),
+   deploy: pair("assayd-run-default"), pods: pair("assayd-run-default"),
+   httproute: (pair("assayd-run-default") + pair("assayd-gateway")),
+   agentgatewaypolicy: (pair("assayd-run-default") + pair("assayd-gateway"))}')
+sleep() { SECONDS=$((SECONDS + 301)); }
+kubectl() {
+  [[ "$1 $2 $3" == "--kubeconfig /fake/kubeconfig --request-timeout="* ]] || return 2
+  shift 3
+  local kind
+  case "$*" in
+    "-n default get agents -o json") kind=agents ;;
+    "-n assayd-run-default get deploy -o json") kind=deploy ;;
+    "-n assayd-run-default get pods -o json") kind=pods ;;
+    "get httproute -A -o json") kind=httproute ;;
+    "get agentgatewaypolicy -A -o json") kind=agentgatewaypolicy ;;
+    "-n assayd-run-default exec -i upgrade-caller-copy -- sh -c "*)
+      [ -n "$RESPONSE" ] || return 7
+      printf '%s' "$RESPONSE"; return ;;
+    *) echo "unexpected kubectl call: $*" >&2; return 2 ;;
+  esac
+  jq --arg kind "$kind" "$CHANGE | {items: .[\$kind]}" <<< "$CLUSTER"
+}
+` + shell)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 // The checkout's CRDs may add to the published release's and change nothing
 // they already say.
 func TestAssertCrdsOnlyAdd(t *testing.T) {
