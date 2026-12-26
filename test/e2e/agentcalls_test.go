@@ -16,6 +16,7 @@ import (
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
+	"github.com/Quinyte/assayd/internal/revision"
 )
 
 // Design 37, both sides together: D1, and D10 for an Agent that also proves who
@@ -29,6 +30,7 @@ func TestAnAgentCallsAnotherWithOnlyWhatIsInjected(t *testing.T) {
 		called   = "a2aserves"
 		listed   = "a2acalls"
 		unlisted = "a2ashut"
+		held     = "a2aheld"
 	)
 	ctx := context.Background()
 	f, img, _ := newToolCallers(t, ctx, "probe-agent-calls")
@@ -42,7 +44,7 @@ func TestAnAgentCallsAnotherWithOnlyWhatIsInjected(t *testing.T) {
 	}
 	noTools := calls(unlisted)
 	noTools.Spec.Tools = nil
-	agents := []*assaydv1alpha1.Agent{calledAgentWith(called, img, listed), calls(listed), noTools}
+	agents := []*assaydv1alpha1.Agent{calledAgentWith(called, img, listed, held), calls(listed), noTools}
 	for _, a := range agents {
 		_ = k8s.Delete(ctx, a.DeepCopy())
 	}
@@ -95,6 +97,28 @@ func TestAnAgentCallsAnotherWithOnlyWhatIsInjected(t *testing.T) {
 		got := asker(unlisted)()
 		if got.State != "TASK_STATE_FAILED" || !strings.Contains(got.StatusText, "got 403 ") {
 			t.Errorf("want its call to %s refused with a 403, got %+v", called, got)
+		}
+	})
+
+	t.Run("a version that is still held by its gate calls with the same rights", func(t *testing.T) {
+		// Its answers fail the suite, so it is never promoted. An eval that has it
+		// call the other Agent gets a real answer (design 37 §7).
+		applyGateSuite(t, ctx, held+"-suite")
+		a := gatedAgent(held, img, held+"-suite", corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
+		a.Spec.Agents = []assaydv1alpha1.CalledAgent{{Name: called}}
+		createAgent(t, ctx, a)
+		workload := controller.WorkloadName(held, revision.MustHash(a.Spec))
+		waitAvailable(t, ctx, workload, 4*time.Minute)
+		waitForVerdict(t, ctx, held, a.Spec, assaydv1alpha1.EvalVerdictFailed, 4*time.Minute)
+		pod := fmt.Sprintf("%s.%s.svc.cluster.local:8080", workload, f.runNS)
+		body := fmt.Sprintf(`{"message":{"messageId":"e2e-held","role":"ROLE_USER","parts":[{"text":"hello"}],"metadata":{"callAgent":%q}}}`, called)
+		got := parseToolTask(t, httpInClusterHostKey(t, ctx, held+"-calls", "http://"+pod+a2aSendMessage, pod, permittedKey, body))
+		if got.State != "TASK_STATE_COMPLETED" || !strings.Contains(got.Artifact, called) {
+			t.Errorf("%s's version under its gate did not get its call to %s answered: %+v", held, called, got)
+		}
+		var live assaydv1alpha1.Agent
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(a), &live); err != nil || live.Status.ActiveRevision != "" {
+			t.Errorf("want no version of %s promoted: %q, %v", held, live.Status.ActiveRevision, err)
 		}
 	})
 
