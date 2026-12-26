@@ -375,25 +375,23 @@ func (r *AgentReconciler) collectRevisionMaterial(ctx context.Context, agent *as
 // ToolMaterialLabel is a label that identifies tool intent ConfigMaps.
 const ToolMaterialLabel = "assayd.dev/tool-intent"
 
-// isToolMaterial reports whether a ConfigMap is a tool intent material.
-// Design 30: tool material uses -tools-0 suffix and ToolMaterialLabel.
+// isToolMaterial reports whether a ConfigMap is this Agent's tool intent. It is
+// the authority for deleting one, so the name decides, as in isRevisionMaterial.
 func isToolMaterial(agent *assaydv1alpha1.Agent, cm *corev1.ConfigMap) bool {
-	if cm.GetLabels()[MaterialAgentUIDLabel] != string(agent.UID) {
-		return false
-	}
-	if cm.GetLabels()[ToolMaterialLabel] != "true" {
-		return false
-	}
-	return true
+	rev := cm.GetLabels()[MaterialRevisionLabel]
+	return rev != "" && cm.GetLabels()[MaterialAgentUIDLabel] == string(agent.UID) &&
+		cm.GetLabels()[ToolMaterialLabel] == "true" &&
+		cm.GetName() == ToolMaterialName(agent.Name, agent.Namespace, rev)
 }
 
 // collectToolMaterial removes tool intent ConfigMaps for revisions that are no
-// longer retained or no longer serving. It is a separate GC path from
-// collectRevisionMaterial because tool material lives only as ConfigMaps and
-// uses a different naming convention (<agent>-<ns-hash>-<rev>-tools-0).
+// longer retained or no longer serving. It is a separate path from
+// collectRevisionMaterial and deleteMaterial because tool material lives only
+// as ConfigMaps and uses a different naming convention
+// (<agent>-<ns-hash>-<rev>-tools-0).
 //
 // Design 30: GC protects the status active and candidate revisions, and keeps
-// the verified serving digest until withdrawal.
+// the verified serving digest until withdrawal. The teardown keeps none (A3).
 func (r *AgentReconciler) collectToolMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
 	runNS string, keep map[string]bool) error {
 	var cms corev1.ConfigMapList

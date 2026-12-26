@@ -399,7 +399,8 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // NOT for the user's objects — the operator never writes a source. The marker
 // cannot express that distinction, so §6 states it and the material code is the
 // only caller: everything it creates or deletes is named
-// `<agent>-<revision>-env-<n>` and verified before deletion (A57).
+// `<agent>-<revision>-env-<n>`, or as ToolMaterialName names a tool intent, and
+// verified before deletion (A57).
 // `update` is for the binding record's compare-and-swap (A60) and for A57's
 // metadata repair, which called Update without the grant — Forbidden on a real
 // cluster, green in envtest, which runs as admin (design 07 A5.7).
@@ -428,11 +429,15 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, reconcileErr error) {
 	logger := log.FromContext(ctx)
 	var toolRetry bool
+	var intentRecheck time.Duration
 	defer func() {
 		// Bound a tool-only retry without replacing a shorter A2A requeue or
 		// interfering with controller-runtime's normal A2A error backoff.
 		if toolRetry && reconcileErr == nil {
 			result.RequeueAfter = earliest(result.RequeueAfter, 5*time.Second)
+		}
+		if reconcileErr == nil {
+			result.RequeueAfter = earliest(result.RequeueAfter, intentRecheck)
 		}
 	}()
 
@@ -620,6 +625,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	if stop {
 		return res, err
 	}
+	intentRecheck = res.RequeueAfter
 
 	res, stop, err = r.phaseService(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest)
 	if stop {
@@ -1097,7 +1103,11 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 		}
 		return ctrl.Result{}, true, err
 	}
-	r.snapshotToolIntent(ctx, agent, runNS, desired, desiredDigest, status, conds)
+	if !r.snapshotToolIntent(ctx, agent, runNS, desired, desiredDigest, status, conds) {
+		// Nothing watches these ConfigMaps, so the removal of a refused one is
+		// polled for. The pass goes on: the Agent serves without its tools.
+		return ctrl.Result{RequeueAfter: RefusedServiceRecheck}, false, nil
+	}
 	return ctrl.Result{}, false, nil
 }
 
@@ -3047,6 +3057,9 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 			}
 		}
 		if err := r.deleteToolCallerAccount(ctx, agent, runNS); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.collectToolMaterial(ctx, agent, runNS, nil); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.deleteMaterial(ctx, agent, runNS,

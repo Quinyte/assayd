@@ -2208,7 +2208,12 @@ reasons:
 
   - reason: ToolPolicyUnverifiable
     state: >-
-      The Gateway or policies in the Gateway namespace could not be read.
+      The Gateway or policies in the Gateway namespace could not be read,
+      or the revision's recorded tool intent could not be written, read or
+      verified. The second includes a ConfigMap of that name in the run
+      namespace whose labels or content are not the operator's. For the
+      revision the spec gives, the message names the ConfigMap, and it is
+      looked at again within a minute.
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
       Degraded or A2A serving. Withdraws on a potential conflict.
