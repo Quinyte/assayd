@@ -142,9 +142,10 @@ func TestThePinRulesReasonNamesTheClassNotTheText(t *testing.T) {
 	rd := &scriptedReader{crd: testkit.GeneratedCRD(t, agentCRDFile), suiteErrs: errs[:]}
 	r := &AgentReconciler{Reader: rd}
 	agent := gatedAgent()
-	status := &assaydv1alpha1.AgentStatus{ActiveRevisionDigest: "sha256:active", CandidateRevisionDigest: "sha256:cand"}
+	status := &assaydv1alpha1.AgentStatus{ActiveRevisionDigest: "sha256:active", CandidateRevisionDigest: "sha256:cand",
+		Eval: &assaydv1alpha1.EvalStatus{Passed: []assaydv1alpha1.EvalPair{{RevisionDigest: "sha256:older", SuiteDigest: "sha256:s1"}}}}
 	pin := &releasePin{Digest: "sha256:older", Revision: "older"}
-	sameClassTwice(t, errs, `it is not the current candidate, and EvalSuite "smoke" could not be read (Forbidden), `+
+	sameClassTwice(t, errs, `it is not the current candidate; EvalSuite "smoke" could not be read (Forbidden), `+
 		"so there is no current suite digest and status.eval.failed[] was not consulted",
 		func() string {
 			u, why := r.pinRule(context.Background(), agent, status, pin, "sha256:cand")

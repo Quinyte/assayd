@@ -482,6 +482,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// that a revert or spec change that takes a different path clears the stale hold.
 	// A fresh hold or rollout report overrides this default.
 	seedCandidateMaterialHold(&agent, conds)
+	// Design 38: likewise a stored Progressing that names a refused pin.
+	seedRefusedPinProgressing(&agent, conds)
 
 	// Withdraw using the recorded publication before trying to resolve the
 	// next revision's material. That revision may never become materializable.
@@ -545,7 +547,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 		return ctrl.Result{}, err
 	}
 
-	pin, pinWhy, res, stop, err := r.phaseReleasePin(ctx, &agent, status, conds, runNS, gating, specDigest, desiredDigest)
+	pin, pinWhy, res, stop, err := r.phaseReleasePin(ctx, &agent, status, conds, runNS, gating, specDigest)
 	if stop {
 		return res, err
 	}
@@ -589,8 +591,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 		status.CandidateRevision, status.CandidateRevisionDigest = "", ""
 	}
 
-	material, res, stop, err := r.phaseMaterial(ctx, &agent, status, conds, runNS, pin, gating,
-		desired, desiredDigest, specDigest, buffers)
+	material, res, stop, err := r.phaseMaterial(ctx, &agent, status, conds, runNS, pin,
+		desired, desiredDigest, buffers)
 	if stop {
 		return res, err
 	}
@@ -648,7 +650,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	switch {
 	case status.ActiveRevisionDigest == desiredDigest:
 	case pin != nil && pinWhy != "":
-		// A pinned rollback Q5 (a) admitted is promoted, not evaluated.
+		// A pinned rollback design 38 admitted is promoted, not evaluated again.
 	case gating == gateUnwired:
 		// assessGates said GateDetectionUnwired; hold, and say nothing more.
 		gate = gateDecision{}
@@ -762,68 +764,81 @@ func (r *AgentReconciler) phaseRunNamespace(ctx context.Context, agent *assaydv1
 	return runNS, ctrl.Result{}, false, nil
 }
 
-// phaseReleasePin resolves and admits a rollback pin.
+// phaseReleasePin resolves a rollback pin and judges it (design 38). A refusal
+// finishes the pass for the revision that serves, and stops it here.
 func (r *AgentReconciler) phaseReleasePin(ctx context.Context, agent *assaydv1alpha1.Agent,
 	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
-	gating gateMode, specDigest, desiredDigest string,
+	gating gateMode, specDigest string,
 ) (pin *releasePin, pinWhy string, _ ctrl.Result, stop bool, _ error) {
 	// A rollback request overrides which revision serves, and it does so by
 	// SELECTING a retained one rather than recomputing from spec (ADR-0031).
 	// Placed after the run namespace exists — the retained workloads live there —
 	// and before the collision guard, so the pinned revision is what everything
-	// downstream is checked against.
-	pin, perr := r.resolveReleasePin(ctx, agent, runNS)
-	if perr != nil {
-		if u := (*unresolvablePinError)(nil); errors.As(perr, &u) {
-			return nil, "", ctrl.Result{}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
-		}
-		return nil, "", ctrl.Result{}, true, perr
+	// downstream is checked against. All of it comes before the supersession
+	// below moves the candidate, so a refusal leaves the rollout as it found it.
+	pin, pinWhy, err := r.judgeReleasePin(ctx, agent, status, runNS, gating, specDigest)
+	if u := (*unresolvablePinError)(nil); errors.As(err, &u) {
+		res, ferr := r.finishRefusedPin(ctx, agent, status, conds, runNS, u, gating, specDigest)
+		return nil, "", res, true, ferr
 	}
-	// Design 16 Q5 (a), on a gated Agent with the EvalSuite CRD installed.
-	// The pinned revision's retained material is verified first, so a pin
-	// whose material is gone is refused for that and is never told to edit a
-	// suite; then the rule is applied (pinIneligible, pinrule.go). Both come
-	// before the supersession below moves the candidate, so a refusal leaves
-	// the release exactly as it found it. The rule is derived from the spec
-	// and status on every pass and reads no stored judgement:
-	//
-	//   - a pin that names the revision serving has nothing to admit or
-	//     refuse (pinIneligible's own guard);
-	//   - any other pin is refused when it names the revision the current
-	//     spec mints, or a pair failed against the suite in force, through the
-	//     unresolvable-pin path, and is otherwise admitted and bypasses the
-	//     gate. A pin admitted and not yet serving is judged again each pass.
-	//
-	// On an ungated Agent, or with the EvalSuite CRD absent, none of this
-	// runs and the pin is handled exactly as before Q5, its material verified
-	// after the supersession. An unwired reconciler's gate holds every
-	// candidate as it did. A refusal requeues on the drift interval: a suite
-	// edit can lift it, and nothing watches suites.
-	if pin != nil && gating == gateEnforced {
-		if merr := r.verifyRetainedMaterial(ctx, agent, runNS, pin.Revision, pin.Digest); merr != nil {
-			if u := (*unresolvablePinError)(nil); errors.As(merr, &u) {
-				return nil, "", ctrl.Result{}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
-			}
-			return nil, "", ctrl.Result{}, true, merr
-		}
-		// A pin to the revision serving is not judged: it has nothing to
-		// admit or refuse (pinIneligible's own guard says the same). So pinWhy
-		// stays "" on every pass on which the pin already serves, and the
-		// serving form of GatesBypassed is one text in steady state.
-		if pin.Digest != status.ActiveRevisionDigest {
-			u, why := r.pinRule(ctx, agent, status, pin, desiredDigest)
-			if u != nil {
-				return nil, "", ctrl.Result{RequeueAfter: CardDriftInterval}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
-			}
-			pinWhy = why
-			// Asserted at once, so that an exit between here and the switch —
-			// the collision guard — still says the pin is admitted. The block
-			// after the switch derives it again, serving or pending.
-			conds.set(assaydv1alpha1.CondGatesBypassed, metav1.ConditionTrue, ReasonPinnedRollback,
-				pendingPinBypass(pin, pinWhy))
-		}
+	if err != nil {
+		return nil, "", ctrl.Result{}, true, err
+	}
+	if pinWhy != "" {
+		// Asserted at once, so that an exit between here and the switch —
+		// the collision guard — still says the pin is admitted. The block
+		// after the switch derives it again, serving or pending.
+		conds.set(assaydv1alpha1.CondGatesBypassed, metav1.ConditionTrue, ReasonPinnedRollback,
+			pendingPinBypass(pin, pinWhy))
 	}
 	return pin, pinWhy, ctrl.Result{}, false, nil
+}
+
+// judgeReleasePin answers whether the pinned revision may serve. It returns no
+// pin when none is set, and an unresolvablePinError when the pin is refused.
+// It is derived from the spec, status, the retained Deployment, its copies and
+// the live Secrets on every pass, and reads no stored judgement. The order is
+// design 38's:
+//
+//  1. the pin resolves, and the revision's copies are intact, so a pin whose
+//     material is gone is refused for that and is never told to edit a suite;
+//  2. no Secret value the revision reads has changed (pinnedSecrets);
+//  3. where the gate is enforced, the revision has a recorded pass and is
+//     neither the current candidate nor failed against the suite in force
+//     (pinRule), and pinWhy says why it is admitted.
+//
+// The last two skip a pin that names the revision serving: refusing it would
+// roll nothing back. So pinWhy stays "" on every pass on which the pin already
+// serves, and the serving form of GatesBypassed is one text in steady state. A
+// pin admitted and not yet serving is judged again on each pass. An unwired
+// reconciler applies no pass rule: its gate holds every candidate.
+func (r *AgentReconciler) judgeReleasePin(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, runNS string, gating gateMode, specDigest string,
+) (*releasePin, string, error) {
+	pin, err := r.resolveReleasePin(ctx, agent, runNS)
+	if err != nil || pin == nil {
+		return nil, "", err
+	}
+	if err := r.verifyRetainedMaterial(ctx, agent, runNS, pin.Revision, pin.Digest); err != nil {
+		return nil, "", err
+	}
+	if pin.Digest == status.ActiveRevisionDigest {
+		if _, lost := pinnedCopies(ctx, r, runNS, pin, readsOf(pin.podSpec)); lost != nil {
+			return nil, "", lost
+		}
+		return pin, "", nil
+	}
+	if refused := r.pinnedSecrets(ctx, agent, runNS, pin); refused != nil {
+		return nil, "", refused
+	}
+	if gating != gateEnforced {
+		return pin, "", nil
+	}
+	refused, why := r.pinRule(ctx, agent, status, pin, specDigest)
+	if refused != nil {
+		return nil, "", refused
+	}
+	return pin, why, nil
 }
 
 // phaseMaterial creates the revision's immutable env copies BEFORE the workload
@@ -835,21 +850,15 @@ func (r *AgentReconciler) phaseReleasePin(ctx context.Context, agent *assaydv1al
 // the immutable copy correctly refuses them (ADR-0031).
 func (r *AgentReconciler) phaseMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
 	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
-	pin *releasePin, gating gateMode, desired, desiredDigest, specDigest string,
+	pin *releasePin, desired, desiredDigest string,
 	buffers map[revision.SourceRef]*sourceBuffer,
 ) (material map[revision.SourceRef]string, _ ctrl.Result, stop bool, _ error) {
 	var merr error
 	switch {
-	case pin != nil && gating == gateEnforced:
-		// Verified in phaseReleasePin, before the pin rule.
 	case pin != nil:
-		// Verified, not rewritten and not re-pointed: the pinned Deployment already
-		// references its own copies and is not re-rendered, so this only refuses a
-		// revision whose material is gone or whose spec has changed shape.
-		merr = r.verifyRetainedMaterial(ctx, agent, runNS, desired, desiredDigest)
-		if u := (*unresolvablePinError)(nil); merr != nil && errors.As(merr, &u) {
-			return nil, ctrl.Result{}, true, r.reportUnresolvablePin(ctx, agent, status, conds, u, gating, specDigest)
-		}
+		// Verified in phaseReleasePin, not rewritten and not re-pointed: the
+		// pinned Deployment already references its own copies and is not
+		// re-rendered.
 	default:
 		material, merr = r.ensureRevisionMaterial(ctx, agent, runNS, desired, desiredDigest, buffers)
 	}
@@ -1503,6 +1512,26 @@ func (r *AgentReconciler) phaseServingReport(agent *assaydv1alpha1.Agent,
 // the shared logic used by both the main path (phaseGatewayStatusGC) and the
 // material hold path (candidateMaterialHold). Design 02 A86.
 //
+// On error, it writes status and returns the error (no RequeueAfter; controller-
+// runtime uses its backoff). On success, it writes status and returns the
+// gatewayOutcome for callers to use in requeue decisions.
+func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
+	desire authDesire,
+) (gatewayOutcome, error) {
+	gw, rerr := r.convergeGateway(ctx, agent, status, conds, runNS, desire)
+	status.Conditions = conds.merge(agent.Status.Conditions)
+	status.ObservedGeneration = agent.Generation
+	if werr := r.writeStatus(ctx, agent, status); werr != nil {
+		return gatewayOutcome{}, werr
+	}
+	return gw, rerr
+}
+
+// convergeGateway converges the gateway for the active revision and sets the
+// conditions and phase that follow. It does not write status: a refused pin
+// (finishRefusedPin) has one more condition to settle after it.
+//
 // The route and its -auth are converged AFTER the rollout switch, from
 // status.activeRevision — the revision that is SERVING, never the desired one.
 // A candidate coming up must not take the hostname from the revision still
@@ -1510,10 +1539,9 @@ func (r *AgentReconciler) phaseServingReport(agent *assaydv1alpha1.Agent,
 // revision. With the gateway declared off this does nothing at all (design 03
 // §3.1's table).
 //
-// On error, it writes status and returns the error (no RequeueAfter; controller-
-// runtime uses its backoff). On success, it writes status and returns the
-// gatewayOutcome for callers to use in requeue decisions.
-func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv1alpha1.Agent,
+// An error returned here is one to retry with backoff, and its conditions are
+// already set.
+func (r *AgentReconciler) convergeGateway(ctx context.Context, agent *assaydv1alpha1.Agent,
 	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
 	desire authDesire,
 ) (gatewayOutcome, error) {
@@ -1609,11 +1637,6 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 			// withhold.
 			withholdReady(status, conds, gw)
 		}
-		status.Conditions = conds.merge(agent.Status.Conditions)
-		status.ObservedGeneration = agent.Generation
-		if werr := r.writeStatus(ctx, agent, status); werr != nil {
-			return gatewayOutcome{}, werr
-		}
 		return gatewayOutcome{}, rerr
 	}
 	// Design 37: after the Agent's own route, and never a cause of Ready=False.
@@ -1622,11 +1645,6 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 		gw.requeue = earliest(gw.requeue, agentCallersRetry)
 	}
 	withholdReady(status, conds, gw)
-	status.Conditions = conds.merge(agent.Status.Conditions)
-	status.ObservedGeneration = agent.Generation
-	if werr := r.writeStatus(ctx, agent, status); werr != nil {
-		return gatewayOutcome{}, werr
-	}
 	return gw, nil
 }
 
@@ -2723,8 +2741,8 @@ func assessPromotedGate(c *conditionSet, e *assaydv1alpha1.EvalStatus, desired, 
 	// Say what status.eval records, not why: a gate added after the revision
 	// began serving is one cause, and a revert to a revision whose own Passed
 	// record a later candidate's run replaced, outside what status.eval.passed[]
-	// holds, is another; a pin Q5 (a) admits to a retained revision with no
-	// recorded pass is a third.
+	// holds, is another; a pin that served before design 38 required a recorded
+	// pass is a third.
 	recorded := "status.eval records no verdict, and status.eval.passed[] holds no entry for it"
 	if e != nil && e.RevisionDigest != "" {
 		recorded = fmt.Sprintf("status.eval's pair records %s for revision %s (digest %s) against suite %s "+

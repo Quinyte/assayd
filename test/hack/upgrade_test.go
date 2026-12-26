@@ -1146,6 +1146,121 @@ kubectl() {
 	return string(out), err
 }
 
+// TEST 8 over a stub cluster whose operator does what design 38 says, and then
+// over ones that each do one thing wrong after the upgrade. The filter in
+// change is over what kubectl reads back once HEAD runs.
+func TestRollbackUpgrade(t *testing.T) {
+	const pinned = `if .metadata.name == "upgrade-pinned" then %s else . end`
+	const unpinned = `if .metadata.name == "upgrade-unpinned" then %s else . end`
+	const refused = `if .status.conditions[1].reason == "PinnedRevisionNotEligible" then %s else . end`
+	const served = "PASS: upgrade-pinned still serves its pinned revision"
+	const notRefused = "TEST 8 FAIL: a new pin to a revision with no recorded pass was not refused"
+	for _, tt := range []struct{ name, change, workload, want string }{
+		{"as designed", ".", ".", "PASS: with spec.gates removed, as the refusal advises, the same pin is served"},
+		{"the serving pin is refused", fmt.Sprintf(pinned, `.status.conditions[1] = {type: "Degraded", status: "True", reason: "PinnedRevisionNotEligible"}`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
+		{"the serving pin is dropped", fmt.Sprintf(pinned, `.status.activeRevisionDigest = "d-second"`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
+		{"the pinned Agent is not Ready", fmt.Sprintf(pinned, `.status.conditions[0].status = "False"`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
+		{"HEAD never reconciles the pinned Agent", fmt.Sprintf(pinned, `.status.observedGeneration = 3`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
+		{"the pinned Pods are replaced", ".", `if .items[0].metadata.uid == "pods-d-first" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: the pinned Deployment or its Pods changed"},
+		{"the pinned Deployment is written", ".", `if .items[0].metadata.uid == "deploy-d-first" then .items[0].metadata.generation = 2 else . end`, "TEST 8 FAIL: the pinned Deployment or its Pods changed"},
+		{"a new pin is served", fmt.Sprintf(unpinned, `.status = {observedGeneration: .status.observedGeneration, activeRevisionDigest: "d-first", activeRevision: "d-first", conditions: [{type: "Ready", status: "True"}]}`), ".", notRefused},
+		{"refused for another reason", fmt.Sprintf(refused, `.status.conditions[1].reason = "ReleasePinUnresolvable"`), ".", notRefused},
+		{"refused and not Ready", fmt.Sprintf(refused, `.status.conditions[0].status = "False"`), ".", notRefused},
+		{"refused and the active Pods are replaced", ".", `if .items[0].metadata.uid == "pods-d-second" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: the active Deployment or its Pods changed"},
+		{"the refusal gives no way out", fmt.Sprintf(refused, `.status.conditions[1].message = "no Passed verdict is recorded for it"`), ".", `TEST 8 FAIL: the refusal does not say "clear the pin and revert the spec"`},
+		{"the way out does not work", `if .spec.pin == "d-first" and (.spec.gates | not) then .status.activeRevisionDigest = "d-second" else . end`, ".", "TEST 8 FAIL: the same pin was not served once spec.gates was removed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := exec.Command("bash", "-s", "--", filepath.Join(repoRoot(t), "hack", "upgrade-test.sh"), tt.change, tt.workload)
+			cmd.Stdin = strings.NewReader(rollbackStub)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != strings.Contains(tt.want, "FAIL") || !strings.Contains(string(out), tt.want) {
+				t.Fatalf("want %q; got %v\n%s", tt.want, err, out)
+			}
+			// Each fault is caught by its own check, not by an earlier one.
+			if strings.HasPrefix(tt.want, notRefused) && !strings.Contains(string(out), served) {
+				t.Fatalf("the pinned Agent's check did not pass first:\n%s", out)
+			}
+		})
+	}
+}
+
+const rollbackStub = `
+set -euo pipefail
+source "$1"
+CHANGE="$2" WORKLOAD="$3"
+ACTIVE_KUBECONFIG=/fake/kubeconfig TMPDIR_RUN=$(mktemp -d) IMAGE=head UPGRADE_TEST="TEST 8"
+trap 'rm -rf "$TMPDIR_RUN"' EXIT
+CHART_090_DIR="$TMPDIR_RUN" VERIFIED_ROLLBACK=
+HEAD_RUNS=$TMPDIR_RUN/head
+create_kind_cluster_with_image() { :; }
+load_operator_image() { :; }
+wait_for_deployment() { :; }
+assert_upgrade_values_unchanged() { :; }
+helm() { :; }
+upgrade_to_head() { touch "$HEAD_RUNS"; }
+get_operator_image() { if [ -e "$HEAD_RUNS" ]; then echo head; else echo "ghcr.io/quinyte/assayd-operator@${OPERATOR_090_DIGEST}"; fi; }
+sleep() { SECONDS=$((SECONDS + 301)); }
+
+# The operator. An edit to an Agent is judged at once: v0.9.0 serves any pin,
+# HEAD refuses one on a gated Agent that is not already served.
+reconcile() {
+  local file="$TMPDIR_RUN/$1" head=false
+  if [ -e "$HEAD_RUNS" ]; then head=true; fi
+  jq --argjson head "$head" '
+    .metadata.generation += 1 | .status.observedGeneration = .metadata.generation |
+    .status.conditions = [{type: "Ready", status: "True"}] |
+    if .spec.pin == null then .status.activeRevisionDigest = "d-" + .spec.release
+    elif $head and .spec.gates and .spec.pin != .status.activeRevisionDigest then
+      .status.conditions += [{type: "Degraded", status: "True", reason: "PinnedRevisionNotEligible",
+        message: "no Passed verdict is recorded for it. To recover, clear the pin and revert the spec; or leave the pin in place and remove spec.gates"}]
+    else .status.activeRevisionDigest = .spec.pin end |
+    .status.activeRevision = .status.activeRevisionDigest' "$file" > "$file.new"
+  mv "$file.new" "$file"
+}
+edit() {
+  local file="$TMPDIR_RUN/$1"
+  jq "$2" "$file" > "$file.new"
+  mv "$file.new" "$file"
+  reconcile "$1"
+}
+read_agent() {
+  if [ -e "$HEAD_RUNS" ]; then jq "$CHANGE" "$TMPDIR_RUN/$1"; else cat "$TMPDIR_RUN/$1"; fi
+}
+workload() {
+  local filter=.
+  if [ -e "$HEAD_RUNS" ]; then filter="$WORKLOAD"; fi
+  jq -n --arg uid "$1-${2##*revision=}" "{items: [{metadata: {uid: \$uid, generation: 1}}]} | $filter"
+}
+kubectl() {
+  local args="$*" body name
+  args=${args#"--kubeconfig /fake/kubeconfig "}
+  args=${args#--request-timeout=??s }
+  args=${args% --request-timeout=10s}
+  case "$args" in
+    "apply -f -")
+      body=$(cat)
+      if [[ "$body" == *"kind: EvalSuite"* ]]; then return; fi
+      name=$(sed -n 's/^  name: //p' <<< "$body")
+      [ -e "$TMPDIR_RUN/$name" ] || jq -n --arg name "$name" '{metadata: {name: $name, generation: 0}, spec: {}, status: {}}' > "$TMPDIR_RUN/$name"
+      edit "$name" ".spec.release = $(sed -n '/RELEASE/{n;s/.*value: //p;}' <<< "$body")" ;;
+    "apply --server-side --force-conflicts -f charts/assayd/crds/") : ;;
+    "patch agent "*" --type=merge -p "*)
+      edit "$(cut -d' ' -f3 <<< "$args")" "${args#* -p } as \$p | .spec += (if \$p.spec.gates then {gates: true} else {} end) + (if \$p.spec.release then {pin: \$p.spec.release.targetRevisionDigest} else {} end)" ;;
+    "patch agent "*" --type=json -p "*'"op":"remove","path":"/spec/gates"'*)
+      edit "$(cut -d' ' -f3 <<< "$args")" ".spec.gates = false" ;;
+    "get agent "*" -o json") read_agent "$(cut -d' ' -f3 <<< "$args")" ;;
+    "get agent "*"-o jsonpath={.status.activeRevision}") read_agent "$(cut -d' ' -f3 <<< "$args")" | jq -r .status.activeRevision ;;
+    "get agent "*"-o jsonpath={.status.conditions"*"Degraded"*"].message}") read_agent "$(cut -d' ' -f3 <<< "$args")" | jq -r '.status.conditions[] | select(.type == "Degraded") | .message' ;;
+    "get deploy -A -l "*) workload deploy "${args% -o json}" ;;
+    "get pods -A -l "*) workload pods "${args% -o json}" ;;
+    *) echo "unexpected kubectl call: $args" >&2; return 2 ;;
+  esac
+}
+run_rollback_upgrade
+[ "$VERIFIED_ROLLBACK" = yes ]
+`
+
 // The checkout's CRDs may add to the published release's and change nothing
 // they already say.
 func TestAssertCrdsOnlyAdd(t *testing.T) {
@@ -1161,6 +1276,23 @@ func TestAssertCrdsOnlyAdd(t *testing.T) {
                     bindings.'
                   rule: self.size() <= 1
 `
+	pinText := `                      On an Agent that declares spec.gates, with the EvalSuite CRD installed, a
+                      pin to the candidate the gate is evaluating — the revision the current
+                      spec mints, with its env sources' content — is refused with
+                      Degraded=True/PinnedRevisionNotEligible and nothing is rolled back. So
+                      is a pin to a revision status.eval.failed[] records against the suite
+                      in force, except while that suite is missing or cannot be read, when
+                      there is nothing to check against and the pin is admitted; an Agent CRD
+                      too old to keep status.eval keeps no failed[], so there the pin is
+                      admitted too. Any other pin is served without evaluation, under
+                      GatesBypassed=True/PinnedRollback. A pin admitted and not yet serving is
+                      judged again on each pass, so a suite edited to one it failed refuses
+                      it. A pin to the revision already serving is never refused, and reads
+                      GatesBypassed only while status.eval's pair records no Passed verdict
+                      for it (design 16 Q5, A25.5).
+`
+	passedText := `                      Passed verdict is recorded for a revision, never to decide a promotion.
+`
 	for _, tt := range []struct {
 		name string
 		// published is what the release's Agent CRD said.
@@ -1175,6 +1307,11 @@ func TestAssertCrdsOnlyAdd(t *testing.T) {
 		{name: "the checkout replaces the rule for at most one tool binding", published: string(agents) + oneBinding},
 		{name: "the checkout replaces that rule and removes a line", published: string(agents) + oneBinding + "removed: true\n", want: "change or remove"},
 		{name: "the checkout replaces a rule that only looks like it", published: string(agents) + strings.Replace(oneBinding, "<= 1", "<= 2", 1), want: "change or remove"},
+		{name: "the checkout replaces all three texts, as since v0.8.0", published: string(agents) + pinText + oneBinding + passedText},
+		{name: "the checkout replaces the two descriptions", published: string(agents) + pinText + passedText},
+		{name: "the checkout replaces half of a description", published: string(agents) + pinText[strings.Index(pinText, "\n")+1:], want: "change or remove"},
+		{name: "the checkout replaces a description twice", published: string(agents) + pinText + passedText + pinText, want: "change or remove"},
+		{name: "the checkout replaces a description and removes a line", published: string(agents) + pinText + "removed: true\n", want: "change or remove"},
 		{name: "the checkout drops a file", published: string(agents), extraFile: true, want: "CRD files differ"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

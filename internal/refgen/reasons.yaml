@@ -39,9 +39,9 @@ reasons:
       candidate's record has replaced, where `passed[]` no longer holds it —
       a run start before the upgrade that built `passed[]`, a run start on a
       CRD that does not keep `passed`, an eviction, or a later `Failed`
-      verdict for it — is another; a pin that design 16 Q5 (a) admits, serving
-      a retained revision for which neither records a `Passed` verdict, is
-      a third; and the reason does not tell them apart.
+      verdict for it — is another; a pin that has served, without a recorded
+      `Passed` verdict, since before design 38 was built or while the gate
+      was removed is a third; and the reason does not tell them apart.
     operator: >-
       Sets `GatesPassed=False` with this reason in the promotion branch and
       changes nothing else: the revision keeps serving, phase `Ready`. The
@@ -56,8 +56,8 @@ reasons:
 
   - reason: ActiveRevisionServiceUnaddressable
     state: >-
-      The active revision is not the desired one, and the active revision's
-      Service exists with no ClusterIP: `spec.clusterIP` is empty (an
+      The active revision is not the desired one, or a rollback pin is refused,
+      and the active revision's Service exists with no ClusterIP: `spec.clusterIP` is empty (an
       `ExternalName` Service) or `None` (headless). Nothing that addresses the
       revision by ClusterIP reaches it, the operator's own card fetch included.
       Whether the gateway still delivers to it is not established: a headless
@@ -72,7 +72,10 @@ reasons:
       else — a wrong selector, ports, `internalTrafficPolicy: Local` or any
       other shape on that Service is reported by nothing. It does not repair or
       re-create the object, because it converges only the desired revision. A
-      missing Service, or one it cannot read, raises nothing. A non-transient
+      missing Service, or one it cannot read, raises nothing, except while a
+      rollback pin is refused: then a missing one has this reason too, and one
+      it may not read has `RevisionServiceUnreadable`, because no other step of
+      that pass looks at the Service (design 38). A non-transient
       error from the gateway step later in the same pass replaces this reason
       on `Ready`, and on `Degraded` for a served Agent. Restore the inputs that
       produced the active revision so the operator can repair its recorded
@@ -1482,67 +1485,81 @@ reasons:
       IS WRITTEN INTO THAT NAMESPACE.
     traffic: not-withdrawn
 
+  - reason: PinRefusalNotReasserted
+    state: >-
+      A prior pass set `Progressing=False` with a pin refusal's reason
+      (`ReleasePinUnresolvable`, `PinnedRevisionNotEligible` or
+      `PinnedSecretChanged`), and this pass did not refuse the pin again. The
+      pin may have been cleared, or this pass may have stopped before it
+      judged the pin, on a missing env source for example.
+    operator: >-
+      Sets `Progressing=False` with this reason. Status derivation seeds it at
+      the start of the pass, so a refusal, or a fresh report from the rollout,
+      overrides it.
+    traffic: not-withdrawn
+
   - reason: PinnedRevisionNotEligible
     state: >-
       The Agent declares a gate, the EvalSuite CRD is installed, and
       `spec.release.targetRevisionDigest` names a retained revision, other
-      than the one serving and with its retained material intact, that design
-      16 Q5 (a) refuses: the current candidate — the revision the current spec
-      mints, computed each pass with its env sources' content, whether or not
-      a pass has recorded it yet — or a digest that `status.eval.failed[]`
-      records against the suite in force, at its current digest. With no
-      current suite digest, because the suite does not exist or cannot be
-      read, only the first refusal applies. A pin admitted and still coming up
-      is judged again on each pass, so a suite edited to one it failed refuses
-      it.
+      than the one serving, whose retained copies are intact and whose Secrets
+      have not changed, that may not serve on a gated Agent (design 38, and
+      design 16 Q5 (a)). One of three: it is the current candidate, the
+      revision the current spec mints, computed each pass with its env
+      sources' content, whether or not a pass has recorded it yet;
+      `status.eval.failed[]` records it against the suite in force, at its
+      current digest; or no `Passed` verdict is recorded for it, in
+      `status.eval`'s pair or in `status.eval.passed[]`. A pass against any
+      suite counts, also when the suite does not exist or cannot be read; then
+      the second refusal does not apply. A pin admitted and still coming up is
+      judged again on each pass.
     operator: >-
-      Refuses the pin through the unresolvable-pin path, before the collision
-      guard, the supersession and everything else in the pass: sets
-      `Degraded=True` with this reason and phase `Degraded`, leaves `Ready` as
-      it was, and returns. A refused pin never names the revision serving, so no `GatesBypassed` is derived for it. Nothing is rolled
-      back and the current release, its recorded candidate included, is left
-      as it was. While the pin is set, the eval controller holds a recorded
-      candidate that the current spec does not mint — when one write reverts
-      the spec to a retained revision and pins it, for example, or when the
-      pin names a candidate the spec has left and that is refused on
-      `failed[]` — and sends it no case; where the spec mints the recorded
-      candidate, nothing is held and its run goes on. On a gated Agent with a
-      candidate pending, the message then carries one more sentence, which
-      names the recorded candidate and says that, as of that pass, it is
-      held until a change to the spec or its env sources ends the hold, and
-      that clearing the pin supersedes it unless the next pass stops first on
-      a missing env source, an unavailable run namespace or a revision-name
-      collision. The sentence is derived on each Agent pass, and every eval
-      status write brings one, so it goes stale only while the eval
-      controller writes nothing: after a hold change beside a final verdict
-      or a failed pair, it stands until the next Agent event or this reason's
-      requeue. Like every refusal on this path, the early return also
-      skips the serving revision's route, `-auth` and drift convergence for as
-      long as it stands. The message names the digest, why it is not eligible
-      — the current candidate, or the failed pair and the suite digest — and
-      the fix: clear the pin, pin another revision, edit the suite, or remove
-      `spec.gates` and then pin (design 16 Q9). It requeues on
-      `CardDriftInterval`, because a suite edit can lift the refusal and
-      nothing watches suites.
+      Refuses the pin before the collision guard, the supersession and
+      everything else in the pass that would move the rollout: sets
+      `Degraded=True` with this reason, phase `Degraded` and
+      `Progressing=False` with this reason, rolls nothing back, and leaves the
+      active revision and the recorded candidate as they were. The pass then
+      finishes for the active revision: `Ready` is derived again, `True` when
+      that revision has available replicas and its Service has an address, and
+      its route and `-auth` policy are converged. A fault found there gives
+      `Degraded` its reason, and the message carries the refusal beside it. A
+      refused pin never names the revision serving, so no `GatesBypassed` is
+      derived for it. While the pin is set, the eval controller holds a
+      recorded candidate that the current spec does not mint and sends it no
+      case; where the spec mints the recorded candidate, nothing is held and
+      its run goes on. On a gated Agent with a candidate pending, the message
+      then carries one more sentence, which names the recorded candidate and
+      says that, as of that pass, it is held until a change to the spec or its
+      env sources ends the hold, and that clearing the pin supersedes it
+      unless the next pass stops first on a missing env source, an unavailable
+      run namespace or a revision-name collision. The message names the
+      digest, why it is not eligible, and the ways out: clear the pin and
+      revert the spec, so that the gate evaluates the result, or leave the pin
+      in place and remove `spec.gates` (design 16 Q9). It requeues within
+      `CardDriftInterval`, because nothing watches suites.
     traffic: not-withdrawn
     note: >-
-      A pin whose material is gone reads `ReleasePinUnresolvable` instead,
-      whatever its eval record says. An Agent CRD too old to keep `status.eval`
-      (`EvalRecordNotKept`) keeps no `failed[]`, so there a pin is never
-      refused on it. An edit to a referenced ConfigMap or Secret, with no
-      write to the Agent, mints a new candidate and so lifts a refusal of the
-      old one. While the refusal stands the eval controller's I1 predicate
-      still reads the pin as set and turns the I1 hold off, which design 16
-      A20.26 records.
+      A pin whose material is gone reads `ReleasePinUnresolvable` instead, and
+      one whose Secret changed `PinnedSecretChanged`, whatever its eval record
+      says. An Agent CRD too old to keep `status.eval` (`EvalRecordNotKept`)
+      keeps no recorded pass, so there every pin to a revision not serving is
+      refused. Clearing the pin before removing the gate would promote a held
+      candidate, so remove the gate with the pin in place. An edit to a
+      referenced ConfigMap or Secret, with no write to the Agent, mints a new
+      candidate and so lifts the first refusal of the old one, which then
+      needs a recorded pass. While the refusal stands the eval controller's I1
+      predicate still reads the pin as set and turns the I1 hold off, which
+      design 16 A20.26 records.
 
   - reason: PinnedRollback
     state: >-
       The Agent declares a gate and the EvalSuite CRD is installed, and either
       `spec.release.targetRevisionDigest` names a retained revision, not yet
-      serving, that design 16 Q5 (a) admits on this pass — it is not the
-      revision the current spec mints, and `status.eval.failed[]` does not
-      record it against the suite in force, or there is no current suite
-      digest to check it against — or the pin names the revision serving and
+      serving, that design 38 admits on this pass — a `Passed` verdict is
+      recorded for it, against any suite, it is not the revision the current
+      spec mints, and `status.eval.failed[]` does not record it against the
+      suite in force, or there is no current suite digest to check it
+      against — or the pin names the revision serving and
       `status.eval`'s pair records no `Passed` verdict for it;
       `status.eval.passed[]` does not enter that test. The second form is a
       statement about the record, not a claim that the gate was bypassed: its
@@ -1556,8 +1573,8 @@ reasons:
     operator: >-
       Sets `GatesBypassed=True` with this reason, naming the pinned revision
       and its digest. For a revision not yet serving the message says it will
-      be promoted once available without its gate, that the eval controller
-      sends it no case, and why the pin was admitted, and it is judged again
+      be promoted once available without a new run of its gate, that the eval
+      controller sends it no case, and why the pin was admitted, and it is judged again
       on each pass until it serves, and it is asserted as soon as the pin is
       admitted, so an exit later in the same pass keeps it. For the revision
       serving it says it serves by pin and what the record holds about it;
@@ -1580,6 +1597,30 @@ reasons:
       CRD undiscoverable — it is not asserted, so it is withdrawn there and
       derived again on the first pass that enforces the gate.
     traffic: not-withdrawn
+
+  - reason: PinnedSecretChanged
+    state: >-
+      `spec.release.targetRevisionDigest` names a retained revision, other
+      than the one serving, that reads a Secret through `env` or `envFrom`,
+      and a value it reads there is not the live one: the value was changed,
+      or the key or the Secret is gone. The revision serves its own copy, made
+      when it was minted, so a rollback would bring the old value back. Read
+      from the revision's own Deployment, so a Secret the current spec no
+      longer names counts. On every Agent, gated or not (design 38).
+    operator: >-
+      Refuses the pin as `ReleasePinUnresolvable` does: `Degraded=True`, phase
+      `Degraded` and `Progressing=False` with this reason, nothing rolled
+      back, and the pass finishes for the active revision. The message names
+      the Secret, never a key or a value. It says to clear the pin and revert
+      the spec, which mints a revision with today's Secret, or to put the old
+      value back if it is still good. It requeues within `CardDriftInterval`,
+      because nothing watches the Secret for a pin.
+    traffic: not-withdrawn
+    note: >-
+      Keys the revision does not read may change, and ConfigMaps are not
+      compared. A live Secret that cannot be read, for a reason other than its
+      absence, reads `ReleasePinUnresolvable`. A pin that already serves is
+      not refused for a rotation.
 
   - reason: PolicyWriteFailed
     state: >-
@@ -1620,26 +1661,34 @@ reasons:
 
   - reason: ReleasePinUnresolvable
     state: >-
-      `spec.release` pins a revision digest that no retained revision carries —
+      `spec.release` pins a revision digest that no retained revision carries:
       collected, or never minted. A digest is a full SHA-256, so a typo reads the
       same as a collected revision. Or it pins a retained revision whose
-      immutable copies cannot be served: a copy is missing or unreadable, or
-      was made from a source other than the one the current spec has at its
-      position (`verifyRetainedMaterial`).
+      immutable copies cannot be served: a copy the current spec would read,
+      or one the revision's own Deployment reads, a ConfigMap's or a Secret's,
+      is missing or unreadable, or was made from a source other than the one
+      the current spec has at its position. Or a live Secret the revision
+      reads cannot be read, so whether it changed is not known. The copies are
+      checked for a pin that already serves too; the live Secret is not.
     operator: >-
-      Sets `Degraded=True` and phase `Degraded` and returns without retrying.
-      DELIBERATELY NOT `Ready=False`: the current release is untouched, and
-      failing the canonical condition would page the on-call for a typo while the
-      agent serves normally. On a gated Agent with a candidate pending, while
+      Sets `Degraded=True`, phase `Degraded` and `Progressing=False` with this
+      reason, and rolls nothing back. DELIBERATELY NOT `Ready=False` by itself:
+      the current release is untouched, and failing the canonical condition
+      would page the on-call for a typo while the agent serves normally. The
+      pass then finishes for the active revision: `Ready` is derived again,
+      `True` when that revision has available replicas and its Service has an
+      address, and its route and `-auth` policy are converged. A fault found
+      there gives `Degraded` its reason, and the message carries the refusal
+      beside it. With no active revision, `Ready` is `False` with this reason.
+      It requeues within `CardDriftInterval`, because nothing watches the
+      copies. On a gated Agent with a candidate pending, while
       the pin is set and the current spec does not mint the recorded
       candidate, the eval controller holds that candidate, and the message
       carries one more sentence, which names it and says that, as of that
       pass, it is held until a change to the spec or its env sources ends the
       hold, and that clearing the pin supersedes it unless the next pass stops
       first on a missing env source, an unavailable run namespace or a
-      revision-name collision. The sentence is derived on each Agent pass, and
-      every eval status write brings one, so it goes stale only while the
-      eval controller writes nothing, until the next Agent event.
+      revision-name collision.
     traffic: not-withdrawn
 
   - reason: RevisionHashCollision
@@ -2277,7 +2326,9 @@ reasons:
       is serving is down.
     operator: >-
       Sets `Degraded=True` and `Ready=False`, clears the candidate and sets phase
-      `Degraded`. `status.activeRevision` is deliberately KEPT.
+      `Degraded`. `status.activeRevision` is deliberately KEPT. While a rollback
+      pin is refused the candidate is kept too, and the message carries the
+      refusal beside this (design 38).
     traffic: not-withdrawn
     note: >-
       Because the active revision is kept, the route goes on naming a Service

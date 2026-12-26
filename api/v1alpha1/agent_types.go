@@ -566,20 +566,24 @@ type ReleaseSpec struct {
 	// retained material that revision was evaluated with, which is the whole
 	// point under source drift.
 	//
-	// On an Agent that declares spec.gates, with the EvalSuite CRD installed, a
-	// pin to the candidate the gate is evaluating — the revision the current
-	// spec mints, with its env sources' content — is refused with
-	// Degraded=True/PinnedRevisionNotEligible and nothing is rolled back. So
-	// is a pin to a revision status.eval.failed[] records against the suite
-	// in force, except while that suite is missing or cannot be read, when
-	// there is nothing to check against and the pin is admitted; an Agent CRD
-	// too old to keep status.eval keeps no failed[], so there the pin is
-	// admitted too. Any other pin is served without evaluation, under
-	// GatesBypassed=True/PinnedRollback. A pin admitted and not yet serving is
-	// judged again on each pass, so a suite edited to one it failed refuses
-	// it. A pin to the revision already serving is never refused, and reads
-	// GatesBypassed only while status.eval's pair records no Passed verdict
-	// for it (design 16 Q5, A25.5).
+	// A pin is checked before it is served, and a refused pin rolls nothing
+	// back: Degraded=True names the reason and the active revision keeps
+	// serving. On every Agent, a pin to a revision that reads a Secret value
+	// which has changed or gone since is refused with PinnedSecretChanged. On an
+	// Agent that declares spec.gates, with the EvalSuite CRD installed, a pin
+	// needs a Passed verdict recorded for that revision, in status.eval's pair
+	// or in status.eval.passed[], against any suite; without one it is refused
+	// with PinnedRevisionNotEligible, and so is a pin to the revision the
+	// current spec mints, or to one status.eval.failed[] records against the
+	// suite in force. An Agent CRD too old to keep status.eval records no pass,
+	// so there every such pin is refused. To serve a revision with no recorded
+	// pass, leave the pin in place and remove spec.gates.
+	//
+	// An admitted pin is served without another evaluation, under
+	// GatesBypassed=True/PinnedRollback, and is judged again on each pass until
+	// it serves. A pin to the revision already serving is not judged by these
+	// rules, and reads GatesBypassed only while status.eval's pair records no
+	// Passed verdict for it (design 38, design 16 Q5).
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
 	TargetRevisionDigest string `json:"targetRevisionDigest,omitempty"`
@@ -1069,7 +1073,8 @@ type EvalStatus struct {
 	// one at the newest place. A Failed verdict removes the revision's entry.
 	// At most 10; when full, the oldest whose revision digest is not
 	// status.activeRevisionDigest is evicted. It is read to say whether a
-	// Passed verdict is recorded for a revision, never to decide a promotion.
+	// Passed verdict is recorded for a revision: a rollback pin needs one
+	// (design 38). No other promotion is decided by it.
 	// +kubebuilder:validation:MaxItems=10
 	// +optional
 	Passed []EvalPair `json:"passed,omitempty"`

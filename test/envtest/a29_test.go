@@ -83,8 +83,13 @@ func TestA29RestoredGateRederivesPinnedStatus(t *testing.T) {
 		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: dB}
 	})
 	reconcileOnce(t, r, a)
+	passForgotten(t, a)
+	reconcileOnce(t, r, a)
 	a29UnevaluatedPin(t, a, revB, dB)
+	passOnRecord(t, a, serving.ActiveRevisionDigest)
 	pinTo(t, a, serving.ActiveRevisionDigest)
+	reconcileOnce(t, r, a)
+	passForgotten(t, a)
 	reconcileOnce(t, r, a)
 	a29UnevaluatedPin(t, a, serving.ActiveRevision, serving.ActiveRevisionDigest)
 	c := bypassed(t, a, serving.ActiveRevision, serving.ActiveRevisionDigest, pinServing)
@@ -106,7 +111,10 @@ func TestA29PinToRetainedRevisionReplacesCandidateStatus(t *testing.T) {
 	if before.CandidateRevisionDigest == "" || before.CandidateRevisionDigest == dB {
 		t.Fatal("setup: expected a different candidate")
 	}
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
+	reconcileOnce(t, r, a)
+	passForgotten(t, a)
 	reconcileOnce(t, r, a)
 	c := a29UnevaluatedPin(t, a, revB, dB)
 	if strings.Contains(c.Message, before.CandidateRevisionDigest) {

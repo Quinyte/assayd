@@ -68,8 +68,8 @@ func candidatePending(status *assaydv1alpha1.AgentStatus) bool {
 // the candidate by the rollout switch's not-ready branches, and is promoted by
 // the pass after it becomes available; between the two every other send
 // predicate can hold, and a run started there could fail it into
-// status.eval.failed[]. A pin the Agent reconciler refuses — as the current
-// candidate, on failed[], or as unresolvable — leaves the recorded candidate a
+// status.eval.failed[]. A pin the Agent reconciler refuses — for any of
+// the reasons judgeReleasePin gives — leaves the recorded candidate a
 // revision the current spec does not mint, so every case sent to it would be
 // a real request to a revision nothing will promote. And with no pin set, a
 // candidate the spec has moved off stays recorded wherever an Agent pass
@@ -83,7 +83,7 @@ func candidatePending(status *assaydv1alpha1.AgentStatus) bool {
 // pinned or not, reading every env source of the spec uncached. A read error
 // is returned, and nothing is sent on that pass. pinnedRollbackHolds is the
 // rule, which the Agent reconciler's refusal message evaluates too
-// (reportUnresolvablePin).
+// (finishRefusedPin).
 func pinnedRollbackCandidate(ctx context.Context, reader client.Reader, agent *assaydv1alpha1.Agent) (bool, error) {
 	pin := ""
 	if agent.Spec.Release != nil {
@@ -196,10 +196,9 @@ func evalGenerationCurrent(agent *assaydv1alpha1.Agent) bool {
 // whose current -auth input does not compile keeps its route on the revision
 // it names (design 03 §3.3.1, I1). A pinned rollback is not held: -auth
 // follows the current spec, never a revision (ADR-0034, F2). That a pin
-// "selects a revision that already served" is not enforced: resolveReleasePin
-// checks selection only, and on a gated Agent design 16 Q5 (a)'s rule
-// (pinRule) refuses the current candidate and a failure against the suite in
-// force, and admits a revision that never served otherwise.
+// "selects a revision that already served" is not enforced: on a gated Agent
+// design 38 admits only a revision with a recorded pass (pinRule), which may
+// have passed and never served, and an ungated Agent needs no pass.
 func i1Hold(gw GatewayConfig, status *assaydv1alpha1.AgentStatus, d authDesire, pinned bool) string {
 	if !gw.Enabled || pinned || status.Auth == nil || d.compiles() {
 		return ""

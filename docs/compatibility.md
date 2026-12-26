@@ -33,6 +33,24 @@ v0.9.0 changes no admission policy. v0.8.0 refuses operations that v0.7.0 admitt
 | DELETE of an object the chart's admission policies reserve: labelled API-key `ConfigMap`s, `HTTPRoute`s and `GRPCRoute`s and `AgentgatewayPolicies` in run namespaces, routes attached to the assayd Gateway, the operator's managed tool routes and policies, and `AgentgatewayBackends` ([design 07 A11](designs/07-umbrella-chart-ci.md), #177). `deletecollection` is judged item by item. | Any identity the same policy does not let write the object, a cluster administrator outside the writer lists included, even with RBAC to delete it. A cluster administrator can still delete as the operator with `kubectl --as`, so the reservation bounds delegated `delete` rights, not `cluster-admin`. | The operator; the identities in `admission.apiKeyWriters`, `admission.toolRouteWriters` (routes off the `http` listener) and `admission.backendWriters` for the objects each may write; the garbage collector, for an object that carries an ownerReference; and anyone deleting inside a namespace that is being deleted, so namespace deletion still empties it. |
 | An UPDATE that adds the `assayd.dev/api-keys` label to a ConfigMap in a run namespace, or attaches a route to the assayd Gateway, while the object keeps an ownerReference it already had ([design 07 A11](designs/07-umbrella-chart-ci.md)). The reference would let whoever may delete its owner delete the reserved object through the garbage collector. | Every identity, the operator and the writer lists included. | The same UPDATE when it also removes those ownerReferences, and a CREATE of the object already labelled or attached. |
 
+## Rollback pins
+
+These pins are newly refused after v0.9.0 ([design 38](designs/38-rollback-check.md)). A refused pin rolls nothing back: the active revision keeps serving, and `Degraded` names the reason. **An Agent that already serves by a pin when you upgrade keeps serving it.**
+
+| Newly refused `spec.release.targetRevisionDigest` | Reason | The way out |
+|---|---|---|
+| On an Agent with `spec.gates`: a retained revision with no recorded `Passed` verdict in `status.eval`. That includes one that served before the gate was added, one whose evals never finished, and every revision while the Agent CRD is too old to keep `status.eval` | `PinnedRevisionNotEligible` | Clear the pin and revert the spec, so that the gate evaluates the result. Or leave the pin in place and remove `spec.gates`: the pinned revision then serves without a gate |
+| On every Agent: a retained revision that reads a Secret value which has changed since, or whose key or Secret is gone | `PinnedSecretChanged` | Clear the pin and revert the spec, which mints a revision with today's Secret. Or put the old value back, if it is still good |
+| On every Agent: a retained revision whose Deployment reads a copy that is gone, of a Secret or ConfigMap the current spec no longer names | `ReleasePinUnresolvable` | Clear the pin and revert the spec |
+
+This list comes from the operator's rules. It cannot say which of your Agents have a rollback target now. `status.eval.passed[]` keeps at most 10 earlier passes, and a retained revision must also still exist.
+
+To see what a gated Agent has a recorded pass for:
+
+```bash
+kubectl -n <namespace> get agent <agent> -o jsonpath='{.status.eval.verdict}{" "}{.status.eval.revisionDigest}{"\n"}{range .status.eval.passed[*]}{"Passed "}{.revisionDigest}{"\n"}{end}'
+```
+
 ## Upgrading
 
 Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.9.0, check the published chart with the `--version 0.9.0` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.

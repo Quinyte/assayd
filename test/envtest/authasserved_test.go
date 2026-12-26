@@ -540,7 +540,8 @@ func TestAPolicyChangedAsItIsWrittenIsNotToBeDeleted(t *testing.T) {
 		t.Errorf("every pass writes the object: resourceVersion %s, was %s", got, rv)
 	}
 
-	// Two passes that compare nothing, by each way of keeping the report.
+	// A pass that compares nothing keeps the report. A pass under a refused pin
+	// compares again (design 38 §2), and says the same.
 	r.Client = &policyUnreadable{Client: k8s}
 	if err := reconcileErr(t, r, a); err == nil {
 		t.Fatal("the injected refusal did not reach the caller")
@@ -669,7 +670,8 @@ func TestAPassThatCannotFinishKeepsTheReport(t *testing.T) {
 					t.Fatal("the pass did not take the early return this row is about")
 				}
 			}},
-		// This exit leaves Ready as it was stored.
+		// A refused pin finishes the gateway step (design 38 §2), so this pass
+		// compares again. The report leads Degraded, with the refusal beside it.
 		"a release pin that does not resolve": {
 			func(t *testing.T, a *assaydv1alpha1.Agent, _ *controller.AgentReconciler) {
 				mustEdit(t, a, func(x *assaydv1alpha1.Agent) {
@@ -680,7 +682,8 @@ func TestAPassThatCannotFinishKeepsTheReport(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ReleasePinUnresolvable")
+				mustContain(t, condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, notAsServed),
+					"Degraded", "ReleasePinUnresolvable: ")
 				condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, notAsServed)
 			}},
 		"an Agent edited to run elsewhere": {
@@ -794,18 +797,14 @@ func TestAPassThatCannotFinishKeepsTheReport(t *testing.T) {
 		r.Gateway.Enabled = false
 		for i := 0; i < 2; i++ {
 			reconcileOnce(t, r, a)
-			c := condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, notAsServed)
-			mustContain(t, c, "Ready", "do not delete an auth policy because of it")
-			mustNotContain(t, c, "Ready", saysDelete)
+			condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
+			condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ReleasePinUnresolvable")
+			readsNothing(t, a)
 		}
-		// The text outlives the switch, so it must be true of a gateway that is
-		// on again.
+		// With the gateway on again the pass compares again, the pin still refused.
 		r.Gateway.Enabled = true
 		reconcileOnce(t, r, a)
-		c := condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, notAsServed)
-		mustContain(t, c, "Ready", "stored before the gateway was turned off")
-		mustNotContain(t, c, "Ready", saysDelete)
-		mustNotContain(t, c, "Ready", "is off")
+		readsNotAsServed(t, a, saysDelete)
 	})
 	// With the gateway off nothing writes a policy back, so neither early return
 	// may carry advice to delete one.
@@ -1014,8 +1013,9 @@ func TestTheForeignReportSaysDeleteOnlyWhereThatWorks(t *testing.T) {
 				"Remove it (design 03 §3.2)")
 		}
 	})
-	// The pin's exit leaves Ready as it was stored, so Ready takes the text too.
-	t.Run("a carried report under a pin, after an upgrade", func(t *testing.T) {
+	// A refused pin finishes the gateway step (design 38 §2), so the report is made
+	// again and Ready takes it, with the refusal beside it on Degraded.
+	t.Run("a report under a refused pin, after an upgrade", func(t *testing.T) {
 		a, r, _ := healthyServedAPIKeyAgent(t, "foreignpin")
 		changePolicy(t, a, unlabelled)
 		reconcileOnce(t, r, a)
@@ -1025,7 +1025,8 @@ func TestTheForeignReportSaysDeleteOnlyWhereThatWorks(t *testing.T) {
 			x.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: strings.Repeat("c", 64)}
 		})
 		reconcileOnce(t, r, a)
-		condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ReleasePinUnresolvable")
+		mustContain(t, condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, foreign), "Degraded",
+			"ReleasePinUnresolvable: ")
 		bothSay(t, a, foreignSaysKeep, foreignSaysDelete)
 		c := condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, foreign)
 		mustContain(t, c, "Ready", foreignSaysKeep)
