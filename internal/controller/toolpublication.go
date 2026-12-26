@@ -61,7 +61,7 @@ func (r *AgentReconciler) recordedToolPolicyIntact(ctx context.Context, agent *a
 // Either case permits requesting deletion, never assuming route absence.
 func (r *AgentReconciler) toolGatewayCanReport(ctx context.Context, route *gatewayv1.HTTPRoute) (bool, error) {
 	parents := route.Spec.ParentRefs
-	if len(parents) != 1 || !hasCorrectToolsParentInSpec(route, GatewayConfig{Namespace: route.Namespace, Name: string(parents[0].Name)}) {
+	if len(parents) != 1 || !hasSoleParentInSpec(route, GatewayConfig{Namespace: route.Namespace, Name: string(parents[0].Name)}, ToolsListenerName) {
 		return false, nil
 	}
 	var gw gatewayv1.Gateway

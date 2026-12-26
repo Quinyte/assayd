@@ -1,6 +1,6 @@
 # Design 37: which Agents may call an Agent
 
-- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 4)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 4)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. The called Agent's side (`agentCallers`) is built ([#382](https://github.com/Quinyte/assayd/issues/382)); the calling side (`spec.agents`) and the upgrade evidence (§5 D1, D8 and D10) are not. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#342](https://github.com/Quinyte/assayd/issues/342) · **Date**: 2026-12-25
 - **Track**: ADR-0036 item 2. Designs 03 and 16 are frozen (item 3), so this is its own page.
 - **Charter**: slow plane. The operator writes Kubernetes objects and gateway policy; agentgateway does the checking. No Pods, primitives or stateful dependencies are added.
@@ -108,3 +108,8 @@ Design 32 §7's limits hold here too: a bearer token over plain HTTP that works 
 - **A calling Agent's candidate revision holds the same tokens while its evals run**, so its calls reach the real called Agents.
 
 ## 8. Amendments
+
+**A1 (2026-12-26, from the code review of the called side).** Three cases that §4 left open:
+- **A policy that the Gateway stops accepting** withdraws a published agents route, with reason `AgentCallersPolicyRefused`. §4 confirms the policy before publishing and does not say what happens when the Gateway refuses it later. The proxy may then no longer check the callers, so the route does not stay up on it. While the Gateway has only not reported yet, the route stays.
+- **Removing the list waits for the Gateway's report only while one can come.** The operator takes the backend off the route first. It then waits while the Gateway exists, can be read, is not being deleted, and has neither reported on the route nor refused it, and while the route still names the serving listener. After that it deletes the route, then the policy. So a Gateway object whose controller is stopped does hold up the removal, with the condition saying so; the route has no backend meanwhile. When an Agent is deleted, the wait is the one for its own route.
+- **An Agent deleted without its finalizer leaves its agents route**, with its old list. The next Agent of that name withdraws or removes it on the first pass that can read and write it, whether or not it lists anyone and whether or not its own spec can be resolved. Until that read succeeds it is retried. An Agent with a list reports it in `AgentCallersApplied`; one without a list has no such condition, so there only the operator's log says so. If no such Agent is created, or it is deleted before that pass, the route stays, as the earlier Agent's own route does.

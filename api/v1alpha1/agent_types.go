@@ -22,6 +22,7 @@ import (
 // field itself to avoid CEL's __loop__ escape issues with oldSelf.value().
 // +kubebuilder:validation:XValidation:rule="!has(self.knowledge) || (oldSelf.hasValue() && has(oldSelf.value().knowledge))",message="spec.knowledge is not enforced yet: design 01's KnowledgeGraph binding does not exist. Remove spec.knowledge.",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))",message="spec.llm is not enforced yet: design 20's model routing and design 03's egress policy do not exist. Remove spec.llm.",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.expose) || !has(self.expose.a2a) || !has(self.expose.a2a.agentCallers)",message="spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect"
 type AgentSpec struct {
 	// Runtime describes an in-cluster agent workload.
 	// +optional
@@ -585,6 +586,7 @@ type ExposeSpec struct {
 // auth still defaults to oauth and apikey is refused.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.auth)",message="spec.expose.a2a.auth is required and has no default: set apikey (keys in the group named for this namespace), none (an unauthenticated route), or oauth (not compilable until design 06 ships)"
+// +kubebuilder:validation:XValidation:rule="!has(self.agentCallers) || (has(self.auth) && self.auth == 'apikey')",message="spec.expose.a2a.agentCallers requires auth: apikey: with auth: none anyone who reaches the gateway already gets through, so the list would admit nobody new and refuse nobody"
 type ExposeProtocol struct {
 	// +kubebuilder:validation:Enum=cluster;org;public
 	// +kubebuilder:default=cluster
@@ -611,6 +613,38 @@ type ExposeProtocol struct {
 	// +kubebuilder:validation:Enum=none;oauth;apikey
 	// +optional
 	Auth string `json:"auth,omitempty"`
+	// AgentCallers are the Agents, in this Agent's namespace, that may call it
+	// with their own ServiceAccount token (design 37). It needs auth: apikey.
+	//
+	// They call another address, `<name>.<namespace>.agents.<suffix>`, where the
+	// gateway admits only a token made out to that address by one of the listed
+	// Agents. This Agent's own address, its API keys and its policy stay as they
+	// are, and a listed Agent that also holds an API key can still use that one.
+	//
+	// The list follows the current spec. It belongs to no revision: an edit
+	// takes effect without one, and a rollback does not restore a removed
+	// caller. Adding or removing a caller briefly interrupts all of this Agent's
+	// calling Agents, because the route is withdrawn before its policy changes.
+	// It never affects API-key callers.
+	//
+	// AgentCallersApplied reports whether the list is in force.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	AgentCallers []AgentCaller `json:"agentCallers,omitempty"`
+}
+
+// AgentCaller names one Agent that may call this one (design 37). It is an
+// object so that a namespace can be added later.
+type AgentCaller struct {
+	// Name is the calling Agent's name, in this Agent's namespace. Nothing checks
+	// that it exists: an Agent created under this name later may call too.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=52
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
+	Name string `json:"name"`
 }
 
 // AgentPhase renders in `kubectl get agents`. Guard states (BudgetHeld, Killed)
@@ -732,6 +766,13 @@ const (
 	// with the reason that applies (A1.1). It NEVER changes Ready, Degraded or
 	// A2A serving.
 	CondToolPolicyApplied = ConditionType("ToolPolicyApplied")
+	// CondAgentCallersApplied reports whether spec.expose.a2a.agentCallers is in
+	// force (design 37), and names the Agents that may call. It is present only
+	// while the list is set, or while a removed list's route is still being
+	// withdrawn. True only after the gateway accepted the policy and a route
+	// with a backend. A reconcile that ends early repeats the last report,
+	// unless it withdrew the route or could not check it. It NEVER changes Ready.
+	CondAgentCallersApplied = ConditionType("AgentCallersApplied")
 )
 
 type AgentStatus struct {
@@ -852,6 +893,11 @@ type AgentStatus struct {
 	// +listMapKey=hostPrefix
 	// +optional
 	ToolPolicies []PrefixedToolPolicyStatus `json:"toolPolicies,omitempty"`
+	// AgentCallers is the record of the route and the policy that let other
+	// Agents call this one (design 37). It is written before that route forwards
+	// anything, and stays until both are gone.
+	// +optional
+	AgentCallers *AgentCallersStatus `json:"agentCallers,omitempty"`
 	// ToolIntentChecksums records the checksum of the immutable tool intent
 	// of each retained revision, keyed by its full SHA-256 revision digest.
 	// The published revision's checksum is retained until withdrawal.
@@ -1309,6 +1355,28 @@ type ToolPolicyStatus struct {
 	MaterialName string `json:"materialName,omitempty"`
 }
 
+// AgentCallersStatus records the route and the policy that let the listed Agents
+// call this one (design 37). Both live in the Agent's run namespace. The
+// operator withdraws the route when the live policy is not the recorded one.
+type AgentCallersStatus struct {
+	// RouteName is the HTTPRoute's name.
+	// +optional
+	RouteName string `json:"routeName,omitempty"`
+	// RouteUID is the HTTPRoute's UID.
+	// +optional
+	RouteUID types.UID `json:"routeUID,omitempty"`
+	// PolicyName is the AgentgatewayPolicy's name.
+	// +optional
+	PolicyName string `json:"policyName,omitempty"`
+	// PolicyUID is the AgentgatewayPolicy's UID.
+	// +optional
+	PolicyUID types.UID `json:"policyUID,omitempty"`
+	// PolicySpecChecksum is the SHA-256 of the policy's spec: the listed Agents
+	// and the cluster's token keys.
+	// +optional
+	PolicySpecChecksum string `json:"policySpecChecksum,omitempty"`
+}
+
 // PrefixedToolPolicyStatus is the publication record of one tool binding that
 // has a hostPrefix (design 35).
 type PrefixedToolPolicyStatus struct {
@@ -1332,6 +1400,7 @@ type PrefixedToolPolicyStatus struct {
 // can still be finalized and deleted — metadata.name is immutable, so only
 // creates are checked.
 // +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')",message="Agent name must be a DNS-1035 label (lowercase, starts with letter, ends alphanumeric)",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.expose) || !has(self.spec.expose.a2a) || !has(self.spec.expose.a2a.agentCallers) || self.spec.expose.a2a.agentCallers.all(c, c.name != self.metadata.name)",message="spec.expose.a2a.agentCallers names other Agents: an Agent may not list itself"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=ag
@@ -1425,5 +1494,6 @@ func designConditions() []ConditionType {
 		CondRevisionMaterialUnavailable,
 		CondRunNamespaceUnavailable,
 		CondToolPolicyApplied,
+		CondAgentCallersApplied,
 	}
 }

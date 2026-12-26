@@ -95,6 +95,9 @@ type withdrawal struct {
 func (r *AgentReconciler) withdrawAndDrain(
 	ctx context.Context, agent *assaydv1alpha1.Agent, runNS string,
 ) (ctrl.Result, bool, error) {
+	// Design 37: first, and whatever becomes of it, the Agent's own route is
+	// withdrawn on this pass too.
+	agentsRoute := r.withdrawAgentCallers(ctx, agent, runNS)
 	owned, err := r.liveOwnedWorkloads(ctx, agent, runNS)
 	if err != nil {
 		return ctrl.Result{}, false, err
@@ -116,6 +119,12 @@ func (r *AgentReconciler) withdrawAndDrain(
 	w, err := r.withdraw(ctx, agent, runNS, deletesIssued)
 	if err != nil {
 		return ctrl.Result{}, false, err
+	}
+	if agentsRoute != "" && !deletesIssued {
+		if !w.confirmed {
+			agentsRoute = w.waiting + "; and for " + agentsRoute
+		}
+		w = withdrawal{waiting: agentsRoute}
 	}
 	if !w.confirmed {
 		return r.reportUnconfirmed(ctx, agent, w.waiting)
@@ -407,8 +416,7 @@ func (r *AgentReconciler) reportUnconfirmed(
 	ctx context.Context, agent *assaydv1alpha1.Agent, waiting string,
 ) (ctrl.Result, bool, error) {
 	msg := "the Agent is being deleted, and teardown is waiting for " + waiting + ". The route is " +
-		"withdrawn before any workload is deleted, so the workload stays until the Gateway confirms it " +
-		"(design 02 §3.7)"
+		"withdrawn before any workload is deleted, so the workload stays until then (design 02 §3.7)"
 	since := time.Duration(0)
 	if agent.DeletionTimestamp != nil {
 		since = r.drainNow().Sub(agent.DeletionTimestamp.Time)
@@ -425,8 +433,9 @@ func (r *AgentReconciler) reportUnconfirmed(
 			Status: metav1.ConditionTrue,
 			Reason: ReasonFinalizationStalled,
 			Message: "finalization has been blocked for over 2 minutes by " + waiting + ". The finalizer " +
-				"and the workload stay in place, and the drain has not started. This clears when the " +
-				"Gateway confirms the withdrawal (design 02 §3.7)",
+				"and the workload stay in place, and the drain has not started. This clears once the operator " +
+				"has written the withdrawal and the Gateway has confirmed that of the Agent's own route " +
+				"(design 02 §3.7)",
 		}
 	} else if left := FinalizationStallAfter - since; left < requeue {
 		requeue = left + time.Second
@@ -506,8 +515,9 @@ func drainEventKey(agent *assaydv1alpha1.Agent, reason string) string {
 	return string(agent.UID) + "/" + reason
 }
 
-// forgetDrainEvents drops an Agent's emitted-Event memory once it is gone.
+// forgetDrainEvents drops what this process remembers of an Agent once it is gone.
 func (r *AgentReconciler) forgetDrainEvents(uid types.UID) {
+	r.noLeftAgentsRoute.Delete(uid)
 	for _, reason := range []string{ReasonDrainDeadlineExceeded, ReasonFinalizationStalled} {
 		r.drainEvents.Delete(string(uid) + "/" + reason)
 	}

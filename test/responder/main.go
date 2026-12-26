@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -460,6 +461,9 @@ func handler() http.Handler {
 		if marker != "" {
 			out.Task.Metadata["marker"] = marker
 		}
+		// Whether the request still carried a credential when it got here, and
+		// never the credential: design 37's rows require that it does not.
+		out.Task.Metadata["authorization"] = strconv.FormatBool(r.Header.Get("Authorization") != "")
 		// §11.1: the HTTP+JSON binding SHOULD answer as application/a2a+json.
 		w.Header().Set("Content-Type", a2aContentType)
 		if err := json.NewEncoder(w).Encode(out); err != nil {

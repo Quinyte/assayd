@@ -124,6 +124,9 @@ var ownedTypes = map[assaydv1alpha1.ConditionType]bool{
 	// sticky: it is derived from the spec and status on every pass, so it is
 	// withdrawn on the first pass on which it no longer derives.
 	assaydv1alpha1.CondActiveRevisionPassUnrecorded: true,
+	// Design 37: absent on an Agent with no caller list. checkAgentCallers
+	// carries it on every pass while there is one.
+	assaydv1alpha1.CondAgentCallersApplied: true,
 }
 
 // stickyTypes are owned conditions that must stay in the list once set, flipped

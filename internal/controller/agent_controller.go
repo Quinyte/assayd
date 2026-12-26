@@ -240,6 +240,9 @@ type AgentReconciler struct {
 	// drainEvents holds the teardown Events this process has emitted, so each
 	// is emitted once per change of reason (design 02 §3.7).
 	drainEvents sync.Map
+	// noLeftAgentsRoute holds the Agents for which no agents route of an earlier
+	// Agent of the same name was found, so that each is looked for once.
+	noLeftAgentsRoute sync.Map
 }
 
 // NewAgentReconciler builds a reconciler with its dependencies stated, so that
@@ -482,6 +485,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// next revision's material. That revision may never become materializable.
 	tools := newToolPass(&agent)
 	toolRetry = tools.revoke(ctx, r, status, conds)
+	// The agents route likewise: a caller removed from the list is refused even
+	// while the rest of the spec cannot be resolved (design 37).
+	toolRetry = r.checkAgentCallers(ctx, &agent, status, conds) || toolRetry
 
 	// An external agent runs elsewhere: there is no workload to materialize. The
 	// rest of its lifecycle (OAuth client, card fetch, gateway route) belongs to
@@ -1608,6 +1614,11 @@ func (r *AgentReconciler) phaseGatewayStatus(ctx context.Context, agent *assaydv
 		}
 		return gatewayOutcome{}, rerr
 	}
+	// Design 37: after the Agent's own route, and never a cause of Ready=False.
+	if err := r.publishAgentCallers(ctx, agent, runNS, status, conds); err != nil {
+		gw.callersFailed = true
+		gw.requeue = earliest(gw.requeue, agentCallersRetry)
+	}
 	withholdReady(status, conds, gw)
 	status.Conditions = conds.merge(agent.Status.Conditions)
 	status.ObservedGeneration = agent.Generation
@@ -1629,14 +1640,24 @@ func (r *AgentReconciler) phaseGatewayStatusGC(ctx context.Context, agent *assay
 		// phaseGatewayStatus already wrote status; return the error for backoff.
 		return ctrl.Result{}, rerr
 	}
-	// Collect AFTER the status that authorizes it is durable: a destructive act
-	// ordered ahead of its own record is backwards, even when it converges.
-	if gerr := r.collectGarbage(ctx, agent, runNS, owned, status); gerr != nil {
-		return ctrl.Result{}, gerr
-	}
 	// A card that could not be fetched is retried here rather than in a sleep
 	// inside the fetch, so one unreachable agent cannot delay another's reconcile.
-	return ctrl.Result{RequeueAfter: earliest(cardRequeue, gw.requeue)}, nil
+	res := ctrl.Result{RequeueAfter: earliest(cardRequeue, gw.requeue)}
+	routed := ""
+	if gw.callersFailed {
+		var err error
+		if routed, err = r.agentsRouteRevision(ctx, agent, runNS); err != nil {
+			// Which revision other Agents still call is unknown, so none goes.
+			log.FromContext(ctx).Error(err, "old revisions are not collected on this pass")
+			return res, nil
+		}
+	}
+	// Collect AFTER the status that authorizes it is durable: a destructive act
+	// ordered ahead of its own record is backwards, even when it converges.
+	if gerr := r.collectGarbage(ctx, agent, runNS, owned, status, routed); gerr != nil {
+		return ctrl.Result{}, gerr
+	}
+	return res, nil
 }
 
 // earliest is the sooner of two requeues, where zero means none.
@@ -2757,12 +2778,16 @@ func (r *AgentReconciler) assessTaskState(agent *assaydv1alpha1.Agent, status *a
 
 // collectGarbage deletes revisions beyond the retention window. The window is N
 // revisions IN ADDITION TO the active one and any in-flight candidate, so a
-// rollout can never GC its own rollback target.
+// rollout can never GC its own rollback target. routed, when set, is a revision
+// that a route still names although it should not, and is kept too.
 func (r *AgentReconciler) collectGarbage(
 	ctx context.Context, agent *assaydv1alpha1.Agent, runNS string,
-	owned []appsv1.Deployment, status *assaydv1alpha1.AgentStatus,
+	owned []appsv1.Deployment, status *assaydv1alpha1.AgentStatus, routed string,
 ) error {
 	protected := map[string]bool{}
+	if routed != "" {
+		protected[routed] = true
+	}
 	if status.ActiveRevision != "" {
 		protected[status.ActiveRevision] = true
 	}
@@ -2951,6 +2976,16 @@ func (r *AgentReconciler) finalize(ctx context.Context, agent *assaydv1alpha1.Ag
 		// absence before deleting the policy.
 		if res, done, err := r.finalizeToolRoute(ctx, agent); err != nil || !done {
 			return res, err
+		}
+		if rec := agent.Status.AgentCallers; rec != nil {
+			waiting, err := r.deleteAgentCallers(ctx, agent, runNS, rec)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if waiting != "" {
+				return ctrl.Result{RequeueAfter: teardownPendingRequeue},
+					r.reportTeardownWaiting(ctx, agent, waiting)
+			}
 		}
 		// The serving route, and its `-auth` policy only once the route is
 		// gone (design 03 §3.3, step 5). Guarded on the declared gateway: a

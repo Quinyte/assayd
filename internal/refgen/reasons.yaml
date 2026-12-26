@@ -91,6 +91,106 @@ reasons:
       `TestAnUnaddressableActiveServiceAndARefusedRouteOnOnePass`. `Ready=False`
       and phase `Degraded` agree with design 03; only the reason differs.
 
+  - reason: AgentCallersHostnameTooLong
+    state: >-
+      The Agent sets `spec.expose.a2a.agentCallers`, and the host other Agents
+      would call, <agent>.<namespace>.agents.<suffix>, exceeds 253 characters
+      (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason. Publishes no route for
+      other Agents, and withdraws one it had published. Does not change Ready,
+      Degraded or the Agent's own route.
+    traffic: withdrawn
+
+  - reason: AgentCallersInForce
+    state: >-
+      The route for other Agents has a backend, its policy is the one the
+      current list and token keys ask for, and the Gateway reports both as
+      accepted at their current generation (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=True` with this reason and names the Agents that
+      may call and the host they call. The message also says when the operator
+      has no fresh read of the token keys, and names other policies that check
+      callers on the same path. It is a control-plane report, not proof that
+      every proxy applied the policy.
+    traffic: not-withdrawn
+
+  - reason: AgentCallersNameCollision
+    state: >-
+      The run namespace holds an HTTPRoute labelled as another Agent's, or an
+      AgentgatewayPolicy that is not this Agent's, with the name the operator
+      computes for the route for other Agents (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason and names the object. It
+      never changes or deletes that object, and publishes nothing beside it. It
+      withdraws its own route when the policy is the object. An HTTPRoute of that
+      name with no Agent label is taken over, as one of the Agent's own route's
+      name is. Does not change Ready, Degraded or the Agent's own route.
+    traffic: depends
+    note: >-
+      Only calls from other Agents are affected, and they are withdrawn.
+
+  - reason: AgentCallersOverridden
+    state: >-
+      Another AgentgatewayPolicy on the Gateway, its serving listener or the
+      route for other Agents sets `strategy.inheritance: Override` with an HTTP
+      authorization rule, which can remove the check on who calls (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason and names the policies.
+      Withdraws the route for other Agents until they are gone. Does not change
+      Ready, Degraded or the Agent's own route.
+    traffic: withdrawn
+
+  - reason: AgentCallersPending
+    state: >-
+      The route for other Agents is not in force yet: it is being made, its
+      list, keys or policy changed, or the Gateway has not reported on it as it
+      now is. Also set while the route of a removed list is being withdrawn, and
+      on an Agent that is being deleted (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason. When the list, the keys
+      or the policy changed, the route has no backend and calls from other
+      Agents fail until the Gateway has the new policy. If the operator could
+      not withdraw the route, the message says so. When only the serving
+      revision changed, the route keeps its backend. Does not change Ready,
+      Degraded or the Agent's own route.
+    traffic: depends
+    note: >-
+      Only calls from other Agents are affected. They are withdrawn while the
+      message says so or the route is not published yet. A route that only moved
+      to a new serving revision, or waits for a new report on an unchanged
+      policy, keeps serving them.
+
+  - reason: AgentCallersPolicyRefused
+    state: >-
+      The Gateway reports the policy on the route for other Agents as rejected,
+      partially valid or not attached (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason. Publishes no route
+      behind such a policy, and withdraws one it had published until the Gateway
+      reports the policy as in force again. Does not change Ready, Degraded or
+      the Agent's own route.
+    traffic: withdrawn
+
+  - reason: AgentCallersRouteNotAccepted
+    state: >-
+      The Gateway does not accept the route for other Agents (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason and leaves the route as
+      it is. Does not change Ready, Degraded or the Agent's own route.
+    traffic: not-withdrawn
+
+  - reason: AgentCallersUnverifiable
+    state: >-
+      The operator could not read or write the route for other Agents, its
+      policy, or what applies to them at the Gateway; or the Gateway admits
+      ListenerSets, which the operator does not read (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason and retries. A route
+      already published stays as it is, and one that is not published is not
+      published. Does not change Ready, Degraded or the Agent's own route.
+    traffic: not-withdrawn
+
   - reason: ApiKeySourceEmpty
     state: >-
       On a pass of a SERVED API-key Agent (`status.auth.mode` is `apikey`) that
@@ -410,6 +510,18 @@ reasons:
       The pass returns before the gateway step, so a route already published
       stays published even though the namespace record it depends on cannot be
       read.
+
+  - reason: CallerKeysUnavailable
+    state: >-
+      The Agent sets `spec.expose.a2a.agentCallers`, and the operator has never
+      read a usable token issuer and key set from the API server, nor found them
+      in a policy it recorded for this Agent's callers (design 37).
+    operator: >-
+      Sets `AgentCallersApplied=False` with this reason. Publishes no route for
+      other Agents, and withdraws one whose policy is not the recorded one.
+      Tries to read the keys every 60 seconds; the operator logs carry the
+      error. Does not change Ready, Degraded or the Agent's own route.
+    traffic: withdrawn
 
   - reason: CandidateMaterialHoldNotReasserted
     state: >-
@@ -1160,11 +1272,14 @@ reasons:
       the gateway.
     operator: >-
       Sets `GovernanceSkipped=True` on every Agent and returns from the gateway
-      step immediately, emitting nothing.
+      step immediately, emitting nothing. On an Agent with
+      `spec.expose.a2a.agentCallers` it also sets `AgentCallersApplied=False`,
+      and deletes the route and policy it had published for other Agents.
     traffic: not-withdrawn
     note: >-
-      It also SWEEPS nothing. Teardown on disable is not implemented, so a route
-      left behind by a previously-enabled install goes on serving.
+      It SWEEPS nothing else. Teardown on disable is not implemented, so an
+      Agent's own route, left behind by a previously-enabled install, goes on
+      serving.
 
   - reason: IngressPolicyCollision
     state: >-

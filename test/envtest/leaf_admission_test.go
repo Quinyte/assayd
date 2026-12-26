@@ -87,6 +87,10 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 			binding.BackendRef = &assaydv1alpha1.ToolBackendRef{Name: "backend"}
 			binding.AllowedTools = []string{"echo"}
 		}
+		auth := "oauth"
+		if strings.Contains(path, ".AgentCallers[]") {
+			auth = "apikey" // the only auth a caller list goes with (design 37)
+		}
 		return assaydv1alpha1.AgentSpec{
 			Runtime: &assaydv1alpha1.AgentRuntime{
 				// Sandbox is NOT seeded: replicas>1 with a sandbox is an admission
@@ -97,7 +101,7 @@ func TestEveryAPIReachableLeafIsClassifiedCorrectly(t *testing.T) {
 			},
 			Tools: []assaydv1alpha1.ToolBinding{binding},
 			Expose: &assaydv1alpha1.ExposeSpec{
-				A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: "oauth"},
+				A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: auth},
 			},
 		}
 	}

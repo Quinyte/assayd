@@ -109,13 +109,16 @@ func TestTheAuthPolicyNameAtTheBoundary(t *testing.T) {
 			"kept: %q", got)
 	}
 
-	// The two per-Agent names of one Agent never collide with each other, at
+	// The three per-Agent names of one Agent never collide with each other, at
 	// any length: the concern is kept and the hash covers it.
 	for _, n := range []string{"pricer", at, past, strings.Repeat("q", 200)} {
 		a, _ := AuthPolicyName(n)
 		s, _ := ServingRouteName(n)
 		if a == s {
 			t.Errorf("Agent %q: the -auth policy and the serving route share the name %q", n, a)
+		}
+		if g, _ := AgentsRouteName(n); g == a || g == s {
+			t.Errorf("Agent %q: the agents route and its policy share the name %q with another object", n, g)
 		}
 	}
 }

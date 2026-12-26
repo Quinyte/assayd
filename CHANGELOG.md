@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **An Agent can list the Agents that may call it.** `spec.expose.a2a.agentCallers` names up to 64 Agents of the same namespace. The operator then publishes a second address for the Agent, `<agent>.<namespace>.agents.<suffix>`, where the gateway admits only their Kubernetes ServiceAccount tokens, made out to that address. API-key callers keep the address, policy and keys they have. The new condition `AgentCallersApplied` names the Agents that may call. **This is the called Agent's half.** Nothing gives a calling Agent its token yet; that is `spec.agents`, which comes next ([#382](https://github.com/Quinyte/assayd/issues/382)). An Agent without the list gets no new object and no new revision. Remove the list before going back to an older operator, which would leave the second address in place with its last list. ([design 37](docs/designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342))
+
 ### Changed
 
 - **The e2e also runs on Kubernetes 1.37.** A new CI job, `e2e (k3d, Kubernetes 1.37)`, runs the whole k3d e2e suite, gateway included, on k3s 1.37, next to the lanes on 1.33 and 1.35. The rendered chart is also checked against the 1.37 schemas. The floor stays at 1.33. See [compatibility](docs/compatibility.md). ([#384](https://github.com/Quinyte/assayd/issues/384))
