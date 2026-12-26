@@ -126,7 +126,9 @@ func run() error {
 			"attaches to -- not --gateway-url, which names the egress listener. Design 03 §3.3.3 "+
 			"sends the policy compiler's anonymous 401 probe here for API-key Agents. Required when "+
 			"--gateway-enabled is set; without it the probe cannot run and no new API-key Agent "+
-			"could be published (auth:none Agents need no probe). When set it must be an absolute "+
+			"could be published (auth:none Agents need no probe). An Agent with spec.agents is given "+
+			"it as ASSAYD_AGENT_GATEWAY_URL, so Agent Pods must reach it too, and changing it restarts "+
+			"the Pods of every such Agent. When set it must be an absolute "+
 			"http(s) URL naming a host (with an optional port) and nothing else, or the operator "+
 			"refuses to start")
 	// Design 07 A10: opt-in ingress-only NetworkPolicy.

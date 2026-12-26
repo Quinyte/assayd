@@ -197,10 +197,12 @@ func TestSeveralBindingsAreInjected(t *testing.T) {
 				t.Errorf("the Agent gets %v (%v); want %v", env, names, tc.env)
 			}
 			spec := corev1.PodSpec{Containers: []corev1.Container{{}}}
-			withToolTokens(&spec, "account", cfg.toolTokens())
+			withCallerTokens(&spec, "account", toolTokenVolume, toolTokenMountDir, cfg.toolTokens())
 			tokens := map[string]string{}
-			for _, s := range spec.Volumes[0].Projected.Sources {
-				tokens[s.ServiceAccountToken.Path] = s.ServiceAccountToken.Audience
+			for _, v := range spec.Volumes {
+				for _, s := range v.Projected.Sources {
+					tokens[s.ServiceAccountToken.Path] = s.ServiceAccountToken.Audience
+				}
 			}
 			if !maps.Equal(tokens, tc.tokens) {
 				t.Errorf("the token files are for %v; want %v", tokens, tc.tokens)

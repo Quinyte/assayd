@@ -76,7 +76,9 @@ type GatewayConfig struct {
 	// ServingURL is --gateway-serving-url: the base URL of the Gateway's
 	// serving listener, where design 03 §3.3.3's anonymous probe goes. The
 	// compiler runs whenever the gateway is enabled, so NewAgentReconciler
-	// requires it then, as §3.3.3 says, and checks its form.
+	// requires it then, as §3.3.3 says, and checks its form. An Agent with
+	// spec.agents is given it as ASSAYD_AGENT_GATEWAY_URL (design 37), so a
+	// change restarts those Agents' Pods.
 	ServingURL string
 }
 

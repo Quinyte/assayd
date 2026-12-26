@@ -291,3 +291,18 @@ kubectl -n "${NS:?}" get agent "${AGENT:?}" \
 - **`ToolCallerKeysUnavailable`:** the operator has not read the cluster's token issuer and public keys yet. If it lasts more than a minute, the operator's logs carry the error. Check that the operator's ClusterRole still allows `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`.
 - **`ToolPolicyOverridden`:** another `AgentgatewayPolicy` on the Gateway, its `tools` listener or this route sets `strategy.inheritance: Override` with an authorization rule, which can remove the check. Remove it or change it to the default inheritance.
 - **`Ready=False` with `ToolCallerServiceAccountNotOwned`:** a ServiceAccount named `assayd-agent-<name>` was already in the run namespace. The operator does not take it over. Check who made it, delete it, and the operator makes its own within a minute.
+
+### One Agent's calls to another are refused
+
+[Letting Agents call each other](install.md#letting-agents-call-each-other) describes the setup.
+
+| What the calling agent gets | Likely cause |
+|---|---|
+| No `ASSAYD_AGENT_TOKEN_DIR` | The revision that serves has no `spec.agents`, the chart has `gateway.enabled: false`, or the API server has the older Agent CRD and dropped the field. Or no host in the list fits in 253 characters, as in the next row. |
+| The directory has no file for the Agent | It is not in `spec.agents`, or its host is longer than 253 characters. The called Agent's `AgentCallersApplied` then reads `AgentCallersHostnameTooLong`, if it has a list. |
+| `401` | No token, an expired one, or one for another host. The agent must read the file for each request, and send the file's name as the `Host`. An agent token also gets `401` at the called Agent's API-key address. |
+| `403` | The called Agent does not list this one in `spec.expose.a2a.agentCallers`. |
+| `404` | The called Agent has no list, does not exist or has not been published yet, or the call went to `ASSAYD_GATEWAY_URL` instead of `ASSAYD_AGENT_GATEWAY_URL`. |
+| `500` | The operator has withdrawn the route. Read `AgentCallersApplied` on the called Agent. |
+
+A new `spec.agents` on a gated Agent takes effect when its revision serves, so check `status.activeRevision` first.

@@ -32,6 +32,16 @@ const EnvToolHost = "ASSAYD_TOOL_HOST"
 // kubelet replaces the file, so an agent reads it for each request.
 const EnvToolTokenFile = "ASSAYD_TOOL_TOKEN_FILE"
 
+// EnvAgentGatewayURL and EnvAgentTokenDir are what an Agent needs to call the
+// Agents in its spec.agents (design 37). The URL is the serving listener's:
+// ASSAYD_GATEWAY_URL is the tools listener, where no Agent answers. The directory
+// holds one file for each called Agent. Its name is the Host to send, and its
+// content is the bearer token. The kubelet replaces the files.
+const (
+	EnvAgentGatewayURL = "ASSAYD_AGENT_GATEWAY_URL"
+	EnvAgentTokenDir   = "ASSAYD_AGENT_TOKEN_DIR"
+)
+
 // toolBindingEnv is the name of a tool variable for a binding with this
 // hostPrefix (design 35). Two prefixes cannot give one name, because a DNS label
 // has neither upper case nor an underscore.
@@ -88,6 +98,11 @@ func injectedEnv(cfg InjectedEnvConfig) []corev1.EnvVar {
 			out = append(out, corev1.EnvVar{Name: toolBindingEnv(EnvToolTokenFile, tool.HostPrefix), Value: tool.TokenFile})
 		}
 	}
+	if len(cfg.AgentHosts) > 0 {
+		out = append(out,
+			corev1.EnvVar{Name: EnvAgentGatewayURL, Value: cfg.AgentGatewayURL},
+			corev1.EnvVar{Name: EnvAgentTokenDir, Value: agentTokenMountDir})
+	}
 	return out
 }
 
@@ -110,6 +125,11 @@ type InjectedEnvConfig struct {
 	// PrefixedTools is the same for each binding with a hostPrefix (design 35),
 	// in hostPrefix order.
 	PrefixedTools []InjectedTool
+	// AgentGatewayURL is the serving listener's address, and AgentHosts are the
+	// hosts of the Agents this one calls, sorted (design 37). Both are set
+	// per-Agent, only with spec.agents and only with the gateway enabled.
+	AgentGatewayURL string
+	AgentHosts      []string
 }
 
 // InjectedTool is what an Agent is told about one binding with a hostPrefix.
@@ -121,15 +141,24 @@ type InjectedTool struct {
 	TokenFile string
 }
 
-// toolTokens lists the tokens that the variables above point at.
-func (cfg InjectedEnvConfig) toolTokens() []toolToken {
-	var tokens []toolToken
+// agentTokens lists the tokens in the directory EnvAgentTokenDir names.
+func (cfg InjectedEnvConfig) agentTokens() []callerToken {
+	tokens := make([]callerToken, 0, len(cfg.AgentHosts))
+	for _, host := range cfg.AgentHosts {
+		tokens = append(tokens, callerToken{audience: host, path: host})
+	}
+	return tokens
+}
+
+// toolTokens lists the tokens that the tool variables above point at.
+func (cfg InjectedEnvConfig) toolTokens() []callerToken {
+	var tokens []callerToken
 	if cfg.ToolTokenFile != "" {
-		tokens = append(tokens, toolToken{audience: cfg.ToolHost, path: toolTokenPath("")})
+		tokens = append(tokens, callerToken{audience: cfg.ToolHost, path: toolTokenPath("")})
 	}
 	for _, tool := range cfg.PrefixedTools {
 		if tool.TokenFile != "" {
-			tokens = append(tokens, toolToken{audience: tool.Host, path: toolTokenPath(tool.HostPrefix)})
+			tokens = append(tokens, callerToken{audience: tool.Host, path: toolTokenPath(tool.HostPrefix)})
 		}
 	}
 	return tokens

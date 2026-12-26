@@ -965,6 +965,54 @@ The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run 
 - **It does not survive a downgrade.** Operator 0.8.0 ignores the field and publishes the route without the check.
 - `ToolPolicyApplied=True` is still a control-plane report. It does not prove that every proxy applied the policy.
 
+## Letting Agents call each other
+
+On `main`, after v0.9.0 ([design 37](designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342)). Without it, an Agent that calls another needs an API key, and the gateway cannot tell which Agent is calling. With it, the called Agent lists its callers and the gateway admits only them, by their Kubernetes ServiceAccount tokens, at a second address: `<agent>.<namespace>.agents.<suffix>`.
+
+Both Agents say so, and both are in the same namespace:
+
+```yaml
+# The called Agent, "billing"
+spec:
+  expose:
+    a2a:
+      auth: apikey
+      agentCallers:
+      - name: front-desk
+---
+# The calling Agent, "front-desk"
+spec:
+  agents:
+  - name: billing
+```
+
+1. **Apply the new CRDs first.** An API server with the older CRD drops both fields.
+2. **Change the calling agent to send its token.** See [the agent contract](agent-contract.md#calling-another-agent-design-37).
+3. **Set the list on the called Agent** and wait for `AgentCallersApplied=True`. Its message names the Agents that may call. A list edit makes no new revision. Adding an `expose` block to an Agent that had none does, once.
+4. **Set `spec.agents` on the calling Agent.** This makes a new revision, which goes through its evals like any other.
+
+```bash
+kubectl -n "${NS:?}" get agent "${CALLED:?}" \
+  -o jsonpath='{range .status.conditions[?(@.type=="AgentCallersApplied")]}{.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+The calling Agent then runs as its own ServiceAccount, `assayd-agent-<name>`, as with `callerAuth`. Image pull secrets attached to `default` do not apply to it.
+
+**Before going back to v0.9.0, remove both fields and wait until each called Agent's `status.agentCallers` is empty.** v0.9.0's operator would leave the second address in place with its last list, and never clean it up.
+
+### What it does not do
+
+- **It does not close the API-key address.** An Agent that also holds a key still gets in there. To admit Agents only, write one key and give it to nobody. With no key in the namespace, every API-key Agent there reads `Ready=False`, `ApiKeySourceEmpty`.
+- **It needs a change in the calling agent**, and a client that follows the called Agent's card uses the wrong address.
+- **The token can be copied.** The listener is plain HTTP. Whoever copies a token can act as the calling Agent for up to an hour plus 60 seconds, even after its Pod is gone.
+- **It trusts the run namespace.** Anyone who can create Pods or request tokens there can act as its Agents.
+- **An Agent that is deleted and made again under the same name is the same caller.**
+- **The called agent is not told who called**, so it cannot keep one caller's tasks from another. Nothing says which user is behind a call.
+- **It does not stop a Pod going around the gateway** ([#296](https://github.com/Quinyte/assayd/issues/296)).
+- **Changing the list interrupts every calling Agent briefly**, and so does a change of the cluster's signing keys. API-key callers are not affected. Removing a caller stops its new calls. A stream that is already open runs on.
+- **No status compares the two lists.** If only one side lists the other, the calls get `403` or `404`, or the caller holds no token.
+- `AgentCallersApplied=True` is a control-plane report. It does not prove that every proxy applied the policy.
+
 ## 7. Uninstalling
 
 ```bash

@@ -250,7 +250,7 @@ Base URL for agent egress (MCP tool calls). Injected as ASSAYD_GATEWAY_URL only 
 
 **Default:** `""`
 
-Base URL of the serving listener (the 401 probe destination). Required when enabled=true. Must be absolute http(s) URL naming only host and optional port (no path, no credentials).
+Base URL of the serving listener (the 401 probe destination). Required when enabled=true. Must be absolute http(s) URL naming only host and optional port (no path, no credentials). An Agent with spec.agents gets it as ASSAYD_AGENT_GATEWAY_URL, so Agent Pods must reach it too, and changing it restarts the Pods of every such Agent.
 
 ### `gateway.namespace`
 

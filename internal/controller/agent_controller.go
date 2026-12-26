@@ -115,9 +115,9 @@ const (
 	CondReasonServiceRecordNotKept = "RevisionServiceRecordNotKept"
 
 	// CondReasonToolCallerAccountNotOwned names a ServiceAccount under the name
-	// an opted-in Agent runs as that the operator did not create for it. The
-	// revision's Pods are not created: they would act as somebody else's
-	// identity (design 32).
+	// an Agent with callerAuth or spec.agents runs as, that the operator did not
+	// create for it. The revision's Pods are not created: they would act as
+	// somebody else's identity (designs 32 and 37).
 	CondReasonToolCallerAccountNotOwned = "ToolCallerServiceAccountNotOwned"
 
 	// DefaultRevisionHistoryLimit is the number of revisions retained IN ADDITION
@@ -376,11 +376,12 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // creates one with each revision and collects it when that revision leaves the
 // retained set, so it needs delete as well as create.
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
-// Design 32: an Agent whose tool binding sets callerAuth runs as a
-// ServiceAccount of its own in its run namespace. RBAC cannot bound a dynamic
-// name, so the verbs are cluster-wide; the code creates only assayd-agent-<name>
-// and deletes only one that carries the Agent's UID. Never `update`, and never
-// `serviceaccounts/token`: the operator does not hold an Agent's token.
+// Designs 32 and 37: an Agent whose tool binding sets callerAuth, or that sets
+// spec.agents, runs as a ServiceAccount of its own in its run namespace. RBAC
+// cannot bound a dynamic name, so the verbs are cluster-wide; the code creates
+// only assayd-agent-<name> and deletes only one that carries the Agent's UID.
+// Never `update`, and never `serviceaccounts/token`: the operator does not hold
+// an Agent's token.
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create;delete
 // The cluster's token issuer and public keys, for the policy that checks those
 // tokens (design 32).
@@ -2527,16 +2528,30 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			},
 		},
 	}
-	if tokens := injected.toolTokens(); len(tokens) > 0 {
-		withToolTokens(&workload.Spec.Template.Spec, ToolCallerAccountName(agent.Name), tokens)
-	}
+	pod, account := &workload.Spec.Template.Spec, ToolCallerAccountName(agent.Name)
+	withCallerTokens(pod, account, toolTokenVolume, toolTokenMountDir, injected.toolTokens())
+	withCallerTokens(pod, account, agentTokenVolume, agentTokenMountDir, injected.agentTokens())
 	return workload
 }
 
 // injectedEnvFor returns the per-Agent InjectedEnvConfig, with ToolHost set
-// when the gateway is enabled and the tool binding is complete (design 30).
+// when the gateway is enabled and the tool binding is complete (design 30), and
+// the Agents it calls when the gateway is enabled (design 37).
 func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEnvConfig {
 	cfg := r.InjectedEnv
+	if r.Gateway.Enabled && len(agent.Spec.Agents) > 0 {
+		cfg.AgentGatewayURL = r.Gateway.ServingURL
+		for _, called := range agent.Spec.Agents {
+			// A host too long for a route is one no Agent can be called at, and
+			// that Agent's AgentCallersApplied says so. A file of that name could
+			// keep the Pods from starting.
+			if host := r.Gateway.AgentsHostname(called.Name, agent.Namespace); len(host) <= maxHostnameLen {
+				cfg.AgentHosts = append(cfg.AgentHosts, host)
+			}
+		}
+		// Sorted, so that reordering the list restarts no Pod.
+		sort.Strings(cfg.AgentHosts)
+	}
 	// Design 30: a tool host is injected only when the gateway URL is set and
 	// the tool binding is complete (backendRef and allowedTools present).
 	if !r.Gateway.Enabled || cfg.GatewayURL == "" {

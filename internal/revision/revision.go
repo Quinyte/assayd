@@ -85,6 +85,9 @@ type behaviour struct {
 	Expose           *expose   `json:"expose,omitempty"`
 	LLM              *llm      `json:"llm,omitempty"`
 	External         *external `json:"external,omitempty"`
+	// Agents names the Agents this one calls (design 37), sorted. Each entry is
+	// a token in the Pod, so adding or removing one gates.
+	Agents []string `json:"agents,omitempty"`
 }
 
 // Nested structs rather than joined strings, so JSON supplies the delimiters.
@@ -380,6 +383,11 @@ func project(spec assaydv1alpha1.AgentSpec) behaviour {
 		tb.RateLimitPerMinute = t.RateLimitPerMinute
 		b.Tools = append(b.Tools, tb)
 	}
+
+	for _, a := range spec.Agents {
+		b.Agents = append(b.Agents, a.Name)
+	}
+	sort.Strings(b.Agents)
 
 	if bs := spec.Budget; bs != nil {
 		nb := &budget{TokensPerDay: bs.TokensPerDay, USDPerDay: bs.USDPerDay, MaxHops: bs.MaxHops}

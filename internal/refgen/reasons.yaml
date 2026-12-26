@@ -99,7 +99,8 @@ reasons:
     operator: >-
       Sets `AgentCallersApplied=False` with this reason. Publishes no route for
       other Agents, and withdraws one it had published. Does not change Ready,
-      Degraded or the Agent's own route.
+      Degraded or the Agent's own route. An Agent that names this one in
+      `spec.agents` gets no token for it, and only this condition says why.
     traffic: withdrawn
 
   - reason: AgentCallersInForce
@@ -2046,15 +2047,16 @@ reasons:
 
   - reason: ToolCallerServiceAccountNotOwned
     state: >-
-      A ServiceAccount named `assayd-agent-<Agent name>` exists in the run
-      namespace without this Agent's UID label, so the operator did not create it
-      for this Agent (design 32).
+      The Agent sets `callerAuth` or `spec.agents`, and a ServiceAccount named
+      `assayd-agent-<Agent name>` exists in the run namespace without this Agent's
+      UID label, so the operator did not create it for this Agent (designs 32 and
+      37).
     operator: >-
       Never adopts, changes or deletes it. Sets `Ready=False` and
       `Degraded=True` with this reason and phase `Degraded`, does not create the
       revision's Deployment, returns before the gateway step, and re-checks after
       `RefusedServiceRecheck` (one minute). It stands until someone deletes the
-      ServiceAccount or the binding drops `callerAuth`.
+      ServiceAccount, or the Agent sets neither `callerAuth` nor `spec.agents`.
     traffic: not-withdrawn
 
   - reason: ToolHostnameTooLong

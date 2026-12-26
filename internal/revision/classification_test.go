@@ -33,6 +33,7 @@ var behaviourFields = map[string]string{
 	"Runtime.Sandbox":         "isolation boundary",
 	"Knowledge":               "domain data: name, version and scope all change what the agent can reach",
 	"Tools":                   "a capability grant",
+	"Agents":                  "design 37: each entry is a token in the Pod, that another Agent may accept",
 	"LLM":                     "the model that answers, and its drift fallback",
 	"External.Endpoint":       "a different agent entirely",
 	"External.OAuthClientRef": "the identity design 24 keys authorization on",
@@ -147,6 +148,8 @@ func mutateField(t *testing.T, path string) assaydv1alpha1.AgentSpec {
 		s.Knowledge = []assaydv1alpha1.KnowledgeBinding{{Name: "g", Version: "v1"}}
 	case "Tools":
 		s.Tools = []assaydv1alpha1.ToolBinding{{Name: "db"}}
+	case "Agents":
+		s.Agents = []assaydv1alpha1.CalledAgent{{Name: "scheduler"}}
 	case "LLM":
 		s.LLM = &assaydv1alpha1.LLMSpec{Providers: []assaydv1alpha1.LLMEndpoint{{Arm: assaydv1alpha1.ArmOpenAI, Model: "gpt-x"}}}
 	case "Budget":
