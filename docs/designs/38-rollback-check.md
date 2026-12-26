@@ -1,9 +1,9 @@
 # Design 38: check a rollback before it is served
 
-- **Status**: draft, **not approved**. Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/38-critique-r1.md), [round 2](reviews/38-critique-r2.md).
+- **Status**: **The first slice was approved by the human on 2026-12-26 (ADR-0036 Amendment 8)**, to be built in v0.10, after design 37's code. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Nothing is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/38-critique-r1.md), [round 2](reviews/38-critique-r2.md).
 - **Phase**: P1 · **Size**: M · **Date**: 2026-12-26 · **Issues**: [#178](https://github.com/Quinyte/assayd/issues/178), [#161](https://github.com/Quinyte/assayd/issues/161)
-- **Track**: ADR-0036 item 2. Approval needs an ADR-0036 amendment that approves it and puts it in scope.
-- **Stands on**: design 02 (the pin, A66 to A70, A80, A86) and design 16 §1.1 as built. Design 16 is frozen and is not edited. Where its Q5 (a) says which pins are admitted, and its A22.17 (a) what a refused pin leaves undone, this page governs. Both were the owner's decisions, so Q1 and Q5 ask to change them.
+- **Track**: ADR-0036 item 2.
+- **Stands on**: design 02 (the pin, A66 to A70, A80, A86) and design 16 §1.1 as built. Design 16 is frozen and is not edited. Where its Q5 (a) says which pins are admitted, and its A22.17 (a) what a refused pin leaves undone, this page governs. Both were the owner's decisions, and Q1 and Q5 change them.
 - **Charter**: slow plane only. No pod, primitive, dependency, API field or permission is added.
 
 ## 1. Problem
@@ -88,13 +88,13 @@ Design 37 (#382) is being built in the same controller. Both touch the gateway s
 - **Report and serve anyway.** A condition is easy to miss in an incident, and by then the old credential is in use. Rejected.
 - **Give the old revision today's Secret.** That is a new revision that nobody evaluated under the old one's name. Rejected.
 
-## 6. Questions for the owner
+## 6. Questions for the owner, each decided as recommended on 2026-12-26
 
-- **Q1. Should a gated Agent refuse a revision with no recorded pass: one that served before the gate was added, or whose evals never finished?** *Recommended: yes.* The cost: **after you add a gate, there is nothing to roll back to until two revisions have passed.** If the first one turns out bad, you evaluate the old spec again or remove the gate. This brings forward your decision on design 16 Q5, "(c) once `status.revisions[]` exists", without that record.
-- **Q2. Should a pass against another suite count?** *Recommended: yes.* Otherwise every edit to a suite removes every rollback target. The cost: a rollback can serve a revision that the newer cases would have failed. The record holds a digest and no suite name, so a pass against any suite the Agent has used counts.
-- **Q3. Should a changed Secret block a rollback?** *Recommended: yes, on every Agent.* The operator cannot tell a leaked key from a routine rotation. The cost: after a rotation, no version from before it can be pinned, although its key might still work. This reverses design 02 §3.3, which accepted that a rollback can bring back a rotated credential.
-- **Q4. Are Secrets the only thing from the revision to check?** *Recommended: yes, for now.* ADR-0031 asks for "current security constraints". The cost: a rollback can bring back a wider tool list, a tool route without the caller check you have since turned on, or an unsigned image. Which of two tool policies is the stricter needs a rule of its own.
-- **Q5. Should a refused pin still finish the pass for the revision that serves?** *Recommended: yes.* It replaces your answer to design 16 A22.17, which left it as built. The cost: a refusal no longer leaves everything as it was, because the gateway follows the current spec while it stands.
+- **Q1. Should a gated Agent refuse a revision with no recorded pass: one that served before the gate was added, or whose evals never finished?** Yes. The cost: **after you add a gate, there is nothing to roll back to until two revisions have passed.** If the first one turns out bad, you evaluate the old spec again or remove the gate. This brings forward your decision on design 16 Q5, "(c) once `status.revisions[]` exists", without that record.
+- **Q2. Should a pass against another suite count?** Yes. Otherwise every edit to a suite removes every rollback target. The cost: a rollback can serve a revision that the newer cases would have failed. The record holds a digest and no suite name, so a pass against any suite the Agent has used counts.
+- **Q3. Should a changed Secret block a rollback?** Yes, on every Agent. The operator cannot tell a leaked key from a routine rotation. The cost: after a rotation, no version from before it can be pinned, although its key might still work. This reverses design 02 §3.3, which accepted that a rollback can bring back a rotated credential.
+- **Q4. Are Secrets the only thing from the revision to check?** Yes, for now. ADR-0031 asks for "current security constraints". The cost: a rollback can bring back a wider tool list, a tool route without the caller check you have since turned on, or an unsigned image. Which of two tool policies is the stricter needs a rule of its own.
+- **Q5. Should a refused pin still finish the pass for the revision that serves?** Yes. It replaces your answer to design 16 A22.17, which left it as built. The cost: a refusal no longer leaves everything as it was, because the gateway follows the current spec while it stands.
 
 ## 7. What it does NOT do
 
