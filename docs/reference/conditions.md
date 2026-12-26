@@ -162,7 +162,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2726` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2740` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/envtest/suite_reads_test.go`
 
@@ -211,7 +211,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **State:** The Agent sets `spec.expose.a2a.agentCallers`, and the host other Agents would call, <agent>.<namespace>.agents.<suffix>, exceeds 253 characters (design 37).
 
-**What the operator does:** Sets `AgentCallersApplied=False` with this reason. Publishes no route for other Agents, and withdraws one it had published. Does not change Ready, Degraded or the Agent's own route.
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason. Publishes no route for other Agents, and withdraws one it had published. Does not change Ready, Degraded or the Agent's own route. An Agent that names this one in `spec.agents` gets no token for it, and only this condition says why.
 
 **Traffic:** **withdrawn** — requests stop reaching the agent.
 
@@ -848,7 +848,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:3175` in `seedCandidateMaterialHold()` — constant at the call site
+- `internal/controller/agent_controller.go:3189` in `seedCandidateMaterialHold()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -1324,8 +1324,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2697` in `assessPromotedGate()` — constant at the call site
-- `internal/controller/agent_controller.go:2703` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2711` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2717` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
@@ -1429,7 +1429,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2606` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2620` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/chart/chart_test.go`, `test/envtest/discovery_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/pin_test.go`, `test/envtest/reconciler_blockers_test.go`, `test/envtest/reconciler_test.go`
 
@@ -1597,7 +1597,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2602` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2616` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/reconciler_blockers_test.go`
 
@@ -1822,8 +1822,8 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/agent_controller.go:1459` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:2596` in `assessGates()` — constant at the call site
-- `internal/controller/agent_controller.go:2587` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2610` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2601` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/a29_test.go`, `test/envtest/gate_test.go`, `test/envtest/gatenote_test.go`, `test/envtest/reconciler_test.go`, `test/hack/upgrade_test.go`
 
@@ -1846,7 +1846,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/agent_controller.go:1493` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:2622` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2636` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/passunrecorded_test.go`
 
@@ -1971,7 +1971,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:821` in `phaseReleasePin()` — constant at the call site
 - `internal/controller/agent_controller.go:1480` in `phaseServingReport()` — constant at the call site
 - `internal/controller/agent_controller.go:1482` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:2615` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2629` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/pin_test.go`
 
@@ -2012,7 +2012,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2772` in `assessTaskState()` — constant at the call site
+- `internal/controller/agent_controller.go:2786` in `assessTaskState()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2265,7 +2265,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2747` in `assessSandbox()` — constant at the call site
+- `internal/controller/agent_controller.go:2761` in `assessSandbox()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2620,18 +2620,18 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Constant:** `CondReasonToolCallerAccountNotOwned` (`internal/controller/agent_controller.go:121`)
 
-> CondReasonToolCallerAccountNotOwned names a ServiceAccount under the name an opted-in Agent runs as that the operator did not create for it. The revision's Pods are not created: they would act as somebody else's identity (design 32).
+> CondReasonToolCallerAccountNotOwned names a ServiceAccount under the name an Agent with callerAuth or spec.agents runs as, that the operator did not create for it. The revision's Pods are not created: they would act as somebody else's identity (designs 32 and 37).
 
 **Set at:**
 
 - `internal/controller/agent_controller.go:991` in `phaseWorkload()` — constant at the call site
 - `internal/controller/agent_controller.go:990` in `phaseWorkload()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/toolcaller_test.go`
+**Referenced by a test:** `test/envtest/agentcalls_test.go`, `test/envtest/toolcaller_test.go`
 
-**State:** A ServiceAccount named `assayd-agent-<Agent name>` exists in the run namespace without this Agent's UID label, so the operator did not create it for this Agent (design 32).
+**State:** The Agent sets `callerAuth` or `spec.agents`, and a ServiceAccount named `assayd-agent-<Agent name>` exists in the run namespace without this Agent's UID label, so the operator did not create it for this Agent (designs 32 and 37).
 
-**What the operator does:** Never adopts, changes or deletes it. Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, does not create the revision's Deployment, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). It stands until someone deletes the ServiceAccount or the binding drops `callerAuth`.
+**What the operator does:** Never adopts, changes or deletes it. Sets `Ready=False` and `Degraded=True` with this reason and phase `Degraded`, does not create the revision's Deployment, returns before the gateway step, and re-checks after `RefusedServiceRecheck` (one minute). It stands until someone deletes the ServiceAccount, or the Agent sets neither `callerAuth` nor `spec.agents`.
 
 **Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
 

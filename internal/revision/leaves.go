@@ -222,6 +222,7 @@ var specLeafClass = map[string]leafClass{
 	"spec.Tools[].RequiresApproval":                                          mints, // A30
 	"spec.Tools[].CallerAuth":                                                mints, // design 32
 	"spec.Tools[].HostPrefix":                                                mints, // design 35
+	"spec.Agents[].Name":                                                     mints, // design 37
 	"spec.LLM.Providers[].Arm":                                               mints,
 	"spec.LLM.Providers[].Model":                                             mints,
 	"spec.LLM.Providers[].AzureOpenAI.Endpoint":                              mints,

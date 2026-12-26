@@ -302,6 +302,31 @@ func TestToolBindingNewFieldsChangeDigest(t *testing.T) {
 	}
 }
 
+// Design 37: each Agent this one calls is a token in its Pods, so adding,
+// removing or renaming one gates. The order is not in the digest.
+// Mutation: leave agents out of the projection, or drop its sort.
+func TestCalledAgentsDigest(t *testing.T) {
+	hash := func(names ...string) string {
+		spec := baseSpec()
+		for _, n := range names {
+			spec.Agents = append(spec.Agents, assaydv1alpha1.CalledAgent{Name: n})
+		}
+		return HashWithFixed(spec)
+	}
+	want := hash("audit", "billing")
+	if got := hash("billing", "audit"); got != want {
+		t.Error("reordering the called Agents minted a new revision")
+	}
+	for what, got := range map[string]string{
+		"calling none": hash(), "removing one": hash("audit"), "adding one": hash("audit", "billing", "claims"),
+		"naming another": hash("audit", "claims"),
+	} {
+		if got == want {
+			t.Errorf("%s minted no revision, so the Pods' tokens would change through no gate", what)
+		}
+	}
+}
+
 // Design 35: the order of the bindings is not in the digest, and which server
 // is behind which hostPrefix is. Names may repeat, so the name alone does not
 // order them.

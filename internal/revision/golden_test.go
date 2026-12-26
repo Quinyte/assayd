@@ -103,6 +103,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 		Loop:  &assaydv1alpha1.LoopSpec{AllowReentry: true, MaxVisits: 2},
 		Expose: &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: "oauth",
 			AgentCallers: []assaydv1alpha1.AgentCaller{{Name: "orders"}}}},
+		Agents: []assaydv1alpha1.CalledAgent{{Name: "billing"}, {Name: "audit"}},
 		// Set so a change to how this leaf encodes would move a golden digest —
 		// and, because it is policy surface, the digest must NOT move for it. The
 		// two golden constants below are what prove that.
@@ -123,6 +124,11 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // edit: either revert the change, or ship a migration that carries existing
 // revisions forward. Updating the constant to make the test pass is how a
 // cluster-wide rollout storm gets released.
+// COMPATIBLE EXTENSION (2026-12-26, design 37 #382). agents entered the
+// projection with omitempty. The constant moved from 6cfdc70c30 ONLY because the
+// fixture now sets the field; TestClearingAgentsRestoresTheDigestBeforeIt pins
+// that, so no existing revision re-hashes.
+//
 // COMPATIBLE EXTENSION (2026-12-25, design 35 #316). tools[].hostPrefix entered
 // the projection with omitempty. The constant moved from f35279f3a3 ONLY because
 // the fixture now sets the field;
@@ -195,7 +201,7 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 // migration costs nothing today. Taken after the first install it would need a
 // carry-forward that maps old hashes to new ones. Design 02 §3.3 records the
 // same thing so an implementer does not rediscover it from this file.
-const goldenDigest = "6cfdc70c30"
+const goldenDigest = "b62d8f2ec3"
 
 // goldenExternalDigest pins the external-agent shape, under the same rule.
 const goldenExternalDigest = "d998beaf43"
@@ -212,6 +218,7 @@ func TestGoldenDigest(t *testing.T) {
 // Mutation: drop omitempty on callerAuth.
 func TestClearingCallerAuthRestoresTheDigestBeforeIt(t *testing.T) {
 	spec := goldenSpec()
+	spec.Agents = nil             // design 37, which came later
 	spec.Tools[0].HostPrefix = "" // design 35, which came later
 	spec.Tools[0].CallerAuth = ""
 	if got := HashWith(spec, "fixed"); got != "c15ebdece2" {
@@ -224,9 +231,21 @@ func TestClearingCallerAuthRestoresTheDigestBeforeIt(t *testing.T) {
 // Mutation: drop omitempty on hostPrefix.
 func TestClearingHostPrefixRestoresTheDigestBeforeIt(t *testing.T) {
 	spec := goldenSpec()
+	spec.Agents = nil // design 37, which came later
 	spec.Tools[0].HostPrefix = ""
 	if got := HashWith(spec, "fixed"); got != "f35279f3a3" {
 		t.Errorf("without hostPrefix the golden spec hashes to %q, want f35279f3a3, its value before the field existed", got)
+	}
+}
+
+// Design 37: an Agent that calls no other keeps the revision it had before the
+// field existed.
+// Mutation: drop omitempty on agents.
+func TestClearingAgentsRestoresTheDigestBeforeIt(t *testing.T) {
+	spec := goldenSpec()
+	spec.Agents = nil
+	if got := HashWith(spec, "fixed"); got != "6cfdc70c30" {
+		t.Errorf("without agents the golden spec hashes to %q, want 6cfdc70c30, its value before the field existed", got)
 	}
 }
 

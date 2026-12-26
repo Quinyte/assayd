@@ -22,4 +22,4 @@ Kubernetes already gives every Pod an identity, signs short-lived tokens for it,
 - **It trusts the run namespace** (ADR-0029). Anyone who can create Pods or request tokens there can act as its Agents.
 - The operator's ClusterRole gains `get`, `create` and `delete` on `serviceaccounts`, and `get` on the two key-discovery URLs.
 - Moving to SPIRE later adds a value to `callerAuth`, not a new field.
-- Agent-to-Agent identity is a separate decision. It may reuse the per-Agent ServiceAccount.
+- Agent-to-Agent identity is a separate decision. It may reuse the per-Agent ServiceAccount. (It does: [design 37](../designs/37-agent-to-agent-identity.md), built 2026-12-26.)

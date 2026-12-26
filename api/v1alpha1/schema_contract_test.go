@@ -114,6 +114,7 @@ func TestOnlyTheUnavoidableFieldsAreRequired(t *testing.T) {
 		"llm.fallback.bedrock.region":              true,
 		"llm.fallback.custom.host":                 true,
 		"expose.a2a.agentCallers.name":             true, // design 37: a caller without a name is nobody
+		"agents.name":                              true, // design 37: nor is an Agent to call
 	}
 
 	// Every required field is a demand, whether its type is a scalar or an object:

@@ -35,7 +35,7 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 36 rules on 12 schema
+never for an array item's schema, and never for the root — so of this CRD's 38 rules on 12 schema
 nodes the tables carry 9 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
@@ -105,7 +105,7 @@ These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents store
 before the rule was added to continue working. The spec.loop rule is on the Loop
 field itself to avoid CEL's __loop__ escape issues with oldSelf.value().<br/>
           <br/>
-            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().knowledge)): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().llm)): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li><li>!has(self.external) || !has(self.expose) || !has(self.expose.a2a) || !has(self.expose.a2a.agentCallers): spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect</li></ul>
+            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().knowledge)): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().llm)): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li><li>!has(self.external) || !has(self.expose) || !has(self.expose.a2a) || !has(self.expose.a2a.agentCallers): spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect</li><li>!has(self.external) || !has(self.agents): spec.agents cannot be set with spec.external: an external agent has no Pod here to hold the tokens</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
@@ -146,6 +146,25 @@ field itself to avoid CEL's __loop__ escape issues with oldSelf.value().
         </tr>
     </thead>
     <tbody><tr>
+        <td><b><a href="#agentspecagentsindex">agents</a></b></td>
+        <td>[]object</td>
+        <td>
+          Agents are the Agents, in this Agent's namespace, that this one calls
+through the gateway (design 37). Its Pods then run as a ServiceAccount of
+their own and hold a one-hour token for each entry, made out to that
+Agent. The agent has to send it: it calls the address in
+ASSAYD_AGENT_GATEWAY_URL, with a file in ASSAYD_AGENT_TOKEN_DIR for each
+entry. The file's name is the Host to send and its content is the bearer
+token, read again for each request.
+
+The called Agent decides: it refuses this one until its own
+spec.expose.a2a.agentCallers names it. Nothing reports that the two lists
+disagree. A call then gets 403, or 404 when that Agent has no list.
+
+With the gateway disabled this has no effect on the Pods.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b><a href="#agentspecbudget">budget</a></b></td>
         <td>object</td>
         <td>
@@ -259,6 +278,37 @@ but one need a hostPrefix.<br/>
             <i>Validations</i>:<ul><li>self.filter(t, !has(t.hostPrefix)).size() &lt;= 1: at most one entry of spec.tools may leave out hostPrefix: that one is served at the Agent&#39;s own tool host. Set a different hostPrefix on each of the others.</li><li>self.all(t, !has(t.hostPrefix) || self.filter(o, has(o.hostPrefix) &amp;&amp; o.hostPrefix == t.hostPrefix).size() == 1): two entries of spec.tools have the same hostPrefix, and each needs a tool host of its own. Change one of them.</li><li>(self.size() &lt;= 1 &amp;&amp; self.all(t, !has(t.hostPrefix))) || self.all(t, has(t.backendRef) &amp;&amp; has(t.allowedTools) &amp;&amp; !(has(t.requiresApproval) &amp;&amp; t.requiresApproval)): with two or more entries, or any hostPrefix, every entry of spec.tools needs backendRef and allowedTools, and none may set requiresApproval: true, which is not supported yet. Complete or remove it.</li></ul>
         </td>
         <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
+
+#### Agent.spec.agents[index]
+<sup><sup>[↩ Parent](#agentspec)</sup></sup>
+
+
+
+CalledAgent names one Agent that this one calls (design 37). It is an object
+so that a namespace can be added later.
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.agents[index]. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>name</b></td>
+        <td>string</td>
+        <td>
+          Name is the called Agent's name, in this Agent's namespace. Nothing checks
+that it exists.<br/>
+        </td>
+        <td>true</td>
       </tr></tbody>
 </table>
 </div>
@@ -3988,7 +4038,7 @@ It is the record of the binding without a hostPrefix (design 35).
 
 ## Every validation rule
 
-All 36 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
+All 38 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -4018,6 +4068,12 @@ oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')
 ```
 
 > spec.expose.a2a.agentCallers names other Agents: an Agent may not list itself
+
+```cel
+!has(self.spec.agents) || self.spec.agents.all(a, a.name != self.metadata.name)
+```
+
+> spec.agents names other Agents: an Agent may not list itself
 
 ### Rules on `Agent.spec`
 
@@ -4052,6 +4108,12 @@ has(self.runtime) != has(self.external)
 ```
 
 > spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect
+
+```cel
+!has(self.external) || !has(self.agents)
+```
+
+> spec.agents cannot be set with spec.external: an external agent has no Pod here to hold the tokens
 
 ### Rules on `Agent.spec.gates`
 

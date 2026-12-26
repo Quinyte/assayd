@@ -23,6 +23,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.knowledge) || (oldSelf.hasValue() && has(oldSelf.value().knowledge))",message="spec.knowledge is not enforced yet: design 01's KnowledgeGraph binding does not exist. Remove spec.knowledge.",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))",message="spec.llm is not enforced yet: design 20's model routing and design 03's egress policy do not exist. Remove spec.llm.",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.expose) || !has(self.expose.a2a) || !has(self.expose.a2a.agentCallers)",message="spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect"
+// +kubebuilder:validation:XValidation:rule="!has(self.external) || !has(self.agents)",message="spec.agents cannot be set with spec.external: an external agent has no Pod here to hold the tokens"
 type AgentSpec struct {
 	// Runtime describes an in-cluster agent workload.
 	// +optional
@@ -63,6 +64,26 @@ type AgentSpec struct {
 	// +kubebuilder:validation:XValidation:rule="(self.size() <= 1 && self.all(t, !has(t.hostPrefix))) || self.all(t, has(t.backendRef) && has(t.allowedTools) && !(has(t.requiresApproval) && t.requiresApproval))",message="with two or more entries, or any hostPrefix, every entry of spec.tools needs backendRef and allowedTools, and none may set requiresApproval: true, which is not supported yet. Complete or remove it."
 	// +optional
 	Tools []ToolBinding `json:"tools,omitempty"`
+
+	// Agents are the Agents, in this Agent's namespace, that this one calls
+	// through the gateway (design 37). Its Pods then run as a ServiceAccount of
+	// their own and hold a one-hour token for each entry, made out to that
+	// Agent. The agent has to send it: it calls the address in
+	// ASSAYD_AGENT_GATEWAY_URL, with a file in ASSAYD_AGENT_TOKEN_DIR for each
+	// entry. The file's name is the Host to send and its content is the bearer
+	// token, read again for each request.
+	//
+	// The called Agent decides: it refuses this one until its own
+	// spec.expose.a2a.agentCallers names it. Nothing reports that the two lists
+	// disagree. A call then gets 403, or 404 when that Agent has no list.
+	//
+	// With the gateway disabled this has no effect on the Pods.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Agents []CalledAgent `json:"agents,omitempty"`
 
 	// LLM declares model access. Designs 03, 20 and 25 compile against this.
 	// +optional
@@ -634,6 +655,17 @@ type ExposeProtocol struct {
 	// +listMapKey=name
 	// +optional
 	AgentCallers []AgentCaller `json:"agentCallers,omitempty"`
+}
+
+// CalledAgent names one Agent that this one calls (design 37). It is an object
+// so that a namespace can be added later.
+type CalledAgent struct {
+	// Name is the called Agent's name, in this Agent's namespace. Nothing checks
+	// that it exists.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=52
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
+	Name string `json:"name"`
 }
 
 // AgentCaller names one Agent that may call this one (design 37). It is an
@@ -1401,6 +1433,7 @@ type PrefixedToolPolicyStatus struct {
 // creates are checked.
 // +kubebuilder:validation:XValidation:rule="oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')",message="Agent name must be a DNS-1035 label (lowercase, starts with letter, ends alphanumeric)",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.expose) || !has(self.spec.expose.a2a) || !has(self.spec.expose.a2a.agentCallers) || self.spec.expose.a2a.agentCallers.all(c, c.name != self.metadata.name)",message="spec.expose.a2a.agentCallers names other Agents: an Agent may not list itself"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.agents) || self.spec.agents.all(a, a.name != self.metadata.name)",message="spec.agents names other Agents: an Agent may not list itself"
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=ag

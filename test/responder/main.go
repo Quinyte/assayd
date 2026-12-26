@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -395,6 +396,30 @@ func handler() http.Handler {
 				}
 				holdMu.Unlock()
 			}
+		}
+
+		// metadata.callAgent has this agent complete its task by calling another
+		// one, as design 37 says it should: with nothing but what the operator
+		// told it.
+		if called, _ := m.Metadata["callAgent"].(string); called != "" {
+			t := &task{ID: newID("task"), ContextID: contextID,
+				Metadata: map[string]string{"agent": name, "called": called}}
+			answer, err := callAgent(r.Context(), os.Getenv("ASSAYD_AGENT_GATEWAY_URL"),
+				os.Getenv("ASSAYD_AGENT_TOKEN_DIR"), called, strings.Join(texts, " "))
+			if err != nil {
+				t.Status = taskStatus{State: "TASK_STATE_FAILED", Message: &message{
+					MessageID: newID("msg"), Role: "ROLE_AGENT", Parts: []part{{Text: err.Error()}},
+				}}
+			} else {
+				t.Status = taskStatus{State: "TASK_STATE_COMPLETED"}
+				t.Artifacts = []artifact{{ArtifactID: newID("artifact"), Name: "agent-result",
+					Parts: []part{{Text: answer}}}}
+			}
+			w.Header().Set("Content-Type", a2aContentType)
+			if err := json.NewEncoder(w).Encode(sendMessageResponse{Task: t}); err != nil {
+				log.Printf("encode task: %v", err)
+			}
+			return
 		}
 
 		// The call_tool skill: the agent completes this task BY making an MCP
@@ -833,4 +858,58 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// callAgent sends text to another Agent through the gateway (design 37) and
+// returns that Agent's whole answer. The token directory has one file for each
+// Agent this one may call: the file's name is the Host to send, and it begins
+// with the Agent's name and a dot.
+func callAgent(ctx context.Context, gatewayURL, tokenDir, called, text string) (string, error) {
+	if gatewayURL == "" || tokenDir == "" {
+		return "", fmt.Errorf("ASSAYD_AGENT_GATEWAY_URL or ASSAYD_AGENT_TOKEN_DIR is not set: this Agent has no spec.agents, or the gateway is disabled")
+	}
+	entries, err := os.ReadDir(tokenDir)
+	if err != nil {
+		return "", fmt.Errorf("read the token directory: %w", err)
+	}
+	host := ""
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), called+".") {
+			host = e.Name()
+		}
+	}
+	if host == "" {
+		return "", fmt.Errorf("there is no token for Agent %q", called)
+	}
+	// Read for each request: the kubelet replaces the file.
+	token, err := os.ReadFile(filepath.Join(tokenDir, host))
+	if err != nil {
+		return "", fmt.Errorf("read the token for %q: %w", called, err)
+	}
+	body, err := json.Marshal(map[string]any{"message": map[string]any{"messageId": newID("msg"),
+		"role": "ROLE_USER", "parts": []any{map[string]any{"text": text}}}})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(gatewayURL, "/")+"/message:send", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Host = host
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("A2A-Version", a2aVersion)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("the gateway did not answer: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read the answer: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the call to Agent %q got %s: %.200s", called, resp.Status, raw)
+	}
+	return string(raw), nil
 }

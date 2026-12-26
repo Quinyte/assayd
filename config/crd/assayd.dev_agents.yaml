@@ -69,6 +69,43 @@ spec:
               before the rule was added to continue working. The spec.loop rule is on the Loop
               field itself to avoid CEL's __loop__ escape issues with oldSelf.value().
             properties:
+              agents:
+                description: |-
+                  Agents are the Agents, in this Agent's namespace, that this one calls
+                  through the gateway (design 37). Its Pods then run as a ServiceAccount of
+                  their own and hold a one-hour token for each entry, made out to that
+                  Agent. The agent has to send it: it calls the address in
+                  ASSAYD_AGENT_GATEWAY_URL, with a file in ASSAYD_AGENT_TOKEN_DIR for each
+                  entry. The file's name is the Host to send and its content is the bearer
+                  token, read again for each request.
+
+                  The called Agent decides: it refuses this one until its own
+                  spec.expose.a2a.agentCallers names it. Nothing reports that the two lists
+                  disagree. A call then gets 403, or 404 when that Agent has no list.
+
+                  With the gateway disabled this has no effect on the Pods.
+                items:
+                  description: |-
+                    CalledAgent names one Agent that this one calls (design 37). It is an object
+                    so that a namespace can be added later.
+                  properties:
+                    name:
+                      description: |-
+                        Name is the called Agent's name, in this Agent's namespace. Nothing checks
+                        that it exists.
+                      maxLength: 52
+                      minLength: 1
+                      pattern: ^[a-z]([a-z0-9-]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 16
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               budget:
                 description: |-
                   Budget is REFUSED at admission (design 03 §3.1, ADR-0034 B2). Nothing
@@ -1218,6 +1255,9 @@ spec:
                 an external agent has no route here for the list to protect'
               rule: '!has(self.external) || !has(self.expose) || !has(self.expose.a2a)
                 || !has(self.expose.a2a.agentCallers)'
+            - message: 'spec.agents cannot be set with spec.external: an external
+                agent has no Pod here to hold the tokens'
+              rule: '!has(self.external) || !has(self.agents)'
           status:
             properties:
               activeRevision:
@@ -2017,6 +2057,8 @@ spec:
             not list itself'
           rule: '!has(self.spec.expose) || !has(self.spec.expose.a2a) || !has(self.spec.expose.a2a.agentCallers)
             || self.spec.expose.a2a.agentCallers.all(c, c.name != self.metadata.name)'
+        - message: 'spec.agents names other Agents: an Agent may not list itself'
+          rule: '!has(self.spec.agents) || self.spec.agents.all(a, a.name != self.metadata.name)'
     served: true
     storage: true
     subresources:

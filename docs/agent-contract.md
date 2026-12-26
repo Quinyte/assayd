@@ -12,7 +12,7 @@ See [Calling an MCP tool](#calling-an-mcp-tool) for the agent side and [Approvin
 |---|---|
 | **The image is pinned by digest**, lowercase: `<registry>[:port]/<repo>[:tag]@sha256:<64 hex>` (`spec.runtime.image`). | The Agent CRD refuses the object at apply time. |
 | **The image is pullable from a registry at every Pod start.** The operator sets `imagePullPolicy: Always`. | The Pod does not start. A locally imported image is not used. |
-| **The process runs as a non-root user**, with a read-only root filesystem, every capability dropped, no privilege escalation, and the `RuntimeDefault` seccomp profile. The operator mounts no volume and no ServiceAccount token. | The container fails to start, or fails when it writes to disk. The responder declares `USER 65532:65532`. A numeric user lets the kubelet check `runAsNonRoot`. |
+| **The process runs as a non-root user**, with a read-only root filesystem, every capability dropped, no privilege escalation, and the `RuntimeDefault` seccomp profile. The operator mounts no volume except the tokens described below, for an Agent that asks for them. | The container fails to start, or fails when it writes to disk. The responder declares `USER 65532:65532`. A numeric user lets the kubelet check `runAsNonRoot`. |
 | **It serves on one port**, `spec.runtime.port`, `8080` by default. The container port is named `a2a`. The revision's Service publishes the same port, and the Agent's route forwards every path on the Agent's hostname to it. | Nothing reaches the agent. |
 
 **The operator renders no readiness or liveness probe.** A revision counts as available once its Deployment reports an available replica, which is soon after the process starts. The card fetch below then retries until the card answers. The responder's `/healthz` is not used by the operator.
@@ -80,6 +80,8 @@ Through the gateway, a caller reaches the agent with the `Host` header `<agent>.
 | `ASSAYD_TOOL_TOKEN_FILE` | The path of a file holding the token to send with MCP tool calls. Read it for every request: Kubernetes replaces the token before its hour is up. | Only when `ASSAYD_TOOL_HOST` is set AND the binding sets `callerAuth: ServiceAccountToken` (design 32). |
 | `ASSAYD_TOOL_HOST_<PREFIX>` | The same, for the binding with that `hostPrefix`: `<hostPrefix>.<agent>.<namespace>.tools.<suffix>`. `<PREFIX>` is the prefix in upper case, with `-` as `_`: `hostPrefix: ticket-files` gives `ASSAYD_TOOL_HOST_TICKET_FILES`. | Only when `gateway.url` is set AND `spec.tools` has a complete binding with that `hostPrefix` ([design 35](designs/35-multiple-tool-bindings.md)). |
 | `ASSAYD_TOOL_TOKEN_FILE_<PREFIX>` | The path of that binding's own token. | Only when `ASSAYD_TOOL_HOST_<PREFIX>` is set AND that binding sets `callerAuth: ServiceAccountToken`. |
+| `ASSAYD_AGENT_GATEWAY_URL` | Where to send calls to other Agents: the chart's `gateway.servingUrl`. It is not `ASSAYD_GATEWAY_URL`, whose listener serves only tools. | Only when the chart sets `gateway.enabled` AND the Agent sets `spec.agents` ([design 37](designs/37-agent-to-agent-identity.md)). |
+| `ASSAYD_AGENT_TOKEN_DIR` | A directory with one token file for each Agent in `spec.agents`. The file's name is the `Host` to send: `<called agent>.<namespace>.agents.<suffix>`. | As `ASSAYD_AGENT_GATEWAY_URL`. |
 
 **The `ASSAYD_` prefix is the operator's.** The Agent CRD refuses a `spec.runtime.env` name, or an `envFrom` prefix, that starts with `ASSAYD_`. The operator also appends its variables after yours, so its value wins in the container either way.
 
@@ -140,6 +142,28 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 
 [Checking who calls a tool](install.md#checking-who-calls-a-tool) has the administrator's side and the rest of the limits.
 
+## Calling another Agent (design 37)
+
+On `main`, after v0.9.0. An Agent that lists others in `spec.agents` gets a token for each, made out to that one Agent. The called Agent must also list the caller, in `spec.expose.a2a.agentCallers`. Both are in the same namespace. The responder does it in `callAgent` (`test/responder/main.go`), and `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` runs it through the real gateway.
+
+| | |
+|---|---|
+| Endpoint | `ASSAYD_AGENT_GATEWAY_URL` and the called agent's own A2A path. Do not use the URL in its card: the card does not name this address, and the token gets `401` at the other one. |
+| `Host` header | The name of the token file in `ASSAYD_AGENT_TOKEN_DIR`: `<called agent>.<namespace>.agents.<suffix>`. |
+| Credentials | `Authorization: Bearer <the file's content>`. Read the file for **each** request: Kubernetes replaces the token before its hour is up. |
+| `401` | No token, an expired one, or one made out to another host. |
+| `403` | The token is good, but the called Agent does not list this one. |
+| `404` | The called Agent has no list, does not exist, or has never been published. |
+| `500` | The called Agent's route is withdrawn, for example while its list is being changed. Try again later. |
+
+- **Your agent needs this change.** A client that takes one fixed header value at start stops working within the hour.
+- **Do not log a token, and send each only to its own `Host`.** The listener is plain HTTP. Whoever copies a token can call that Agent as this one until it expires, up to an hour plus 60 seconds, even after the Pod is gone.
+- **The called agent is not told who called.** The gateway removes the token, and adds nothing in its place. It also says nothing about the user behind the call.
+- **During its evals a candidate holds the same tokens**, so its calls reach the real Agents.
+- **The Pod runs as its own ServiceAccount**, not `default`. Image pull secrets attached to `default` stop applying.
+
+[Letting Agents call each other](install.md#letting-agents-call-each-other) has the administrator's side and the rest of the limits.
+
 ## Sources
 
 | Statement | Where it is enforced |
@@ -147,7 +171,7 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 | Digest-pinned image; `ASSAYD_` prefix refused; default port `8080`; the card path — its default, its grammar and its 1024-character bound; Agent name at most 52 characters | `api/v1alpha1/agent_types.go` (CRD validation and defaults) |
 | What the card path admits, what it refuses, that `path: ""` is refused, and that a stored one stays editable | `TestTheCardPathGrammarAndBoundAdmitWhatTheySay`, `TestMistakesAreRejectedWithActionableMessages`, `TestAnEmptyCardPathIsRefused` and `TestAStoredCardPathStaysEditable` in `test/envtest/` |
 | A card path that reads as a host does not move the fetch | `TestTheCardPathCannotNameTheHost` and `TestTheProbesCardPathCannotNameTheHost` in `internal/controller/card_test.go` |
-| Pull policy, security context, container port, no probes, no volumes except the tool token's | `internal/controller/agent_controller.go`, the rendered Deployment |
+| Pull policy, security context, container port, no probes, no volumes except those that hold tokens | `internal/controller/agent_controller.go`, the rendered Deployment |
 | Service port | `internal/controller/service.go` |
 | Route forwards every path on the Agent's hostname | `internal/controller/httproute.go` |
 | Card fetch, checks, reasons, retry interval, timeout | `internal/controller/card.go`, `internal/controller/agent_controller.go` |
@@ -158,6 +182,7 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 | `ASSAYD_TOOL_HOST` priority over `MCP_TOOL_HOST` | `TestToolHostHeaderPriority` in `test/responder/main_test.go` |
 | The token is read from `ASSAYD_TOOL_TOKEN_FILE` for each request | `TestTheToolTokenIsReadForEveryRequest` in `test/responder/main_test.go` |
 | Several bindings: each host has its own server, tools, token and rate limit, and removing one leaves the other | `TestSeveralToolBindingsAreKeptApart` and `TestARemovedToolBindingStopsAlone` in `test/e2e/toolbindings_test.go` |
+| Calling another Agent: the address, the token files, `401`, `403`, and the token not reaching the called agent | `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` in `test/e2e/agentcalls_test.go` and `TestAnAgentIsCalledOnlyByTheAgentsItLists` in `test/e2e/agentcallers_test.go` |
 | `401`, `403` and the token not reaching the MCP server | `TestAnOptedInAgentIsTheOnlyCallerOfItsTools` in `test/e2e/toolcaller_test.go` |
 | Denied tool (`-32602 unknown resource`) and removal from `tools/list` | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |
 | Throttled call (`result.isError: true`, rate-limit text) | `TestOperatorEmittedToolPolicyWithSpecTools` in `test/e2e/mcp_test.go` |

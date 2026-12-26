@@ -209,6 +209,56 @@ func TestTheAnswerSaysWhetherACredentialArrived(t *testing.T) {
 	}
 }
 
+// The agent-to-agent e2e has this agent call another with only what the operator
+// injects: the file's name is the host, its content the bearer token.
+func TestItCallsAnotherAgentWithTheInjectedTokenAndHost(t *testing.T) {
+	var host, credential string
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, credential = r.Host, r.Header.Get("Authorization")
+		handler().ServeHTTP(w, r)
+	}))
+	defer gw.Close()
+	dir := t.TempDir()
+	const billing = "billing.ns.agents.test"
+	for name, token := range map[string]string{billing: "for-billing", "audit.ns.agents.test": "for-audit"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ASSAYD_AGENT_GATEWAY_URL", gw.URL)
+	t.Setenv("ASSAYD_AGENT_TOKEN_DIR", dir)
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+	ask := func(called string) *task {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/message:send", strings.NewReader(
+			`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}],"metadata":{"callAgent":"`+called+`"}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("A2A-Version", a2aVersion)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out sendMessageResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Task == nil {
+			t.Fatalf("not a task: %v", err)
+		}
+		return out.Task
+	}
+	if got := ask("billing"); got.Status.State != "TASK_STATE_COMPLETED" || !strings.Contains(got.Artifacts[0].Parts[0].Text, "echo: hello") {
+		t.Errorf("the call did not carry the other agent's answer back: %+v", got)
+	}
+	if host != billing || credential != "Bearer for-billing" {
+		t.Errorf("called host %q with %q", host, credential)
+	}
+	if got := ask("claims"); got.Status.State != "TASK_STATE_FAILED" {
+		t.Errorf("a call to an agent there is no token for ended %s", got.Status.State)
+	}
+}
+
 // The two knobs design 16 §1.1 asks of this fixture: ANSWER_PREFIX changes
 // what the answer opens with, so a revision can fail an EvalSuite that expects
 // "echo: ", and ANSWER_MARKER rides in the task's metadata, so two revisions

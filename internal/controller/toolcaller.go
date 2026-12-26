@@ -23,6 +23,9 @@ import (
 // An Agent whose tool binding sets callerAuth runs as its own ServiceAccount
 // and holds a token made out to its own tool host. The managed tool policy then
 // admits that ServiceAccount's token and nothing else.
+//
+// Design 37 reuses the ServiceAccount and the tokens for an Agent that calls
+// others (spec.agents). agentcallers.go has the called Agent's side.
 
 const (
 	// toolCallerAccountPrefix precedes the Agent's name in the name of its
@@ -30,7 +33,8 @@ const (
 	// Agent's name is enough to keep two Agents apart.
 	toolCallerAccountPrefix = "assayd-agent-"
 
-	// ToolTokenLifetimeSeconds is how long one tool token lasts (design 32 Q3).
+	// ToolTokenLifetimeSeconds is how long one token lasts, for a tool (design 32
+	// Q3) or another Agent (design 37).
 	ToolTokenLifetimeSeconds int64 = 3600
 
 	// The token's volume and file in the agent container.
@@ -41,6 +45,10 @@ const (
 	// hostPrefix. A hostPrefix may be "token", so it cannot sit beside the file.
 	toolTokenBindingsDir = "bindings"
 
+	// The volume with a token for each Agent that this one calls (design 37).
+	agentTokenVolume   = "assayd-agent-tokens"
+	agentTokenMountDir = "/var/run/secrets/assayd.dev/agent-tokens"
+
 	// ToolTokenFile is the value of ASSAYD_TOOL_TOKEN_FILE.
 	ToolTokenFile = toolTokenMountDir + "/" + toolTokenFileName
 
@@ -50,7 +58,8 @@ const (
 	toolCallerNotChecked = "the caller is not checked"
 )
 
-// ToolCallerAccountName names the ServiceAccount an opted-in Agent runs as.
+// ToolCallerAccountName names the ServiceAccount an Agent runs as when it proves
+// who it is, to a tool or to another Agent.
 func ToolCallerAccountName(agentName string) string {
 	return toolCallerAccountPrefix + agentName
 }
@@ -234,14 +243,15 @@ func (e *foreignServiceAccountError) Error() string {
 		"delete it if nothing else uses it", e.namespace, e.name)
 }
 
-// ensureToolCallerAccount creates the ServiceAccount an opted-in revision runs
-// as, before its Deployment. It binds no role. It is never updated, and a
-// rollout or a removed field leaves it, so that a rollback still has it.
+// ensureToolCallerAccount creates the ServiceAccount that a revision with
+// callerAuth or spec.agents runs as, before its Deployment. It binds no role. It
+// is never updated, and a rollout or a removed field leaves it, so that a
+// rollback still has it.
 //
 // The read is live: a cached one would need list and watch on every
 // ServiceAccount in the cluster.
 func (r *AgentReconciler) ensureToolCallerAccount(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string) error {
-	if len(r.injectedEnvFor(agent).toolTokens()) == 0 {
+	if cfg := r.injectedEnvFor(agent); len(cfg.toolTokens())+len(cfg.agentTokens()) == 0 {
 		return nil
 	}
 	key := client.ObjectKey{Namespace: runNS, Name: ToolCallerAccountName(agent.Name)}
@@ -289,9 +299,9 @@ func (r *AgentReconciler) deleteToolCallerAccount(ctx context.Context, agent *as
 	return nil
 }
 
-// toolToken is one token the Agent's Pods get: whom it is made out to, and its
-// file under toolTokenMountDir.
-type toolToken struct{ audience, path string }
+// callerToken is one token the Agent's Pods get: whom it is made out to, and its
+// file under the volume's mount path.
+type callerToken struct{ audience, path string }
 
 // toolTokenPath is a binding's token file under toolTokenMountDir (design 35).
 func toolTokenPath(hostPrefix string) string {
@@ -301,14 +311,17 @@ func toolTokenPath(hostPrefix string) string {
 	return toolTokenBindingsDir + "/" + hostPrefix
 }
 
-// withToolTokens makes a pod spec run as the Agent's own ServiceAccount and
-// mounts its tool tokens, one per binding that sets callerAuth. Every defaulted
-// field is set, because the pod spec is compared exactly.
+// withCallerTokens makes a pod spec run as the Agent's own ServiceAccount and
+// mounts tokens of it. Every defaulted field is set, because the pod spec is
+// compared exactly.
 //
 // The mode is 0644: the kubelet narrows it to 0600 and hands the file to the
 // container's user where runAsUser is set, and an image that names its own user
 // could not read a 0600 file.
-func withToolTokens(spec *corev1.PodSpec, account string, tokens []toolToken) {
+func withCallerTokens(spec *corev1.PodSpec, account, volume, mountDir string, tokens []callerToken) {
+	if len(tokens) == 0 {
+		return
+	}
 	spec.ServiceAccountName = account
 	sources := make([]corev1.VolumeProjection, 0, len(tokens))
 	for _, token := range tokens {
@@ -321,13 +334,13 @@ func withToolTokens(spec *corev1.PodSpec, account string, tokens []toolToken) {
 		})
 	}
 	spec.Volumes = append(spec.Volumes, corev1.Volume{
-		Name: toolTokenVolume,
+		Name: volume,
 		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 			DefaultMode: ptr(int32(0o644)),
 			Sources:     sources,
 		}},
 	})
 	spec.Containers[0].VolumeMounts = append(spec.Containers[0].VolumeMounts, corev1.VolumeMount{
-		Name: toolTokenVolume, MountPath: toolTokenMountDir, ReadOnly: true,
+		Name: volume, MountPath: mountDir, ReadOnly: true,
 	})
 }
