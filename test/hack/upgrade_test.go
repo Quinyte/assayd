@@ -4,6 +4,7 @@
 package hack
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -953,11 +954,13 @@ func TestUpgrade090CallerReports(t *testing.T) {
 // Only a completed task of the called Agent is an answer. The stub runs the
 // Pod's own script, so these rows also say which credential it sends.
 func TestUpgrade090Call(t *testing.T) {
-	const task = `{"task":{"status":{"state":"%s"},"metadata":{"agent":"%s"},"artifacts":[{"parts":[{"text":"%s"}]}]}}` + "\n%s"
+	const task = `{"task":{"status":{"state":"%s"},"metadata":{"agent":"%s","authorization":"false"},"artifacts":[{"parts":[{"text":"%s"}]}]}}` + "\n%s"
 	answer := fmt.Sprintf(task, "TASK_STATE_COMPLETED", "upgrade-called", "echo: call", "200")
 	const incomplete = "200 without the called Agent's answer"
 	for _, tt := range []struct{ name, credential, setup, response, want string }{
 		{"its own token", "own", "", answer, "sent own-token to called.host\nanswered"},
+		{"its own token, passed on", "own", "", strings.Replace(answer, "false", "true", 1), "sent own-token to called.host\nanswered, and was sent the token"},
+		{"an Agent that does not say", "own", "", strings.Replace(answer, "authorization", "other", 1), "sent own-token to called.host\n" + incomplete},
 		{"its tool token", "tool", "", "x\n401", "sent tool-token to called.host\n401"},
 		{"a minted token", "stdin", "", "x\n401", "sent minted-token to called.host\n401"},
 		{"no token", "none", "", "x\n401", "sent nothing to called.host\n401"},
@@ -990,8 +993,9 @@ func TestUpgrade090CallNow(t *testing.T) {
 		minted   = `assert_090_minted_call "its token" 401 other.host 2>&1; cat "$PODFS/sent"`
 		unlisted = `assert_090_call "its token" 403 own 2>&1`
 		listed   = `assert_090_call "its token" answered own 2>&1`
-		answer   = `{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-called"},"artifacts":[{"parts":[{"text":"echo: call"}]}]}}` + "\n200"
+		answer   = `{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-called","authorization":"false"},"artifacts":[{"parts":[{"text":"echo: call"}]}]}}` + "\n200"
 	)
+	passedOn := strings.Replace(answer, "false", "true", 1)
 	for _, tt := range []struct {
 		name, call, first, next, want string
 		fail                          bool
@@ -1003,6 +1007,7 @@ func TestUpgrade090CallNow(t *testing.T) {
 		{"unlisted: answered, then refused", unlisted, answer, "x\n403", "expected 403 at the called Agent's address for Agents, got answered", true},
 		{"unlisted: never a route", unlisted, "x\n404", "x\n404", "got 404", true},
 		{"listed: refused, then answered", listed, "x\n403", answer, "PASS: its token: answered", false},
+		{"listed: the token is passed on, then not", listed, passedOn, answer, "got answered, and was sent the token", true},
 		{"listed: never answered", listed, "x\n403", "x\n403", "got 403", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1014,17 +1019,60 @@ func TestUpgrade090CallNow(t *testing.T) {
 	}
 }
 
-// The policy at the address for Agents has to check a token and keep it.
-func TestUpgrade090TokenForwarding(t *testing.T) {
-	for _, tt := range []struct{ name, traffic, want string }{
-		{"kept from the called Agent", `{jwtAuthentication: {mode: "Strict"}}`, "stripped"},
-		{"passed on", `{jwtAuthentication: {preserveToken: true}}`, "forwarded"},
-		{"no token check", `{}`, ""},
+// The called Agent has to report a credential that it is sent, and none from
+// the caller's own Pod.
+func TestUpgrade090TokenStays(t *testing.T) {
+	direct := func(sent string) string { return `{"task":{"metadata":{"authorization":"` + sent + `"}}}` }
+	relayed := func(agent, sent string) string {
+		inner, err := json.Marshal(`{"task":{"metadata":{"agent":"` + agent + `","authorization":"` + sent + `"}}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `{"task":{"artifacts":[{"parts":[{"text":` + string(inner) + `}]}]}}`
+	}
+	const blind, sent, kept = "its report proves nothing", "want an answer of upgrade-called that saw no token", "was sent no token"
+	for _, tt := range []struct{ name, direct, relayed, want string }{
+		{"kept from the called Agent", direct("true"), relayed("upgrade-called", "false"), kept},
+		{"passed on", direct("true"), relayed("upgrade-called", "true"), sent},
+		{"an Agent that reports nothing", direct("false"), relayed("upgrade-called", "false"), blind},
+		{"another Agent's answer", direct("true"), relayed("upgrade-caller", "false"), sent},
+		{"the call failed", direct("true"), `{"task":{"status":{"state":"TASK_STATE_FAILED"}}}`, sent},
+		{"no answer", direct("true"), "", sent},
+		{"no Pod to ask", "", relayed("upgrade-called", "false"), blind},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			out, err := run090(t, `.policy.spec.traffic = `+tt.traffic, `get_090_token_forwarding`)
-			if (err != nil) != (tt.want == "") || strings.TrimSpace(out) != tt.want {
-				t.Fatalf("got %q, %v; want %q", out, err, tt.want)
+			out, err := run090(t, ".", `export DIRECT="$3" RELAYED="$4"; assert_090_token_stays 2>&1`, tt.direct, tt.relayed)
+			if (err == nil) != (tt.want == kept) || !strings.Contains(out, tt.want) {
+				t.Fatalf("want %q; got %v\n%s", tt.want, err, out)
+			}
+		})
+	}
+}
+
+// The older operator has to leave the route and the policy as they were.
+func TestUpgrade090OperatorBack(t *testing.T) {
+	const objects = `{"items":[{"kind":"HTTPRoute","metadata":{"uid":"a","generation":3}},{"kind":"AgentgatewayPolicy","metadata":{"uid":"b","generation":2}}]}`
+	const changed = "changed the route or policy for other Agents"
+	for _, tt := range []struct{ name, after, want string }{
+		{"left alone", objects, "left the route for other Agents and its policy as they were"},
+		{"the route was written", strings.Replace(objects, "3", "4", 1), changed},
+		{"the policy was made again", strings.Replace(objects, `"b"`, `"c"`, 1), changed},
+		{"the policy is gone", `{"items":[{"kind":"HTTPRoute","metadata":{"uid":"a","generation":3}}]}`, changed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run090(t, ".", `
+export BEFORE="$3" AFTER="$4"; helm() { : > "$PODFS/back"; }
+wait_for_value() { :; }; list_090_caller() { :; }; assert_090_call_now() { :; }; get_upgrade_agent_field() { echo agents; }
+kubectl() {
+  case "$*" in
+    *"patch agent upgrade-called"*) ;;
+    *"get httproute/agents agentgatewaypolicy/agents -o json") if [ -e "$PODFS/back" ]; then echo "$AFTER"; else echo "$BEFORE"; fi ;;
+    *) echo "unexpected kubectl call: $*" >&2; return 2 ;;
+  esac
+}
+put_090_operator_back 2>&1`, objects, tt.after)
+			if (err != nil) != (tt.want == changed) || !strings.Contains(out, tt.want) {
+				t.Fatalf("want %q; got %v\n%s", tt.want, err, out)
 			}
 		})
 	}
@@ -1084,8 +1132,11 @@ kubectl() {
       ASSAYD_AGENT_TOKEN_DIR=$PODFS/agents ASSAYD_TOOL_TOKEN_FILE=$PODFS/tool ASSAYD_AGENT_GATEWAY_URL=http://gateway bash "$@"
       return ;;
     "-n assayd-run-default create token assayd-agent-upgrade-caller --audience="*) echo "minted-for-${6#--audience=}"; return ;;
-    "get agent upgrade-called -o jsonpath={.status.agentCallers.policyName}") echo agents-policy; return ;;
-    "-n assayd-run-default get agentgatewaypolicy agents-policy -o json") jq "$CHANGE | .policy" <<< "$CLUSTER"; return ;;
+    "get agent upgrade-called -o jsonpath={.status.activeRevision}" | "get agent upgrade-caller -o jsonpath={.status.activeRevision}") echo r; return ;;
+    "-n assayd-run-default get service -l assayd.dev/agent=upgrade-calle"[dr]",assayd.dev/revision=r -o json")
+      jq -n --arg name "$(sed 's/.*agent=\([^,]*\),.*/\1/' <<< "$*")-r" '{items: [{metadata: {name: $name}}]}'; return ;;
+    "-n assayd-run-default exec upgrade-caller-copy -- curl "*" http://upgrade-called-r:8080/message:send") printf '%s' "$DIRECT"; return ;;
+    "-n assayd-run-default exec upgrade-caller-copy -- curl "*'"metadata":{"callAgent":"upgrade-called"}'*" http://upgrade-caller-r:8080/message:send") printf '%s' "$RELAYED"; return ;;
     *) echo "unexpected kubectl call: $*" >&2; return 2 ;;
   esac
   jq --arg kind "$kind" "$CHANGE | {items: .[\$kind]}" <<< "$CLUSTER"
