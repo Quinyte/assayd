@@ -1,8 +1,8 @@
 # CLAUDE.md — assayd
 
-assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.8.md`](docs/roadmap/v0.8.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
+assayd ("graphene" in early drafts) is a lightweight, Kubernetes-native agent platform. See the [README](README.md) for what assayd is, [`docs/roadmap/v0.10.md`](docs/roadmap/v0.10.md) for the active plan, and [ADR-0036](docs/decisions/0036-gate-and-policy-positioning-and-lightweight-design-track.md) for the decision behind it. Where the roadmap and ADR-0036 disagree, ADR-0036 wins.
 
-**Phase: implementing P1, under the scope reset of ADR-0030.** v0.6.0, the first usable release, was published and verified on 2026-12-11 (`docs/roadmap/v0.6.md`). v0.7.0, a hardening release, was published and verified on 2026-12-13 (`docs/roadmap/v0.7.md`). The owner adopted the v0.8.0 plan in `docs/roadmap/v0.8.md`; milestone `v0.8.0` tracks release work and candidates, and org Project 3 also tracks follow-ups outside that milestone. See `docs/status.md` for the detailed status narrative.
+**Phase: implementing P1, under the scope reset of ADR-0030.** v0.6.0, the first usable release, was published and verified on 2026-12-11 (`docs/roadmap/v0.6.md`). v0.7.0, a hardening release, was published and verified on 2026-12-13 (`docs/roadmap/v0.7.md`). v0.8.0 was published on 2026-12-24 (`docs/roadmap/v0.8.md`), and v0.9.0 on 2026-12-26 (`docs/release-notes/v0.9.0.md`; it had no roadmap file). The owner adopted the v0.10.0 plan in `docs/roadmap/v0.10.md`; milestone `v0.10.0` tracks its work, and org Project 3 also tracks follow-ups outside that milestone. See `docs/status.md` for the detailed status narrative.
 
 ## Skills — use them, do not paraphrase them
 
