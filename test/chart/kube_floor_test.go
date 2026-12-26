@@ -65,49 +65,15 @@ func TestTheDeclaredKubernetesFloorIsTheOneCIMeasures(t *testing.T) {
 // Without the handoff, the jobs would run k3d's or setup-envtest's defaults
 // under a name that says 1.33.
 func TestTheFloorJobsRunAtTheFloor(t *testing.T) {
-	raw, err := os.ReadFile("../../.github/workflows/ci.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wf struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Name string            `json:"name"`
-				Run  string            `json:"run"`
-				Env  map[string]string `json:"env"`
-			} `json:"steps"`
-		} `json:"jobs"`
-	}
-	if err := yaml.Unmarshal(raw, &wf); err != nil {
-		t.Fatalf("parse ci.yml: %v", err)
-	}
-
-	e2e, ok := wf.Jobs["e2e-floor"]
-	if !ok {
-		t.Fatal("ci.yml has no e2e-floor job")
-	}
-	want := map[string]string{
+	jobs, _ := readCI(t)
+	assertE2EHandoff(t, jobs, "e2e-floor", map[string]string{
 		"DISTRO":              "k3d",
 		"K3S_IMAGE":           "${{ env.FLOOR_K3S_IMAGE }}",
 		"EXPECT_SERVER_MINOR": "${{ env.FLOOR_K8S_MINOR }}",
-	}
-	found := false
-	for _, st := range e2e.Steps {
-		if !regexp.MustCompile(`(?m)^\s*make e2e\b`).MatchString(st.Run) {
-			continue
-		}
-		found = true
-		for k, v := range want {
-			if st.Env[k] != v {
-				t.Errorf("e2e-floor's `make e2e` step sets %s=%q, want %q", k, st.Env[k], v)
-			}
-		}
-	}
-	if !found {
-		t.Error("e2e-floor has no step that runs `make e2e`")
-	}
+	})
+	assertInstallsKubectl(t, jobs, "e2e-floor", "FLOOR")
 
-	env, ok := wf.Jobs["envtest-floor"]
+	env, ok := jobs["envtest-floor"]
 	if !ok {
 		t.Fatal("ci.yml has no envtest-floor job")
 	}
@@ -121,4 +87,110 @@ func TestTheFloorJobsRunAtTheFloor(t *testing.T) {
 	if !resolves {
 		t.Error("envtest-floor does not run ./test/envtest/... on assets resolved from FLOOR_K8S_MINOR")
 	}
+}
+
+// #384: the e2e also runs on the highest Kubernetes minor CI tests. The job's
+// name, its k3s image, its kubectl and the compatibility page each say which
+// minor that is, and here they must all say the same one. The server guard in
+// hack/e2e.sh checks the running cluster against EXPECT_SERVER_MINOR.
+func TestTheUpperE2EJobRunsTheMinorTheCompatibilityPageNames(t *testing.T) {
+	jobs, env := readCI(t)
+	minor := env["UPPER_K8S_MINOR"]
+	if !regexp.MustCompile(`^1\.\d+$`).MatchString(minor) {
+		t.Fatalf("ci.yml's UPPER_K8S_MINOR is %q, want a Kubernetes minor", minor)
+	}
+	q := regexp.QuoteMeta(minor)
+	for name, form := range map[string]string{
+		"UPPER_K3S_IMAGE":       `^rancher/k3s:v` + q + `\.\d+-k3s\d+@sha256:[0-9a-f]{64}$`,
+		"UPPER_KUBECTL_VERSION": `^v` + q + `\.\d+$`,
+		"UPPER_KUBECTL_SHA256":  `^[0-9a-f]{64}$`,
+	} {
+		if !regexp.MustCompile(form).MatchString(env[name]) {
+			t.Errorf("ci.yml's %s is %q, which is not a pinned Kubernetes %s", name, env[name], minor)
+		}
+	}
+
+	name := "e2e (k3d, Kubernetes " + minor + ")"
+	if got := jobs["e2e-upper"].Name; got != name {
+		t.Errorf("e2e-upper is named %q, want %q", got, name)
+	}
+	assertE2EHandoff(t, jobs, "e2e-upper", map[string]string{
+		"DISTRO":              "k3d",
+		"K3S_IMAGE":           "${{ env.UPPER_K3S_IMAGE }}",
+		"EXPECT_SERVER_MINOR": "${{ env.UPPER_K8S_MINOR }}",
+	})
+	assertInstallsKubectl(t, jobs, "e2e-upper", "UPPER")
+
+	page, err := os.ReadFile("../../docs/compatibility.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := regexp.MustCompile(`(?m)^\| Kubernetes \|.*$`).Find(page)
+	if row == nil {
+		t.Fatal("docs/compatibility.md has no Kubernetes row")
+	}
+	for _, want := range []string{"`" + name + "`", "**" + minor + ".x**"} {
+		if !strings.Contains(string(row), want) {
+			t.Errorf("docs/compatibility.md's Kubernetes row does not name %s", want)
+		}
+	}
+}
+
+type ciJob struct {
+	Name  string `json:"name"`
+	Steps []struct {
+		Name string            `json:"name"`
+		Run  string            `json:"run"`
+		Env  map[string]string `json:"env"`
+	} `json:"steps"`
+}
+
+func readCI(t *testing.T) (map[string]ciJob, map[string]string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Env  map[string]string `json:"env"`
+		Jobs map[string]ciJob  `json:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	return wf.Jobs, wf.Env
+}
+
+// assertE2EHandoff fails unless job has a step that runs `make e2e`, and every
+// such step sets the environment in want.
+func assertE2EHandoff(t *testing.T, jobs map[string]ciJob, job string, want map[string]string) {
+	t.Helper()
+	found := false
+	for _, st := range jobs[job].Steps {
+		if !regexp.MustCompile(`(?m)^\s*make e2e\b`).MatchString(st.Run) {
+			continue
+		}
+		found = true
+		for k, v := range want {
+			if st.Env[k] != v {
+				t.Errorf("%s's `make e2e` step sets %s=%q, want %q", job, k, st.Env[k], v)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("ci.yml has no %s job with a step that runs `make e2e`", job)
+	}
+}
+
+// assertInstallsKubectl fails unless a step of job downloads the kubectl that
+// ci.yml pins under prefix and checks it against that pin's checksum.
+func assertInstallsKubectl(t *testing.T, jobs map[string]ciJob, job, prefix string) {
+	t.Helper()
+	for _, st := range jobs[job].Steps {
+		if strings.Contains(st.Run, "https://dl.k8s.io/release/${"+prefix+"_KUBECTL_VERSION}/bin/") &&
+			strings.Contains(st.Run, `echo "${`+prefix+`_KUBECTL_SHA256}  /tmp/kubectl" | sha256sum --check --strict`) {
+			return
+		}
+	}
+	t.Errorf("%s has no step that installs the kubectl pinned as %s_KUBECTL_VERSION and %s_KUBECTL_SHA256", job, prefix, prefix)
 }

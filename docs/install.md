@@ -30,6 +30,7 @@ Gateway API CRDs are shared by every Gateway API controller in the cluster, so a
 - `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`
 - `upgrade (kind)` — tests CRD upgrades from prior releases
 - `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` — the envtest and e2e suites, gateway included, at the chart's floor
+- `e2e (k3d, Kubernetes 1.37)` — the e2e suite, gateway included, on the highest Kubernetes minor CI tests
 
 For the current jobs, see [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). [Status history § Build state](research/status-history-2026-12.md#build-state) is a dated snapshot that predates the floor lanes.
 

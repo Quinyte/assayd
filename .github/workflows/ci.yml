@@ -36,13 +36,21 @@ env:
   FLOOR_K3S_IMAGE: rancher/k3s:v1.33.13-k3s2@sha256:ada5ff2e138120efe877f76d514dedda65b304122112b982eab532732c028c89
   FLOOR_KUBECTL_VERSION: v1.33.13
   FLOOR_KUBECTL_SHA256: 316d712726d857c20744c57cb36aa47cfc79bc0af7e82cebf3780244b654c073
+  # The highest Kubernetes minor the e2e runs on (#384), pinned the same way.
+  # It declares no ceiling: the chart sets none. docs/compatibility.md names
+  # it, and test/chart fails if the two disagree.
+  UPPER_K8S_MINOR: "1.37"
+  UPPER_K3S_IMAGE: rancher/k3s:v1.37.4-k3s1@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a
+  UPPER_KUBECTL_VERSION: v1.37.4
+  UPPER_KUBECTL_SHA256: dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
 
 jobs:
   # Classify the change: docs-only PRs skip race and envtest.
   # Why static still runs: api/v1alpha1/schema_contract_test.go,
   # internal/controller/authabove_test.go and internal/refgen tests read
-  # docs/designs and docs/reference; test/chart reads ADR-0035 and web/docs;
-  # make verify regenerates docs/reference; make docs reads docs, root md, ci.yml.
+  # docs/designs and docs/reference; test/chart reads ADR-0035, web/docs and
+  # docs/compatibility.md; make verify regenerates docs/reference; make docs
+  # reads docs, root md, ci.yml.
   changes:
     name: classify the change
     runs-on: ubuntu-latest
@@ -481,6 +489,75 @@ jobs:
           KUBECONFIG="$(mktemp)"
           export KUBECONFIG
           k3d kubeconfig get assayd-floor > "$KUBECONFIG" || true
+          kubectl version || true
+          kubectl -n assayd-system describe deploy/assayd-agent-operator || true
+          kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true
+          kubectl get agents -A -o yaml || true
+
+  # The same k3d e2e, gateway stack included, on the highest Kubernetes minor
+  # tested (#384). The lanes between, `e2e (k3d)` and `e2e (kind)`, run 1.35.
+  #
+  # A job of its own and not a matrix with e2e-floor: GitHub does not expand a
+  # matrix name when a job-level `if:` skips the job, so on a docs-only PR the
+  # required check `e2e (k3d, Kubernetes 1.33)` would never report.
+  #
+  # Branch protection decides which checks block a merge, and matches this one
+  # by its exact name. Moving to another minor renames it.
+  e2e-upper:
+    name: e2e (k3d, Kubernetes 1.37)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: install k3d and kubectl
+        run: |
+          set -euo pipefail
+          curl -sSLo /tmp/k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-${RUNNER_ARCH_SUFFIX}"
+          echo "${K3D_SHA256}  /tmp/k3d" | sha256sum --check --strict
+          sudo install -m 0755 /tmp/k3d /usr/local/bin/k3d
+          curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/${UPPER_KUBECTL_VERSION}/bin/linux/${RUNNER_ARCH_SUFFIX}/kubectl"
+          echo "${UPPER_KUBECTL_SHA256}  /tmp/kubectl" | sha256sum --check --strict
+          sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+          k3d version
+          kubectl version --client
+
+      # The same rows as at the floor must report PASS: a skipped row is not a
+      # measurement of this Kubernetes either.
+      - name: e2e on Kubernetes 1.37
+        run: |
+          set -uo pipefail
+          # Written to a file and printed after, so the rows can be checked;
+          # test/docs reads every word after `make` as a target.
+          status=0
+          make e2e > /tmp/e2e.log 2>&1 || status=$?
+          cat /tmp/e2e.log
+          [ "${status}" -eq 0 ] || exit "${status}"
+          missing=0
+          for row in TestOnlyAnAgentEditorWritesAnEvalSuiteOnTheE2ECluster TestOperatorEmittedToolPolicyWithSpecTools \
+              TestAnOptedInAgentIsTheOnlyCallerOfItsTools TestTheGoogleADKExampleIsGatedPublishedAndHeldToItsTools; do
+            grep -Eq "^--- PASS: ${row} \(" /tmp/e2e.log || { echo "::error::${row} did not report PASS on Kubernetes ${UPPER_K8S_MINOR}"; missing=1; }
+          done
+          exit "${missing}"
+        env:
+          DISTRO: k3d
+          CLUSTER: assayd-upper
+          K3S_IMAGE: ${{ env.UPPER_K3S_IMAGE }}
+          EXPECT_SERVER_MINOR: ${{ env.UPPER_K8S_MINOR }}
+          ASSAYD_E2E_DISPOSABLE_CLUSTER: '1'
+
+      - name: operator logs on failure
+        if: failure()
+        run: |
+          KUBECONFIG="$(mktemp)"
+          export KUBECONFIG
+          k3d kubeconfig get assayd-upper > "$KUBECONFIG" || true
           kubectl version || true
           kubectl -n assayd-system describe deploy/assayd-agent-operator || true
           kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 || true

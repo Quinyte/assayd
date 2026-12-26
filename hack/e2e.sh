@@ -240,8 +240,8 @@ k3d)
     # --kubeconfig-switch-context=false for the same reason — switching the
     # current context of a file two other runs are reading IS the bug.
     # K3S_IMAGE pins the node image, and with it the Kubernetes version; CI's
-    # floor lane sets it to the chart's floor (ADR-0037). Unset, k3d picks its
-    # own default.
+    # floor lane sets it to the chart's floor (ADR-0037), and its 1.37 lane to
+    # the highest minor CI tests. Unset, k3d picks its own default.
     k3d cluster create "${CLUSTER}" --agents 0 --wait \
       --registry-use "k3d-${REG_NAME}:${REG_PORT}" \
       ${K3S_IMAGE:+--image "${K3S_IMAGE}"} \

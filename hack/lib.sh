@@ -148,8 +148,9 @@ k3d_load_operator() {
 
 # assert_server_minor prints the current context's Kubernetes version and, when
 # its argument (a minor such as 1.33) is non-empty, fails unless the server
-# runs that minor. hack/e2e.sh calls it with EXPECT_SERVER_MINOR, so the floor
-# lane (ADR-0037) cannot report a pass measured on another version.
+# runs that minor. hack/e2e.sh calls it with EXPECT_SERVER_MINOR, so CI's
+# floor lane (ADR-0037) and its 1.37 lane cannot report a pass measured on
+# another version.
 assert_server_minor() {
   local want="$1"
   local raw got

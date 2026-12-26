@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Changed
+
+- **The e2e also runs on Kubernetes 1.37.** A new CI job, `e2e (k3d, Kubernetes 1.37)`, runs the whole k3d e2e suite, gateway included, on k3s 1.37, next to the lanes on 1.33 and 1.35. The rendered chart is also checked against the 1.37 schemas. The floor stays at 1.33. See [compatibility](docs/compatibility.md). ([#384](https://github.com/Quinyte/assayd/issues/384))
 
 ## [0.9.0]
 
