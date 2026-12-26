@@ -8,7 +8,9 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -354,6 +356,41 @@ func TestToolCallerKeyReaderKeepsGoodKeysAndSaysWhatChanged(t *testing.T) {
 	k.Refresh(ctx)
 	if !changed() || changed() {
 		t.Error("two uncollected changes should leave exactly one event")
+	}
+}
+
+// Design 37 D7: a running operator reads the keys again by itself. Without that,
+// a rotated key would stay unknown until a restart.
+// Mutation: return from Start after the first Refresh, or ignore Interval.
+func TestToolCallerKeyReaderReadsAgainOnItsInterval(t *testing.T) {
+	var rotated atomic.Bool
+	after := strings.ReplaceAll(testJWKS, `"a"`, `"b"`)
+	k := NewToolCallerKeyReader(func(_ context.Context, path string) ([]byte, error) {
+		jwks := testJWKS
+		if rotated.Load() {
+			jwks = after
+		}
+		return (&apiServer{discovery: testDiscovery, jwks: jwks}).get(context.Background(), path)
+	})
+	k.Interval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- k.Start(ctx) }()
+
+	for _, want := range []string{testJWKS, after} {
+		select {
+		case <-k.Changed():
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the reader never reported the key set %s", want)
+		}
+		if keys, current := k.Current(); keys.JWKS != want || !current {
+			t.Errorf("Current = %+v, %v; want the key set %s, freshly read", keys, current, want)
+		}
+		rotated.Store(true)
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Errorf("Start returned %v when it was stopped", err)
 	}
 }
 

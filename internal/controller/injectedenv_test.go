@@ -144,6 +144,7 @@ func TestWhatAnAgentThatCallsOthersGets(t *testing.T) {
 		{name: "gateway disabled", agent: agent("billing"), disabled: true},
 		{name: "a host no route can have", agent: agent("long-name", "audit"), suffix: long, env: vars,
 			tokens: []callerToken{{"audit.ns1.agents." + long, "audit.ns1.agents." + long}}},
+		{name: "no host a route can have", agent: agent("long-name"), suffix: long},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gw := gwConfigForTest()

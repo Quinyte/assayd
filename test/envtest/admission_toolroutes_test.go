@@ -32,7 +32,9 @@ const (
 	toolGroupMember = "assayd-envtest-tool-group-member"
 	toolGroup       = "assayd-envtest:tool-authors"
 	servingHost     = "pricer.payments.assayd.internal"
-	toolHost        = "mcp.assayd.test"
+	// Design 37: where other Agents call that Agent.
+	agentsHost = "pricer.payments.agents.assayd.internal"
+	toolHost   = "mcp.assayd.test"
 
 	// Fragments of the three validations' messages, so that each refusal
 	// below is evidence about the rule that made it and not only the policy.
@@ -214,6 +216,8 @@ func TestAToolRouteWriterAttachesOnlyOffTheServingListener(t *testing.T) {
 
 		{"a tool route writer on `tools` matching an Agent's serving host", asAuthor, tools,
 			[]string{servingHost}, []map[string]any{onTools}, hostsCollide},
+		{"a tool route writer on `tools` matching the host at which other Agents call an Agent", asAuthor, tools,
+			[]string{agentsHost}, []map[string]any{onTools}, hostsCollide},
 		{"a tool route writer on `tools` matching the serving suffix itself", asAuthor, tools,
 			[]string{"assayd.internal"}, []map[string]any{onTools}, hostsCollide},
 		{"a tool route writer on `tools` with a wildcard under the serving suffix", asAuthor, tools,
