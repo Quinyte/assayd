@@ -128,7 +128,7 @@ Design 32 §7's limits hold here too: a bearer token over plain HTTP that works 
 | D8 | TEST 7 of `hack/upgrade-test.sh`, from v0.9.0. The caller's own Pod makes the call with its mounted token, and the called Agent says that it was sent none. TEST 6 upgrades without the new CRDs, which drop both fields |
 | D11 | `agentcallers_test.go`, `agentcallers_admission_test.go` and `agentcalls_test.go` (`test/envtest`) |
 
-`TestWhatTheAgentsAddressAnswersAtItsEdges` (`test/e2e`) measures what §3, §4 and §7 say outside those rows.
+`TestWhatTheAgentsAddressAnswersAtItsEdges` (`test/e2e`) measures what §3, §4 and §7 say outside those rows, and `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` has a version that its gate holds make a call.
 
 Three statements were wrong or incomplete, and are corrected above. The behaviour did not change:
 - §3 said that `AgentCallersApplied` is present only while the list is set. It also stays until the route and policy of a removed list are gone.
@@ -137,7 +137,6 @@ Three statements were wrong or incomplete, and are corrected above. The behaviou
 
 Not measured:
 - A stream. The call that outlives its caller's removal is one held request.
-- More than one replica of the proxy.
+- More than one replica of the proxy, in CI. `TestAnAgentIsCalledOnlyByTheAgentsItLists` passed once by hand with two, and both served its calls. The operator's own check still sees only one.
 - The old keys while the operator is stopped. The old list was measured.
-- A candidate whose evals call another Agent. Its Pod was seen to have the tokens and the account, and no call was made.
 - What §4 and §7 state as absences, such as no status that compares the two lists, and a called agent that is not told who called.
