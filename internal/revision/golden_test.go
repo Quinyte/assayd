@@ -249,6 +249,22 @@ func TestClearingAgentsRestoresTheDigestBeforeIt(t *testing.T) {
 	}
 }
 
+// Design 37 section 3: the list itself is not revision material, but an Agent
+// with no expose block has to add one to hold it, and that is a new revision.
+// Mutation: drop expose from the digest, or put agentCallers in it.
+func TestOnlyTheExposeBlockThatHoldsACallerListIsARevision(t *testing.T) {
+	spec := goldenSpec()
+	spec.Expose = nil
+	absent := HashWith(spec, "fixed")
+	spec.Expose = &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Auth: "apikey"}}
+	block := HashWith(spec, "fixed")
+	spec.Expose.A2A.AgentCallers = []assaydv1alpha1.AgentCaller{{Name: "orders"}}
+	if listed := HashWith(spec, "fixed"); block == absent || listed != block {
+		t.Errorf("no block %s, block %s, block with a list %s; want a new revision for the block and none for the list",
+			absent, block, listed)
+	}
+}
+
 // The golden fixture's comment claimed it exercised every projected field. It
 // did not, and nothing checked — five leaves were missing, four of them fields
 // whose projection had no other test either. A fixture that silently covers

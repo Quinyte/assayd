@@ -24,7 +24,8 @@
 #      which proves itself to its tools. The upgrade must change no revision,
 #      Pod, route or policy. Then one lists the other as a caller, and only
 #      then is it answered (design 37 D8, #382). The calls come from a copy of
-#      the caller's Pod, with the token and address the operator injected.
+#      the caller's Pod, with the token and address the operator injected. It
+#      needs a Docker daemon that runs on this host, not in a VM.
 #   8. Upgrade the published 0.9.0 release with two gated Agents and an earlier
 #      revision of each that was never evaluated. One already serves that
 #      revision by a pin, and the upgrade must leave it alone. On the other, a
@@ -80,6 +81,7 @@ UPGRADE_AGENT="upgrade-test"
 
 # The echo responder image, pinned by digest.
 ECHO_RESPONDER_IMAGE="ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21"
+REGISTRY_IMAGE="docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 
 # KIND_NODE_IMAGE: multi-arch manifest list covering linux/amd64 and linux/arm64.
 KIND_NODE_IMAGE="kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
@@ -526,6 +528,12 @@ get_running_operator() {
       if length == 1 then .[0] else empty end'
 }
 
+# Every operator Pod counts, so that one that is still shutting down does too.
+count_operator_pods() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system --request-timeout=10s get pods \
+    -l app.kubernetes.io/name=assayd,app.kubernetes.io/component=agent-operator -o json | jq -er '.items | length'
+}
+
 get_operator_image() {
   get_running_operator | jq -er '.spec.containers[] | select(.name == "operator") | .image'
 }
@@ -826,6 +834,23 @@ assert_080_opt_in_needs_the_crds() {
   [[ "$(get_tool_policy_condition message)" == *'the caller is not checked'* ]] \
     || die "TEST 6 FAIL: with callerAuth dropped by the old CRDs, ToolPolicyApplied does not say the caller is not checked: $(get_tool_policy_condition message)"
   log "    PASS: the v0.8.0 CRDs drop callerAuth, and ToolPolicyApplied says the caller is not checked"
+
+  # Design 37 §4: the same for the two lists of calls between Agents.
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s patch agent upgrade-test --type=merge \
+    -p '{"spec":{"agents":[{"name":"other"}],"expose":{"a2a":{"agentCallers":[{"name":"other"}]}}}}' >/dev/null 2>&1 \
+    || die "TEST 6 FAIL: the v0.8.0 CRDs refused agents and agentCallers instead of dropping them"
+  [ "$(get_080_agent_calls)" = none ] \
+    || die "TEST 6 FAIL: with the v0.8.0 CRDs, the Agent has a list of Agents or reports on one: $(get_080_agent_calls)"
+  log "    PASS: the v0.8.0 CRDs drop agents and agentCallers, and no condition reports on either"
+}
+
+# Prints "none" when the Agent holds neither list and reports on no callers.
+get_080_agent_calls() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json |
+    jq -er 'if .spec.expose.a2a.auth != "apikey" then empty
+      elif .spec.agents != null or .spec.expose.a2a.agentCallers != null or .status.agentCallers != null or
+        any(.status.conditions[]; .type == "AgentCallersApplied") then "present"
+      else "none" end'
 }
 
 patch_080_caller_auth() {
@@ -1303,7 +1328,8 @@ start_090_caller_copy() {
 # Calls upgrade-called as docs/agent-contract.md tells an agent to, with only
 # the injected address and token directory. $1 is the credential: "own", "tool"
 # for the one it uses at its tools, "none", or "stdin". Prints the HTTP status,
-# or "answered" for a completed task of the called Agent.
+# "answered" for a completed task of the called Agent that was sent no token, or
+# "answered, and was sent the token".
 probe_090_call() {
   local out code
   # shellcheck disable=SC2016 # expanded in the Pod
@@ -1328,7 +1354,12 @@ probe_090_call() {
   if [ "${code}" = 200 ]; then
     code="200 without the called Agent's answer"
     if jq -e '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == "upgrade-called" and
-      .task.artifacts[0].parts[0].text == "echo: call"' >/dev/null 2>&1 <<< "${out%$'\n'*}"; then code=answered; fi
+      .task.artifacts[0].parts[0].text == "echo: call"' >/dev/null 2>&1 <<< "${out%$'\n'*}"; then
+      case "$(jq -r .task.metadata.authorization <<< "${out%$'\n'*}")" in
+        false) code=answered ;;
+        true) code="answered, and was sent the token" ;;
+      esac
+    fi
   fi
   echo "${code}"
 }
@@ -1338,7 +1369,7 @@ probe_090_call() {
 assert_090_call() {
   local out deadline=$(( SECONDS + 120 ))
   while out=$(probe_090_call "$3" < /dev/null); [ "${out}" != "$2" ]; do
-    if [ "${out}" = answered ] || [ "${SECONDS}" -ge "${deadline}" ]; then
+    if [[ "${out}" = answered* ]] || [ "${SECONDS}" -ge "${deadline}" ]; then
       kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o yaml >&2 || true
       die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents, got ${out}"
     fi
@@ -1363,19 +1394,59 @@ assert_090_minted_call() {
   assert_090_call_now "$1" "$2" stdin <<< "${token}"
 }
 
-# Prints "stripped" when the policy at the called Agent's address for Agents
-# checks a token and does not pass it on.
-get_090_token_forwarding() {
-  local name
-  name=$(UPGRADE_AGENT=upgrade-called; get_upgrade_agent_field '{.status.agentCallers.policyName}') || return 1
-  [ -n "${name}" ] || return 1
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get agentgatewaypolicy "${name}" -o json |
-    jq -er '.spec.traffic.jwtAuthentication | if . == null then empty elif .preserveToken then "forwarded" else "stripped" end'
+# Both Agents run the checkout's responder from before the upgrade, because the
+# published echo image cannot say whether it was sent a token. An Agent's image
+# is always pulled, so it needs a registry: one on the node, which containerd
+# reads at localhost over HTTP. Docker pushes to localhost over HTTP too, but the
+# push goes to this host only when the Docker daemon runs on it, not in a VM.
+load_090_responder() {
+  local out="${TMPDIR_RUN}/registry-port" port="" built="assayd-responder:${RUN_ID}" pushed digest forward
+  docker build -t "${built}" -f test/responder/Dockerfile . >/dev/null
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" run registry --image="${REGISTRY_IMAGE}" --port=5000 \
+    --overrides='{"spec":{"hostNetwork":true}}' >/dev/null
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" wait pod/registry --for=condition=Ready --timeout=180s >/dev/null
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" port-forward pod/registry :5000 >"${out}" 2>&1 &
+  forward=$!
+  for _ in {1..30}; do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "${out}")
+    [ -z "${port}" ] || break
+    sleep 1
+  done
+  pushed="localhost:${port}/${built}"
+  docker tag "${built}" "${pushed}" || true
+  digest=$(docker push "${pushed}" 2>&1 | tee "${out}.push" | sed -n 's/^.*digest: \(sha256:[0-9a-f]\{64\}\) .*/\1/p') || true
+  kill "${forward}" 2>/dev/null || true
+  wait "${forward}" 2>/dev/null || true
+  [ -n "${digest}" ] || die "TEST 7 FAIL: the responder was not pushed to the registry on the node, which needs a Docker daemon on this host: $(cat "${out}" "${out}.push")"
+  RESPONDER_090_IMAGE="localhost:5000/assayd-responder@${digest}"
 }
 
-# D1 to D3 on Agents that lived through the upgrade. The published echo image
-# cannot say whether it was sent a token, so that part of D1 is read from the
-# policy; test/e2e/agentcallers_test.go shows that none arrives.
+# Sends a message, with a credential, straight to the Pod of Agent $1 that
+# serves, past the gateway. $2 is the message's metadata. Prints the task.
+ask_090_pod() {
+  local revision service
+  revision=$(UPGRADE_AGENT=$1; get_upgrade_agent_field '{.status.activeRevision}') || return 1
+  service=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get service \
+    -l "assayd.dev/agent=$1,assayd.dev/revision=${revision}" -o json | jq -er '.items | select(length == 1) | .[0].metadata.name') || return 1
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n assayd-run-default exec upgrade-caller-copy -- \
+    curl -sS --max-time 20 -H "Authorization: Bearer not-a-secret" -H "A2A-Version: 1.0" -H "Content-Type: application/json" \
+    --data "{\"message\":{\"messageId\":\"ask\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"ask\"}],\"metadata\":$2}}" \
+    "http://${service}:8080/message:send" | jq -e .task
+}
+
+# The caller's own Pod makes the call, and passes on the called Agent's answer,
+# which says whether it was sent a token.
+assert_090_token_stays() {
+  local answer
+  [ "$(ask_090_pod upgrade-called '{}' | jq -r .metadata.authorization)" = true ] \
+    || die "TEST 7 FAIL: upgrade-called does not report a credential that it was sent, so its report proves nothing"
+  answer=$(ask_090_pod upgrade-caller '{"callAgent":"upgrade-called"}' | jq -r '.artifacts[0].parts[0].text // .status') || true
+  jq -e '.task.metadata.agent == "upgrade-called" and .task.metadata.authorization == "false"' >/dev/null 2>&1 <<< "${answer}" \
+    || die "TEST 7 FAIL: a call by upgrade-caller's own Pod: want an answer of upgrade-called that saw no token, got ${answer}"
+  log "    PASS: upgrade-caller's own Pod is answered, and upgrade-called was sent no token"
+}
+
+# D1 to D3 on Agents that lived through the upgrade.
 call_between_090_agents() {
   local caller_digest called_digest called_workload
   log "  having upgrade-caller call upgrade-called"
@@ -1394,8 +1465,7 @@ call_between_090_agents() {
   assert_090_call "an Agent that is not listed" 403 own
   list_090_caller upgrade-caller
   assert_090_call "the same Agent, once it is listed" answered own
-  [ "$(get_090_token_forwarding)" = stripped ] || die "TEST 7 FAIL: the policy does not keep the caller's token from the called Agent"
-  log "    PASS: the policy keeps the caller's token from the called Agent"
+  assert_090_token_stays
   assert_090_call_now "its token for its tools" 401 tool < /dev/null
   assert_090_call_now "no token" 401 none < /dev/null
   # The first token shows that one minted here is good, so the audience is what
@@ -1411,12 +1481,53 @@ call_between_090_agents() {
   log "    PASS: listing its callers changed neither upgrade-called's revision nor its Pods"
 }
 
+# Prints the identity and generation of the called Agent's route for other
+# Agents and of its policy, which have one name, $1.
+get_090_agents_objects() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get \
+    "httproute/$1" "agentgatewaypolicy/$1" -o json |
+    jq -er '.items | select(length == 2) | map("\(.kind)/\(.metadata.uid)/\(.metadata.generation)") | join(" ")'
+}
+
+wait_090_observed() {
+  local generation
+  generation=$(get_upgrade_agent_field '{.metadata.generation}')
+  wait_for_value "${generation}" 120 get_upgrade_agent_field '{.status.observedGeneration}' \
+    || die "TEST 7 FAIL: the v0.9.0 operator did not reconcile upgrade-called"
+}
+
+# Design 37 §4, and why docs/install.md has both fields removed first: the
+# older operator leaves the agents route as it is, with its last list, even
+# once the list is gone.
+put_090_operator_back() {
+  local UPGRADE_AGENT=upgrade-called name objects
+  name=$(get_upgrade_agent_field '{.status.agentCallers.routeName}')
+  objects=$(get_090_agents_objects "${name}") || die "TEST 7 FAIL: no route and policy for other Agents before the rollback"
+  log "  putting the v0.9.0 operator back with both fields still set"
+  helm --kubeconfig "${ACTIVE_KUBECONFIG}" rollback assayd 1 --wait --timeout 5m >/dev/null
+  wait_for_value "ghcr.io/quinyte/assayd-operator@${OPERATOR_090_DIGEST}" 60 get_operator_image \
+    || die "TEST 7 FAIL: the v0.9.0 operator is not running after the rollback"
+  # The other operator could still act on the edit below.
+  wait_for_value 1 120 count_operator_pods || die "TEST 7 FAIL: more than one operator Pod after the rollback"
+  list_090_caller upgrade-other
+  wait_090_observed
+  assert_090_call_now "with the v0.9.0 operator back, a caller that is no longer listed" answered own < /dev/null
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n default patch agent upgrade-called --type=merge \
+    -p '{"spec":{"expose":{"a2a":{"agentCallers":null}}}}' >/dev/null
+  wait_090_observed
+  assert_090_call_now "the same caller, once the list is gone" answered own < /dev/null
+  [ "$(get_090_agents_objects "${name}")" = "${objects}" ] \
+    || die "TEST 7 FAIL: the v0.9.0 operator changed the route or policy for other Agents: want ${objects}, got $(get_090_agents_objects "${name}" || true)"
+  log "    PASS: the v0.9.0 operator left the route for other Agents and its policy as they were"
+}
+
 # Design 37 D8. Two live Agents of v0.9.0, one that proves itself to its tools,
 # must not notice the upgrade; then they use both new fields.
 run_090_upgrade() {
-  local API_KEY SERVING_URL TOOLS_URL before UPGRADE_AGENT
+  local API_KEY SERVING_URL TOOLS_URL RESPONDER_090_IMAGE before UPGRADE_AGENT
   local -a VALUES_ARGS
   install_published_release "${CHART_090_DIR}" "${OPERATOR_090_DIGEST}"
+  load_090_responder
 
   log "  creating two API-key Agents, one with callerAuth"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<AGENTSEOF
@@ -1426,7 +1537,7 @@ metadata:
   name: upgrade-called
 spec:
   runtime:
-    image: ${ECHO_RESPONDER_IMAGE}
+    image: ${RESPONDER_090_IMAGE}
     env:
       - name: AGENT_NAME
         value: upgrade-called
@@ -1445,7 +1556,7 @@ metadata:
   name: upgrade-caller
 spec:
   runtime:
-    image: ${ECHO_RESPONDER_IMAGE}
+    image: ${RESPONDER_090_IMAGE}
     env:
       - name: AGENT_NAME
         value: upgrade-caller
@@ -1481,6 +1592,7 @@ AGENTSEOF
   log "    PASS: neither Agent reports AgentCallersApplied"
 
   call_between_090_agents
+  put_090_operator_back
   VERIFIED_090=yes
 }
 

@@ -154,7 +154,7 @@ On `main`, after v0.9.0. An Agent that lists others in `spec.agents` gets a toke
 | `401` | No token, an expired one, or one made out to another host. |
 | `403` | The token is good, but the called Agent does not list this one. |
 | `404` | The called Agent has no list, does not exist, or has never been published. |
-| `500` | The called Agent's route is withdrawn, for example while its list is being changed. Try again later. |
+| `500` | The called Agent's route is withdrawn or not ready, for example while its list is being changed. Try again later. |
 
 - **Your agent needs this change.** A client that takes one fixed header value at start stops working within the hour.
 - **Do not log a token, and send each only to its own `Host`.** The listener is plain HTTP. Whoever copies a token can call that Agent as this one until it expires, up to an hour plus 60 seconds, even after the Pod is gone.

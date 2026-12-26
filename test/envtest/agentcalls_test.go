@@ -134,6 +134,79 @@ func TestCallingOthersWithTheGatewayDisabledChangesNoPod(t *testing.T) {
 	}
 }
 
+// A2: the gateway's address and the hostname suffix are the operator's, so a
+// change of either restarts the Pods in place, with no new revision and no eval.
+// With a suffix that leaves no host a route can have, the Pods are those of an
+// Agent that calls nobody.
+func TestAChangedGatewayAddressReachesACallingAgentWithoutARevision(t *testing.T) {
+	a := mustCreateAgent(t, newNamespace(t), "calls-moved", func(a *assaydv1alpha1.Agent) { a.Spec.Agents = calls("billing") })
+	r, _ := createReconciler()
+	r.Gateway.ServingURL = "http://one.test:8080"
+	settle(t, r, a)
+	before := workloadOf(t, a)
+	revision := func() string { s := liveAgent(t, a).Status; return s.ActiveRevision + "/" + s.CandidateRevision }
+	was := revision()
+
+	host := func() string { return "billing." + a.Namespace + ".agents." + r.Gateway.HostnameSuffix }
+	for _, change := range []func(){
+		func() { r.Gateway.ServingURL = "http://two.test:8080" },
+		func() { r.Gateway.HostnameSuffix = "elsewhere.test" },
+	} {
+		change()
+		settle(t, r, a)
+		d := workloadOf(t, a)
+		if d.UID != before.UID || d.Generation == before.Generation || revision() != was {
+			t.Fatalf("Deployment %s generation %d and revisions %s; want %s with a new generation and %s",
+				d.UID, d.Generation, revision(), before.UID, was)
+		}
+		before = d
+		if got := containerEnv(t, a.Namespace, d.Name)["ASSAYD_AGENT_GATEWAY_URL"]; got != r.Gateway.ServingURL {
+			t.Errorf("the Pods are told %q, want %q", got, r.Gateway.ServingURL)
+		}
+		if want := []corev1.Volume{tokenVolume("assayd-agent-tokens", host(), host())}; !reflect.DeepEqual(d.Spec.Template.Spec.Volumes, want) {
+			t.Errorf("volumes are %+v, want %+v", d.Spec.Template.Spec.Volumes, want)
+		}
+	}
+
+	r.Gateway.HostnameSuffix = strings.Repeat(strings.Repeat("a", 60)+".", 4) + "test"
+	settle(t, r, a)
+	d := workloadOf(t, a)
+	if pod := d.Spec.Template.Spec; pod.ServiceAccountName != "default" || len(pod.Volumes) != 0 || revision() != was {
+		t.Errorf("with no host that fits: account %q, volumes %v, revisions %s", pod.ServiceAccountName, pod.Volumes, revision())
+	}
+	for name := range containerEnv(t, a.Namespace, d.Name) {
+		if strings.HasPrefix(name, "ASSAYD_AGENT_") {
+			t.Errorf("%s is injected although no called Agent can have a route", name)
+		}
+	}
+}
+
+// Section 7: a candidate's evals call the real Agents, because its Pods hold the
+// same tokens as the revision that serves.
+func TestACandidateHoldsItsTokensWhileItsEvalsRun(t *testing.T) {
+	ns := newNamespace(t)
+	mustCreateSuite(t, ns, "smoke")
+	a, r := servedUngated(t, ns, "calls-gated")
+	r.Gateway = newGatewayReconciler(suiteGatewayNamespace, suiteGatewayName).Gateway
+	r.Gateway.ServingURL = "http://serving.test:8080"
+	editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Agents = calls("billing") })
+	rev, _ := gatedCandidate(t, r, a, imageB, "smoke")
+	if st := liveAgent(t, a).Status; st.ActiveRevision == rev {
+		t.Fatal("setup: the candidate serves already")
+	}
+	var d appsv1.Deployment
+	key := client.ObjectKey{Namespace: runNS(ns), Name: controller.WorkloadName(a.Name, rev)}
+	if err := k8s.Get(context.Background(), key, &d); err != nil {
+		t.Fatal(err)
+	}
+	host := "billing." + ns + ".agents." + controller.DefaultGatewayHostnameSuffix
+	pod := d.Spec.Template.Spec
+	if want := []corev1.Volume{tokenVolume("assayd-agent-tokens", host, host)}; !reflect.DeepEqual(pod.Volumes, want) ||
+		pod.ServiceAccountName != "assayd-agent-"+a.Name {
+		t.Errorf("the candidate runs as %q with volumes %+v; want its own account and %+v", pod.ServiceAccountName, pod.Volumes, want)
+	}
+}
+
 // An account that somebody else made may hold roles, and other Agents may list
 // this one: its Pods must not start under that account.
 func TestAForeignAccountStopsAnAgentThatCallsOthers(t *testing.T) {

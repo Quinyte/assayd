@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,9 +126,13 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 
 	allowAll := map[string]any{"authorization": map[string]any{
 		"action": "Allow", "policy": map[string]any{"matchExpressions": []any{"true"}}}}
-	onGateway := func(name, inheritance string, traffic map[string]any) *unstructured.Unstructured {
+	onGateway := func(name, inheritance string, traffic map[string]any) *unstructured.Unstructured { // its serving listener
 		return f.foreignPolicy(name, inheritance, map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway",
 			"name": f.gwName, "sectionName": "http"}, traffic)
+	}
+	onAllOfGateway := func(name, inheritance string, traffic map[string]any) *unstructured.Unstructured {
+		return f.foreignPolicy(name, inheritance, map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway",
+			"name": f.gwName}, traffic)
 	}
 	routeName, err := compiler.AgentsRouteName(calledAgent)
 	if err != nil {
@@ -142,6 +148,7 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 	t.Run("a policy that can remove the rule withdraws the route", func(t *testing.T) {
 		for _, p := range []*unstructured.Unstructured{
 			onGateway("agents-gw-override", "Override", allowAll),
+			onAllOfGateway("agents-allgw-override", "Override", allowAll),
 			onRoute("agents-route-override", "Override", allowAll),
 		} {
 			remove := f.applyAsOperator(t, ctx, p)
@@ -219,6 +226,7 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 		// Why an Override withdraws the route: left published, it admits anyone.
 		for _, p := range []*unstructured.Unstructured{
 			onGateway("agents-gw-override", "Override", allowAll),
+			onAllOfGateway("agents-allgw-override", "Override", allowAll),
 			onRoute("agents-route-override", "Override", allowAll),
 		} {
 			remove := f.applyAsOperator(t, ctx, p)
@@ -265,19 +273,53 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 	t.Run("a removed caller is refused and the other is not", func(t *testing.T) {
 		before := f.podUIDs(t, ctx, calledAgent)
 		watch := f.watchCaller(t, ctx, host, token(listedOne))
+		watchKey := f.watchCaller(t, ctx, emittedHostname(t, calledAgent, callerNS), permittedKey)
 		spec := editAgent(t, ctx, calledAgent, func(s *assaydv1alpha1.AgentSpec) {
 			s.Expose.A2A.AgentCallers = s.Expose.A2A.AgentCallers[:1]
 		})
 		f.agentSettles(t, ctx, host, token(listedTwo), 403, "the caller that was removed")
 		f.waitCallersInForce(t, ctx, calledAgent)
 		f.agentSettles(t, ctx, host, token(listedOne), 200, "the caller that was kept")
-		t.Logf("the kept caller, while the list changed: %s", watch())
+		// The route is withdrawn from every Agent for a moment, and answers 500
+		// then; the kept caller is never refused. The keys' address is untouched.
+		kept, key := watch(), watchKey()
+		t.Logf("the kept caller, while the list changed: %s", kept)
+		if other := kept.otherThan(200, 500); other != "" || kept.codes[200] == 0 {
+			t.Errorf("while the list changed, the caller that was kept also got %s: %s", other, kept)
+		}
+		t.Logf("an API-key caller, while the list changed: %s", key)
+		if refused := key.any(401, 403, 404, 500); refused || key.codes[200] == 0 {
+			t.Errorf("a change of the list reached the API-key callers: %s", key)
+		}
 		if got := revision.MustHash(spec); got != first {
 			t.Errorf("the list is in the revision: %s became %s", first, got)
 		}
 		if after := f.podUIDs(t, ctx, calledAgent); after != before {
 			t.Errorf("a change of the list replaced the Agent's Pods: %s, then %s", before, after)
 		}
+	})
+
+	t.Run("while the operator is stopped, the old list stays in force", func(t *testing.T) {
+		list := func(names ...string) {
+			editAgent(t, ctx, calledAgent, func(s *assaydv1alpha1.AgentSpec) {
+				s.Expose.A2A.AgentCallers = nil
+				for _, name := range names {
+					s.Expose.A2A.AgentCallers = append(s.Expose.A2A.AgentCallers, assaydv1alpha1.AgentCaller{Name: name})
+				}
+			})
+		}
+		list(listedOne, listedTwo)
+		f.agentSettles(t, ctx, host, token(listedTwo), 200, "a caller added again")
+		f.waitCallersInForce(t, ctx, calledAgent)
+		start := f.stopOperator(t, ctx)
+		defer start()
+		list(listedOne)
+		time.Sleep(5 * time.Second) // for whatever else could apply the edit
+		f.agentAnswers(t, ctx, host, token(listedTwo), 200, "a caller removed while the operator is stopped")
+		start()
+		f.agentSettles(t, ctx, host, token(listedTwo), 403, "that caller, with the operator back")
+		f.waitCallersInForce(t, ctx, calledAgent)
+		f.agentSettles(t, ctx, host, token(listedOne), 200, "and the one that was kept")
 	})
 
 	t.Run("the route follows the serving revision, and the list does not", func(t *testing.T) {
@@ -311,7 +353,13 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 			t.Fatalf("the edit back is revision %s, not the first, %s", back, first)
 		}
 		f.agentSees(t, ctx, host, token(listedOne), "marker", "one", "after going back, the first revision")
-		t.Logf("a listed caller, through every move: %s", watch())
+		moved := watch()
+		t.Logf("a listed caller, through every move: %s", moved)
+		// A route that was withdrawn or lost its check answers one of these. Nothing
+		// promises that a Pod being replaced never costs a 502 or 503.
+		if refused := moved.any(401, 403, 404, 500); refused || moved.codes[200] == 0 {
+			t.Errorf("moving between revisions withdrew the route from a listed caller: %s", moved)
+		}
 		f.agentAnswers(t, ctx, host, token(listedTwo), 403, "after going back, the caller removed before it")
 	})
 
@@ -376,14 +424,20 @@ func (a agentAnswer) String() string {
 // there is one. The credential goes to curl on stdin and is never logged.
 func (f *toolCallers) callAgent(t *testing.T, ctx context.Context, host, credential string) agentAnswer {
 	t.Helper()
+	return f.callAgentAt(t, ctx, f.a2aURL, host, credential, 10*time.Second)
+}
+
+// callAgentAt is callAgent at any URL, waiting up to limit for the answer.
+func (f *toolCallers) callAgentAt(t *testing.T, ctx context.Context, url, host, credential string, limit time.Duration) agentAnswer {
+	t.Helper()
 	bearer, input := "", ""
 	if credential != "" {
 		bearer, input = "-H @- ", "Authorization: Bearer "+credential+"\n"
 	}
-	bounded, cancel := context.WithTimeout(ctx, 20*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, limit+10*time.Second)
 	defer cancel()
-	out, err := f.probe.execWithInput(bounded, fmt.Sprintf(`curl -sS --max-time 10 %s-H 'Host: %s' -H 'Content-Type: application/json' `+
-		`-H 'A2A-Version: 1.0' --data '%s' -w '\n%%{http_code}' '%s'`, bearer, host, sendMessage("hello"), f.a2aURL), input)
+	out, err := f.probe.execWithInput(bounded, fmt.Sprintf(`curl -sS --max-time %d %s-H 'Host: %s' -H 'Content-Type: application/json' `+
+		`-H 'A2A-Version: 1.0' --data '%s' -w '\n%%{http_code}' '%s'`, int(limit.Seconds()), bearer, host, sendMessage("hello"), url), input)
 	if err != nil {
 		return agentAnswer{err: err}
 	}
@@ -444,16 +498,46 @@ func (f *toolCallers) agentUntil(t *testing.T, ctx context.Context, host, creden
 	t.Fatalf("%s: never settled on %s; last answer %s", why, want, got)
 }
 
-// watchCaller calls host again and again until the returned function is
-// called, which says what the caller was answered and for how long it was not
-// answered 200. Those are measurements for the log: the length is the
-// gateway's and the machine's, and no row asserts one.
-func (f *toolCallers) watchCaller(t *testing.T, ctx context.Context, host, credential string) (stop func() string) {
+// watched is what one caller was answered over a while. How long it was not
+// answered 200 is a measurement for the log: the length is the gateway's and
+// the machine's, and no row asserts one.
+type watched struct {
+	codes   map[int]int // 0 is a request that got no answer
+	failing time.Duration
+}
+
+func (w watched) String() string {
+	return fmt.Sprintf("answers %v; first to last failure %s", w.codes, w.failing.Round(10*time.Millisecond))
+}
+
+// any reports whether one of codes was answered.
+func (w watched) any(codes ...int) bool {
+	return slices.ContainsFunc(codes, func(code int) bool { return w.codes[code] > 0 })
+}
+
+// otherThan names the answers that are not one of codes. A request that got no
+// answer is the probe's own trouble or the machine's, and is only logged.
+func (w watched) otherThan(codes ...int) string {
+	var other []string
+	for code, n := range w.codes {
+		if code != 0 && !slices.Contains(codes, code) {
+			other = append(other, fmt.Sprintf("%d x %d", n, code))
+		}
+	}
+	sort.Strings(other)
+	return strings.Join(other, ", ")
+}
+
+// watchCaller calls host again and again until the returned function is called.
+// It returns once the first call has ended.
+func (f *toolCallers) watchCaller(t *testing.T, ctx context.Context, host, credential string) (stop func() watched) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan string, 1)
+	done, begun := make(chan watched, 1), make(chan struct{})
 	go func() {
-		codes := map[string]int{}
+		begin := sync.OnceFunc(func() { close(begun) })
+		defer begin()
+		w := watched{codes: map[int]int{}}
 		var firstBad, lastBad time.Time
 		for ctx.Err() == nil {
 			at := time.Now()
@@ -461,11 +545,8 @@ func (f *toolCallers) watchCaller(t *testing.T, ctx context.Context, host, crede
 			if ctx.Err() != nil {
 				break
 			}
-			code := strconv.Itoa(got.code)
-			if got.code == 0 {
-				code = "no answer"
-			}
-			codes[code]++
+			w.codes[got.code]++
+			begin()
 			if got.code != 200 {
 				if firstBad.IsZero() {
 					firstBad = at
@@ -473,14 +554,11 @@ func (f *toolCallers) watchCaller(t *testing.T, ctx context.Context, host, crede
 				lastBad = time.Now()
 			}
 		}
-		var parts []string
-		for code, n := range codes {
-			parts = append(parts, fmt.Sprintf("%d x %s", n, code))
-		}
-		sort.Strings(parts)
-		done <- fmt.Sprintf("%s; first to last failure %s", strings.Join(parts, ", "), lastBad.Sub(firstBad).Round(10*time.Millisecond))
+		w.failing = lastBad.Sub(firstBad)
+		done <- w
 	}()
-	return func() string { cancel(); return <-done }
+	<-begun
+	return func() watched { cancel(); return <-done }
 }
 
 func (f *toolCallers) waitCallersInForce(t *testing.T, ctx context.Context, agent string) metav1.Condition {

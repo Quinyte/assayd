@@ -161,7 +161,7 @@ func calledAgent(t *testing.T, name string, names ...string) (*assaydv1alpha1.Ag
 		t.Fatalf("setup: the agents route was not published: %+v",
 			condition(liveAgent(t, a), assaydv1alpha1.CondAgentCallersApplied))
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
+	callersAre(t, a, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
 	return liveAgent(t, a), r, stub
 }
 
@@ -172,6 +172,17 @@ func editAgent(t *testing.T, a *assaydv1alpha1.Agent, edit func(*assaydv1alpha1.
 	if err := k8s.Update(context.Background(), live); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// callersAre reads AgentCallersApplied of an Agent that serves. Design 37 §3:
+// whatever it says, Ready stays True.
+func callersAre(t *testing.T, a *assaydv1alpha1.Agent, status metav1.ConditionStatus, reason string) *metav1.Condition {
+	t.Helper()
+	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, status, reason)
+	if ready := condition(liveAgent(t, a), assaydv1alpha1.CondReady); ready == nil || ready.Status != metav1.ConditionTrue {
+		t.Errorf("beside %s/%s, Ready is %+v", status, reason, ready)
+	}
+	return c
 }
 
 func TestListedAgentsGetARouteOfTheirOwnOnlyOnceItsCheckIsInForce(t *testing.T) {
@@ -211,7 +222,7 @@ func TestListedAgentsGetARouteOfTheirOwnOnlyOnceItsCheckIsInForce(t *testing.T) 
 		if agentsForward(t, a) {
 			t.Fatalf("%s, the route already forwards", when)
 		}
-		condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+		callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	}
 	unpublished("before any report")
 	reportAgentsRoute(t, a, metav1.ConditionTrue)
@@ -221,10 +232,10 @@ func TestListedAgentsGetARouteOfTheirOwnOnlyOnceItsCheckIsInForce(t *testing.T) 
 	if !agentsForward(t, a) {
 		t.Fatal("the route was not published once the Gateway accepted it and its policy")
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	reportAgentsRoute(t, a, metav1.ConditionTrue)
 	reconcileOnce(t, r, a)
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
+	c := callersAre(t, a, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
 	if want := "these Agents of namespace " + a.Namespace + " may call this one, at host " + host + ": orders, billing"; c.Message != want {
 		t.Errorf("message %q, want %q", c.Message, want)
 	}
@@ -278,7 +289,7 @@ func TestNoAgentsRouteIsMadeBeforeTheOperatorHasTheClustersKeys(t *testing.T) {
 	if agentsRouteOf(t, a) != nil || agentsPolicyOf(t, a) != nil {
 		t.Error("an agents route or policy was made with no keys to check a token with")
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonCallerKeysUnavailable)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonCallerKeysUnavailable)
 	// It is not a reason to stop serving API-key callers.
 	condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, condition(liveAgent(t, a), assaydv1alpha1.CondReady).Reason)
 
@@ -302,7 +313,7 @@ func TestARestartWithoutKeysKeepsAPublishedAgentsRoute(t *testing.T) {
 	if got := agentsPolicyOf(t, a); got.GetGeneration() != before.GetGeneration() || got.GetUID() != before.GetUID() {
 		t.Error("the policy changed")
 	}
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
+	c := callersAre(t, a, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
 	if !strings.Contains(c.Message, "no fresh read of the cluster's token keys") {
 		t.Errorf("message %q does not say that the keys are the last ones read", c.Message)
 	}
@@ -338,7 +349,7 @@ func TestARestartWithoutKeysTakesNoneFromAnEditedPolicy(t *testing.T) {
 	if agentsForward(t, a) {
 		t.Error("the route forwards behind keys the operator did not write")
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonCallerKeysUnavailable)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonCallerKeysUnavailable)
 }
 
 // Whatever the published policy no longer says, or no longer is, ends the
@@ -416,7 +427,7 @@ func TestAPublishedAgentsRouteIsWithdrawnBeforeItsPolicyChanges(t *testing.T) {
 			if agentsForward(t, a) {
 				t.Fatal("the route still forwards")
 			}
-			condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+			callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 			// The Gateway has not reported the withdrawal, so callers may still
 			// get through on the old policy: it stays.
 			if got := agentsPolicyOf(t, a); policy != nil && got.GetGeneration() != policy.GetGeneration() {
@@ -490,22 +501,105 @@ func TestReorderingTheListKeepsTheAgentsRoute(t *testing.T) {
 	if !agentsForward(t, a) || agentsRouteOf(t, a).Generation != before {
 		t.Error("reordering the list touched the route")
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
+	callersAre(t, a, metav1.ConditionTrue, controller.ReasonAgentCallersApplied)
 }
 
 // A new revision that cannot be built ends the pass early. A caller removed in
-// the same edit is refused all the same.
+// the same edit is refused all the same, and so is a token whose key the cluster
+// dropped meanwhile.
 func TestARemovedCallerIsRefusedWhileTheSpecCannotBeResolved(t *testing.T) {
-	a, r, _ := calledAgent(t, "callee-unresolved", "orders", "billing")
-	editAgent(t, a, func(a *assaydv1alpha1.Agent) {
-		a.Spec.Expose.A2A.AgentCallers = callers("billing")
-		a.Spec.Runtime.Env = append(a.Spec.Runtime.Env, absentSecret())
-	})
-	_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
-	if agentsForward(t, a) {
-		t.Fatal("the removed caller can still call, because the rest of the spec does not resolve")
+	for name, change := range map[string]func(*assaydv1alpha1.Agent, *controller.AgentReconciler){
+		"a removed caller": func(a *assaydv1alpha1.Agent, _ *controller.AgentReconciler) {
+			a.Spec.Expose.A2A.AgentCallers = callers("billing")
+		},
+		"new keys": func(_ *assaydv1alpha1.Agent, r *controller.AgentReconciler) { r.ToolCallerKeys = callerKeys("two") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, r, _ := calledAgent(t, "callee-unresolved", "orders", "billing")
+			unresolved := func() {
+				_, _ = r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			}
+			editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Env = append(a.Spec.Runtime.Env, absentSecret()) })
+			unresolved()
+			if !agentsForward(t, a) {
+				t.Fatal("the route was withdrawn although only the rest of the spec changed")
+			}
+			editAgent(t, a, func(live *assaydv1alpha1.Agent) { change(live, r) })
+			unresolved()
+			if agentsForward(t, a) {
+				t.Fatal("the route still forwards, because the rest of the spec does not resolve")
+			}
+			condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+		})
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+}
+
+// Section 4: an edit to the list, or new keys, interrupts the calling Agents and
+// nobody else. The API-key route and policy are not even written.
+func TestAnEditToTheListLeavesTheAPIKeyCallersAlone(t *testing.T) {
+	a, r, _ := calledAgent(t, "callee-ownkeys", "orders", "billing")
+	name, err := compiler.AuthPolicyName(a.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, auth := servingRoute(t, a.Namespace, a.Name), policyExists(t, runNS(a.Namespace), name)
+	for _, change := range []func(){
+		func() {
+			editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Expose.A2A.AgentCallers = callers("billing") })
+		},
+		func() { r.ToolCallerKeys = callerKeys("two") },
+	} {
+		change()
+		reconcileOnce(t, r, a)
+		if agentsForward(t, a) {
+			t.Fatal("setup: the agents route was not withdrawn")
+		}
+		acceptAgents(t, r, a)
+		if !agentsForward(t, a) {
+			t.Fatal("setup: the agents route did not come back")
+		}
+		if got := servingRoute(t, a.Namespace, a.Name); got.UID != own.UID || got.Generation != own.Generation {
+			t.Error("the Agent's own route was written")
+		}
+		if got := policyExists(t, runNS(a.Namespace), name); got == nil || got.GetUID() != auth.GetUID() || got.GetGeneration() != auth.GetGeneration() {
+			t.Error("the Agent's API-key policy was written")
+		}
+	}
+}
+
+// A1: a Gateway that has not reported yet has refused nothing.
+func TestAPublishedAgentsRouteStaysWhileTheGatewayHasNotReported(t *testing.T) {
+	for name, silence := range map[string]func(*testing.T, *assaydv1alpha1.Agent){
+		"on the policy": func(t *testing.T, a *assaydv1alpha1.Agent) {
+			p := agentsPolicyOf(t, a)
+			unstructured.RemoveNestedField(p.Object, "status")
+			if err := k8s.Status().Update(context.Background(), p); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, _ := unstructured.NestedSlice(agentsPolicyOf(t, a).Object, "status", "ancestors"); found {
+				t.Fatal("setup: the policy still has a report")
+			}
+		},
+		"on the route": func(t *testing.T, a *assaydv1alpha1.Agent) {
+			rt := agentsRouteOf(t, a)
+			rt.Status.Parents = []gatewayv1.RouteParentStatus{}
+			if err := k8s.Status().Update(context.Background(), rt); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, r, _ := calledAgent(t, "callee-unreported", "orders")
+			silence(t, a)
+			for range 2 {
+				reconcileOnce(t, r, a)
+			}
+			if !agentsForward(t, a) {
+				t.Error("the route was withdrawn although the Gateway refused nothing")
+			}
+			callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+		})
+	}
 }
 
 // The same pass says so when it could not check the route, without the raw error.
@@ -576,7 +670,7 @@ func TestRemovingTheListRemovesTheRouteThenItsPolicy(t *testing.T) {
 	if agentsRouteOf(t, a) == nil || agentsPolicyOf(t, a) == nil {
 		t.Fatal("the route or its policy went before the Gateway reported the withdrawal")
 	}
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if !strings.Contains(c.Message, "lists no callers") {
 		t.Errorf("message %q", c.Message)
 	}
@@ -596,7 +690,7 @@ func TestRemovingTheListRemovesTheRouteThenItsPolicy(t *testing.T) {
 	// A policy that something else holds is waited for and named.
 	setHold(t, agentsPolicyOf(t, a), true)
 	reconcileOnce(t, r, a)
-	c = condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c = callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if policy := agentsPolicyOf(t, a); agentsRouteOf(t, a) != nil || policy == nil || !strings.Contains(c.Message, "AgentgatewayPolicy "+policy.GetNamespace()+"/"+policy.GetName()) {
 		t.Fatalf("message %q, want the route gone and the held policy named", c.Message)
 	}
@@ -620,7 +714,7 @@ func TestDisablingTheGatewayRemovesTheAgentsRoute(t *testing.T) {
 	if agentsForward(t, a) {
 		t.Fatal("the route still forwards")
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonGatewayDisabled)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonGatewayDisabled)
 	if agentsRouteOf(t, a) != nil {
 		reportAgentsRoute(t, a, metav1.ConditionTrue)
 	}
@@ -629,7 +723,7 @@ func TestDisablingTheGatewayRemovesTheAgentsRoute(t *testing.T) {
 		t.Error("the route, its policy or their record is still there")
 	}
 	reconcileOnce(t, r, a)
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonGatewayDisabled)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonGatewayDisabled)
 }
 
 // While the route could not be withdrawn, no message says that nobody can call.
@@ -648,7 +742,7 @@ func TestARouteThatCannotBeRemovedIsNotReportedAsClosed(t *testing.T) {
 			if !agentsForward(t, a) {
 				t.Fatal("setup: the route was withdrawn")
 			}
-			c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersUnverifiable)
+			c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersUnverifiable)
 			if !strings.Contains(c.Message, name) || !strings.Contains(c.Message, "may still take calls") ||
 				strings.Contains(c.Message, "no Agent can call") || strings.Contains(c.Message, "refused by the test") {
 				t.Errorf("message %q", c.Message)
@@ -670,7 +764,7 @@ func TestAPolicyThatCannotBeDeletedIsNotReportedAsAnOpenRoute(t *testing.T) {
 	if !refusing.failed || agentsRouteOf(t, a) != nil || agentsPolicyOf(t, a) == nil {
 		t.Fatalf("setup: delete refused %v, route %v, policy %v", refusing.failed, agentsRouteOf(t, a), agentsPolicyOf(t, a))
 	}
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if !strings.Contains(c.Message, "route for other Agents is gone") || !strings.Contains(c.Message, "policy could not be deleted (an error of another class)") {
 		t.Errorf("message %q", c.Message)
 	}
@@ -1011,7 +1105,7 @@ func TestAGatewayThatCannotBeJudgedChangesNothingButARemoval(t *testing.T) {
 	if !agentsForward(t, a) {
 		t.Error("the route was withdrawn because the Gateway could not be read")
 	}
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersUnverifiable)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersUnverifiable)
 	if strings.Contains(c.Message, "refused by the test") {
 		t.Errorf("message %q repeats the raw error", c.Message)
 	}
@@ -1462,7 +1556,7 @@ func TestAFailedMoveOfTheAgentsRouteKeepsTheOldRevisionOnly(t *testing.T) {
 			if exists(second) != tc.keepsOthers {
 				t.Errorf("a revision nothing names still has its Service: %v, want %v", exists(second), tc.keepsOthers)
 			}
-			c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersUnverifiable)
+			c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersUnverifiable)
 			if strings.Contains(c.Message, "refused by the test") {
 				t.Errorf("message %q repeats the raw error", c.Message)
 			}
@@ -1488,7 +1582,7 @@ func TestAConflictOnTheAgentsRouteIsTriedAgain(t *testing.T) {
 	inner := r.Client
 	r.Client = &failRouteUpdate{Client: inner, name: agentsKey(t, a).Name, err: conflict()}
 	reconcileOnce(t, r, a)
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if !strings.Contains(c.Message, "retrying") {
 		t.Errorf("message %q", c.Message)
 	}
@@ -1526,7 +1620,7 @@ func TestAnAgentsRouteMadeInBetweenIsNoFault(t *testing.T) {
 	r.Client = &createRace{Client: r.Client, name: agentsKey(t, a).Name}
 	promote(t, r, a)
 	driveToServed(t, r, stub, a)
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if !strings.Contains(c.Message, "retrying") {
 		t.Errorf("message %q", c.Message)
 	}
@@ -1595,7 +1689,7 @@ func TestAFailedWithdrawalOfTheAgentsRouteSaysThatItStillTakesCalls(t *testing.T
 	if !agentsForward(t, a) {
 		t.Fatal("setup: the route was withdrawn")
 	}
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if !strings.Contains(c.Message, "withdrawing the route failed") || !strings.Contains(c.Message, "still takes calls") ||
 		strings.Contains(c.Message, "refused by the test") {
 		t.Errorf("message %q does not say that the old list still applies, or repeats the raw error", c.Message)
@@ -1605,7 +1699,7 @@ func TestAFailedWithdrawalOfTheAgentsRouteSaysThatItStillTakesCalls(t *testing.T
 	if agentsForward(t, a) {
 		t.Error("the route was not withdrawn once it could be")
 	}
-	c = condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
+	c = callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPending)
 	if strings.Contains(c.Message, "failed") {
 		t.Errorf("message %q still speaks of the failure", c.Message)
 	}
@@ -1626,7 +1720,7 @@ func TestAPolicyTheGatewayNoLongerAcceptsWithdrawsTheAgentsRoute(t *testing.T) {
 			if agentsForward(t, a) {
 				t.Error("the route still forwards behind a policy the Gateway refuses")
 			}
-			condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersPolicyRefused)
+			callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersPolicyRefused)
 			reportAgentsRoute(t, a, metav1.ConditionTrue)
 			reconcileOnce(t, r, a)
 			if agentsForward(t, a) {
@@ -1693,13 +1787,13 @@ func TestWhatTheGatewayRefusesIsNamedAndNotPublished(t *testing.T) {
 		if agentsForward(t, a) {
 			t.Fatalf("the route forwards although the Gateway refused %s", tc.name)
 		}
-		condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, tc.want)
+		callersAre(t, a, metav1.ConditionFalse, tc.want)
 	}
 
 	// The refusal is still what holds the list up once that has changed.
 	editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Expose.A2A.AgentCallers = callers("billing") })
 	reconcileOnce(t, r, a)
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersRouteNotAccepted)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersRouteNotAccepted)
 }
 
 func TestAnAgentsHostTooLongForDNSIsRefused(t *testing.T) {
@@ -1714,7 +1808,7 @@ func TestAnAgentsHostTooLongForDNSIsRefused(t *testing.T) {
 	if agentsForward(t, a) {
 		t.Error("the route for the old host still forwards")
 	}
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersHostnameTooLong)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersHostnameTooLong)
 }
 
 func TestARouteOfAnotherAgentIsLeftAloneAndNamed(t *testing.T) {
@@ -1733,7 +1827,7 @@ func TestARouteOfAnotherAgentIsLeftAloneAndNamed(t *testing.T) {
 	}
 	promote(t, r, a)
 	driveToServed(t, r, stub, a)
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
 	if !strings.Contains(c.Message, other.Name) || !strings.Contains(c.Message, "else/someone") || strings.Contains(c.Message, "serving route") {
 		t.Errorf("message %q does not name the route and its Agent", c.Message)
 	}
@@ -1760,7 +1854,7 @@ func TestARouteOfAnotherAgentInPlaceOfAPublishedOneIsLeftAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r, a)
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
 	editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Expose.A2A.AgentCallers = nil })
 	reconcileOnce(t, r, a)
 	if liveAgent(t, a).Status.AgentCallers != nil {
@@ -1822,7 +1916,7 @@ func TestAPolicyOfThatNameWhichIsNotTheAgentsIsLeftAlone(t *testing.T) {
 	}
 	reportAgentsRoute(t, a, metav1.ConditionTrue)
 	reconcileOnce(t, r, a)
-	c := condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
+	c := callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
 	if !strings.Contains(c.Message, other.GetName()) {
 		t.Errorf("message %q does not name the policy", c.Message)
 	}
@@ -1834,7 +1928,7 @@ func TestAPolicyOfThatNameWhichIsNotTheAgentsIsLeftAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileOnce(t, r, a)
-	condIs(t, a, assaydv1alpha1.CondAgentCallersApplied, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
+	callersAre(t, a, metav1.ConditionFalse, controller.ReasonAgentCallersNameCollision)
 	untouched(t, a, other)
 	editAgent(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Expose.A2A.AgentCallers = nil })
 	reconcileOnce(t, r, a)

@@ -265,7 +265,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 
-**Referenced by a test:** `test/e2e/agentcallers_test.go`, `test/envtest/agentcallers_test.go`
+**Referenced by a test:** `test/e2e/agentcallers_test.go`, `test/e2e/agentcallersedge_test.go`, `test/envtest/agentcallers_test.go`
 
 **State:** Another AgentgatewayPolicy on the Gateway, its serving listener or the route for other Agents sets `strategy.inheritance: Override` with an HTTP authorization rule, which can remove the check on who calls (design 37).
 
@@ -284,7 +284,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 - `internal/controller/agentcallers.go:833` in `withdrawAgentCallers()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/agentcallers_test.go`
+**Referenced by a test:** `test/e2e/agentcallersedge_test.go`, `test/envtest/agentcallers_test.go`
 
 **State:** The route for other Agents is not in force yet: it is being made, its list, keys or policy changed, or the Gateway has not reported on it as it now is. Also set while the route of a removed list is being withdrawn, and on an Agent that is being deleted (design 37).
 

@@ -1009,7 +1009,7 @@ The calling Agent then runs as its own ServiceAccount, `assayd-agent-<name>`, as
 - **An Agent that is deleted and made again under the same name is the same caller.**
 - **The called agent is not told who called**, so it cannot keep one caller's tasks from another. Nothing says which user is behind a call.
 - **It does not stop a Pod going around the gateway** ([#296](https://github.com/Quinyte/assayd/issues/296)).
-- **Changing the list interrupts every calling Agent briefly**, and so does a change of the cluster's signing keys. API-key callers are not affected. Removing a caller stops its new calls. A stream that is already open runs on.
+- **Changing the list interrupts every calling Agent briefly**, and so does a change of the cluster's signing keys. API-key callers are not affected. Removing a caller stops its new calls. A stream that is already open runs on (measured on the gateway alone).
 - **No status compares the two lists.** If only one side lists the other, the calls get `403` or `404`, or the caller holds no token.
 - `AgentCallersApplied=True` is a control-plane report. It does not prove that every proxy applied the policy.
 

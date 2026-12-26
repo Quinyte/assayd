@@ -313,6 +313,6 @@ kubectl -n "${NS:?}" get agent "${AGENT:?}" \
 | `401` | No token, an expired one, or one for another host. The agent must read the file for each request, and send the file's name as the `Host`. An agent token also gets `401` at the called Agent's API-key address. |
 | `403` | The called Agent does not list this one in `spec.expose.a2a.agentCallers`. |
 | `404` | The called Agent has no list, does not exist or has not been published yet, or the call went to `ASSAYD_GATEWAY_URL` instead of `ASSAYD_AGENT_GATEWAY_URL`. |
-| `500` | The operator has withdrawn the route. Read `AgentCallersApplied` on the called Agent. |
+| `500` | The operator has withdrawn the route, or is waiting for the Gateway to confirm its policy. Read `AgentCallersApplied` on the called Agent. |
 
 A new `spec.agents` on a gated Agent takes effect when its revision serves, so check `status.activeRevision` first.

@@ -110,6 +110,13 @@ func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
 	// spent on the other rows. Ten minutes is the shortest the API server gives.
 	aging, agingExpires := f.tokenExpiring(t, ctx, f.runNS, controller.ToolCallerAccountName(callerA), f.host(callerA), 600)
 	f.answers(t, ctx, callerA, aging, 200, "control: a ten-minute token works before it expires")
+	// Design 37's row for the same thing, here so that both share one wait.
+	called := calledAgentWith("a2aaged", img, callerA)
+	createAgent(t, ctx, called)
+	calledHost := f.agentsHost(called.Name)
+	f.waitCallersInForce(t, ctx, called.Name)
+	agingCall, agingCallExpires := f.tokenExpiring(t, ctx, f.runNS, controller.ToolCallerAccountName(callerA), calledHost, 600)
+	f.agentSettles(t, ctx, calledHost, agingCall, 200, "control: a ten-minute token for another Agent works before it expires")
 
 	// The tokens every refusal row uses.
 	otherAgent := func() string { // another Agent, asking for this Agent's audience
@@ -310,6 +317,11 @@ func TestAnOptedInAgentIsTheOnlyCallerOfItsTools(t *testing.T) {
 		}
 		f.answers(t, ctx, callerA, aging, 401, "a token past its expiry and the gateway's leeway")
 		f.answers(t, ctx, callerA, own(callerA), 200, "control: a fresh token of the same ServiceAccount")
+		if wait := time.Until(agingCallExpires.Add(jwtLeeway + 5*time.Second)); wait > 0 {
+			time.Sleep(wait)
+		}
+		f.agentAnswers(t, ctx, calledHost, agingCall, 401, "an expired token for another Agent")
+		f.agentAnswers(t, ctx, calledHost, f.agentToken(t, ctx, callerA, calledHost), 200, "control: a fresh one")
 	})
 }
 
