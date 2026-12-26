@@ -20,6 +20,11 @@
 #      its revision, Pods, tool policy and tools alone, also under a Gateway
 #      policy the check would withdraw an opted-in route for. Then it opts in
 #      (design 32, #81).
+#   7. Upgrade the published 0.9.0 release with two live API-key Agents, one of
+#      which proves itself to its tools. The upgrade must change no revision,
+#      Pod, route or policy. Then one lists the other as a caller, and only
+#      then is it answered (design 37 D8, #382). The calls come from a copy of
+#      the caller's Pod, with the token and address the operator injected.
 #
 # TEST 3 runs on a separate cluster because TEST 2's teardown leaves
 # assayd-run-default and HEAD CRDs, which would make TEST 3's install inherit
@@ -58,6 +63,15 @@ EVAL_SUITE_TTL=30
 # v0.8.0 chart and operator digests, pinned for reproducibility.
 CHART_080_DIGEST="sha256:fa8475c45dd319f35254d734ad7d73360e47824a4103c3da907627cf2c26fd31"
 OPERATOR_080_DIGEST="sha256:19f0cec046f07d4db63402a22f21c443ca9a75752cafc84f8f5d55e03c181330"
+
+# v0.9.0's, from its GitHub release (TEST 7).
+CHART_090="0.9.0"
+CHART_090_DIGEST="sha256:4c866ad4438d46d8b3ccdd98d3900e54454c35b0cba196475e83bf47a886fd24"
+OPERATOR_090_DIGEST="sha256:f1a4ecc26befc8fc59e67c7feb9612f26a59c55105f5111e77f30c5c42ce4816"
+
+# The test and the Agent that the helpers TEST 6 and TEST 7 share work for.
+UPGRADE_TEST="TEST 6"
+UPGRADE_AGENT="upgrade-test"
 
 # The echo responder image, pinned by digest.
 ECHO_RESPONDER_IMAGE="ghcr.io/quinyte/assayd-echo@sha256:b0f8940e33aa6fda891072c4e544c40487146a60d24bf232011e7ca195576f21"
@@ -465,7 +479,7 @@ wait_for_value() {
 }
 
 get_upgrade_agent_field() {
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o "jsonpath=$1"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o "jsonpath=$1"
 }
 
 get_upgrade_serving_state() {
@@ -494,7 +508,7 @@ assert_upgrade_tool_policy() {
   local phase="$1" expected="$2"
   if ! wait_for_value "${expected}" 180 get_tool_policy_condition status; then
     dump_upgrade_tool_policy "${phase}"
-    die "TEST 6 FAIL: ToolPolicyApplied did not reach ${expected} ${phase} upgrade"
+    die "${UPGRADE_TEST} FAIL: ToolPolicyApplied did not reach ${expected} ${phase} upgrade"
   fi
   log "    PASS: ToolPolicyApplied=${expected} ${phase} upgrade ($(get_tool_policy_condition reason))"
 }
@@ -515,7 +529,7 @@ get_operator_image() {
 # carried-forward condition nor an unchanged object can satisfy the repair.
 get_repaired_tool_route() {
   local route_ns="$1" route_name="$2" old_uid="$3" agent route
-  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json) || return 1
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json) || return 1
   route=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${route_ns}" \
     get httproute "${route_name}" --ignore-not-found -o json) || return 1
   jq -ner --argjson agent "${agent}" --argjson route "${route:-null}" --arg old "${old_uid}" '
@@ -530,7 +544,7 @@ get_repaired_tool_route() {
 # Prints "fresh" when ToolPolicyApplied is True with a lastTransitionTime
 # later than $1, an RFC 3339 UTC time, which orders lexically.
 get_fresh_tool_policy() {
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json |
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json |
     jq -er --arg old "$1" '.status.conditions[] | select(.type == "ToolPolicyApplied" and .status == "True" and .lastTransitionTime > $old) | "fresh"'
 }
 
@@ -542,13 +556,13 @@ repair_080_tool_route() {
   # startup alone caused a reconcile or that an MCP request succeeded.
   head_uid=$(get_running_operator | jq -er --arg image "${IMAGE}" '
     select(any(.spec.containers[]; .name == "operator" and .image == $image)) | .metadata.uid') \
-    || die "TEST 6 FAIL: no Ready HEAD operator to witness tool route repair"
-  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent upgrade-test -o json)
+    || die "${UPGRADE_TEST} FAIL: no Ready HEAD operator to witness tool route repair"
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json)
   route_ns=$(jq -er '.status.toolPolicy.routeNamespace' <<< "${agent}")
   route_name=$(jq -er '.status.toolPolicy.routeName' <<< "${agent}")
   old_uid=$(jq -er '.status.toolPolicy.routeUID' <<< "${agent}")
   old_transition=$(jq -er '.status.conditions[] | select(.type == "ToolPolicyApplied" and .status == "True") | .lastTransitionTime' <<< "${agent}") \
-    || die "TEST 6 FAIL: ToolPolicyApplied was not True before the repair witness"
+    || die "${UPGRADE_TEST} FAIL: ToolPolicyApplied was not True before the repair witness"
   # As the operator: design 07 A11 reserves DELETE of a managed tool route to
   # it, so the kind administrator's delete is refused once HEAD's chart is in.
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${route_ns}" \
@@ -556,17 +570,17 @@ repair_080_tool_route() {
     delete httproute "${route_name}" --wait=false >/dev/null
   if ! wait_for_value repaired 90 get_repaired_tool_route "${route_ns}" "${route_name}" "${old_uid}"; then
     dump_upgrade_tool_policy after
-    die "TEST 6 FAIL: HEAD did not restore this Agent's deleted tool HTTPRoute"
+    die "${UPGRADE_TEST} FAIL: HEAD did not restore this Agent's deleted tool HTTPRoute"
   fi
   # The condition must be re-derived, not carried: it reaches True again with
   # a lastTransitionTime later than the one it held before the deletion.
   if ! wait_for_value fresh 90 get_fresh_tool_policy "${old_transition}"; then
     dump_upgrade_tool_policy after-repair
-    die "TEST 6 FAIL: ToolPolicyApplied was not re-derived to True after the route repair (still the transition of ${old_transition})"
+    die "${UPGRADE_TEST} FAIL: ToolPolicyApplied was not re-derived to True after the route repair (still the transition of ${old_transition})"
   fi
   [ "$(get_running_operator | jq -er '.metadata.uid')" = "${head_uid}" ] \
-    || die "TEST 6 FAIL: HEAD operator pod changed during tool route repair"
-  log "    PASS: HEAD pod ${head_uid} restored the deleted tool HTTPRoute for upgrade-test and re-derived ToolPolicyApplied=True (transition after ${old_transition})"
+    || die "${UPGRADE_TEST} FAIL: HEAD operator pod changed during tool route repair"
+  log "    PASS: HEAD pod ${head_uid} restored the deleted tool HTTPRoute for ${UPGRADE_AGENT} and re-derived ToolPolicyApplied=True (transition after ${old_transition})"
 }
 
 # Pass the disposable key on curl's stdin, not in a Pod manifest, exec argv,
@@ -577,7 +591,7 @@ probe_080_request() {
     printf 'header = "Authorization: Bearer %s"\n' "${key}"
   fi | kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=20s -n default \
     exec -i upgrade-probe -- curl --config - -sS --max-time 8 -w '\n%{http_code}' \
-    -H 'Host: upgrade-test.default.assayd.internal' -H 'A2A-Version: 1.0' \
+    -H "Host: ${UPGRADE_AGENT}.default.assayd.internal" -H 'A2A-Version: 1.0' \
     -H 'Content-Type: application/json' \
     --data "{\"message\":{\"messageId\":\"${id}\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"probe\"}]}}" \
     "${SERVING_URL}/message:send"
@@ -599,15 +613,15 @@ assert_080_gateway_probe() {
       anonymous_code=transport-error; anonymous_body="${anonymous}"
     fi
     if [ "${keyed_code}" = 200 ] && [ "${anonymous_code}" = "${expected_anonymous}" ] &&
-      jq -e '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == "upgrade-test" and
+      jq -e --arg agent "${UPGRADE_AGENT}" '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == $agent and
         .task.artifacts[0].parts[0].text == "echo: probe"' >/dev/null 2>&1 <<< "${keyed_body}"; then
-      log "    PASS: Gateway ${phase} upgrade: keyed HTTP ${keyed_code} TASK_STATE_COMPLETED (upgrade-test, echo: probe); anonymous HTTP ${anonymous_code}"
+      log "    PASS: Gateway ${phase} upgrade: keyed HTTP ${keyed_code} TASK_STATE_COMPLETED (${UPGRADE_AGENT}, echo: probe); anonymous HTTP ${anonymous_code}"
       return 0
     fi
     if [ "${SECONDS}" -ge "${deadline}" ]; then
       printf 'Keyed HTTP %s body: %s\nAnonymous HTTP %s body: %s\n' \
         "${keyed_code}" "${keyed_body}" "${anonymous_code}" "${anonymous_body}" >&2
-      die "TEST 6 FAIL: Gateway probe ${phase} upgrade expected a completed task with HTTP 200 and anonymous HTTP ${expected_anonymous}"
+      die "${UPGRADE_TEST} FAIL: Gateway probe ${phase} upgrade expected a completed task with HTTP 200 and anonymous HTTP ${expected_anonymous}"
     fi
     sleep 2
   done
@@ -635,7 +649,7 @@ probe_080_tool() {
 
 # assert_080_tool <what> <expected> <token>
 assert_080_tool() {
-  wait_for_value "$2" 90 probe_080_tool "$3" || die "TEST 6 FAIL: $1: expected $2 from the tool route"
+  wait_for_value "$2" 90 probe_080_tool "$3" || die "${UPGRADE_TEST} FAIL: $1: expected $2 from the tool route"
   log "    PASS: $1: $2"
 }
 
@@ -643,7 +657,7 @@ assert_080_tool() {
 # server, for a caller of the tool route. Never logged.
 mint_080_token() {
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "$1" create token "$2" ${3:+--audience="$3"} | grep . \
-    || die "TEST 6 FAIL: no token for ServiceAccount $1/$2"
+    || die "${UPGRADE_TEST} FAIL: no token for ServiceAccount $1/$2"
 }
 
 # What the upgrade must not touch on an Agent that did not opt in: the active
@@ -652,7 +666,7 @@ get_080_workload() {
   local active selector deploy pods
   active=$(get_upgrade_agent_field '{.status.activeRevision}') || return 1
   [ -n "${active}" ] || return 1
-  selector="assayd.dev/agent=upgrade-test,assayd.dev/revision=${active}"
+  selector="assayd.dev/agent=${UPGRADE_AGENT},assayd.dev/revision=${active}"
   deploy=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get deploy -A -l "${selector}" -o json) || return 1
   pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get pods -A -l "${selector}" -o json) || return 1
   jq -enr --argjson d "${deploy}" --argjson p "${pods}" '
@@ -821,11 +835,12 @@ opt_in_080() {
   assert_080_tool "the Agent's token for the API server" 401 "${misdirected}"
 }
 
-run_080_upgrade() {
-  local apply_step="$1" GW_SVC WRITER VALUES_080 OPERATOR_080_IMAGE TOOL_TOKEN KEY_HASH API_KEY SERVING_URL TOOLS_URL TOOL_HOST revision
-  local PRE_UPGRADE_DIGEST="" PRE_UPGRADE_WORKLOAD="" PRE_UPGRADE_TOOL_POLICY="" PRE_UPGRADE_PUBLICATION="" PRE_UPGRADE_ROUTE_UID="" crd_versions crd_total
-  local -a VALUES_ARGS
-  log "  upgrade ${apply_step} CRD apply on ${CLUSTER_4}"
+# The published release that TEST 6 and TEST 7 start from, on a fresh cluster:
+# the gateway, the chart, a tool server and its Backend, and the probe Pod.
+# Arguments: the unpacked chart, and the digest of the operator it must run.
+# Sets SERVING_URL, TOOLS_URL and VALUES_ARGS, which the caller declares.
+install_published_release() {
+  local chart_dir="$1" operator_image="ghcr.io/quinyte/assayd-operator@$2" GW_SVC WRITER VALUES_FILE TOOL_TOKEN
   create_kind_cluster_with_image "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_CREATED
 
   KUBECONFIG="${ACTIVE_KUBECONFIG}" kind load docker-image "${MCPSERVER_IMAGE}" --name "${CLUSTER_4}" >/dev/null
@@ -873,7 +888,7 @@ GWEOF
   KUBECONFIG="${ACTIVE_KUBECONFIG}" wait_gateway_ready assayd "${GATEWAY_NS}"
   GW_SVC=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${GATEWAY_NS}" get svc \
     -l gateway.networking.k8s.io/gateway-name=assayd -o jsonpath='{.items[0].metadata.name}')
-  [ -n "${GW_SVC}" ] || die "TEST 6 FAIL: no Service for Gateway ${GATEWAY_NS}/assayd"
+  [ -n "${GW_SVC}" ] || die "${UPGRADE_TEST} FAIL: no Service for Gateway ${GATEWAY_NS}/assayd"
   SERVING_URL="http://${GW_SVC}.${GATEWAY_NS}.svc.cluster.local:8080"
   TOOLS_URL="http://${GW_SVC}.${GATEWAY_NS}.svc.cluster.local:8081"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n default run upgrade-probe \
@@ -882,9 +897,9 @@ GWEOF
     --for=condition=Ready pod/upgrade-probe --timeout=120s >/dev/null
 
   WRITER=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s auth whoami -o jsonpath='{.status.userInfo.username}')
-  [ -n "${WRITER}" ] || die "TEST 6 FAIL: could not determine the kind admin identity"
-  VALUES_080="${TMPDIR_RUN}/upgrade-values.yaml"
-  cat > "${VALUES_080}" <<VALUESEOF
+  [ -n "${WRITER}" ] || die "${UPGRADE_TEST} FAIL: could not determine the kind admin identity"
+  VALUES_FILE="${TMPDIR_RUN}/upgrade-values.yaml"
+  cat > "${VALUES_FILE}" <<VALUESEOF
 gateway:
   enabled: true
   name: assayd
@@ -900,15 +915,14 @@ admission:
   apiKeyWriters:
     users: ["${WRITER}"]
 VALUESEOF
-  VALUES_ARGS=(-f "${CHART_080_DIR}/values-local.yaml" -f "${VALUES_080}")
+  VALUES_ARGS=(-f "${chart_dir}/values-local.yaml" -f "${VALUES_FILE}")
 
-  log "  installing chart ${CHART_080}"
-  helm --kubeconfig "${ACTIVE_KUBECONFIG}" install assayd "${CHART_080_DIR}" \
+  log "  installing chart $(helm show chart "${chart_dir}" | awk '$1 == "version:" {print $2}')"
+  helm --kubeconfig "${ACTIVE_KUBECONFIG}" install assayd "${chart_dir}" \
     "${VALUES_ARGS[@]}" --wait --timeout 5m >/dev/null
   wait_for_deployment assayd-system assayd-agent-operator 180
-  OPERATOR_080_IMAGE="ghcr.io/quinyte/assayd-operator@${OPERATOR_080_DIGEST}"
-  wait_for_value "${OPERATOR_080_IMAGE}" 60 get_operator_image || die "TEST 6 FAIL: published operator image not running"
-  log "    PASS: running published operator image: ${OPERATOR_080_IMAGE}"
+  wait_for_value "${operator_image}" 60 get_operator_image || die "${UPGRADE_TEST} FAIL: published operator image not running"
+  log "    PASS: running published operator image: ${operator_image}"
 
   # Deploy mcpserver in gateway namespace
   log "  deploying mcpserver"
@@ -967,7 +981,7 @@ MCPEOF
     sleep 2
   done
   if [ -z "${TOOL_TOKEN}" ]; then
-    die "TEST 6 FAIL: ConfigMap assayd-system/assayd-tool-attestation never got a non-empty data.token"
+    die "${UPGRADE_TEST} FAIL: ConfigMap assayd-system/assayd-tool-attestation never got a non-empty data.token"
   fi
 
   # Create the Backend with the real attestation label
@@ -990,6 +1004,59 @@ spec:
         port: 8080
 BKEOF
   log "    Backend: ${GATEWAY_NS}/mcp-tools"
+}
+
+# Sets API_KEY, which the caller declares.
+create_upgrade_api_key() {
+  local KEY_HASH
+  # The operator creates the namespace when it first reconciles an Agent.
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" wait --for=create namespace/assayd-run-default --timeout=120s >/dev/null
+  # A disposable key source for the default namespace's Agent, as in docs/install.md.
+  API_KEY=$(openssl rand -hex 32)
+  KEY_HASH=$(printf '%s' "${API_KEY}" | shasum -a 256 | awk '{print $1}')
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<KEYEOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upgrade-api-keys
+  namespace: assayd-run-default
+  labels:
+    assayd.dev/api-keys: "true"
+data:
+  upgrade: '{"keyHash":"sha256:${KEY_HASH}","metadata":{"group":"default"}}'
+KEYEOF
+}
+
+upgrade_to_head() {
+  log "  upgrading to HEAD chart with the same local and gateway values"
+  helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
+    "${VALUES_ARGS[@]}" \
+    --set operator.image.repository=assayd-operator \
+    --set operator.image.tag="${IMAGE_TAG}" \
+    --set operator.image.pullPolicy=Never \
+    --wait --timeout 5m >/dev/null
+  wait_for_deployment assayd-system assayd-agent-operator 180
+}
+
+# Verify effective values, not just the command lines. Only the operator
+# image and its pull policy may differ.
+assert_upgrade_values_unchanged() {
+  local revision
+  for revision in 1 2; do
+    helm --kubeconfig "${ACTIVE_KUBECONFIG}" get values assayd --all --revision "${revision}" -o json |
+      jq -eS 'del(.operator.image)' > "${TMPDIR_RUN}/values-${revision}.json"
+  done
+  diff -u "${TMPDIR_RUN}/values-1.json" "${TMPDIR_RUN}/values-2.json" \
+    || die "${UPGRADE_TEST} FAIL: effective Helm values changed outside operator.image"
+  log "    PASS: effective Helm values unchanged outside operator.image"
+}
+
+run_080_upgrade() {
+  local apply_step="$1" API_KEY SERVING_URL TOOLS_URL TOOL_HOST
+  local PRE_UPGRADE_DIGEST="" PRE_UPGRADE_WORKLOAD="" PRE_UPGRADE_TOOL_POLICY="" PRE_UPGRADE_PUBLICATION="" PRE_UPGRADE_ROUTE_UID="" crd_versions crd_total
+  local -a VALUES_ARGS
+  log "  upgrade ${apply_step} CRD apply on ${CLUSTER_4}"
+  install_published_release "${CHART_080_DIR}" "${OPERATOR_080_DIGEST}"
 
   log "  creating EvalSuite and gated API-key Agent with spec.tools"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<AGENTEOF
@@ -1028,21 +1095,7 @@ spec:
       rateLimitPerMinute: 60
 AGENTEOF
 
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" wait --for=create namespace/assayd-run-default --timeout=120s >/dev/null
-  # A disposable key source for the default namespace's Agent, as in docs/install.md.
-  API_KEY=$(openssl rand -hex 32)
-  KEY_HASH=$(printf '%s' "${API_KEY}" | shasum -a 256 | awk '{print $1}')
-  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<KEYEOF
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: upgrade-api-keys
-  namespace: assayd-run-default
-  labels:
-    assayd.dev/api-keys: "true"
-data:
-  upgrade: '{"keyHash":"sha256:${KEY_HASH}","metadata":{"group":"default"}}'
-KEYEOF
+  create_upgrade_api_key
 
   # A policy an opted-in route would be withdrawn for (design 32 §3). It admits
   # everyone, so v0.8.0 serves this Agent's tools under it, and so must HEAD.
@@ -1092,14 +1145,7 @@ OVERRIDEEOF
     log "  leaving v0.8.0 CRDs installed (no CRD apply)"
   fi
 
-  log "  upgrading to HEAD chart with the same local and gateway values"
-  helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
-    "${VALUES_ARGS[@]}" \
-    --set operator.image.repository=assayd-operator \
-    --set operator.image.tag="${IMAGE_TAG}" \
-    --set operator.image.pullPolicy=Never \
-    --wait --timeout 5m >/dev/null
-  wait_for_deployment assayd-system assayd-agent-operator 180
+  upgrade_to_head
 
   if [ "${apply_step}" = without ]; then
     [ "$(get_080_crd_versions)" = "${crd_versions}" ] \
@@ -1107,15 +1153,7 @@ OVERRIDEEOF
     log "    PASS: no-apply branch preserved the installed CRD resourceVersions"
   fi
 
-  # Verify effective values, not just the command lines. Only the operator
-  # image and its pull policy may differ.
-  for revision in 1 2; do
-    helm --kubeconfig "${ACTIVE_KUBECONFIG}" get values assayd --all --revision "${revision}" -o json |
-      jq -eS 'del(.operator.image)' > "${TMPDIR_RUN}/values-${revision}.json"
-  done
-  diff -u "${TMPDIR_RUN}/values-1.json" "${TMPDIR_RUN}/values-2.json" \
-    || die "TEST 6 FAIL: effective Helm values changed outside operator.image"
-  log "    PASS: effective Helm values unchanged outside operator.image"
+  assert_upgrade_values_unchanged
 
   # The upgraded state is judged first, as the upgrade left it. Only then is
   # the repair witness run, so a HEAD that cannot keep the existing v0.8.0
@@ -1137,6 +1175,285 @@ OVERRIDEEOF
     assert_080_opt_in_needs_the_crds
   fi
   VERIFIED_080_PATH="${apply_step}"
+}
+
+# --- TEST 7: design 37 D8 ----------------------------------------------------
+
+# What an upgrade must leave alone on Agents that use neither spec.agents nor
+# agentCallers: their revisions, workloads, routes and policies. Anything
+# missing fails, so two empty readings cannot match.
+get_090_snapshot() {
+  local agents deploys pods routes policies
+  agents=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o json) || return 1
+  deploys=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get deploy -o json) || return 1
+  pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get pods -o json) || return 1
+  routes=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get httproute -A -o json) || return 1
+  policies=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agentgatewaypolicy -A -o json) || return 1
+  jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" --argjson r "${routes}" --argjson g "${policies}" '
+    def id: "\(.metadata.namespace)/\(.metadata.name)";
+    {agents: ($a.items | map({key: id, value: [.metadata.uid, .status.activeRevision, .status.activeRevisionDigest]}) | from_entries),
+     deployments: ($d.items | map({key: id, value: [.metadata.uid, .metadata.generation]}) | from_entries),
+     pods: ($p.items | map({key: id, value: .metadata.uid}) | from_entries),
+     routes: ($r.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries),
+     policies: ($g.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries)} |
+    select((.agents | length) == 2 and (.deployments | length) == 2 and (.pods | length) == 2 and
+      (.routes | length) == 4 and (.policies | length) == 4 and all(.agents[][]; . != null and . != ""))'
+}
+
+# The same without the UIDs and generations of the tool routes, which the repair
+# witness deletes. Only the operator's tool routes are in the gateway's
+# namespace.
+get_090_snapshot_repaired() {
+  get_090_snapshot | without_tool_route_identity
+}
+
+without_tool_route_identity() {
+  jq -eS --arg ns "${GATEWAY_NS}/" '.routes |= with_entries(if .key | startswith($ns) then del(.value.uid, .value.generation) else . end)'
+}
+
+# assert_090_unchanged <when> <expected> <reading function>
+assert_090_unchanged() {
+  if ! wait_for_value "$2" 60 "$3" 2>/dev/null; then
+    diff -u <(printf '%s\n' "$2") <("$3" || true) >&2 || true
+    die "TEST 7 FAIL: Agents that use neither new field changed $1"
+  fi
+  log "    PASS: both Agents' revisions, Deployments, Pods, routes and policies are unchanged $1"
+}
+
+# Prints "none" when no Agent reports on callers it was not asked to admit.
+get_090_caller_reports() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o json |
+    jq -er 'if (.items | length) != 2 then empty
+      elif any(.items[].status; .agentCallers != null or any(.conditions[]; .type == "AgentCallersApplied")) then "present"
+      else "none" end'
+}
+
+# <phase>/<Ready>/<auth mode>/<AgentCallersApplied>
+get_090_state() {
+  get_upgrade_agent_field '{.status.phase}/{.status.conditions[?(@.type=="Ready")].status}/{.status.auth.mode}/{.status.conditions[?(@.type=="AgentCallersApplied")].status}'
+}
+
+assert_090_serving() {
+  local UPGRADE_AGENT
+  for UPGRADE_AGENT in upgrade-called upgrade-caller; do
+    wait_for_value 'Ready/True/apikey/' 300 get_090_state \
+      || die "TEST 7 FAIL: ${UPGRADE_AGENT} is not Ready under API keys $1 upgrade"
+    assert_upgrade_tool_policy "$1" True
+    assert_080_gateway_probe "$1" 401
+  done
+}
+
+# Prints "new" when UPGRADE_AGENT is Ready on another revision than digest $1.
+get_090_new_revision() {
+  local digest
+  digest=$(get_active_revision_digest) || return 1
+  if [ "$(get_090_state)" = 'Ready/True/apikey/' ] && [ -n "${digest}" ] && [ "${digest}" != "$1" ]; then echo new; fi
+}
+
+list_090_caller() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n default patch agent upgrade-called --type=merge \
+    -p "{\"spec\":{\"expose\":{\"a2a\":{\"agentCallers\":[{\"name\":\"$1\"}]}}}}" >/dev/null
+}
+
+# A Pod with everything the operator gave the calling Agent's own Pod, and a
+# shell in place of the agent, which the published echo image does not have.
+start_090_caller_copy() {
+  local revision
+  revision=$(UPGRADE_AGENT=upgrade-caller; get_upgrade_agent_field '{.status.activeRevision}')
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get deploy \
+    -l "assayd.dev/agent=upgrade-caller,assayd.dev/revision=${revision}" -o json |
+    jq -e 'if (.items | length) == 1 then .items[0].spec.template.spec else empty end |
+      .restartPolicy = "Never" | .containers |= [.[0] |
+        {name, env, volumeMounts, securityContext, image: "curlimages/curl:8.11.1", command: ["sleep", "3600"]} |
+        .securityContext.runAsUser = 100] |
+      {apiVersion: "v1", kind: "Pod", metadata: {name: "upgrade-caller-copy", namespace: "assayd-run-default"}, spec: .}' |
+    kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s create -f - >/dev/null
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-run-default wait \
+    --for=condition=Ready pod/upgrade-caller-copy --timeout=120s >/dev/null
+}
+
+# Calls upgrade-called as docs/agent-contract.md tells an agent to, with only
+# the injected address and token directory. $1 is the credential: "own", "tool"
+# for the one it uses at its tools, "none", or "stdin". Prints the HTTP status,
+# or "answered" for a completed task of the called Agent.
+probe_090_call() {
+  local out code
+  # shellcheck disable=SC2016 # expanded in the Pod
+  out=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=20s -n assayd-run-default \
+    exec -i upgrade-caller-copy -- sh -c '
+      set -eu
+      set -- "$1" "${ASSAYD_AGENT_TOKEN_DIR}"/*
+      [ $# = 2 ] && [ -f "$2" ] || { echo "want one token in ${ASSAYD_AGENT_TOKEN_DIR}" >&2; exit 1; }
+      case "$1" in
+        own) token=$(cat "$2") ;;
+        tool) token=$(cat "${ASSAYD_TOOL_TOKEN_FILE}") ;;
+        stdin) token=$(cat) ;;
+        none) token= ;;
+      esac
+      [ "$1" = none ] || [ -n "${token}" ] || { echo "the $1 token is empty" >&2; exit 1; }
+      { [ -z "${token}" ] || printf "header = \"Authorization: Bearer %s\"\n" "${token}"; } |
+        curl --config - -sS --max-time 8 -w "\n%{http_code}" -H "Host: ${2##*/}" -H "A2A-Version: 1.0" \
+          -H "Content-Type: application/json" \
+          --data "{\"message\":{\"messageId\":\"call\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"call\"}]}}" \
+          "${ASSAYD_AGENT_GATEWAY_URL}/message:send"' -- "$1") || { echo transport-error; return 0; }
+  code="${out##*$'\n'}"
+  if [ "${code}" = 200 ]; then
+    code="200 without the called Agent's answer"
+    if jq -e '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == "upgrade-called" and
+      .task.artifacts[0].parts[0].text == "echo: call"' >/dev/null 2>&1 <<< "${out%$'\n'*}"; then code=answered; fi
+  fi
+  echo "${code}"
+}
+
+# assert_090_call <what> <expected> <credential>: waits for the route, but a call
+# that is answered before it is refused is a failure.
+assert_090_call() {
+  local out deadline=$(( SECONDS + 120 ))
+  while out=$(probe_090_call "$3" < /dev/null); [ "${out}" != "$2" ]; do
+    if [ "${out}" = answered ] || [ "${SECONDS}" -ge "${deadline}" ]; then
+      kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o yaml >&2 || true
+      die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents, got ${out}"
+    fi
+    sleep 2
+  done
+  log "    PASS: $1: $2"
+}
+
+# assert_090_call_now <what> <expected> <credential>: one call, once the route has
+# settled, because a refusal that comes only after a while is a failure.
+assert_090_call_now() {
+  local out
+  out=$(probe_090_call "$3")
+  [ "${out}" = "$2" ] || die "TEST 7 FAIL: $1: expected $2 at the called Agent's address for Agents, got ${out}"
+  log "    PASS: $1: $2"
+}
+
+# assert_090_minted_call <what> <expected> <audience, empty for the API server's>
+assert_090_minted_call() {
+  local token
+  token=$(mint_080_token assayd-run-default assayd-agent-upgrade-caller "$3")
+  assert_090_call_now "$1" "$2" stdin <<< "${token}"
+}
+
+# Prints "stripped" when the policy at the called Agent's address for Agents
+# checks a token and does not pass it on.
+get_090_token_forwarding() {
+  local name
+  name=$(UPGRADE_AGENT=upgrade-called; get_upgrade_agent_field '{.status.agentCallers.policyName}') || return 1
+  [ -n "${name}" ] || return 1
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get agentgatewaypolicy "${name}" -o json |
+    jq -er '.spec.traffic.jwtAuthentication | if . == null then empty elif .preserveToken then "forwarded" else "stripped" end'
+}
+
+# D1 to D3 on Agents that lived through the upgrade. The published echo image
+# cannot say whether it was sent a token, so that part of D1 is read from the
+# policy; test/e2e/agentcallers_test.go shows that none arrives.
+call_between_090_agents() {
+  local caller_digest called_digest called_workload
+  log "  having upgrade-caller call upgrade-called"
+  caller_digest=$(UPGRADE_AGENT=upgrade-caller; get_active_revision_digest)
+  called_digest=$(UPGRADE_AGENT=upgrade-called; get_active_revision_digest)
+  called_workload=$(UPGRADE_AGENT=upgrade-called; get_080_workload)
+  list_090_caller upgrade-other
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n default patch agent upgrade-caller --type=merge \
+    -p '{"spec":{"agents":[{"name":"upgrade-called"}]}}' >/dev/null
+  (UPGRADE_AGENT=upgrade-caller; wait_for_value new 240 get_090_new_revision "${caller_digest}") \
+    || die "TEST 7 FAIL: naming an Agent to call did not give upgrade-caller a Ready new revision"
+  (UPGRADE_AGENT=upgrade-called; wait_for_value 'Ready/True/apikey/True' 240 get_090_state) \
+    || die "TEST 7 FAIL: upgrade-called does not report AgentCallersApplied=True"
+  start_090_caller_copy
+
+  assert_090_call "an Agent that is not listed" 403 own
+  list_090_caller upgrade-caller
+  assert_090_call "the same Agent, once it is listed" answered own
+  [ "$(get_090_token_forwarding)" = stripped ] || die "TEST 7 FAIL: the policy does not keep the caller's token from the called Agent"
+  log "    PASS: the policy keeps the caller's token from the called Agent"
+  assert_090_call_now "its token for its tools" 401 tool < /dev/null
+  assert_090_call_now "no token" 401 none < /dev/null
+  # The first token shows that one minted here is good, so the audience is what
+  # the other two are refused for.
+  assert_090_minted_call "its token for that Agent, minted by the API server" answered upgrade-called.default.agents.assayd.internal
+  assert_090_minted_call "its token for another Agent" 401 upgrade-other.default.agents.assayd.internal
+  assert_090_minted_call "its token for the API server" 401 ""
+
+  local UPGRADE_AGENT=upgrade-called
+  assert_080_gateway_probe "after listing callers, following the" 401
+  [ "$(get_active_revision_digest)" = "${called_digest}" ] && [ -n "${called_workload}" ] && [ "$(get_080_workload)" = "${called_workload}" ] \
+    || die "TEST 7 FAIL: listing its callers changed upgrade-called's revision or Pods"
+  log "    PASS: listing its callers changed neither upgrade-called's revision nor its Pods"
+}
+
+# Design 37 D8. Two live Agents of v0.9.0, one that proves itself to its tools,
+# must not notice the upgrade; then they use both new fields.
+run_090_upgrade() {
+  local API_KEY SERVING_URL TOOLS_URL before UPGRADE_AGENT
+  local -a VALUES_ARGS
+  install_published_release "${CHART_090_DIR}" "${OPERATOR_090_DIGEST}"
+
+  log "  creating two API-key Agents, one with callerAuth"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - <<AGENTSEOF
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: upgrade-called
+spec:
+  runtime:
+    image: ${ECHO_RESPONDER_IMAGE}
+    env:
+      - name: AGENT_NAME
+        value: upgrade-called
+  expose:
+    a2a:
+      auth: apikey
+  tools:
+    - name: mcp
+      backendRef:
+        name: mcp-tools
+      allowedTools: [echo_text]
+---
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: upgrade-caller
+spec:
+  runtime:
+    image: ${ECHO_RESPONDER_IMAGE}
+    env:
+      - name: AGENT_NAME
+        value: upgrade-caller
+  expose:
+    a2a:
+      auth: apikey
+  tools:
+    - name: mcp
+      backendRef:
+        name: mcp-tools
+      allowedTools: [echo_text]
+      callerAuth: ServiceAccountToken
+AGENTSEOF
+  create_upgrade_api_key
+  assert_090_serving before
+  before=$(get_090_snapshot) || die "TEST 7 FAIL: no complete reading of both Agents before the upgrade"
+
+  log "  applying checkout CRDs server-side"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+  upgrade_to_head
+  assert_upgrade_values_unchanged
+  wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 7 FAIL: HEAD operator image not running after upgrade"
+  assert_090_serving after
+  assert_090_unchanged "after the upgrade" "${before}" get_090_snapshot
+
+  # HEAD has reconciled each Agent once it puts back a route that was deleted.
+  # Until then, "unchanged" could mean "not looked at yet".
+  for UPGRADE_AGENT in upgrade-called upgrade-caller; do repair_080_tool_route; done
+  assert_090_serving after-repair
+  assert_090_unchanged "after HEAD reconciled both" "$(without_tool_route_identity <<< "${before}")" get_090_snapshot_repaired
+  [ "$(get_090_caller_reports)" = none ] \
+    || die "TEST 7 FAIL: an Agent that lists no callers reports AgentCallersApplied or status.agentCallers"
+  log "    PASS: neither Agent reports AgentCallersApplied"
+
+  call_between_090_agents
+  VERIFIED_090=yes
 }
 
 # --- Main --------------------------------------------------------------------
@@ -1164,11 +1481,11 @@ helm show chart "${CHART_REPO}" --version "${CHART_OLD}" >/dev/null 2>&1 \
 helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
   || die "chart version ${CHART_SMOKE} not found in ${CHART_REPO}"
 
-# The focused lane omits the older upgrade cases, not either v0.8.0 path.
+# The focused lanes omit the other upgrade cases, not either v0.8.0 path.
 case "${UPGRADE_TESTS:-}" in
   '') ;;
-  6) log "UPGRADE_TESTS=6: running only TEST 6" ;;
-  *) die "UPGRADE_TESTS must be unset or 6" ;;
+  6|7) log "UPGRADE_TESTS=${UPGRADE_TESTS}: running only TEST ${UPGRADE_TESTS}" ;;
+  *) die "UPGRADE_TESTS must be unset, 6 or 7" ;;
 esac
 
 # Build the operator image ONCE at start, then load it into each cluster.
@@ -1754,12 +2071,17 @@ if $CLUSTER_3_CREATED && ! $CLUSTER_3_DELETED; then
   delete_kind_cluster "${CLUSTER_3}" "${KUBECONFIG_3}" CLUSTER_3_DELETED
 fi
 
-log "TEST 6: upgrade from ${CHART_080} with gateway and tool binding (#288)"
-
 # Source lib.sh for gateway install helpers
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=hack/lib.sh
 source "${SCRIPT_DIR}/lib.sh"
+
+log "building mcpserver image"
+MCPSERVER_IMAGE="mcpserver:test-${RUN_ID}"
+docker build -t "${MCPSERVER_IMAGE}" -f test/mcpserver/Dockerfile . >/dev/null
+
+if [ "${UPGRADE_TESTS:-6}" = 6 ]; then
+log "TEST 6: upgrade from ${CHART_080} with gateway and tool binding (#288)"
 
 # Pull once by the OCI digest in the v0.8.0 release notes. Both the CRD
 # comparison and the install use that same artifact, never a second tag lookup.
@@ -1767,10 +2089,6 @@ CHART_080_DIR="${TMPDIR_RUN}/080/assayd"
 helm pull "${CHART_REPO}@${CHART_080_DIGEST}" --untar --untardir "${TMPDIR_RUN}/080"
 assert_crds_only_add charts/assayd/crds "${CHART_080_DIR}/crds"
 log "    PASS: checkout CRDs only add to v0.8.0's"
-
-log "  building mcpserver image"
-MCPSERVER_IMAGE="mcpserver:test-${RUN_ID}"
-docker build -t "${MCPSERVER_IMAGE}" -f test/mcpserver/Dockerfile . >/dev/null
 
 # Each leg must return its post-upgrade verdict, not just finish Helm.
 VERIFIED_080_PATH=""
@@ -1789,6 +2107,29 @@ run_080_upgrade without
 [ "${VERIFIED_080_PATH}" = without ] || die "TEST 6 FAIL: no post-upgrade verification for the no-apply branch"
 log "  Without CRD apply: same result with the v0.8.0 CRDs"
 log "  TEST 6 PASS: both upgrades from v0.8.0 preserved the gated Agent and its tool policy"
+fi # TEST 6
+
+# =============================================================================
+# CLUSTER 6: TEST 7 (upgrade from 0.9.0, then calls between Agents, #382)
+# =============================================================================
+if [ "${UPGRADE_TESTS:-7}" = 7 ]; then
+if $CLUSTER_4_CREATED && ! $CLUSTER_4_DELETED; then
+  log "deleting ${CLUSTER_4} (TEST 6 is done)"
+  delete_kind_cluster "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_DELETED
+fi
+CLUSTER_4_CREATED=false
+CLUSTER_4_DELETED=false
+CLUSTER_4="assayd-upgrade-${RUN_ID}-6"
+KUBECONFIG_4="${TMPDIR_RUN}/kubeconfig-6"
+UPGRADE_TEST="TEST 7"
+log "TEST 7: upgrade from ${CHART_090} with two live Agents, then calls between them (#382)"
+CHART_090_DIR="${TMPDIR_RUN}/090/assayd"
+helm pull "${CHART_REPO}@${CHART_090_DIGEST}" --untar --untardir "${TMPDIR_RUN}/090"
+VERIFIED_090=""
+run_090_upgrade
+[ "${VERIFIED_090}" = yes ] || die "TEST 7 FAIL: no post-upgrade verification"
+log "  TEST 7 PASS: the upgrade from v0.9.0 changed nothing, and the called Agent then answered only the Agent it lists"
+fi # TEST 7
 
 # =============================================================================
 # Summary
@@ -1831,6 +2172,7 @@ echo "  - No pods from old ReplicaSet remain"
 echo "  - maxUnavailable 100% prevents upgrade stall (#229)"
 echo ""
 fi
+if [ "${UPGRADE_TESTS:-6}" = 6 ]; then
 echo "TEST 6: Upgrade from ${CHART_080} with gateway and gated Agent (clusters 4 and 5, #288)"
 echo "  - Installed v0.8.0 by OCI digest"
 echo "  - Gateway stack: Gateway API ${GWAPI_VERSION}, agentgateway ${AGW_VERSION}"
@@ -1842,6 +2184,17 @@ echo "  - The tool answered before and after, under a Gateway-level Override pol
 echo "  - After opting in: only the Agent's ServiceAccount token was admitted to its tool route"
 echo "  - Separate upgrade without CRD apply: same result with the v0.8.0 CRDs, which drop callerAuth"
 echo ""
+fi
+if [ "${UPGRADE_TESTS:-7}" = 7 ]; then
+echo "TEST 7: Upgrade from ${CHART_090} with two live Agents, one with callerAuth (cluster 6, #382)"
+echo "  - Installed v0.9.0 by OCI digest; applied the checkout CRDs, then Helm upgrade to HEAD"
+echo "  - Same revisions, Deployments, Pods, routes and policies, and no AgentCallersApplied"
+echo "  - HEAD repaired both Agents' deleted tool HTTPRoutes and changed nothing else"
+echo "  - With spec.agents and agentCallers set, from a copy of the caller's Pod: 403 while another Agent was listed, answered once it was listed"
+echo "  - The called Agent's policy does not pass the token on. That none arrives is shown by the e2e suite, not here"
+echo "  - Its token for its tools, for another Agent and for the API server, and no token: 401. API-key callers were still served"
+echo ""
+fi
 }
 
 # Source guard: when sourced for testing, only define functions; when run
