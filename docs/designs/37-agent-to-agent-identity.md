@@ -125,7 +125,7 @@ Design 32 §7's limits hold here too: a bearer token over plain HTTP that works 
 | D1, D10 | `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` (`test/e2e`) |
 | D2 to D6, D9 | `TestAnAgentIsCalledOnlyByTheAgentsItLists` (`test/e2e`). An expired token is in `TestAnOptedInAgentIsTheOnlyCallerOfItsTools`, which already waits for one |
 | D7 | `TestAnOptedInAgentSurvivesATokenKeyChange` (`test/e2e`). It restarts the node, and so the operator, so the re-read by itself is a unit test: `TestToolCallerKeyReaderReadsAgainOnItsInterval` |
-| D8 | TEST 7 of `hack/upgrade-test.sh`, from v0.9.0. The caller's own Pod makes the call with its mounted token, and the called Agent says that it was sent none. TEST 6 upgrades without the new CRDs, which drop both fields |
+| D8 | TEST 7 of `hack/upgrade-test.sh`, from v0.9.0. The caller's own Pod makes the call with its mounted token, and the called Agent says that it was sent none. TEST 6, from v0.8.0, leaves the older CRDs in place and shows that they drop both new fields |
 | D11 | `agentcallers_test.go`, `agentcallers_admission_test.go` and `agentcalls_test.go` (`test/envtest`) |
 
 `TestWhatTheAgentsAddressAnswersAtItsEdges` (`test/e2e`) measures what §3, §4 and §7 say outside those rows, and `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` has a version that its gate holds make a call.

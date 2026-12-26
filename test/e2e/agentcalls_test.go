@@ -101,8 +101,8 @@ func TestAnAgentCallsAnotherWithOnlyWhatIsInjected(t *testing.T) {
 	})
 
 	t.Run("a version that is still held by its gate calls with the same rights", func(t *testing.T) {
-		// Its answers fail the suite, so it is never promoted. An eval that has it
-		// call the other Agent gets a real answer (design 37 §7).
+		// Its answers fail the suite, so it is never promoted. The test makes it
+		// call, not an eval, and it gets a real answer (design 37 §7).
 		applyGateSuite(t, ctx, held+"-suite")
 		a := gatedAgent(held, img, held+"-suite", corev1.EnvVar{Name: "ANSWER_PREFIX", Value: "held: "})
 		a.Spec.Agents = []assaydv1alpha1.CalledAgent{{Name: called}}

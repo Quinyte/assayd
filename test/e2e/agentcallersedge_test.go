@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -81,11 +82,12 @@ func TestWhatTheAgentsAddressAnswersAtItsEdges(t *testing.T) {
 
 	t.Run("the gateway's log names a refused caller and carries no token", func(t *testing.T) {
 		credential := token(removed)
+		since := time.Now().Add(-2 * time.Second)
 		f.agentAnswers(t, ctx, host, credential, 403, "a caller that is not on the list")
 		account := controller.ToolCallerAccountName(removed)
 		var log string
 		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
-			log = f.gatewayLog(t, ctx)
+			log = f.gatewayLog(t, ctx, since)
 			if refusalNaming(log, host, account) != "" {
 				break
 			}
@@ -94,10 +96,10 @@ func TestWhatTheAgentsAddressAnswersAtItsEdges(t *testing.T) {
 		if line == "" {
 			t.Errorf("no line of the gateway's log has the 403 at %s and names %s", host, account)
 		}
-		t.Logf("the gateway's log of the refusal: %s", line)
 		if parts := strings.Split(credential, "."); strings.Contains(log, parts[len(parts)-1]) || strings.Contains(log, parts[1]) {
-			t.Error("the gateway's log carries the caller's token")
+			t.Fatal("the gateway's log carries the caller's token, so no line of it is printed here")
 		}
+		t.Logf("the gateway's log of the refusal: %s", line)
 	})
 
 	t.Run("there is nothing at the address of an Agent that is not up", func(t *testing.T) {
@@ -107,6 +109,8 @@ func TestWhatTheAgentsAddressAnswersAtItsEdges(t *testing.T) {
 		repository, _, _ := strings.Cut(img, "@")
 		neverUp := calledAgentWith("a2anever", repository+"@sha256:"+strings.Repeat("0", 64), kept)
 		createAgent(t, ctx, neverUp)
+		// Every Agent starts out Pending and without a route, so first see it fail.
+		waitImageRefused(t, ctx, f.runNS, neverUp.Name)
 		waitForReason(t, ctx, neverUp.Name, assaydv1alpha1.CondAgentCallersApplied, controller.ReasonAgentCallersPending, time.Minute)
 		never := f.agentsHost(neverUp.Name)
 		noAgentsRoute(t, ctx, f.runNS, neverUp.Name)
@@ -146,8 +150,9 @@ func TestWhatTheAgentsAddressAnswersAtItsEdges(t *testing.T) {
 	t.Run("an Agent made again under its name is the same caller", func(t *testing.T) {
 		account := func() types.UID {
 			sa := &corev1.ServiceAccount{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: f.runNS, Name: controller.ToolCallerAccountName(kept)}, sa); err != nil {
-				return ""
+			err := k8s.Get(ctx, client.ObjectKey{Namespace: f.runNS, Name: controller.ToolCallerAccountName(kept)}, sa)
+			if err != nil && !apierrors.IsNotFound(err) {
+				t.Fatalf("read %s's ServiceAccount: %v", kept, err)
 			}
 			return sa.UID
 		}
@@ -177,6 +182,29 @@ func TestWhatTheAgentsAddressAnswersAtItsEdges(t *testing.T) {
 	})
 }
 
+// waitImageRefused waits until the node has failed to pull the Agent's image.
+func waitImageRefused(t *testing.T, ctx context.Context, ns, agent string) {
+	t.Helper()
+	var last string
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
+		var pods corev1.PodList
+		if err := k8s.List(ctx, &pods, client.InNamespace(ns), client.MatchingLabels{controller.LabelAgent: agent}); err != nil {
+			last = err.Error()
+			continue
+		}
+		for _, p := range pods.Items {
+			for _, c := range p.Status.ContainerStatuses {
+				if w := c.State.Waiting; w != nil {
+					if last = w.Reason; last == "ErrImagePull" || last == "ImagePullBackOff" {
+						return
+					}
+				}
+			}
+		}
+	}
+	t.Fatalf("no Pod of %s failed to pull its image: %q", agent, last)
+}
+
 // noAgentsRoute fails when the Agent has a route for other Agents. A 404 alone
 // could be a route that the proxy has not read yet.
 func noAgentsRoute(t *testing.T, ctx context.Context, ns, agent string) {
@@ -192,8 +220,9 @@ func noAgentsRoute(t *testing.T, ctx context.Context, ns, agent string) {
 	}
 }
 
-// gatewayLog is the log of every Pod of the test Gateway.
-func (f *toolCallers) gatewayLog(t *testing.T, ctx context.Context) string {
+// gatewayLog is the log since then of every Pod of the test Gateway. A cluster
+// that ran this test before has the same names in older lines.
+func (f *toolCallers) gatewayLog(t *testing.T, ctx context.Context, since time.Time) string {
 	t.Helper()
 	var pods corev1.PodList
 	if err := k8s.List(ctx, &pods, client.InNamespace(f.gwNS), client.MatchingLabels{"gateway.networking.k8s.io/gateway-name": f.gwName}); err != nil || len(pods.Items) == 0 {
@@ -201,7 +230,7 @@ func (f *toolCallers) gatewayLog(t *testing.T, ctx context.Context) string {
 	}
 	var all strings.Builder
 	for _, p := range pods.Items {
-		raw, err := f.clients.CoreV1().Pods(f.gwNS).GetLogs(p.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+		raw, err := f.clients.CoreV1().Pods(f.gwNS).GetLogs(p.Name, &corev1.PodLogOptions{SinceTime: &metav1.Time{Time: since}}).DoRaw(ctx)
 		if err != nil {
 			t.Fatalf("read the log of %s: %v", p.Name, err)
 		}

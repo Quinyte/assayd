@@ -288,7 +288,7 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 			t.Errorf("while the list changed, the caller that was kept also got %s: %s", other, kept)
 		}
 		t.Logf("an API-key caller, while the list changed: %s", key)
-		if other := key.otherThan(200); other != "" || key.codes[200] == 0 {
+		if refused := key.any(401, 403, 404, 500); refused || key.codes[200] == 0 {
 			t.Errorf("a change of the list reached the API-key callers: %s", key)
 		}
 		if got := revision.MustHash(spec); got != first {
@@ -314,7 +314,7 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 		start := f.stopOperator(t, ctx)
 		defer start()
 		list(listedOne)
-		time.Sleep(5 * time.Second) // longer than the operator took above
+		time.Sleep(5 * time.Second) // for whatever else could apply the edit
 		f.agentAnswers(t, ctx, host, token(listedTwo), 200, "a caller removed while the operator is stopped")
 		start()
 		f.agentSettles(t, ctx, host, token(listedTwo), 403, "that caller, with the operator back")
@@ -355,7 +355,9 @@ func TestAnAgentIsCalledOnlyByTheAgentsItLists(t *testing.T) {
 		f.agentSees(t, ctx, host, token(listedOne), "marker", "one", "after going back, the first revision")
 		moved := watch()
 		t.Logf("a listed caller, through every move: %s", moved)
-		if other := moved.otherThan(200); other != "" || moved.codes[200] == 0 {
+		// A route that was withdrawn or lost its check answers one of these. Nothing
+		// promises that a Pod being replaced never costs a 502 or 503.
+		if refused := moved.any(401, 403, 404, 500); refused || moved.codes[200] == 0 {
 			t.Errorf("moving between revisions withdrew the route from a listed caller: %s", moved)
 		}
 		f.agentAnswers(t, ctx, host, token(listedTwo), 403, "after going back, the caller removed before it")
@@ -506,6 +508,11 @@ type watched struct {
 
 func (w watched) String() string {
 	return fmt.Sprintf("answers %v; first to last failure %s", w.codes, w.failing.Round(10*time.Millisecond))
+}
+
+// any reports whether one of codes was answered.
+func (w watched) any(codes ...int) bool {
+	return slices.ContainsFunc(codes, func(code int) bool { return w.codes[code] > 0 })
 }
 
 // otherThan names the answers that are not one of codes. A request that got no

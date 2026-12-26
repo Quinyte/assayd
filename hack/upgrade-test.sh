@@ -523,6 +523,12 @@ get_running_operator() {
       if length == 1 then .[0] else empty end'
 }
 
+# Every operator Pod counts, so that one that is still shutting down does too.
+count_operator_pods() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n assayd-system --request-timeout=10s get pods \
+    -l app.kubernetes.io/name=assayd,app.kubernetes.io/component=agent-operator -o json | jq -er '.items | length'
+}
+
 get_operator_image() {
   get_running_operator | jq -er '.spec.containers[] | select(.name == "operator") | .image'
 }
@@ -1473,6 +1479,8 @@ put_090_operator_back() {
   helm --kubeconfig "${ACTIVE_KUBECONFIG}" rollback assayd 1 --wait --timeout 5m >/dev/null
   wait_for_value "ghcr.io/quinyte/assayd-operator@${OPERATOR_090_DIGEST}" 60 get_operator_image \
     || die "TEST 7 FAIL: the v0.9.0 operator is not running after the rollback"
+  # The other operator could still act on the edit below.
+  wait_for_value 1 120 count_operator_pods || die "TEST 7 FAIL: more than one operator Pod after the rollback"
   list_090_caller upgrade-other
   wait_090_observed
   assert_090_call_now "with the v0.9.0 operator back, a caller that is no longer listed" answered own < /dev/null
