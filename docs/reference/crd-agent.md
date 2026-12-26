@@ -161,7 +161,8 @@ The called Agent decides: it refuses this one until its own
 spec.expose.a2a.agentCallers names it. Nothing reports that the two lists
 disagree. A call then gets 403, or 404 when that Agent has no list.
 
-With the gateway disabled this has no effect on the Pods.<br/>
+With the gateway disabled the Pods get no token and no address. Setting or
+changing the list still makes a new revision.<br/>
         </td>
         <td>false</td>
       </tr><tr>

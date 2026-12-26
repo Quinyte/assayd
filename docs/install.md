@@ -998,7 +998,7 @@ kubectl -n "${NS:?}" get agent "${CALLED:?}" \
 
 The calling Agent then runs as its own ServiceAccount, `assayd-agent-<name>`, as with `callerAuth`. Image pull secrets attached to `default` do not apply to it.
 
-**Remove both fields before going back to v0.9.0.** Its operator would leave the second address in place with its last list, and never clean it up.
+**Before going back to v0.9.0, remove both fields and wait until each called Agent's `status.agentCallers` is empty.** v0.9.0's operator would leave the second address in place with its last list, and never clean it up.
 
 ### What it does not do
 

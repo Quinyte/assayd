@@ -379,8 +379,9 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // Designs 32 and 37: an Agent whose tool binding sets callerAuth, or that sets
 // spec.agents, runs as a ServiceAccount of its own in its run namespace. RBAC
 // cannot bound a dynamic name, so the verbs are cluster-wide; the code creates
-// only assayd-agent-<name> and deletes only one that carries the Agent's UID. Never `update`, and never
-// `serviceaccounts/token`: the operator does not hold an Agent's token.
+// only assayd-agent-<name> and deletes only one that carries the Agent's UID.
+// Never `update`, and never `serviceaccounts/token`: the operator does not hold
+// an Agent's token.
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;create;delete
 // The cluster's token issuer and public keys, for the policy that checks those
 // tokens (design 32).

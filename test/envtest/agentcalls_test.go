@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -153,5 +154,12 @@ func TestAForeignAccountStopsAnAgentThatCallsOthers(t *testing.T) {
 	c := condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, controller.CondReasonToolCallerAccountNotOwned)
 	if !strings.Contains(c.Message, foreign.Name) {
 		t.Errorf("message %q does not name the ServiceAccount", c.Message)
+	}
+	var made appsv1.DeploymentList
+	if err := k8s.List(ctx, &made, client.InNamespace(runNS(a.Namespace))); err != nil {
+		t.Fatal(err)
+	}
+	if len(made.Items) != 1 || made.Items[0].Spec.Template.Spec.ServiceAccountName != "default" {
+		t.Errorf("want only the first revision's Deployment, under the default ServiceAccount: %d Deployments", len(made.Items))
 	}
 }

@@ -298,7 +298,7 @@ kubectl -n "${NS:?}" get agent "${AGENT:?}" \
 
 | What the calling agent gets | Likely cause |
 |---|---|
-| No `ASSAYD_AGENT_TOKEN_DIR` | The revision that serves has no `spec.agents`, the chart has `gateway.enabled: false`, or the API server has the older Agent CRD and dropped the field. |
+| No `ASSAYD_AGENT_TOKEN_DIR` | The revision that serves has no `spec.agents`, the chart has `gateway.enabled: false`, or the API server has the older Agent CRD and dropped the field. Or no host in the list fits in 253 characters, as in the next row. |
 | The directory has no file for the Agent | It is not in `spec.agents`, or its host is longer than 253 characters. The called Agent's `AgentCallersApplied` then reads `AgentCallersHostnameTooLong`, if it has a list. |
 | `401` | No token, an expired one, or one for another host. The agent must read the file for each request, and send the file's name as the `Host`. An agent token also gets `401` at the called Agent's API-key address. |
 | `403` | The called Agent does not list this one in `spec.expose.a2a.agentCallers`. |
