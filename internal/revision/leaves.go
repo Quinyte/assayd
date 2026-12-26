@@ -257,13 +257,14 @@ var specLeafClass = map[string]leafClass{
 	"spec.LLM.Fallback.Bedrock.Guardrail":                                    mints,
 	"spec.LLM.Fallback.Custom.Host":                                          mints,
 	"spec.LLM.Fallback.Custom.Port":                                          mints,
-	"spec.LLM.Fallback.Custom.PathPrefix":                                    mints, // A16, and r7 BLOCKER 2
-	"spec.Budget.TokensPerDay":                                               mints, // A25
-	"spec.Budget.USDPerDay":                                                  mints, // A25 — survived until r7
-	"spec.Budget.TaskTimeout.Duration":                                       mints, // A25 — survived until r7
-	"spec.Budget.MaxHops":                                                    mints, // A25 — survived until r7
-	"spec.Expose.A2A.Visibility":                                             mints, // A25
-	"spec.Expose.A2A.Auth":                                                   mints, // A25 — survived until r7
+	"spec.LLM.Fallback.Custom.PathPrefix":                                    mints,   // A16, and r7 BLOCKER 2
+	"spec.Budget.TokensPerDay":                                               mints,   // A25
+	"spec.Budget.USDPerDay":                                                  mints,   // A25 — survived until r7
+	"spec.Budget.TaskTimeout.Duration":                                       mints,   // A25 — survived until r7
+	"spec.Budget.MaxHops":                                                    mints,   // A25 — survived until r7
+	"spec.Expose.A2A.Visibility":                                             mints,   // A25
+	"spec.Expose.A2A.Auth":                                                   mints,   // A25 — survived until r7
+	"spec.Expose.A2A.AgentCallers[].Name":                                    inPlace, // design 37: follows the current spec, like the -auth policy
 
 	// Policy: how much, how fast, who may call, or pure wiring.
 	"spec.Runtime.Replicas":                   inPlace,

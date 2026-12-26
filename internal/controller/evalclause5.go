@@ -124,6 +124,8 @@ func readErrorClass(err error) string {
 		return "Unauthorized"
 	case meta.IsNoMatchError(err):
 		return "the kind is not served"
+	case apierrors.IsConflict(err):
+		return "a conflict with another write"
 	case apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || errors.Is(err, context.DeadlineExceeded):
 		return "a timeout"
 	case apierrors.IsTooManyRequests(err):

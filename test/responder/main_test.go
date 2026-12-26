@@ -179,6 +179,36 @@ func TestItCompletesASendMessageTask(t *testing.T) {
 	}
 }
 
+// The e2e reads this to say whether the gateway passed a caller's token on.
+func TestTheAnswerSaysWhetherACredentialArrived(t *testing.T) {
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+	for credential, want := range map[string]string{"": "false", "Bearer x": "true"} {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/message:send",
+			strings.NewReader(`{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("A2A-Version", a2aVersion)
+		if credential != "" {
+			req.Header.Set("Authorization", credential)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out sendMessageResponse
+		err = json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		if err != nil || out.Task == nil {
+			t.Fatalf("not an answered task: %v %+v", err, out)
+		}
+		if got := out.Task.Metadata["authorization"]; got != want {
+			t.Errorf("Authorization %q reported as %q, want %q", credential, got, want)
+		}
+	}
+}
+
 // The two knobs design 16 §1.1 asks of this fixture: ANSWER_PREFIX changes
 // what the answer opens with, so a revision can fail an EvalSuite that expects
 // "echo: ", and ANSWER_MARKER rides in the task's metadata, so two revisions

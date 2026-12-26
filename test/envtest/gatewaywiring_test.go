@@ -633,8 +633,9 @@ func selectsAgentLabelled(selector string) bool {
 // that observes the watch would still pass, because the policies they plant
 // carry the label.
 //
-// Measure both controller sources on the wire: the auth watch selects
-// assayd.dev/agent; the tool conflict watch is unfiltered but restricted to
+// Measure every controller source on the wire: the auth watch selects
+// assayd.dev/agent; the watch for policies other people put in a run namespace
+// selects the rest; the tool conflict watch is unfiltered but restricted to
 // the single configured Gateway namespace. Live checks use a separate client.
 func TestThePolicyWatchIsRegisteredOnTheFilteredGatewayCache(t *testing.T) {
 	rec := &policyCollectionReads{}
@@ -654,7 +655,7 @@ func TestThePolicyWatchIsRegisteredOnTheFilteredGatewayCache(t *testing.T) {
 	eventually(t, "the Agent to be reconciled", func() bool { return reads.count(key) > 0 })
 
 	seen := rec.all()
-	authWatches, toolWatches := 0, 0
+	authWatches, toolWatches, unlabelledWatches := 0, 0, 0
 	for _, r := range seen {
 		switch {
 		case selectsAgentLabelled(r.labelSelector):
@@ -665,12 +666,18 @@ func TestThePolicyWatchIsRegisteredOnTheFilteredGatewayCache(t *testing.T) {
 			if r.watch {
 				toolWatches++
 			}
+		case r.labelSelector == "!"+controller.LabelAgent:
+			// Design 37: the policies this operator did not write.
+			if r.watch {
+				unlabelledWatches++
+			}
 		default:
-			t.Errorf("an AgentgatewayPolicy collection read is neither Agent-label filtered nor scoped to the tool Gateway namespace: %s", r.url)
+			t.Errorf("an AgentgatewayPolicy collection read is neither filtered on the Agent label nor scoped to the tool Gateway namespace: %s", r.url)
 		}
 	}
-	if authWatches == 0 || toolWatches == 0 {
-		t.Fatalf("expected both policy watch scopes: got %d Agent-label watches and %d Gateway-namespace watches", authWatches, toolWatches)
+	if authWatches == 0 || toolWatches == 0 || unlabelledWatches == 0 {
+		t.Fatalf("expected all three policy watch scopes: got %d Agent-label watches, %d Gateway-namespace watches and %d of policies without the label",
+			authWatches, toolWatches, unlabelledWatches)
 	}
 }
 

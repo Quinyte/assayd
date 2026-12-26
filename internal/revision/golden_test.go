@@ -99,9 +99,10 @@ func goldenSpec() assaydv1alpha1.AgentSpec {
 			TokensPerDay: &tokens, USDPerDay: &usd,
 			TaskTimeout: &metav1.Duration{Duration: 90 * time.Second}, MaxHops: &hops,
 		},
-		Gates:  []assaydv1alpha1.GateRef{{EvalSuiteRef: "pa-regression"}},
-		Loop:   &assaydv1alpha1.LoopSpec{AllowReentry: true, MaxVisits: 2},
-		Expose: &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: "oauth"}},
+		Gates: []assaydv1alpha1.GateRef{{EvalSuiteRef: "pa-regression"}},
+		Loop:  &assaydv1alpha1.LoopSpec{AllowReentry: true, MaxVisits: 2},
+		Expose: &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Visibility: "org", Auth: "oauth",
+			AgentCallers: []assaydv1alpha1.AgentCaller{{Name: "orders"}}}},
 		// Set so a change to how this leaf encodes would move a golden digest —
 		// and, because it is policy surface, the digest must NOT move for it. The
 		// two golden constants below are what prove that.

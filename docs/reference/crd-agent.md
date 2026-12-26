@@ -35,7 +35,7 @@ that field's text, not here.
 
 **The field tables do NOT list every validation rule. [Every validation rule](#every-validation-rule)
 does.** The tool that renders the tables emits a `Validations` row for object-typed fields only —
-never for an array item's schema, and never for the root — so of this CRD's 33 rules on 12 schema
+never for an array item's schema, and never for the root — so of this CRD's 36 rules on 12 schema
 nodes the tables carry 9 nodes' worth. A field with no `Validations` row in a table is therefore
 NOT a field with no rules. The complete list is read out of the CRD itself and its presence on this
 page is checked before the page is written.
@@ -105,7 +105,7 @@ These are TRANSITION rules (optionalOldSelf=true) that allow legacy Agents store
 before the rule was added to continue working. The spec.loop rule is on the Loop
 field itself to avoid CEL's __loop__ escape issues with oldSelf.value().<br/>
           <br/>
-            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().knowledge)): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().llm)): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li></ul>
+            <i>Validations</i>:<ul><li>has(self.runtime) != has(self.external): set exactly one of spec.runtime (an agent this cluster runs) or spec.external (an agent running elsewhere)</li><li>!has(self.budget): spec.budget is not enforced yet: no gateway rate limit and no spend backstop exist (ADR-0030 step 1). Remove spec.budget; it is accepted again when design 03&#39;s -ratelimit and design 04&#39;s spend aggregation ship.</li><li>!has(self.knowledge) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().knowledge)): spec.knowledge is not enforced yet: design 01&#39;s KnowledgeGraph binding does not exist. Remove spec.knowledge.</li><li>!has(self.llm) || (oldSelf.hasValue() &amp;&amp; has(oldSelf.value().llm)): spec.llm is not enforced yet: design 20&#39;s model routing and design 03&#39;s egress policy do not exist. Remove spec.llm.</li><li>!has(self.external) || !has(self.expose) || !has(self.expose.a2a) || !has(self.expose.a2a.agentCallers): spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect</li></ul>
         </td>
         <td>true</td>
       </tr><tr>
@@ -442,7 +442,7 @@ An upgraded install enforces this only once this CRD is applied: the chart
 ships the CRD under crds/, which helm upgrade never updates, so until then
 auth still defaults to oauth and apikey is refused.<br/>
           <br/>
-            <i>Validations</i>:<ul><li>has(self.auth): spec.expose.a2a.auth is required and has no default: set apikey (keys in the group named for this namespace), none (an unauthenticated route), or oauth (not compilable until design 06 ships)</li></ul>
+            <i>Validations</i>:<ul><li>has(self.auth): spec.expose.a2a.auth is required and has no default: set apikey (keys in the group named for this namespace), none (an unauthenticated route), or oauth (not compilable until design 06 ships)</li><li>!has(self.agentCallers) || (has(self.auth) &amp;&amp; self.auth == &#39;apikey&#39;): spec.expose.a2a.agentCallers requires auth: apikey: with auth: none anyone who reaches the gateway already gets through, so the list would admit nobody new and refuse nobody</li></ul>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -476,6 +476,27 @@ auth still defaults to oauth and apikey is refused.
         </tr>
     </thead>
     <tbody><tr>
+        <td><b><a href="#agentspecexposea2aagentcallersindex">agentCallers</a></b></td>
+        <td>[]object</td>
+        <td>
+          AgentCallers are the Agents, in this Agent's namespace, that may call it
+with their own ServiceAccount token (design 37). It needs auth: apikey.
+
+They call another address, `<name>.<namespace>.agents.<suffix>`, where the
+gateway admits only a token made out to that address by one of the listed
+Agents. This Agent's own address, its API keys and its policy stay as they
+are, and a listed Agent that also holds an API key can still use that one.
+
+The list follows the current spec. It belongs to no revision: an edit
+takes effect without one, and a rollback does not restore a removed
+caller. Adding or removing a caller briefly interrupts all of this Agent's
+calling Agents, because the route is withdrawn before its policy changes.
+It never affects API-key callers.
+
+AgentCallersApplied reports whether the list is in force.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b>auth</b></td>
         <td>enum</td>
         <td>
@@ -512,6 +533,37 @@ chose it: removing a default migrates nothing.<br/>
             <i>Default</i>: cluster<br/>
         </td>
         <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
+
+#### Agent.spec.expose.a2a.agentCallers[index]
+<sup><sup>[↩ Parent](#agentspecexposea2a)</sup></sup>
+
+
+
+AgentCaller names one Agent that may call this one (design 37). It is an
+object so that a namespace can be added later.
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.spec.expose.a2a.agentCallers[index]. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>name</b></td>
+        <td>string</td>
+        <td>
+          Name is the calling Agent's name, in this Agent's namespace. Nothing checks
+that it exists: an Agent created under this name later may call too.<br/>
+        </td>
+        <td>true</td>
       </tr></tbody>
 </table>
 </div>
@@ -2443,6 +2495,15 @@ column needs to be readable; the decision moved to these.<br/>
         </td>
         <td>false</td>
       </tr><tr>
+        <td><b><a href="#agentstatusagentcallers">agentCallers</a></b></td>
+        <td>object</td>
+        <td>
+          AgentCallers is the record of the route and the policy that let other
+Agents call this one (design 37). It is written before that route forwards
+anything, and stays until both are gone.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
         <td><b><a href="#agentstatusauth">auth</a></b></td>
         <td>object</td>
         <td>
@@ -2641,6 +2702,66 @@ It is used for cleanup after gateway.namespace changes and to refuse
 publication when the read-back lacks coordinates.
 
 It is the record of the binding without a hostPrefix (design 35).<br/>
+        </td>
+        <td>false</td>
+      </tr></tbody>
+</table>
+</div>
+
+
+#### Agent.status.agentCallers
+<sup><sup>[↩ Parent](#agentstatus)</sup></sup>
+
+
+
+AgentCallers is the record of the route and the policy that let other
+Agents call this one (design 37). It is written before that route forwards
+anything, and stays until both are gone.
+
+<div class="ref-table" role="region" tabindex="0" aria-label="Fields of Agent.status.agentCallers. Scroll or use the arrow keys to pan.">
+<table>
+    <thead>
+        <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Description</th>
+            <th>Required</th>
+        </tr>
+    </thead>
+    <tbody><tr>
+        <td><b>policyName</b></td>
+        <td>string</td>
+        <td>
+          PolicyName is the AgentgatewayPolicy's name.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policySpecChecksum</b></td>
+        <td>string</td>
+        <td>
+          PolicySpecChecksum is the SHA-256 of the policy's spec: the listed Agents
+and the cluster's token keys.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>policyUID</b></td>
+        <td>string</td>
+        <td>
+          PolicyUID is the AgentgatewayPolicy's UID.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeName</b></td>
+        <td>string</td>
+        <td>
+          RouteName is the HTTPRoute's name.<br/>
+        </td>
+        <td>false</td>
+      </tr><tr>
+        <td><b>routeUID</b></td>
+        <td>string</td>
+        <td>
+          RouteUID is the HTTPRoute's UID.<br/>
         </td>
         <td>false</td>
       </tr></tbody>
@@ -3867,7 +3988,7 @@ It is the record of the binding without a hostPrefix (design 35).
 
 ## Every validation rule
 
-All 33 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
+All 36 `x-kubernetes-validations` rules in the CRD, on all 12 schema nodes that carry any.
 
 **This section, and not the field tables above, is the complete list.** The tables carry a
 `Validations` row for object-typed fields only: an ARRAY ITEM schema's rules and the root
@@ -3891,6 +4012,12 @@ oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')
 ```
 
 > Agent name must be a DNS-1035 label (lowercase, starts with letter, ends alphanumeric)
+
+```cel
+!has(self.spec.expose) || !has(self.spec.expose.a2a) || !has(self.spec.expose.a2a.agentCallers) || self.spec.expose.a2a.agentCallers.all(c, c.name != self.metadata.name)
+```
+
+> spec.expose.a2a.agentCallers names other Agents: an Agent may not list itself
 
 ### Rules on `Agent.spec`
 
@@ -3919,6 +4046,12 @@ has(self.runtime) != has(self.external)
 ```
 
 > spec.llm is not enforced yet: design 20's model routing and design 03's egress policy do not exist. Remove spec.llm.
+
+```cel
+!has(self.external) || !has(self.expose) || !has(self.expose.a2a) || !has(self.expose.a2a.agentCallers)
+```
+
+> spec.expose.a2a.agentCallers cannot be set with spec.external: an external agent has no route here for the list to protect
 
 ### Rules on `Agent.spec.gates`
 
@@ -4009,6 +4142,12 @@ has(self.auth)
 ```
 
 > spec.expose.a2a.auth is required and has no default: set apikey (keys in the group named for this namespace), none (an unauthenticated route), or oauth (not compilable until design 06 ships)
+
+```cel
+!has(self.agentCallers) || (has(self.auth) && self.auth == 'apikey')
+```
+
+> spec.expose.a2a.agentCallers requires auth: apikey: with auth: none anyone who reaches the gateway already gets through, so the list would admit nobody new and refuse nobody
 
 ### Rules on `Agent.spec.llm.egressAllowlist[index]`
 

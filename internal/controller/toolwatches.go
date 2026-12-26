@@ -5,10 +5,14 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,7 +29,8 @@ import (
 // Design 30 §Watches: tool policy watches.
 //
 // Four watches, and design 32's key reader, enqueue Agents whose tool policy may
-// need to change:
+// need to change. (c), (d) and (e) also enqueue every Agent with a caller list or
+// a route published for one, and (f) is theirs alone (design 37):
 // (a) AgentgatewayBackends in the Gateway namespace → Agents whose active binding
 //     names the Backend, or whose status.toolPolicy.backendName names it.
 // (b) ConfigMap/<operator-ns>/assayd-tool-attestation → every Agent with a tool
@@ -36,6 +41,9 @@ import (
 //     live conflict detection (design 30's "Limiter override detection").
 // (e) the cluster's token issuer and keys → every Agent with a tool binding or a
 //     published tool route (design 32).
+// (f) AgentgatewayPolicies anywhere without the Agent label → the Agents with a
+//     caller list whose run namespace holds it, because one that targets the
+//     agents route can remove its check.
 //
 // Watch (d) is DISTINCT from gatewaywiring.go's policy watch, which filters to
 // Agent-labelled policies and maps by those labels. A foreign limiter policy —
@@ -176,6 +184,33 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		return nil, err
 	}
 
+	// (f) Metadata only, because the reconcile reads the policies live. The
+	// policies this operator writes carry the label and are watched already, for
+	// the Agent they name. One that somebody labels for another Agent wakes only
+	// that Agent, so the Agent whose route it targets finds it on its next pass.
+	unlabelled, err := labels.NewRequirement(LabelAgent, selection.DoesNotExist, nil)
+	if err != nil {
+		return nil, err
+	}
+	foreignOpts := cache.Options{
+		HTTPClient: mgr.GetHTTPClient(),
+		Scheme:     mgr.GetScheme(),
+		Mapper:     mgr.GetRESTMapper(),
+		ByObject: map[client.Object]cache.ByObject{
+			foreignPolicyWatchObject(): {
+				Label:     labels.NewSelector().Add(*unlabelled),
+				Transform: stripKeySetMetadata,
+			},
+		},
+	}
+	foreignCache, err := cache.New(mgr.GetConfig(), foreignOpts)
+	if err != nil {
+		return nil, err
+	}
+	if err := mgr.Add(foreignCache); err != nil {
+		return nil, err
+	}
+
 	sources := []source.Source{
 		// (a) Backend changes → Agents that name the Backend
 		source.Kind[client.Object](backendCache, NewAgentgatewayBackend(),
@@ -189,6 +224,9 @@ func (r *AgentReconciler) toolSources(mgr ctrl.Manager) ([]source.Source, error)
 		// (d) Policy changes → Agents with published tool routes or active bindings
 		source.Kind[client.Object](policyCache, NewAgentgatewayPolicy(),
 			handler.EnqueueRequestsFromMapFunc(r.foreignPolicyToAgents)),
+		// (f) Policy changes in a run namespace → its Agents with a caller list
+		source.Kind[client.Object](foreignCache, foreignPolicyWatchObject(),
+			handler.EnqueueRequestsFromMapFunc(r.runNamespacePolicyToAgents)),
 	}
 	// (e) Token issuer or key changes → all Agents with tool bindings (design 32)
 	if keys, ok := r.ToolCallerKeys.(interface {
@@ -232,7 +270,8 @@ func (r *AgentReconciler) attestationToAgents(ctx context.Context, cm *corev1.Co
 	return r.toolAgents(ctx, "attestation change")
 }
 
-// toolAgents lists the Agents with a tool binding or a published tool route.
+// toolAgents lists the Agents with a tool binding, a caller list, or a route
+// published for either.
 func (r *AgentReconciler) toolAgents(ctx context.Context, why string) []reconcile.Request {
 	var agents assaydv1alpha1.AgentList
 	if err := r.List(ctx, &agents); err != nil {
@@ -243,8 +282,7 @@ func (r *AgentReconciler) toolAgents(ctx context.Context, why string) []reconcil
 	out := make([]reconcile.Request, 0)
 	for i := range agents.Items {
 		a := &agents.Items[i]
-		// Enqueue if has tool binding or published tool policy
-		if usesToolGateway(a) {
+		if usesToolGateway(a) || usesAgentCallers(a) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 		}
 	}
@@ -281,24 +319,38 @@ func (r *AgentReconciler) foreignPolicyToAgents(ctx context.Context, o client.Ob
 	// tool conflict check actually reads, including foreign labelled objects.
 	policy, ok := o.(*unstructured.Unstructured)
 	if !ok || (!hasLocalRateLimit(policy) && !hasMCPAuthorization(policy) &&
-		!hasTraffic(policy, "authorization") && !hasTraffic(policy, "jwtAuthentication")) {
+		!hasTraffic(policy, "authorization") && !hasTraffic(policy, "jwtAuthentication") &&
+		!hasTraffic(policy, "apiKeyAuthentication") && !hasTraffic(policy, "basicAuthentication") &&
+		!hasTraffic(policy, "extAuth")) {
 		return nil
 	}
 
-	// List Agents with published tool routes or active tool bindings.
-	// Published tool routes: conflict detection matters because traffic flows.
-	// Active bindings without publication: they will reconcile and check conflicts.
+	// Published routes: conflict detection matters because traffic flows.
+	// Unpublished ones: they will reconcile and check conflicts.
+	return r.toolAgents(ctx, "foreign policy change")
+}
+
+// foreignPolicyWatchObject is the object watch (f) is registered on.
+func foreignPolicyWatchObject() client.Object {
+	o := &metav1.PartialObjectMetadata{}
+	o.SetGroupVersionKind(AgentgatewayPolicyGVK)
+	return o
+}
+
+// runNamespacePolicyToAgents maps a policy in a run namespace to the Agents
+// there that have a caller list.
+func (r *AgentReconciler) runNamespacePolicyToAgents(ctx context.Context, o client.Object) []reconcile.Request {
+	if !strings.HasPrefix(o.GetNamespace(), RunNamespacePrefix) {
+		return nil
+	}
 	var agents assaydv1alpha1.AgentList
 	if err := r.List(ctx, &agents); err != nil {
-		log.FromContext(ctx).Error(err, "list Agents for foreign policy change",
-			"policy", o.GetNamespace()+"/"+o.GetName())
+		log.FromContext(ctx).Error(err, "list Agents for a policy change", "policy", o.GetNamespace()+"/"+o.GetName())
 		return nil
 	}
-
-	out := make([]reconcile.Request, 0)
+	var out []reconcile.Request
 	for i := range agents.Items {
-		a := &agents.Items[i]
-		if usesToolGateway(a) {
+		if a := &agents.Items[i]; usesAgentCallers(a) && RunNamespaceName(a.Namespace) == o.GetNamespace() {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 		}
 	}

@@ -24,6 +24,9 @@ const (
 	ConcernServing = "serving"
 	// ConcernAuth is the concern of the per-Agent `-auth` policy (§3.2, §3.4.4).
 	ConcernAuth = "auth"
+	// ConcernAgents is the concern of the per-Agent route that other Agents call,
+	// and of the policy on it (design 37).
+	ConcernAgents = "agents"
 )
 
 // EmittedName is design 03 §3.2's naming rule for every resource this operator
@@ -87,4 +90,11 @@ func ServingRouteName(agentName string) (string, error) {
 // and cannot collide with this one because this one carries no `-<rev>`.
 func AuthPolicyName(agentName string) (string, error) {
 	return EmittedName(agentName, ConcernAuth, "")
+}
+
+// AgentsRouteName is the object name of the route, and of its policy, that lets
+// other Agents call one Agent (design 37). Per Agent, as the route it stands
+// beside is.
+func AgentsRouteName(agentName string) (string, error) {
+	return EmittedName(agentName, ConcernAgents, "")
 }

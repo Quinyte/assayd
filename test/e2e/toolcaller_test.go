@@ -734,19 +734,25 @@ func (f *toolCallers) managed(t *testing.T, ctx context.Context, agent string) *
 // what puts it back.
 func (f *toolCallers) editManaged(t *testing.T, ctx context.Context, agent, what string, change func(traffic map[string]any)) (restore func()) {
 	t.Helper()
+	return f.editPolicy(t, ctx, f.managed(t, ctx, agent), what, change)
+}
+
+// editPolicy is editManaged for a policy as it was read. Restoring puts back
+// that read's spec.
+func (f *toolCallers) editPolicy(t *testing.T, ctx context.Context, p *unstructured.Unstructured, what string, change func(traffic map[string]any)) (restore func()) {
+	t.Helper()
 	as := operatorClient(t)
-	p := f.managed(t, ctx, agent)
 	if err := updatePolicy(ctx, as, p, func(live *unstructured.Unstructured) {
 		change(live.Object["spec"].(map[string]any)["traffic"].(map[string]any))
 	}); err != nil {
-		t.Fatalf("edit %s's tool policy (%s): %v", agent, what, err)
+		t.Fatalf("edit policy %s/%s (%s): %v", p.GetNamespace(), p.GetName(), what, err)
 	}
 	return func() {
 		t.Helper()
 		if err := updatePolicy(ctx, as, p, func(live *unstructured.Unstructured) {
 			live.Object["spec"] = p.DeepCopy().Object["spec"]
 		}); err != nil {
-			t.Fatalf("restore %s's tool policy after %q: %v", agent, what, err)
+			t.Fatalf("restore policy %s/%s after %q: %v", p.GetNamespace(), p.GetName(), what, err)
 		}
 	}
 }

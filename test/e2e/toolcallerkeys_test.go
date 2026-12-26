@@ -30,9 +30,9 @@ import (
 
 const k3sServiceKey = "/var/lib/rancher/k3s/server/tls/service.key"
 
-// Design 32 C7: an opted-in Agent keeps its tools when the cluster changes the
-// key it signs tokens with, and a token of a key the cluster dropped is
-// refused.
+// Design 32 C7 and design 37 D7: an opted-in Agent keeps its tools, and can
+// still call an Agent that lists it, when the cluster changes the key it signs
+// tokens with. A token of a key the cluster dropped is refused at both.
 //
 // It changes the key of a real API server, the documented way for k3s, and
 // restarts the node twice. Every workload on the cluster restarts with it, so
@@ -97,6 +97,23 @@ func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 	f.settles(t, ctx, name, before, 200, "control: a token of the first key")
 	usesTools("before the change")
 
+	// Design 37 D7: the address other Agents call checks tokens with the same keys.
+	const calledName = "calledkeys"
+	called := calledAgentWith(calledName, img, name)
+	_ = k8s.Delete(ctx, called.DeepCopy())
+	waitAgentGone(t, ctx, callerNS, calledName)
+	if err := k8s.Create(ctx, called); err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), called) })
+	calledWorkload := controller.WorkloadName(calledName, revision.MustHash(called.Spec))
+	waitAvailable(t, ctx, calledWorkload, 4*time.Minute)
+	f.waitCallersInForce(t, ctx, calledName)
+	calledHost := f.agentsHost(calledName)
+	mintCall := func() string { return f.agentToken(t, ctx, name, calledHost) }
+	callBefore := mintCall()
+	f.agentSettles(t, ctx, calledHost, callBefore, 200, "control: a call to another Agent with a token of the first key")
+
 	oldKey := inNode(t, node, "", "cat", k3sServiceKey)
 	newKey := newServiceKey(t)
 
@@ -114,6 +131,13 @@ func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 	t.Logf("a token of the new key was admitted %s after the node was restarted", time.Since(changed).Round(time.Second))
 	f.answers(t, ctx, name, before, 200, "a token of the first key, which the cluster still publishes")
 	f.assertPublishedKeys(t, ctx, name, keyID(t, before), keyID(t, after))
+	waitAvailable(t, ctx, calledWorkload, 5*time.Minute)
+	callAfter := mintCall()
+	if keyID(t, callBefore) != keyID(t, before) || keyID(t, callAfter) != keyID(t, after) {
+		t.Fatal("the tokens for the other Agent are not of the two keys, so the calls below measure no key change")
+	}
+	f.agentSettles(t, ctx, calledHost, callAfter, 200, "a call to another Agent with a token of the new key")
+	f.agentAnswers(t, ctx, calledHost, callBefore, 200, "a call to another Agent with a token of the first key, which the cluster still publishes")
 	usesTools("with the new key")
 
 	// The old key is gone.
@@ -123,6 +147,9 @@ func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 	f.settles(t, ctx, name, before, 401, "a token of the dropped key")
 	t.Logf("a token of the dropped key was refused %s after the node was restarted", time.Since(changed).Round(time.Second))
 	f.settles(t, ctx, name, mint(), 200, "control: a token of the key in use")
+	waitAvailable(t, ctx, calledWorkload, 5*time.Minute)
+	f.agentSettles(t, ctx, calledHost, callBefore, 401, "a call to another Agent with a token of the dropped key")
+	f.agentSettles(t, ctx, calledHost, mintCall(), 200, "control: a call to another Agent with a token of the key in use")
 	f.assertPublishedKeys(t, ctx, name, keyID(t, after))
 	usesTools("with the first key gone")
 }

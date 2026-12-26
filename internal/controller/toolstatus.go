@@ -106,12 +106,17 @@ func (r ToolPolicyResult) String() string {
 // 1. Verifies the sole "tools" parent from the route's live SPEC
 // 2. Matches STATUS by Gateway group/kind/name/namespace and controller only
 func CheckToolRouteStatus(rt *gatewayv1.HTTPRoute, gw GatewayConfig) ToolRouteResult {
+	return checkRouteStatus(rt, gw, ToolsListenerName)
+}
+
+// checkRouteStatus is CheckToolRouteStatus for a route on any one listener.
+func checkRouteStatus(rt *gatewayv1.HTTPRoute, gw GatewayConfig, listener string) ToolRouteResult {
 	if rt == nil {
 		return ToolRoutePending
 	}
 
-	// Step 1: Verify the route's SPEC has the correct sole "tools" parent
-	if !hasCorrectToolsParentInSpec(rt, gw) {
+	// Step 1: Verify the route's SPEC has the listener as its sole parent
+	if !hasSoleParentInSpec(rt, gw, listener) {
 		return ToolRoutePending
 	}
 
@@ -194,9 +199,9 @@ func CheckToolRouteStatus(rt *gatewayv1.HTTPRoute, gw GatewayConfig) ToolRouteRe
 	return ToolRoutePending
 }
 
-// hasCorrectToolsParentInSpec verifies the route's SPEC has exactly one
-// parentRef: the assayd Gateway with sectionName "tools".
-func hasCorrectToolsParentInSpec(rt *gatewayv1.HTTPRoute, gw GatewayConfig) bool {
+// hasSoleParentInSpec verifies the route's SPEC has exactly one parentRef: the
+// named listener of the assayd Gateway.
+func hasSoleParentInSpec(rt *gatewayv1.HTTPRoute, gw GatewayConfig, listener string) bool {
 	if len(rt.Spec.ParentRefs) != 1 {
 		return false
 	}
@@ -229,8 +234,7 @@ func hasCorrectToolsParentInSpec(rt *gatewayv1.HTTPRoute, gw GatewayConfig) bool
 		return false
 	}
 
-	// Must have sectionName "tools"
-	if p.SectionName == nil || string(*p.SectionName) != ToolsListenerName {
+	if p.SectionName == nil || string(*p.SectionName) != listener {
 		return false
 	}
 

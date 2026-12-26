@@ -12,7 +12,7 @@ description: "Every condition the assayd operator writes and every reason string
 > committed differs from a fresh generation.
 
 The operator never degrades silently: every guarantee it cannot provide surfaces as a condition on
-the Agent (NFR-8). This page is the whole vocabulary — 41 condition types, and the 122 reason
+the Agent (NFR-8). This page is the whole vocabulary — 42 condition types, and the 131 reason
 strings the operator can set on them — extracted from the code rather than written beside it.
 
 **How this page is produced.** The condition types, their owned and sticky classification, the
@@ -61,6 +61,7 @@ absence is indistinguishable from "never evaluated". Both are read from `ownedTy
 | Condition | Written here | Owned | Sticky | Reasons |
 |---|---|---|---|---|
 | `ActiveRevisionPassUnrecorded` | 2 site(s) | yes | no | [`NoPassedVerdictRecorded`](#nopassedverdictrecorded) |
+| `AgentCallersApplied` | 3 site(s) | yes | no | [`AgentCallersHostnameTooLong`](#agentcallershostnametoolong), [`AgentCallersInForce`](#agentcallersinforce), [`AgentCallersNameCollision`](#agentcallersnamecollision), [`AgentCallersOverridden`](#agentcallersoverridden), [`AgentCallersPending`](#agentcallerspending), [`AgentCallersPolicyRefused`](#agentcallerspolicyrefused), [`AgentCallersRouteNotAccepted`](#agentcallersroutenotaccepted), [`AgentCallersUnverifiable`](#agentcallersunverifiable), [`CallerKeysUnavailable`](#callerkeysunavailable), [`GatewayDisabled`](#gatewaydisabled) |
 | `BudgetEnforcementDegraded` | no | no | no | — |
 | `BudgetExhausted` | no | no | no | — |
 | `CapabilityUnavailable` | no | no | no | — |
@@ -109,6 +110,7 @@ absence is indistinguishable from "never evaluated". Both are read from `ownedTy
 The doc comment attached to each type's declaration in `api/v1alpha1`, verbatim. For the first constant of a group that is sometimes the comment introducing the GROUP rather than that one type — the generator reproduces what is attached and does not re-attribute it.
 
 - **`ActiveRevisionPassUnrecorded`** — CondActiveRevisionPassUnrecorded says that, while a gate is enforced, no Passed verdict is recorded for the active revision, in status.eval or status.eval.passed[], pinned or not (design 16 A25).
+- **`AgentCallersApplied`** — CondAgentCallersApplied reports whether spec.expose.a2a.agentCallers is in force (design 37), and names the Agents that may call. It is present only while the list is set, or while a removed list's route is still being withdrawn. True only after the gateway accepted the policy and a route with a backend. A reconcile that ends early repeats the last report, unless it withdrew the route or could not check it. It NEVER changes Ready.
 - **`EnvSourceProtectionUnavailable`** — CondEnvSourceProtectionUnavailable is NO LONGER RAISED. It announced the env-source bypass while A20, A35 and A42 were design; A42's run namespace closed the last of it (design 02 A61) and a real-cluster test proves it. The type stays in §3.1's closed vocabulary so an operator built after A42 can still CLEAR a stale True left by one built before; removing it from the API is a later, separate amendment.
 - **`ImageSignatureUnverified`** — CondImageSignatureUnverified is set True, reason SignatureVerificationNotBuilt, from each exit that builds a pass's conditions: assayd verifies no image signature and does not detect an admission verifier installed outside it, and the message says whether a sha256 digest pins spec.runtime.image. It is an announcement, not an incident, and touches neither Ready nor Degraded (design 02 A78, the human's decision of 2026-09-29; design 07 A2).
 - **`PolicyCompileFailed`** — Thirteen conditions design 02 §3.1 declares that had no constant here. Nine predate the round that added this comment; the vocabulary drifted unnoticed because the closure test asserted a hard-coded count and never compared a single name. Grouped by the design that raises each.
@@ -122,7 +124,7 @@ The doc comment attached to each type's declaration in `api/v1alpha1`, verbatim.
 
 ### Declared, and not written by this operator
 
-21 of the 41 condition types in the closed vocabulary have no call site in `internal/controller`.
+21 of the 42 condition types in the closed vocabulary have no call site in `internal/controller`.
 They belong to designs that are not built, or to controllers this repository does not ship. An
 Agent in this build never carries one unless something else wrote it.
 
@@ -160,7 +162,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2705` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2726` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/envtest/suite_reads_test.go`
 
@@ -180,8 +182,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:965` in `foldActiveServiceUnavailable()` — constant at the call site
-- `internal/controller/agent_controller.go:963` in `foldActiveServiceUnavailable()` — constant at the call site
+- `internal/controller/agent_controller.go:971` in `foldActiveServiceUnavailable()` — constant at the call site
+- `internal/controller/agent_controller.go:969` in `foldActiveServiceUnavailable()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`, `test/envtest/service_precedence_test.go`, `test/envtest/service_test.go`
 
@@ -195,6 +197,155 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Note:** The report does not verify a Gateway route or endpoint reachability. If a route still names the Service, leave it in place.
 
+### `AgentCallersHostnameTooLong`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersHostnameTooLong` (`internal/controller/agentcallers.go:40`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The Agent sets `spec.expose.a2a.agentCallers`, and the host other Agents would call, <agent>.<namespace>.agents.<suffix>, exceeds 253 characters (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason. Publishes no route for other Agents, and withdraws one it had published. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **withdrawn** — requests stop reaching the agent.
+
+### `AgentCallersInForce`
+
+**Conditions:** `AgentCallersApplied=True`
+
+**Constant:** `ReasonAgentCallersApplied` (`internal/controller/agentcallers.go:36`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:508` in `publishAgentCallers()` — constant at the call site
+
+**Referenced by a test:** `test/e2e/agentcallers_test.go`, `test/envtest/agentcallers_test.go`
+
+**State:** The route for other Agents has a backend, its policy is the one the current list and token keys ask for, and the Gateway reports both as accepted at their current generation (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=True` with this reason and names the Agents that may call and the host they call. The message also says when the operator has no fresh read of the token keys, and names other policies that check callers on the same path. It is a control-plane report, not proof that every proxy applied the policy.
+
+**Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
+
+### `AgentCallersNameCollision`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersNameCollision` (`internal/controller/agentcallers.go:41`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The run namespace holds an HTTPRoute labelled as another Agent's, or an AgentgatewayPolicy that is not this Agent's, with the name the operator computes for the route for other Agents (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason and names the object. It never changes or deletes that object, and publishes nothing beside it. It withdraws its own route when the policy is the object. An HTTPRoute of that name with no Agent label is taken over, as one of the Agent's own route's name is. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
+
+**Note:** Only calls from other Agents are affected, and they are withdrawn.
+
+### `AgentCallersOverridden`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersOverridden` (`internal/controller/agentcallers.go:39`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/e2e/agentcallers_test.go`, `test/envtest/agentcallers_test.go`
+
+**State:** Another AgentgatewayPolicy on the Gateway, its serving listener or the route for other Agents sets `strategy.inheritance: Override` with an HTTP authorization rule, which can remove the check on who calls (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason and names the policies. Withdraws the route for other Agents until they are gone. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **withdrawn** — requests stop reaching the agent.
+
+### `AgentCallersPending`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersPending` (`internal/controller/agentcallers.go:37`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+- `internal/controller/agentcallers.go:833` in `withdrawAgentCallers()` — constant at the call site
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The route for other Agents is not in force yet: it is being made, its list, keys or policy changed, or the Gateway has not reported on it as it now is. Also set while the route of a removed list is being withdrawn, and on an Agent that is being deleted (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason. When the list, the keys or the policy changed, the route has no backend and calls from other Agents fail until the Gateway has the new policy. If the operator could not withdraw the route, the message says so. When only the serving revision changed, the route keeps its backend. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **depends on the arm** — this reason is raised from more than one state, and the traffic outcome differs between them. See the note below.
+
+**Note:** Only calls from other Agents are affected. They are withdrawn while the message says so or the route is not published yet. A route that only moved to a new serving revision, or waits for a new report on an unchanged policy, keeps serving them.
+
+### `AgentCallersPolicyRefused`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersPolicyRefused` (`internal/controller/agentcallers.go:43`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The Gateway reports the policy on the route for other Agents as rejected, partially valid or not attached (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason. Publishes no route behind such a policy, and withdraws one it had published until the Gateway reports the policy as in force again. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **withdrawn** — requests stop reaching the agent.
+
+### `AgentCallersRouteNotAccepted`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersRouteNotAccepted` (`internal/controller/agentcallers.go:42`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The Gateway does not accept the route for other Agents (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason and leaves the route as it is. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
+
+### `AgentCallersUnverifiable`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonAgentCallersUnverifiable` (`internal/controller/agentcallers.go:38`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The operator could not read or write the route for other Agents, its policy, or what applies to them at the Gateway; or the Gateway admits ListenerSets, which the operator does not read (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason and retries. A route already published stays as it is, and one that is not published is not published. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
+
 ### `ApiKeySourceEmpty`
 
 **Conditions:** `Degraded=True`, `PolicyApplyIncomplete=True`, `Ready=False`
@@ -205,12 +356,12 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_keysource_cluster_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authkeysource_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
@@ -226,19 +377,19 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `Degraded=True`, `PolicyApplyIncomplete=True`, `Ready=False`
 
-**Constant:** `ReasonAuthAbandonWaiting` (`internal/controller/authtxn.go:1048`)
+**Constant:** `ReasonAuthAbandonWaiting` (`internal/controller/authtxn.go:1051`)
 
 > ReasonAuthAbandonWaiting is PolicyApplyIncomplete's reason while an abandoned transaction's policy delete has returned and the object is still held by a finalizer: status keeps the transaction until it is gone.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:1174` in `abandonWaiting()` — constant at the call site
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:1177` in `abandonWaiting()` — constant at the call site
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/authabandonlive_test.go`, `test/envtest/authlockreview_test.go`, `test/envtest/authreview3_test.go`, `test/envtest/exemption_test.go`
 
@@ -260,12 +411,12 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/authcheck_test.go`, `test/envtest/authcreate_test.go`
 
@@ -287,13 +438,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:1609` in `runCreate()` — constant at the call site
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:1612` in `runCreate()` — constant at the call site
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authreview3_test.go`
 
@@ -315,14 +466,14 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:919` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
-- `internal/controller/authtxn.go:948` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:922` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
+- `internal/controller/authtxn.go:951` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`, `internal/controller/conditions_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authreview3_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/material_test.go`
 
@@ -342,7 +493,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1370` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1376` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/gate_test.go`
 
@@ -362,7 +513,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/authtxn.go:2187` in `runLock()` — constant at the call site
+- `internal/controller/authtxn.go:2190` in `runLock()` — constant at the call site
 - `internal/controller/httproute.go:727` in `assessGovernance()` — constant at the call site
 
 **Referenced by a test:** `test/e2e/auth_helpers_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authlockreview_test.go`, `test/envtest/authreview4_test.go`
@@ -383,14 +534,14 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:2192` in `runLock()` — constant at the call site
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:2195` in `runLock()` — constant at the call site
 - `internal/controller/httproute.go:729` in `assessGovernance()` — constant at the call site
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_cluster_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authlockrace_test.go`, `test/envtest/authlockreview_test.go`, `test/envtest/authreview4_test.go`, `test/envtest/exemption_test.go`
 
@@ -410,10 +561,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/authtxn.go:1639` in `runCreate()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:1708` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:1805` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:2403` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1642` in `runCreate()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1711` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1808` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:2406` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/httproute.go:752` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authserved_test.go`
@@ -432,16 +583,16 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:2175` in `runLock()` — constant at the call site
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:2178` in `runLock()` — constant at the call site
 - `internal/controller/httproute.go:741` in `assessGovernance()` — constant at the call site
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:2180` in `runLock()` — constant at the call site
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:2183` in `runLock()` — constant at the call site
 - `internal/controller/httproute.go:742` in `assessGovernance()` — constant at the call site
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `internal/controller/httproute_unit_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authrace_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/authtransient_test.go`, `test/envtest/exemption_test.go`, `test/envtest/service_test.go`
 
@@ -463,13 +614,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 - `internal/controller/authasserved.go:212` in `leadGovernance()` — from the local `reason`, which folds to this one reason
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authasserved_unit_test.go`, `internal/controller/authserved_unit_test.go`, `test/e2e/authasserved_test.go`, `test/envtest/authasserved_test.go`
 
@@ -489,13 +640,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 - `internal/controller/authserved.go:899` in `appendGovernance()` — from the local `reason`, which folds to this one reason
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authasserved_unit_test.go`, `internal/controller/authserved_unit_test.go`, `test/conformance/ancestor.go`, `test/conformance/slice_attach_cluster_test.go`, `test/conformance/slice_keysource_cluster_test.go`, `test/envtest/authkeysource_test.go`, `test/envtest/authserved_test.go`, `test/envtest/service_reads_test.go`, `test/envtest/service_test.go`
 
@@ -517,10 +668,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
 
 **Referenced by a test:** `test/envtest/authkeysource_test.go`, `test/envtest/authreview_test.go`, `test/envtest/authserved_test.go`
 
@@ -540,10 +691,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
 
 **Referenced by a test:** `test/envtest/authasserved_test.go`, `test/envtest/authreview_test.go`
 
@@ -561,14 +712,14 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:919` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
-- `internal/controller/authtxn.go:948` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:922` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
+- `internal/controller/authtxn.go:951` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/authcreate_test.go`
 
@@ -588,10 +739,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/authtxn.go:1639` in `runCreate()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:1708` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:1805` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:2403` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1642` in `runCreate()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1711` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1808` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:2406` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/httproute.go:752` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`, `internal/controller/httproute_unit_test.go`, `test/e2e/auth_helpers_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authrecreate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/exemption_test.go`, `test/envtest/varyingreaderror_test.go`
@@ -612,11 +763,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:936` in `candidateMaterialHold()` — constant at the call site
-- `internal/controller/agent_controller.go:1313` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:1372` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:1408` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:1437` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:942` in `candidateMaterialHold()` — constant at the call site
+- `internal/controller/agent_controller.go:1319` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1378` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1414` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1443` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `internal/releaserow/workload_refusal_test.go`, `test/e2e/authasserved_test.go`, `test/e2e/e2e_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/authcheck_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authkeysource_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authserved_test.go`, `test/envtest/collision_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/imagesignature_test.go`, `test/envtest/material_test.go`, `test/envtest/pin_test.go`, `test/envtest/race_client_test.go`, `test/envtest/service_test.go`, `test/envtest/toolpublication_test.go`, `test/hack/release_floor_admission_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`, `test/hack/release_floor_smoke_test.go`
 
@@ -634,9 +785,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1402` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:1411` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
-- `internal/controller/agent_controller.go:1414` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1408` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1417` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
+- `internal/controller/agent_controller.go:1420` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/gate_test.go`, `test/envtest/reconciler_blockers_test.go`
 
@@ -656,8 +807,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/runnamespace_test.go`
 
@@ -669,17 +820,35 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Note:** The pass returns before the gateway step, so a route already published stays published even though the namespace record it depends on cannot be read.
 
+### `CallerKeysUnavailable`
+
+**Conditions:** `AgentCallersApplied=False`
+
+**Constant:** `ReasonCallerKeysUnavailable` (`internal/controller/agentcallers.go:35`)
+
+**Set at:**
+
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
+
+**Referenced by a test:** `test/envtest/agentcallers_test.go`
+
+**State:** The Agent sets `spec.expose.a2a.agentCallers`, and the operator has never read a usable token issuer and key set from the API server, nor found them in a policy it recorded for this Agent's callers (design 37).
+
+**What the operator does:** Sets `AgentCallersApplied=False` with this reason. Publishes no route for other Agents, and withdraws one whose policy is not the recorded one. Tries to read the keys every 60 seconds; the operator logs carry the error. Does not change Ready, Degraded or the Agent's own route.
+
+**Traffic:** **withdrawn** — requests stop reaching the agent.
+
 ### `CandidateMaterialHoldNotReasserted`
 
 **Conditions:** `Progressing=False`
 
-**Constant:** `ReasonCandidateMaterialHoldNotReasserted` (`internal/controller/agent_controller.go:922`)
+**Constant:** `ReasonCandidateMaterialHoldNotReasserted` (`internal/controller/agent_controller.go:928`)
 
 > ReasonCandidateMaterialHoldNotReasserted is seeded for a stored Progressing=True/CandidateMaterialUnavailable: this pass did not reassert the hold (spec reverted, material recovered, or a different exit). It says only that the pass did not reassert it, not that no other rollout is in progress. Design 02 A86.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:3140` in `seedCandidateMaterialHold()` — constant at the call site
+- `internal/controller/agent_controller.go:3175` in `seedCandidateMaterialHold()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -695,13 +864,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `Progressing=True`
 
-**Constant:** `ReasonCandidateMaterialUnavailable` (`internal/controller/agent_controller.go:915`)
+**Constant:** `ReasonCandidateMaterialUnavailable` (`internal/controller/agent_controller.go:921`)
 
 > ReasonCandidateMaterialUnavailable reports unavailable revision material holding promotion. The active Deployment has available replicas; Service and Gateway checks still apply. Design 02 A86, #245.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:933` in `candidateMaterialHold()` — constant at the call site
+- `internal/controller/agent_controller.go:939` in `candidateMaterialHold()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -721,7 +890,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1320` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1326` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -739,7 +908,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1256` in `phaseCard()` — constant at the call site
+- `internal/controller/agent_controller.go:1262` in `phaseCard()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/card_test.go`
 
@@ -759,7 +928,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`
 
@@ -777,7 +946,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`
 
@@ -795,7 +964,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`
 
@@ -813,7 +982,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`
 
@@ -831,7 +1000,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`, `test/envtest/card_test.go`
 
@@ -849,7 +1018,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`
 
@@ -867,7 +1036,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1238` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:1244` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/card_test.go`, `test/envtest/card_test.go`, `test/envtest/service_test.go`
 
@@ -887,7 +1056,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1263` in `phaseCard()` — constant at the call site
+- `internal/controller/agent_controller.go:1269` in `phaseCard()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/card_test.go`
 
@@ -905,7 +1074,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/authtxn.go:2632` in `refuseAdopt()` — constant at the call site
+- `internal/controller/authtxn.go:2635` in `refuseAdopt()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/httproute_unit_test.go`, `test/envtest/authabandonlive_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/authcreate_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authserved_test.go`
 
@@ -925,14 +1094,14 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:919` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
-- `internal/controller/authtxn.go:948` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:922` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
+- `internal/controller/authtxn.go:951` in `authStep()` — from `fails[0].reason`, one of the 3 reasons that field can hold
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authtxn_test.go`
 
@@ -952,7 +1121,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2095` in `reportCollision()` — from the local `c.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:2116` in `reportCollision()` — from the local `c.reason(…)`, one of 3 reasons it folds to
 
 **Referenced by a test:** `test/envtest/collision_test.go`, `test/envtest/service_record_test.go`, `test/envtest/service_test.go`, `test/envtest/unpinnedhold_test.go`
 
@@ -974,7 +1143,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/drain.go:330` in `judgeDrain()` — constant at the call site
+- `internal/controller/drain.go:339` in `judgeDrain()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/drainevents_test.go`, `test/e2e/drain_test.go`, `test/envtest/drain_test.go`
 
@@ -996,7 +1165,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/drain.go:318` in `judgeDrain()` — constant at the call site
+- `internal/controller/drain.go:327` in `judgeDrain()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/drain_test.go`
 
@@ -1014,7 +1183,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2201` in `reportUnresolvedSources()` — constant at the call site
+- `internal/controller/agent_controller.go:2222` in `reportUnresolvedSources()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/authasserved_test.go`, `test/envtest/ingresspolicy_test.go`, `test/envtest/unpinnedhold_test.go`
 
@@ -1095,7 +1264,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
-- `internal/controller/agent_controller.go:1411` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
+- `internal/controller/agent_controller.go:1417` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/exemption_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/quickstart_test.go`, `test/hack/release_floor_eval_test.go`
 
@@ -1115,7 +1284,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1377` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1383` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/hack/release_floor_eval_test.go`
 
@@ -1155,8 +1324,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2676` in `assessPromotedGate()` — constant at the call site
-- `internal/controller/agent_controller.go:2682` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2697` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2703` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
@@ -1197,7 +1366,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
-- `internal/controller/agent_controller.go:1411` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
+- `internal/controller/agent_controller.go:1417` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/gate_test.go`, `internal/controller/passunrecorded_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/suite_reads_test.go`
 
@@ -1218,7 +1387,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
-- `internal/controller/agent_controller.go:1411` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
+- `internal/controller/agent_controller.go:1417` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/gate_test.go`, `internal/controller/readclass_test.go`, `test/envtest/gate_test.go`, `test/envtest/suite_reads_test.go`
 
@@ -1260,7 +1429,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2585` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2606` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/chart/chart_test.go`, `test/envtest/discovery_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/pin_test.go`, `test/envtest/reconciler_blockers_test.go`, `test/envtest/reconciler_test.go`
 
@@ -1340,7 +1509,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1704` in `reconcileExternal()` — constant at the call site
+- `internal/controller/agent_controller.go:1725` in `reconcileExternal()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/authasserved_test.go`, `test/envtest/imagesignature_test.go`
 
@@ -1362,9 +1531,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/drain.go:424` in `reportUnconfirmed()` — constant at the call site
+- `internal/controller/drain.go:432` in `reportUnconfirmed()` — constant at the call site
 
-**Referenced by a test:** `test/e2e/drain_test.go`, `test/envtest/drain_test.go`
+**Referenced by a test:** `test/e2e/drain_test.go`, `test/envtest/agentcallers_test.go`, `test/envtest/drain_test.go`
 
 **State:** The Agent has been deleting for over 2 minutes and the Gateway has not confirmed its serving route withdrawn, or the API server keeps refusing the rewrite that withdraws it.
 
@@ -1382,7 +1551,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2095` in `reportCollision()` — from the local `c.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:2116` in `reportCollision()` — from the local `c.reason(…)`, one of 3 reasons it folds to
 
 **Referenced by a test:** `test/envtest/collision_test.go`, `test/envtest/service_record_test.go`, `test/envtest/service_test.go`
 
@@ -1402,13 +1571,13 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:778` in `reportForeign()` — constant at the call site
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:781` in `reportForeign()` — constant at the call site
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_cluster_test.go`, `test/envtest/authabandonlive_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/authkeysource_test.go`, `test/envtest/authlock_test.go`, `test/envtest/authlockrace_test.go`, `test/envtest/authlockreview_test.go`, `test/envtest/authreview3_test.go`, `test/envtest/authreview4_test.go`, `test/envtest/authreview_test.go`, `test/envtest/authserved_test.go`
 
@@ -1428,7 +1597,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2581` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2602` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/reconciler_blockers_test.go`
 
@@ -1448,15 +1617,15 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:437` in `reportAboveServed()` — constant at the call site
-- `internal/controller/authtxn.go:449` in `reportAboveServed()` — constant at the call site
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:2201` in `runLock()` — constant at the call site
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:440` in `reportAboveServed()` — constant at the call site
+- `internal/controller/authtxn.go:452` in `reportAboveServed()` — constant at the call site
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:2204` in `runLock()` — constant at the call site
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authasserved_unit_test.go`, `internal/controller/authserved_unit_test.go`, `test/e2e/gate_test.go`, `test/e2e/gatewayhold_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/authgate_test.go`, `test/envtest/authserved_test.go`, `test/envtest/exemption_test.go`, `test/envtest/varyingreaderror_test.go`
 
@@ -1470,7 +1639,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 ### `GatewayDisabled`
 
-**Conditions:** `GovernanceSkipped=True`
+**Conditions:** `AgentCallersApplied=False`, `GovernanceSkipped=True`
 
 **Constant:** `ReasonGatewayDisabled` (`internal/controller/httproute.go:695`)
 
@@ -1478,17 +1647,18 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
+- `internal/controller/agentcallers.go:472` in `noAgentCallers()` — from the local `reason`, one of 9 reasons it folds to
 - `internal/controller/httproute.go:712` in `assessGovernance()` — constant at the call site
 
-**Referenced by a test:** `internal/controller/httproute_unit_test.go`, `test/e2e/gateway_test.go`, `test/envtest/httproute_test.go`, `test/envtest/service_test.go`
+**Referenced by a test:** `internal/controller/httproute_unit_test.go`, `test/e2e/gateway_test.go`, `test/envtest/agentcallers_test.go`, `test/envtest/httproute_test.go`, `test/envtest/service_test.go`
 
 **State:** `gateway.enabled` is false — what P1 ships. The operator emits nothing at the gateway.
 
-**What the operator does:** Sets `GovernanceSkipped=True` on every Agent and returns from the gateway step immediately, emitting nothing.
+**What the operator does:** Sets `GovernanceSkipped=True` on every Agent and returns from the gateway step immediately, emitting nothing. On an Agent with `spec.expose.a2a.agentCallers` it also sets `AgentCallersApplied=False`, and deletes the route and policy it had published for other Agents.
 
 **Traffic:** **not withdrawn** — this reason does not withdraw traffic already being served.
 
-**Note:** It also SWEEPS nothing. Teardown on disable is not implemented, so a route left behind by a previously-enabled install goes on serving.
+**Note:** It SWEEPS nothing else. Teardown on disable is not implemented, so an Agent's own route, left behind by a previously-enabled install, goes on serving.
 
 ### `Governed`
 
@@ -1500,11 +1670,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/authtxn.go:968` in `authStep()` — from the local `reason`, which folds to this one reason
-- `internal/controller/authtxn.go:1639` in `runCreate()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:1708` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:1805` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
-- `internal/controller/authtxn.go:2403` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:971` in `authStep()` — from the local `reason`, which folds to this one reason
+- `internal/controller/authtxn.go:1642` in `runCreate()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1711` in `recordServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:1808` in `reconcileServed()` — from the local `reason`, one of 3 reasons it folds to
+- `internal/controller/authtxn.go:2406` in `lockServed()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/httproute.go:747` in `assessGovernance()` — from the local `reason`, which folds to this one reason
 - `internal/controller/httproute.go:752` in `assessGovernance()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/httproute.go:762` in `assessGovernance()` — from the local `reason`, which folds to this one reason
@@ -1529,8 +1699,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/ingresspolicy_test.go`
 
@@ -1550,8 +1720,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/ingresspolicy_test.go`
 
@@ -1571,8 +1741,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/chart/chart_test.go`, `test/envtest/authabove_test.go`, `test/envtest/authasserved_test.go`, `test/envtest/imagesignature_test.go`, `test/envtest/pinhold_test.go`, `test/envtest/runnamespace_test.go`, `test/envtest/unpinnedhold_test.go`
 
@@ -1592,7 +1762,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:878` in `phaseMaterial()` — from the local `reason`, one of 2 reasons it folds to
+- `internal/controller/agent_controller.go:884` in `phaseMaterial()` — from the local `reason`, one of 2 reasons it folds to
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -1612,7 +1782,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:878` in `phaseMaterial()` — from the local `reason`, one of 2 reasons it folds to
+- `internal/controller/agent_controller.go:884` in `phaseMaterial()` — from the local `reason`, one of 2 reasons it folds to
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -1630,8 +1800,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/runnamespace_test.go`
 
@@ -1651,9 +1821,9 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1453` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:2575` in `assessGates()` — constant at the call site
-- `internal/controller/agent_controller.go:2566` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:1459` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:2596` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2587` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/a29_test.go`, `test/envtest/gate_test.go`, `test/envtest/gatenote_test.go`, `test/envtest/reconciler_test.go`, `test/hack/upgrade_test.go`
 
@@ -1675,8 +1845,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1487` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:2601` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:1493` in `phaseServingReport()` — constant at the call site
+- `internal/controller/agent_controller.go:2622` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/passunrecorded_test.go`
 
@@ -1696,7 +1866,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1332` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1338` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -1714,7 +1884,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1270` in `phaseCard()` — constant at the call site
+- `internal/controller/agent_controller.go:1276` in `phaseCard()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -1734,8 +1904,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1691` in `reportUnreconcilable()` — constant at the call site
-- `internal/controller/agent_controller.go:1694` in `reportUnreconcilable()` — constant at the call site
+- `internal/controller/agent_controller.go:1712` in `reportUnreconcilable()` — constant at the call site
+- `internal/controller/agent_controller.go:1715` in `reportUnreconcilable()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/unreconcilable_test.go`
 
@@ -1755,8 +1925,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/ingresspolicy_test.go`, `test/envtest/runnamespace_test.go`
 
@@ -1798,10 +1968,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:815` in `phaseReleasePin()` — constant at the call site
-- `internal/controller/agent_controller.go:1474` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:1476` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:2594` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:821` in `phaseReleasePin()` — constant at the call site
+- `internal/controller/agent_controller.go:1480` in `phaseServingReport()` — constant at the call site
+- `internal/controller/agent_controller.go:1482` in `phaseServingReport()` — constant at the call site
+- `internal/controller/agent_controller.go:2615` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/pin_test.go`
 
@@ -1819,10 +1989,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
 
 **Referenced by a test:** `test/envtest/authserved_test.go`
 
@@ -1842,7 +2012,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2751` in `assessTaskState()` — constant at the call site
+- `internal/controller/agent_controller.go:2772` in `assessTaskState()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -1880,8 +2050,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2102` in `reportCollision()` — constant at the call site
-- `internal/controller/agent_controller.go:2096` in `reportCollision()` — constant at the call site
+- `internal/controller/agent_controller.go:2123` in `reportCollision()` — constant at the call site
+- `internal/controller/agent_controller.go:2117` in `reportCollision()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/conditions_test.go`, `test/envtest/collision_test.go`, `test/envtest/pin_test.go`, `test/envtest/service_record_test.go`, `test/envtest/service_test.go`
 
@@ -1899,7 +2069,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:895` in `phaseMaterial()` — constant at the call site
+- `internal/controller/agent_controller.go:901` in `phaseMaterial()` — constant at the call site
 
 **Referenced by a test:** `test/e2e/weight_test.go`, `test/envtest/material_test.go`
 
@@ -1921,8 +2091,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1146` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
-- `internal/controller/agent_controller.go:1145` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:1152` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:1151` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
 
 **Referenced by a test:** `test/envtest/service_record_crd_test.go`, `test/envtest/service_record_test.go`, `test/envtest/service_test.go`
 
@@ -1944,8 +2114,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1146` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
-- `internal/controller/agent_controller.go:1145` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:1152` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:1151` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
 
 **Referenced by a test:** `test/envtest/service_record_crd_test.go`
 
@@ -1967,8 +2137,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1119` in `phaseService()` — constant at the call site
-- `internal/controller/agent_controller.go:1118` in `phaseService()` — constant at the call site
+- `internal/controller/agent_controller.go:1125` in `phaseService()` — constant at the call site
+- `internal/controller/agent_controller.go:1124` in `phaseService()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/service_reads_test.go`, `test/envtest/service_test.go`
 
@@ -1990,8 +2160,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1146` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
-- `internal/controller/agent_controller.go:1145` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:1152` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:1151` in `phaseService()` — from the local `shape.reason(…)`, one of 3 reasons it folds to
 
 **Referenced by a test:** `internal/controller/status_bound_test.go`, `test/envtest/service_test.go`
 
@@ -2011,8 +2181,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1166` in `phaseService()` — constant at the call site
-- `internal/controller/agent_controller.go:1165` in `phaseService()` — constant at the call site
+- `internal/controller/agent_controller.go:1172` in `phaseService()` — constant at the call site
+- `internal/controller/agent_controller.go:1171` in `phaseService()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/service_reads_test.go`
 
@@ -2030,7 +2200,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1435` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1441` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -2048,10 +2218,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
 
 **Referenced by a test:** `internal/controller/httproute_unit_test.go`, `test/envtest/httproute_test.go`, `test/envtest/material_test.go`, `test/envtest/service_test.go`
 
@@ -2071,11 +2241,11 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:735` in `phaseRunNamespace()` — constant at the call site
-- `internal/controller/agent_controller.go:2213` in `reportUnresolvedSources()` — constant at the call site
-- `internal/controller/agent_controller.go:733` in `phaseRunNamespace()` — constant at the call site
-- `internal/controller/agent_controller.go:863` in `phaseMaterial()` — constant at the call site
-- `internal/controller/agent_controller.go:1012` in `phaseWorkload()` — constant at the call site
+- `internal/controller/agent_controller.go:741` in `phaseRunNamespace()` — constant at the call site
+- `internal/controller/agent_controller.go:2234` in `reportUnresolvedSources()` — constant at the call site
+- `internal/controller/agent_controller.go:739` in `phaseRunNamespace()` — constant at the call site
+- `internal/controller/agent_controller.go:869` in `phaseMaterial()` — constant at the call site
+- `internal/controller/agent_controller.go:1018` in `phaseWorkload()` — constant at the call site
 
 **Referenced by a test:** `test/chart/chart_test.go`, `test/envtest/ingresspolicy_test.go`, `test/envtest/material_test.go`, `test/envtest/runnamespace_test.go`, `test/envtest/workloadrejected_test.go`
 
@@ -2095,7 +2265,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2726` in `assessSandbox()` — constant at the call site
+- `internal/controller/agent_controller.go:2747` in `assessSandbox()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2115,8 +2285,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1206` in `phaseService()` — constant at the call site
-- `internal/controller/agent_controller.go:1205` in `phaseService()` — constant at the call site
+- `internal/controller/agent_controller.go:1212` in `phaseService()` — constant at the call site
+- `internal/controller/agent_controller.go:1211` in `phaseService()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`, `test/envtest/service_reads_test.go`, `test/envtest/service_test.go`
 
@@ -2138,12 +2308,12 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1555` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1674` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
-- `internal/controller/authtxn.go:660` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/authtxn.go:662` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1541` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
-- `internal/controller/agent_controller.go:1672` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/agent_controller.go:1561` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1695` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
+- `internal/controller/authtxn.go:663` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/authtxn.go:665` in `raiseIncomplete()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1547` in `phaseGatewayStatus()` — from the local `reason`, one of 18 reasons it folds to
+- `internal/controller/agent_controller.go:1693` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
 **Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/envtest/authkeysource_test.go`, `test/envtest/authserved_test.go`, `test/envtest/service_precedence_test.go`
 
@@ -2187,10 +2357,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/drain.go:417` in `reportUnconfirmed()` — constant at the call site
+- `internal/controller/drain.go:425` in `reportUnconfirmed()` — constant at the call site
 - `internal/controller/gatewaywiring.go:174` in `reportTeardownWaiting()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/drain_test.go`, `test/envtest/gatewaywiring_test.go`
+**Referenced by a test:** `test/envtest/agentcallers_test.go`, `test/envtest/drain_test.go`, `test/envtest/gatewaywiring_test.go`
 
 **State:** The Agent is being deleted with the gateway enabled, and the serving route or the `-auth` policy has been sent a delete that has not completed — another controller's finalizer is holding it.
 
@@ -2208,10 +2378,10 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:732` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
-- `internal/controller/agent_controller.go:862` in `phaseMaterial()` — constant at the call site
-- `internal/controller/agent_controller.go:1011` in `phaseWorkload()` — constant at the call site
-- `internal/controller/agent_controller.go:2210` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:738` in `phaseRunNamespace()` — from `rerr.reason`, one of the 7 reasons that field can hold
+- `internal/controller/agent_controller.go:868` in `phaseMaterial()` — constant at the call site
+- `internal/controller/agent_controller.go:1017` in `phaseWorkload()` — constant at the call site
+- `internal/controller/agent_controller.go:2231` in `reportUnresolvedSources()` — from `rerr.reason`, one of the 7 reasons that field can hold
 
 **Referenced by a test:** `test/envtest/admission_reservation_test.go`, `test/envtest/admission_toolroutes_test.go`, `test/envtest/budget_ratchet_test.go`, `test/envtest/gatewaywiring_test.go`, `test/envtest/material_test.go`, `test/envtest/runnamespace_test.go`, `test/envtest/unread_fields_ratchet_test.go`, `test/envtest/workloadrejected_test.go`
 
@@ -2454,8 +2624,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:985` in `phaseWorkload()` — constant at the call site
-- `internal/controller/agent_controller.go:984` in `phaseWorkload()` — constant at the call site
+- `internal/controller/agent_controller.go:991` in `phaseWorkload()` — constant at the call site
+- `internal/controller/agent_controller.go:990` in `phaseWorkload()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/toolcaller_test.go`
 
@@ -2729,7 +2899,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2200` in `reportUnresolvedSources()` — constant at the call site
+- `internal/controller/agent_controller.go:2221` in `reportUnresolvedSources()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/pin_test.go`, `test/envtest/unpinnedhold_test.go`
 
@@ -2747,7 +2917,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2095` in `reportCollision()` — from the local `c.reason(…)`, one of 3 reasons it folds to
+- `internal/controller/agent_controller.go:2116` in `reportCollision()` — from the local `c.reason(…)`, one of 3 reasons it folds to
 
 **Referenced by a test:** `test/envtest/collision_test.go`, `test/envtest/service_record_test.go`, `test/envtest/service_test.go`
 
@@ -2769,7 +2939,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/drain.go:456` in `clearStall()` — constant at the call site
+- `internal/controller/drain.go:465` in `clearStall()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2787,7 +2957,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1358` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1364` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/evaltoolnotice_test.go`
 
@@ -2807,8 +2977,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1064` in `phaseWorkload()` — constant at the call site
-- `internal/controller/agent_controller.go:1063` in `phaseWorkload()` — constant at the call site
+- `internal/controller/agent_controller.go:1070` in `phaseWorkload()` — constant at the call site
+- `internal/controller/agent_controller.go:1069` in `phaseWorkload()` — constant at the call site
 
 **Referenced by a test:** `internal/releaserow/workload_refusal_test.go`, `test/envtest/releaserefusal_test.go`, `test/envtest/service_test.go`, `test/envtest/workloadrejected_test.go`, `test/hack/release_floor_admission_test.go`
 
@@ -2826,8 +2996,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:1351` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:1353` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1357` in `phaseRollout()` — constant at the call site
+- `internal/controller/agent_controller.go:1359` in `phaseRollout()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/authserved_test.go`, `test/envtest/httproute_test.go`
 
@@ -2843,7 +3013,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 ## Reasons no test in this repository names
 
-8 of the 122 reasons the operator can set are named by no test file
+8 of the 131 reasons the operator can set are named by no test file
 anywhere under `internal/`, `api/` or `test/`. Each is a string this operator will put on a user's
 object, and no test in this repository fails if it changes, stops being set, or is set for the
 wrong state. That is not a claim that the BEHAVIOUR is untested — a test can exercise a path and
@@ -2870,9 +3040,9 @@ local, and the three are not equally strong:
 
 | Resolution | Sites | What it means |
 |---|---|---|
-| `constant` | 128 | A string literal or a string constant at the call site. Exact. |
+| `constant` | 130 | A string literal or a string constant at the call site. Exact. |
 | `field` | 10 | A struct field (`failure.reason` and its siblings). The listed reasons are every constant written into that field, narrowed to the function that built the value where the generator could follow it. One pass sets ONE of them; which one is not claimed. |
-| `local` | 24 | A local whose assignments — and, one hop, the in-package function they call — all fold to constants. |
+| `local` | 25 | A local whose assignments — and, one hop, the in-package function they call — all fold to constants. |
 | `carried` | 7 | The reason is read back off a condition an earlier pass stored. It introduces no new reason and appears in no reason's site list. |
 | `unresolved` | 0 | The generator could not fold the expression. |
 
@@ -2891,9 +3061,9 @@ their own section above. This page reports them; it does not settle them.
 - [`ActiveRevisionServiceUnaddressable`](#activerevisionserviceunaddressable)
 - [`AuthPolicyNotAttached`](#authpolicynotattached)
 
-**Conditions re-asserted rather than decided.** 10 call site(s) re-assert a condition an EARLIER pass stored, verbatim — the mechanism that keeps a standing report from being retracted by a pass that learned nothing new. They introduce no reason of their own, so they appear in no reason's site list above, and the reason they carry is whichever one was stored.
+**Conditions re-asserted rather than decided.** 11 call site(s) re-assert a condition an EARLIER pass stored, verbatim — the mechanism that keeps a standing report from being retracted by a pass that learned nothing new. They introduce no reason of their own, so they appear in no reason's site list above, and the reason they carry is whichever one was stored.
 
 **Every reason set is closed.** Each struct reason field the page reads had all of its writes folded, so a `field` row lists every reason that field can hold.
 
-**Coverage of the test reference scan.** 114 of 122 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
+**Coverage of the test reference scan.** 123 of 131 reasons are named by at least one test file. The scan matches the reason string or its `Reason*` / `CondReason*` identifier on a word boundary, across every `_test.go` under `internal/` and `api/` and every Go file under `test/`. `internal/refgen` is excluded: its tests name reasons to check that the GENERATOR resolves them, and counting those would let this page shrink its own unpinned list.
 

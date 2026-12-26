@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,6 +73,22 @@ type ToolCallerCheck struct {
 // can replace the token check on the route, and a subject alone would then be
 // taken on that policy's issuer's word, for a token meant for another service.
 func AddToolCallerCheck(policy *unstructured.Unstructured, check ToolCallerCheck) {
+	addCallerCheck(policy, check.ToolCallerKeySet, check.Audience, "jwt.sub == "+quoteCELString(check.Subject))
+}
+
+// AddAgentCallersCheck is AddToolCallerCheck for the route that other Agents
+// call (design 37): the same check, with a list of subjects in place of one. A
+// tool policy's own rule stays byte for byte as it is, because the operator
+// withdraws a tool route whose policy no longer matches its record.
+func AddAgentCallersCheck(policy *unstructured.Unstructured, keys ToolCallerKeySet, subjects []string, audience string) {
+	quoted := make([]string, 0, len(subjects))
+	for _, s := range subjects {
+		quoted = append(quoted, quoteCELString(s))
+	}
+	addCallerCheck(policy, keys, audience, "jwt.sub in ["+strings.Join(quoted, ", ")+"]")
+}
+
+func addCallerCheck(policy *unstructured.Unstructured, keys ToolCallerKeySet, audience, subjectRule string) {
 	spec := policy.Object["spec"].(map[string]any)
 	traffic, _ := spec["traffic"].(map[string]any)
 	if traffic == nil {
@@ -81,16 +98,16 @@ func AddToolCallerCheck(policy *unstructured.Unstructured, check ToolCallerCheck
 	traffic["jwtAuthentication"] = map[string]any{
 		"mode": "Strict",
 		"providers": []any{map[string]any{
-			"issuer":    check.Issuer,
-			"audiences": []any{check.Audience},
-			"jwks":      map[string]any{"inline": check.JWKS},
+			"issuer":    keys.Issuer,
+			"audiences": []any{audience},
+			"jwks":      map[string]any{"inline": keys.JWKS},
 		}},
 	}
 	traffic["authorization"] = map[string]any{
 		"action": "Require",
 		"policy": map[string]any{"matchExpressions": []any{
-			fmt.Sprintf(`jwt.iss == %s && jwt.sub == %s && %s in jwt.aud`,
-				quoteCELString(check.Issuer), quoteCELString(check.Subject), quoteCELString(check.Audience)),
+			fmt.Sprintf(`jwt.iss == %s && %s && %s in jwt.aud`,
+				quoteCELString(keys.Issuer), subjectRule, quoteCELString(audience)),
 		}},
 	}
 }

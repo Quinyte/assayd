@@ -140,6 +140,9 @@ func gatewayErrorReason(err error) string {
 // gatewayOutcome is what the -auth step leaves for the rest of the pass.
 type gatewayOutcome struct {
 	requeue time.Duration
+	// callersFailed says that the agents route could not be brought to this
+	// pass's revision (design 37), so it may still name an older one.
+	callersFailed bool
 	// withhold makes Ready False, unless something else already has. served
 	// says whether the Agent was serving, which decides Degraded over Pending
 	// (§3.3.1's aggregation).

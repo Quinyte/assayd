@@ -180,6 +180,45 @@ spec:
                       ships the CRD under crds/, which helm upgrade never updates, so until then
                       auth still defaults to oauth and apikey is refused.
                     properties:
+                      agentCallers:
+                        description: |-
+                          AgentCallers are the Agents, in this Agent's namespace, that may call it
+                          with their own ServiceAccount token (design 37). It needs auth: apikey.
+
+                          They call another address, `<name>.<namespace>.agents.<suffix>`, where the
+                          gateway admits only a token made out to that address by one of the listed
+                          Agents. This Agent's own address, its API keys and its policy stay as they
+                          are, and a listed Agent that also holds an API key can still use that one.
+
+                          The list follows the current spec. It belongs to no revision: an edit
+                          takes effect without one, and a rollback does not restore a removed
+                          caller. Adding or removing a caller briefly interrupts all of this Agent's
+                          calling Agents, because the route is withdrawn before its policy changes.
+                          It never affects API-key callers.
+
+                          AgentCallersApplied reports whether the list is in force.
+                        items:
+                          description: |-
+                            AgentCaller names one Agent that may call this one (design 37). It is an
+                            object so that a namespace can be added later.
+                          properties:
+                            name:
+                              description: |-
+                                Name is the calling Agent's name, in this Agent's namespace. Nothing checks
+                                that it exists: an Agent created under this name later may call too.
+                              maxLength: 52
+                              minLength: 1
+                              pattern: ^[a-z]([a-z0-9-]*[a-z0-9])?$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        maxItems: 64
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       auth:
                         description: |-
                           Auth is how the Agent's route authenticates callers. It is required by a
@@ -220,6 +259,11 @@ spec:
                         (an unauthenticated route), or oauth (not compilable until
                         design 06 ships)'
                       rule: has(self.auth)
+                    - message: 'spec.expose.a2a.agentCallers requires auth: apikey:
+                        with auth: none anyone who reaches the gateway already gets
+                        through, so the list would admit nobody new and refuse nobody'
+                      rule: '!has(self.agentCallers) || (has(self.auth) && self.auth
+                        == ''apikey'')'
                 type: object
               external:
                 description: |-
@@ -1170,6 +1214,10 @@ spec:
                 design 03''s egress policy do not exist. Remove spec.llm.'
               optionalOldSelf: true
               rule: '!has(self.llm) || (oldSelf.hasValue() && has(oldSelf.value().llm))'
+            - message: 'spec.expose.a2a.agentCallers cannot be set with spec.external:
+                an external agent has no route here for the list to protect'
+              rule: '!has(self.external) || !has(self.expose) || !has(self.expose.a2a)
+                || !has(self.expose.a2a.agentCallers)'
           status:
             properties:
               activeRevision:
@@ -1187,6 +1235,30 @@ spec:
                   its gate. The names stay, because a workload needs one and the ACTIVE
                   column needs to be readable; the decision moved to these.
                 type: string
+              agentCallers:
+                description: |-
+                  AgentCallers is the record of the route and the policy that let other
+                  Agents call this one (design 37). It is written before that route forwards
+                  anything, and stays until both are gone.
+                properties:
+                  policyName:
+                    description: PolicyName is the AgentgatewayPolicy's name.
+                    type: string
+                  policySpecChecksum:
+                    description: |-
+                      PolicySpecChecksum is the SHA-256 of the policy's spec: the listed Agents
+                      and the cluster's token keys.
+                    type: string
+                  policyUID:
+                    description: PolicyUID is the AgentgatewayPolicy's UID.
+                    type: string
+                  routeName:
+                    description: RouteName is the HTTPRoute's name.
+                    type: string
+                  routeUID:
+                    description: RouteUID is the HTTPRoute's UID.
+                    type: string
+                type: object
               auth:
                 description: |-
                   Auth is the per-Agent -auth's applied record: design 03 §3.3's
@@ -1941,6 +2013,10 @@ spec:
             ends alphanumeric)
           optionalOldSelf: true
           rule: oldSelf.hasValue() || self.metadata.name.matches('^[a-z]([a-z0-9-]*[a-z0-9])?$')
+        - message: 'spec.expose.a2a.agentCallers names other Agents: an Agent may
+            not list itself'
+          rule: '!has(self.spec.expose) || !has(self.spec.expose.a2a) || !has(self.spec.expose.a2a.agentCallers)
+            || self.spec.expose.a2a.agentCallers.all(c, c.name != self.metadata.name)'
     served: true
     storage: true
     subresources:

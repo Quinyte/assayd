@@ -113,6 +113,7 @@ func TestOnlyTheUnavoidableFieldsAreRequired(t *testing.T) {
 		"llm.fallback.vertexai.region":             true,
 		"llm.fallback.bedrock.region":              true,
 		"llm.fallback.custom.host":                 true,
+		"expose.a2a.agentCallers.name":             true, // design 37: a caller without a name is nobody
 	}
 
 	// Every required field is a demand, whether its type is a scalar or an object:
@@ -424,8 +425,9 @@ func TestExposeAuthIsRequiredAndHasNoDefault(t *testing.T) {
 
 	// The slice adds no allowedGroups (§1.1): every Agent admits the group named
 	// for its namespace, which is why no group change can arise in the slice.
-	if got := strings.Join(propertyNames(a2a), ","); got != "auth,visibility" {
-		t.Errorf("spec.expose.a2a has fields %s; the slice owes exactly auth and visibility", got)
+	// agentCallers is design 37's and is on another route.
+	if got := strings.Join(propertyNames(a2a), ","); got != "agentCallers,auth,visibility" {
+		t.Errorf("spec.expose.a2a has fields %s, want agentCallers, auth and visibility", got)
 	}
 }
 
