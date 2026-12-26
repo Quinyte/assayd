@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"reflect"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
@@ -83,6 +85,53 @@ func (r *AgentReconciler) toolGatewayCanReport(ctx context.Context, route *gatew
 	return false, nil
 }
 
+// ownsToolRoute reports whether the live object at a recorded route's name is
+// this Agent's to withdraw: the recorded one, or one that took its name and
+// carries this Agent's UID label, which is what design 30 decides ownership by.
+func ownsToolRoute(agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus, route *gatewayv1.HTTPRoute) bool {
+	return route.UID == tp.RouteUID || route.Labels[LabelAgentUID] == string(agent.UID)
+}
+
+// toolRouteReplacedError says that a recorded route's name is held by an object
+// that is not this Agent's. The operator never adopts, changes or deletes it.
+type toolRouteReplacedError struct {
+	route client.ObjectKey
+	// withdrawal is why the route had to go, where it had to.
+	withdrawal string
+	// reason is ToolNameCollision, unless the tool admission authority is lost
+	// or unreadable, which is reported as itself (design 30).
+	reason string
+}
+
+func (e *toolRouteReplacedError) Error() string {
+	message := fmt.Sprintf("the tool route %s was replaced by an object that is not this Agent's. assayd leaves it alone, "+
+		"and it may still send calls to the tool. %s; assayd then continues by itself", e.route, removeReplacedToolRoute)
+	if e.withdrawal != "" {
+		message = e.withdrawal + ". But " + message
+	}
+	return message
+}
+
+// The admission policy refuses the delete to everyone but the operator and
+// admission.extraOperators, a cluster administrator included (design 07 A11).
+const removeReplacedToolRoute = "If it should not be there, delete it as the operator's own identity " +
+	"(docs/install.md, Admission identities)"
+
+// warnToolRouteLeft records that this Agent lets go of a route name which
+// someone else's object holds. No condition can say so afterwards.
+func (r *AgentReconciler) warnToolRouteLeft(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string, route client.ObjectKey) {
+	message := fmt.Sprintf("the tool route %s was replaced by an object that is not this Agent's. assayd left it there and "+
+		"no longer keeps a tool policy for it, so it may still send calls to the tool, without that policy's limits. %s", route, removeReplacedToolRoute)
+	log.FromContext(ctx).Info(message, "hostPrefix", hostPrefix)
+	if r.Recorder == nil {
+		return
+	}
+	// A pass whose status was not written comes back here with the old record.
+	if _, seen := r.drainEvents.LoadOrStore(drainEventKey(agent, ReasonToolNameCollision+"/"+route.String()), true); !seen {
+		r.Recorder.Eventf(agent, nil, corev1.EventTypeWarning, ReasonToolNameCollision, "ReleaseToolRoute", "%s", message)
+	}
+}
+
 // checkRecordedToolForwarding checks the live route before candidate material
 // is resolved. Staging repeats the conflict check against its own intended route.
 func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string,
@@ -97,7 +146,12 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 		return fmt.Errorf("read recorded tool route %s: %w", key, err)
 	}
 	if route.UID != tp.RouteUID {
-		return fmt.Errorf("recorded tool route %s now has a different UID", key)
+		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp); err != nil {
+			return err
+		}
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending,
+			"the published tool route was replaced by another object of this Agent's; withdrawing it before publishing again")
+		return nil
 	}
 	if !routePublished(&route) {
 		return nil
@@ -108,7 +162,7 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 	if !reflect.DeepEqual(route.Spec, expected.Spec) {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending,
 			"the published tool route differs from its recorded forwarding spec; withdrawing before repair")
-		_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp)
 		return err
 	}
 	callerChecked := callerKeys != (ToolCallerKeySet{})
@@ -118,7 +172,7 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 		if keys, _ := r.ToolCallerKeys.Current(); keys != (ToolCallerKeySet{}) && keys != callerKeys {
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending,
 				"the cluster's token issuer or keys changed; the tool route is withdrawn until its policy has the new ones")
-			_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp)
 			return err
 		}
 	}
@@ -134,14 +188,14 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 	if conflicts.HasOverride() {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyOverridden,
 			fmt.Sprintf("foreign policy overrides tool rate limit: %v", conflicts.OverridingPolicies))
-		_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp)
 		return err
 	}
 	if callerChecked {
 		if overriding, _ := toolCallerConflicts(gw, r.Gateway, policies, tp.PolicyName, uid, route.Name, route.Labels); len(overriding) > 0 {
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyOverridden,
 				callerOverrideMessage(overriding))
-			_, err := r.holdToolPolicyUntilWithdrawn(ctx, tp)
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp)
 			return err
 		}
 	}
@@ -151,7 +205,7 @@ func (r *AgentReconciler) checkRecordedToolForwarding(ctx context.Context, agent
 // holdToolPolicyUntilWithdrawn strips the recorded forwarding route and
 // leaves both the policy and its coordinates untouched. A spec write starts
 // withdrawal; only a subsequent live absence or current report finishes it.
-func (r *AgentReconciler) holdToolPolicyUntilWithdrawn(ctx context.Context, tp *assaydv1alpha1.ToolPolicyStatus) (bool, error) {
+func (r *AgentReconciler) holdToolPolicyUntilWithdrawn(ctx context.Context, agent *assaydv1alpha1.Agent, tp *assaydv1alpha1.ToolPolicyStatus) (bool, error) {
 	if tp == nil {
 		return true, nil
 	}
@@ -163,8 +217,8 @@ func (r *AgentReconciler) holdToolPolicyUntilWithdrawn(ctx context.Context, tp *
 		}
 		return false, fmt.Errorf("read recorded tool route %s: %w", key, err)
 	}
-	if route.UID != tp.RouteUID {
-		return false, fmt.Errorf("recorded tool route %s now has a different UID", key)
+	if !ownsToolRoute(agent, tp, &route) {
+		return false, &toolRouteReplacedError{route: key, reason: ReasonToolNameCollision}
 	}
 	if !routePublished(&route) {
 		return toolWithdrawalConfirmed(&route), nil

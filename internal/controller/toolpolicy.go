@@ -60,7 +60,7 @@ const (
 	// ReasonToolHostnameTooLong: hostname >253 characters.
 	ReasonToolHostnameTooLong = "ToolHostnameTooLong"
 
-	// ReasonToolNameCollision: managed name held by different Agent UID.
+	// ReasonToolNameCollision: managed name held by an object without this Agent's UID.
 	ReasonToolNameCollision = "ToolNameCollision"
 
 	// ReasonToolRouteNotAccepted: route Accepted=False or ResolvedRefs=False.
@@ -391,8 +391,13 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 			message = "tool admission loss pending verification; withdrawing published routes"
 		case OutcomeUnreadable:
 			// Fail closed: don't revoke, don't publish new, report unverifiable.
-			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
-				ReasonToolAdmissionUnverifiable, "tool admission authority unreadable; failing closed")
+			const unreadable = "tool admission authority unreadable; failing closed"
+			key := client.ObjectKey{Namespace: tp.RouteNamespace, Name: tp.RouteName}
+			live := &gatewayv1.HTTPRoute{}
+			if err := r.reader().Get(ctx, key, live); err == nil && !ownsToolRoute(agent, tp, live) {
+				return &toolRouteReplacedError{route: key, withdrawal: unreadable, reason: ReasonToolAdmissionUnverifiable}
+			}
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolAdmissionUnverifiable, unreadable)
 			return nil
 		}
 	}
@@ -407,7 +412,7 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 			reason = result.Reason
 			message = result.Message
 		} else if result.UID != tp.BackendUID || result.SpecChecksum != tp.BackendSpecChecksum {
-			if _, err := r.holdToolPolicyUntilWithdrawn(ctx, tp); err != nil {
+			if _, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp); err != nil {
 				return err
 			}
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending,
@@ -423,7 +428,7 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 		if intact && err == nil {
 			return r.checkRecordedToolForwarding(ctx, agent, hostPrefix, tp, callerKeys, conds)
 		}
-		if _, withdrawErr := r.holdToolPolicyUntilWithdrawn(ctx, tp); withdrawErr != nil {
+		if _, withdrawErr := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp); withdrawErr != nil {
 			return errors.Join(err, withdrawErr)
 		}
 		if err != nil {
@@ -460,23 +465,25 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 		return fmt.Errorf("read tool route %s: %w", routeKey, err)
 	}
 
-	// Verify UID matches.
-	if route.UID != tp.RouteUID {
-		// Not our route; still need to clean up the policy.
-		logger.Info("route UID mismatch; not ours", "expected", tp.RouteUID, "found", route.UID)
-		waiting, err := r.cleanupToolPolicy(ctx, tp, logger)
-		if err != nil {
-			return err
-		}
-		if waiting != "" {
-			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
-				ReasonToolNameCollision, "route UID mismatch; "+waiting)
+	if !ownsToolRoute(agent, tp, route) {
+		if r.Gateway.Enabled && tp.RouteNamespace != r.Gateway.Namespace {
+			// This Agent has no more use for the name, and the object must not
+			// keep it from its route in the new namespace.
+			if err := finish(); err != nil {
+				return err
+			}
+			if toolRecord(status, hostPrefix) == nil {
+				r.warnToolRouteLeft(ctx, agent, hostPrefix, routeKey)
+			}
 			return nil
 		}
-		setToolRecord(status, hostPrefix, nil)
-		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
-			ReasonToolNameCollision, "route UID mismatch; clearing stale coordinates")
-		return nil
+		// The policy and the record stay with it: the policy targets the route
+		// by name, and the record is what keeps this reported.
+		replaced := &toolRouteReplacedError{route: routeKey, withdrawal: message, reason: ReasonToolNameCollision}
+		if reason == ReasonToolAdmissionNotEffective {
+			replaced.reason = ReasonToolAdmissionNotEffective
+		}
+		return replaced
 	}
 
 	// Strip all backendRefs from the route.
@@ -500,7 +507,7 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 	// Terminal revocation removes both objects even in the same namespace.
 	// An obsolete Gateway or recorded authority loss can complete by live
 	// route absence rather than waiting for a report that may never arrive.
-	if route.UID == tp.RouteUID && !routePublished(route) {
+	if ownsToolRoute(agent, tp, route) && !routePublished(route) {
 		deleteRoute := toolWithdrawalConfirmed(route) || !route.DeletionTimestamp.IsZero() || reason == ReasonToolAdmissionNotEffective
 		if !deleteRoute {
 			canReport, err := r.toolGatewayCanReport(ctx, route)
@@ -510,7 +517,7 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 			deleteRoute = !canReport
 		}
 		if deleteRoute {
-			if err := r.Delete(ctx, route, client.Preconditions{UID: &tp.RouteUID}); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.Delete(ctx, route, client.Preconditions{UID: &route.UID}); err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("delete withdrawn tool route %s: %w", routeKey, err)
 			}
 			if err := r.reader().Get(ctx, routeKey, route); err == nil {
@@ -655,7 +662,7 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 	committed, servingDigest, materialName, reason, message := r.committedToolIntent(ctx, agent, runNS)
 	binding = toolBindingFor(committed, hostPrefix)
 	if binding == nil {
-		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
+		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix))
 		if err != nil {
 			return false, err
 		}
@@ -708,7 +715,7 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 	// Verify the Backend.
 	result := VerifyToolBackend(ctx, r.reader(), r.Gateway, binding.BackendRef.Name, token)
 	if !result.Approved {
-		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix)); err != nil {
+		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix)); err != nil {
 			return false, err
 		}
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
@@ -765,7 +772,7 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 			"callerAuth is set and the operator has not read the cluster's token issuer and keys yet, "+
 				"so this Agent has no tool route; if this lasts, the operator logs carry the error")
 		// The key reader wakes this Agent when it reads them.
-		_, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix))
 		return false, err
 	}
 
@@ -796,7 +803,7 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 			ReasonToolPolicyOverridden,
 			fmt.Sprintf("foreign policy overrides tool rate limit: %v", conflictResult.OverridingPolicies))
-		_, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
+		_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix))
 		return false, err
 	}
 
@@ -807,7 +814,7 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 		if len(overriding) > 0 {
 			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
 				ReasonToolPolicyOverridden, callerOverrideMessage(overriding))
-			_, err := r.holdToolPolicyUntilWithdrawn(ctx, toolRecord(status, hostPrefix))
+			_, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix))
 			return false, err
 		}
 		if len(tokenChecks) > 0 {
@@ -840,7 +847,7 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 			previous.PolicyUID != existingPolicy.GetUID() ||
 			!reflect.DeepEqual(existingPolicy.Object["spec"], desiredPolicy.Object["spec"]) ||
 			(routePublished(existingRoute) && !keepPublished) {
-			withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, previous)
+			withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, previous)
 			if err != nil {
 				return false, err
 			}
@@ -1146,15 +1153,17 @@ func (r *AgentReconciler) revokeToolRoute(ctx context.Context, agent *assaydv1al
 		return "", fmt.Errorf("read tool route %s: %w", routeKey, err)
 	}
 
-	// Verify UID matches before deleting.
-	if route.UID != tp.RouteUID {
-		logger.Info("route UID mismatch; not ours, skipping delete",
-			"expected", tp.RouteUID, "found", route.UID)
-		return r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
+	// Someone else's object must not hold this Agent, so it is left and announced.
+	if !ownsToolRoute(agent, tp, route) {
+		waiting, err := r.deleteToolPolicy(ctx, agent, hostPrefix, tp)
+		if err == nil && waiting == "" {
+			r.warnToolRouteLeft(ctx, agent, hostPrefix, routeKey)
+		}
+		return waiting, err
 	}
 
 	// Delete the route.
-	if err := r.Delete(ctx, route, client.Preconditions{UID: &tp.RouteUID}); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.Delete(ctx, route, client.Preconditions{UID: &route.UID}); err != nil && !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("delete tool route %s: %w", routeKey, err)
 	}
 

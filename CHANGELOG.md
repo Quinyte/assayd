@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The e2e also runs on Kubernetes 1.37.** A new CI job, `e2e (k3d, Kubernetes 1.37)`, runs the whole k3d e2e suite, gateway included, on k3s 1.37, next to the lanes on 1.33 and 1.35. The rendered chart is also checked against the 1.37 schemas. The floor stays at 1.33. See [compatibility](docs/compatibility.md). ([#384](https://github.com/Quinyte/assayd/issues/384))
 
+### Fixed
+
+- **A published tool route replaced by another object with the same name is withdrawn or reported.** Before, the operator took the replacement for someone else's: it stayed in place and could still send calls to the tool, even after the binding was removed. Now a replacement that carries this Agent's UID label is withdrawn, then published again or deleted with its binding or its Agent. Any other object is never changed or deleted. `ToolPolicyApplied` reads `False` while it is there, normally with `ToolNameCollision`, and names it. If you delete the Agent or change `gateway.namespace` meanwhile, the object stays and a Warning Event on the Agent says so, or only the operator's log if the Agent's whole namespace is being deleted. With the chart's admission policies in force, only the operator, or an identity in `admission.extraOperators`, can make such a replacement. ([#383](https://github.com/Quinyte/assayd/issues/383))
+
 ## [0.9.0]
 
 An Agent can use several MCP servers and be the only caller of its tools, the eval gate reaches agents that speak only JSON-RPC, and an auth policy changed under a served route is reported. The minor bump signals new Agent fields, new operator permissions and a new way for an Agent to read `Ready=False`. The Kubernetes floor is unchanged from v0.8.0. See [release notes](docs/release-notes/v0.9.0.md).
