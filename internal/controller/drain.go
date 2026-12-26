@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -508,7 +509,10 @@ func drainEventKey(agent *assaydv1alpha1.Agent, reason string) string {
 
 // forgetDrainEvents drops an Agent's emitted-Event memory once it is gone.
 func (r *AgentReconciler) forgetDrainEvents(uid types.UID) {
-	for _, reason := range []string{ReasonDrainDeadlineExceeded, ReasonFinalizationStalled} {
-		r.drainEvents.Delete(string(uid) + "/" + reason)
-	}
+	r.drainEvents.Range(func(key, _ any) bool {
+		if strings.HasPrefix(key.(string), string(uid)+"/") {
+			r.drainEvents.Delete(key)
+		}
+		return true
+	})
 }

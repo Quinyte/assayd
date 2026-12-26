@@ -702,6 +702,11 @@ func (r *ToolAttestationRunnable) allToolRoutesWithdrawn(ctx context.Context) (b
 				}
 				return false, fmt.Errorf("read published tool route %s: %w", key, err)
 			}
+			if !ownsToolRoute(&agents.Items[i], tp, &route) {
+				// The recorded route is gone. What took its name is not a
+				// publication, and must not hold every Agent's tools.
+				continue
+			}
 			if route.UID != tp.RouteUID || routePublished(&route) || !toolWithdrawalConfirmed(&route) {
 				return false, nil
 			}

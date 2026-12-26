@@ -467,8 +467,7 @@ reasons:
       logs the change and nothing gates it.
     traffic: not-withdrawn
     note: >-
-      No Event is emitted: the operator's EventRecorder emits only teardown's
-      two Events. Nothing refuses a revision whose card changed under it.
+      No Event is emitted for it. Nothing refuses a revision whose card changed under it.
 
   - reason: CardNameMismatch
     state: >-
@@ -1954,12 +1953,27 @@ reasons:
 
   - reason: ToolNameCollision
     state: >-
-      A managed route or policy name is held by an object carrying a different
-      Agent UID (design 30 collision-safe naming).
+      A managed route or policy name is held by an object that does not carry
+      this Agent's UID (design 30 collision-safe naming), or a published route
+      was replaced by such an object.
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
-      Degraded or A2A serving. The operator never adopts the foreign object.
+      Degraded or A2A serving. The operator never adopts, changes or deletes an
+      object that replaced its route, and keeps its own policy and this report
+      while the object is there. When the admission authority is lost or
+      unreadable as well, the reason is `ToolAdmissionNotEffective` or
+      `ToolAdmissionUnverifiable`, and the message still names the object.
     traffic: not-withdrawn
+    note: >-
+      The object may forward to a tool. It is the operator's to delete (design
+      07 A11), so removing it is a break-glass delete as the operator's own
+      identity, `kubectl --as` its ServiceAccount. Deleting the Agent, or moving
+      to another Gateway namespace, does not wait for it: the operator removes
+      its policy, leaves the object, and records a Warning Event with this
+      reason on the Agent. An Agent deleted with its whole namespace leaves only
+      the operator's log line, because that namespace takes no new Events. A
+      replacement that carries this Agent's UID is withdrawn as the operator's
+      own and is not reported with this reason.
 
   - reason: ToolPolicyNarrowed
     state: >-

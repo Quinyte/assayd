@@ -5,7 +5,7 @@ package controller
 
 import (
 	"context"
-
+	"errors"
 	"slices"
 	"strings"
 
@@ -116,10 +116,13 @@ type toolPass struct {
 	// failed holds the bindings whose recorded publication could not be
 	// checked. Nothing is published over one of those.
 	failed map[string]bool
+	// replaced holds those of them whose route's name someone else's object
+	// holds, so that nothing is known about where the host leads.
+	replaced map[string]bool
 }
 
 func newToolPass(agent *assaydv1alpha1.Agent) *toolPass {
-	return &toolPass{agent: agent, reports: map[string]*conditionSet{}, failed: map[string]bool{}}
+	return &toolPass{agent: agent, reports: map[string]*conditionSet{}, failed: map[string]bool{}, replaced: map[string]bool{}}
 }
 
 func (p *toolPass) report(hostPrefix string) *conditionSet {
@@ -136,8 +139,13 @@ func (p *toolPass) revoke(ctx context.Context, r *AgentReconciler, status *assay
 		report := p.report(hostPrefix)
 		if err := r.revokeTool(ctx, p.agent, hostPrefix, status, report); err != nil {
 			log.FromContext(ctx).Error(err, "cannot check or withdraw recorded tool publication", "hostPrefix", hostPrefix)
-			report.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
-				"cannot check or withdraw the recorded tool publication; see operator logs")
+			reason, message := ReasonToolPolicyUnverifiable, "cannot check or withdraw the recorded tool publication; see operator logs"
+			var replaced *toolRouteReplacedError
+			if errors.As(err, &replaced) {
+				p.replaced[hostPrefix] = true
+				reason, message = replaced.reason, replaced.Error()
+			}
+			report.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, reason, message)
 			p.failed[hostPrefix] = true
 			retry = true
 		}
@@ -211,9 +219,11 @@ func (p *toolPass) summarize(status *assaydv1alpha1.AgentStatus, conds *conditio
 		}
 		lone = lone && hostPrefix == ""
 		state := label + ": " + cond.Message
-		if tp := toolRecord(status, hostPrefix); tp != nil && cond.Status != metav1.ConditionTrue {
+		if tp := toolRecord(status, hostPrefix); tp != nil && cond.Status != metav1.ConditionTrue && !p.replaced[hostPrefix] &&
+			cond.Reason != ReasonToolAdmissionUnverifiable {
 			// The record is written before its Backend is forwarded to and removed
-			// after that ends, so the host reaches this one or none.
+			// after that ends, so the host reaches this one or none. That is not said of a route
+			// that the pass did not check.
 			state += " (its host reaches Backend " + tp.BackendName + " or nothing)"
 		}
 		states = append(states, state)

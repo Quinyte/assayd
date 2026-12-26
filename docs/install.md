@@ -902,7 +902,7 @@ Each binding has its own host, route, policy and caller check, and an allowlist 
 - **Rolling back** to a revision from before a binding was added withdraws that binding.
 - **Every promotion interrupts all the Agent's tool routes briefly**, as it does for a single one.
 
-`ToolPolicyApplied` is `True` only when every binding is applied and nothing is left of a removed one. Otherwise it carries the reason of the first binding that fails, and its message gives the state of each, with the only Backend that the host of one that is not applied can reach. One that fails does not stop the others, unless what failed is shared, like the Gateway.
+`ToolPolicyApplied` is `True` only when every binding is applied and nothing is left of a removed one. Otherwise it carries the reason of the first binding that fails, and its message gives the state of each, with the only Backend that the host of one that is not applied can reach. It leaves that Backend out where it cannot know: when another object has replaced the binding's route, which it names, or when the tool admission policy cannot be read. One that fails does not stop the others, unless what failed is shared, like the Gateway.
 
 ### What several bindings do not do
 

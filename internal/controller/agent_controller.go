@@ -212,8 +212,9 @@ type AgentReconciler struct {
 	// the wait off; the operator binary sets `--drain-deadline`, whose default
 	// is DefaultDrainDeadline.
 	DrainDeadline time.Duration
-	// Recorder emits teardown's two Warning Events, DrainDeadlineExceeded and
-	// FinalizationStalled. Nil emits none.
+	// Recorder emits teardown's Warning Events DrainDeadlineExceeded and
+	// FinalizationStalled, and ToolNameCollision where an Agent lets go of a
+	// tool route's name that someone else's object holds. Nil emits none.
 	Recorder events.EventRecorder
 	// DrainClock is teardown's clock for the drain deadline and the stall
 	// bound. Nil is time.Now; a test sets it to move past either without
@@ -237,8 +238,8 @@ type AgentReconciler struct {
 	keySourcePruneLogged sync.Map
 	// evalRecord caches the schema check's last answer (design 16 §1.1 step 11).
 	evalRecord evalRecordCheck
-	// drainEvents holds the teardown Events this process has emitted, so each
-	// is emitted once per change of reason (design 02 §3.7).
+	// drainEvents holds the Events this process has emitted, so each is emitted
+	// once per change of reason (design 02 §3.7 and A89).
 	drainEvents sync.Map
 }
 
@@ -1256,7 +1257,7 @@ func (r *AgentReconciler) phaseCard(ctx context.Context, logger logr.Logger, age
 					fmt.Sprintf("revision %s now serves a different card: digest %s, was %s. "+
 						"The new card is valid and the revision keeps serving; a card change "+
 						"without a spec change is the agent redescribing itself, which nothing "+
-						"gates. No event is emitted: the operator emits only teardown's two Events (§5)",
+						"gates, and no Event is emitted for it (§5)",
 						desired, card.Digest[:12], prev.Digest[:12]))
 			default:
 				conds.set(assaydv1alpha1.CondRegistered, metav1.ConditionTrue, "CardValidated",
@@ -3333,8 +3334,8 @@ func removeString(xs []string, s string) []string {
 //
 // The cap is not free. Design 02 §3.3 promises the abandoned revision is
 // "appended to status.supersededCandidates AND emitted as an event" — status
-// being the convenience and the event the durable record. The EventRecorder
-// A88 wired emits only teardown's two Events, so past the cap the record is
+// being the convenience and the event the durable record. No such
+// Event is emitted (§5), so past the cap the record is
 // GONE rather than relocated. Stated plainly rather than justified by a
 // mechanism that does not exist; emitting this event is what makes the cap
 // harmless.

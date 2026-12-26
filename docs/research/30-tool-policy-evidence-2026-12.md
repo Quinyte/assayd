@@ -55,6 +55,9 @@ Each row: behaviour | layer | killing mutation (must change PRODUCT CODE, not fi
 | A Gateway-level MCP `Allow` policy on the `tools` listener is reported as `ToolPolicyNarrowed`, and the route is not withdrawn | envtest | Skip `backend.mcp.authorization` policies in the conflict list (no report) |
 | Two Agents in the SAME namespace whose names differ only after character 46 get distinct managed names | unit | Hash `<namespace>/<truncated name>` instead of the full name |
 | A managed name held by an object with a different Agent UID is refused (`ToolNameCollision`) and never adopted | envtest | Skip the UID check on the existing object |
+| A published route replaced by an object with this Agent's UID label is withdrawn, and removed with its binding or its Agent (#383) | envtest | Require the recorded UID to call a route this Agent's |
+| One replaced by any other object is never changed or deleted, and `ToolPolicyApplied` is `False` and names it while it is there (#383) | envtest | Call every object at the recorded name this Agent's; clear the record on a mismatch |
+| Deleting the Agent, or changing the Gateway namespace, is not held by such an object, and leaves one Warning Event, once the policy is gone (#383). Not tested: Kubernetes stores no new Event in a namespace that is being deleted | envtest | Return the replaced-route error for an old Gateway namespace too, or with the gateway disabled; drop the Event; send it on every pass, or while the policy is held |
 | Backend missing → refused | envtest | Remove existence check |
 | Backend in wrong namespace → refused | envtest | Remove namespace check |
 | Backend unlabelled → refused | envtest | Remove label check |

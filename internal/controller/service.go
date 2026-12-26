@@ -311,8 +311,8 @@ func (r *AgentReconciler) ensureService(ctx context.Context, agent *assaydv1alph
 		adoptServiceRecord(status, rev, digest, &existing)
 		return nil
 	}
-	// SAY what was reset. There is no durable record of a repair — the
-	// EventRecorder emits only teardown's Events — and a condition would announce every overwritten
+	// SAY what was reset. There is no durable record of a repair — no
+	// Event is emitted for it — and a condition would announce every overwritten
 	// hand-edit as an incident — so an attempted off-gateway exposure of a
 	// governed Agent otherwise leaves nothing but a resourceVersion bump. A log
 	// line is greppable, costs no machinery, and does not pretend to be more
