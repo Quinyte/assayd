@@ -1,6 +1,6 @@
 # Design 37: which Agents may call an Agent
 
-- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 4)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Both sides are built ([#382](https://github.com/Quinyte/assayd/issues/382)); the upgrade evidence (§5 D8) is TEST 7 of `hack/upgrade-test.sh`, which calls from a copy of the caller's Pod and reads from the policy that the called Agent gets no token. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
+- **Status**: **The first slice was approved by the human on 2026-12-25 (ADR-0036 Amendment 4)**, to be built in v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds; the edits that answer the second had no independent review. Both sides are built ([#382](https://github.com/Quinyte/assayd/issues/382)); the upgrade evidence (§5 D8) is TEST 7 of `hack/upgrade-test.sh`. Where each row is measured, and three corrections to this text, are in A3. The human's approvals, by design and part, are listed in `docs/designs/README.md`.
 - **Phase**: P1 · **Size**: M · **Issue**: [#342](https://github.com/Quinyte/assayd/issues/342) · **Date**: 2026-12-25
 - **Track**: ADR-0036 item 2. Designs 03 and 16 are frozen (item 3), so this is its own page.
 - **Charter**: slow plane. The operator writes Kubernetes objects and gateway policy; agentgateway does the checking. No Pods, primitives or stateful dependencies are added.
@@ -44,7 +44,7 @@ To call an Agent, the agent sends the request to `ASSAYD_AGENT_GATEWAY_URL` with
 
 The names use a new concern, `agents`, in the operator's naming rule. Agent names contain no dots, so this host cannot be another Agent's address. The chart's admission policies already reserve routes on that listener, and gateway policies in run namespaces, to the operator. The keys come from design 32's re-read. No new RBAC is needed.
 
-**Status of the called Agent:** a condition, `AgentCallersApplied`, present only while the list is set. It names the Agents that may call, and like `ToolPolicyApplied` it never changes `Ready`. Beside it is a record of the published route and policy (names, UIDs, checksum), like `status.toolPolicy`.
+**Status of the called Agent:** a condition, `AgentCallersApplied`, present while the list is set, and after that until its route and policy are gone. It names the Agents that may call, and like `ToolPolicyApplied` it never changes `Ready`. Beside it is a record of the published route and policy (names, UIDs, checksum), like `status.toolPolicy`.
 
 ## 4. Behaviour
 
@@ -52,7 +52,7 @@ The names use a new concern, `agents`, in the operator's naming rule. Agent name
 - **The list follows the Agent's current spec**, not a revision, as its API-key policy does (ADR-0034 F2). An edit takes effect without a new revision, and a rollback does not bring back a caller that was removed. Design 02 A25 also makes every other `expose` field part of the gated revision; this list is not (Q3).
 - **Any policy change withdraws the route first**, then publishes it again. So an edit to the list or a rotation of the cluster's keys briefly interrupts **every** calling Agent of that Agent. API-key callers are not affected.
 - **When the pass stops early**, because the called Agent's current spec names a Secret that is missing for example, the recorded policy is still compared with the current list and keys, and a difference withdraws the route (design 32 A1). While the operator is stopped, the old list and keys stay in force.
-- **Removing a caller stops its new calls once the proxy has applied the change.** A stream that is already open runs on (measured).
+- **Removing a caller stops its new calls once the proxy has applied the change.** A stream that is already open runs on (measured on the proxy alone).
 - **Promotion and rollback.** The route points at the serving revision and moves after the Agent's own route, so for a moment the two can serve different revisions.
 - **Removing the list** deletes the route, then the policy. Deleting the Agent withdraws both of its routes before its Pods go. With the gateway disabled nothing is published, a published agents route is withdrawn as a tool route is, and the condition says so. A host longer than 253 characters is refused in the condition, as for tools.
 - **Other policies**, covered in the same three places as design 32 §4. An HTTP authorization policy with `inheritance: Override` on the Gateway, its serving listener **or this route** can remove our rule, so the route is withdrawn with reason `AgentCallersOverridden`. Any other policy there that adds a credential check can refuse listed callers, so it is reported and not withdrawn.
@@ -61,7 +61,7 @@ The names use a new concern, `agents`, in the operator's naming rule. Agent name
 
 | Who | What they see |
 |---|---|
-| The calling agent | `401`: no token, or one that is expired or made out to another host. `403`: a good token from an Agent that is not on the list. `404`: the called Agent has no list, does not exist, or has never been published. `500`: the route is withdrawn |
+| The calling agent | `401`: no token, or one that is expired or made out to another host. `403`: a good token from an Agent that is not on the list. `404`: the called Agent has no list, does not exist, or has never been published. `500`: the route has no backend, because it is withdrawn or its check is not confirmed yet |
 | The gateway's log | The refused caller's ServiceAccount, for a `403` |
 | `AgentCallersApplied` on the called Agent | Which Agents may call |
 
@@ -71,7 +71,7 @@ assayd does not count refused calls. **A mismatch between the two lists shows in
 
 ## 5. Evidence owed before this is called done
 
-Measured so far: the proxy only, from a config file, with tokens signed by a test key. Each row below runs through the operator's own policy and the real controller, in `test/e2e` unless it says otherwise.
+Every row is measured since 2026-12-26; A3 says where. Before the build, only the proxy was, from a config file with tokens signed by a test key. Each row below runs through the operator's own policy and the real controller, in `test/e2e` unless it says otherwise.
 
 | # | Assertion | Falsifier (a mutation that must fail the row) |
 |---|---|---|
@@ -117,3 +117,27 @@ Design 32 §7's limits hold here too: a bearer token over plain HTTP that works 
 **A2 (2026-12-26, from the code review of the calling side).** Two consequences of §3 that it does not state:
 - **An entry whose host is longer than 253 characters gets no token.** The called Agent cannot have a route at such a host, and says so in `AgentCallersApplied` if it has a list. The calling Agent has no condition for it: its directory lacks the file, and if no entry fits it gets neither variable and keeps the `default` ServiceAccount. It takes a very long hostname suffix.
 - **Changing the chart's `gateway.servingUrl` restarts the Pods of every Agent with `spec.agents`**, in place, with no new revision and no eval, because the URL is one of their variables. So does changing the hostname suffix, which is in every host. `gateway.url` and `ASSAYD_GATEWAY_URL` have always behaved this way.
+
+**A3 (2026-12-26, from measuring every row and claim of this page).** Where each row of §5 is measured, with the operator's own policy and the real controller:
+
+| Row | Where |
+|---|---|
+| D1, D10 | `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` (`test/e2e`) |
+| D2 to D6, D9 | `TestAnAgentIsCalledOnlyByTheAgentsItLists` (`test/e2e`). An expired token is in `TestAnOptedInAgentIsTheOnlyCallerOfItsTools`, which already waits for one |
+| D7 | `TestAnOptedInAgentSurvivesATokenKeyChange` (`test/e2e`). It restarts the node, and so the operator, so the re-read by itself is a unit test: `TestToolCallerKeyReaderReadsAgainOnItsInterval` |
+| D8 | TEST 7 of `hack/upgrade-test.sh`, from v0.9.0. The caller's own Pod makes the call with its mounted token, and the called Agent says that it was sent none. TEST 6 upgrades without the new CRDs, which drop both fields |
+| D11 | `agentcallers_test.go`, `agentcallers_admission_test.go` and `agentcalls_test.go` (`test/envtest`) |
+
+`TestWhatTheAgentsAddressAnswersAtItsEdges` (`test/e2e`) measures what §3, §4 and §7 say outside those rows.
+
+Three statements were wrong or incomplete, and are corrected above. The behaviour did not change:
+- §3 said that `AgentCallersApplied` is present only while the list is set. It also stays until the route and policy of a removed list are gone.
+- §4 said that a caller gets `500` while the route is withdrawn. It also gets it while a new route waits for its check to be confirmed. That is put together from two measurements: the new route has no backend until then (`TestListedAgentsGetARouteOfTheirOwnOnlyOnceItsCheckIsInForce`, `test/envtest`), and the proxy answers `500` on a route with no backend (D5). An Agent held back before it ever had a route answers `404`.
+- §5 still said that only the proxy had been measured.
+
+Not measured:
+- A stream. The call that outlives its caller's removal is one held request.
+- More than one replica of the proxy.
+- The old keys while the operator is stopped. The old list was measured.
+- A candidate whose evals call another Agent. Its Pod was seen to have the tokens and the account, and no call was made.
+- What §4 and §7 state as absences, such as no status that compares the two lists, and a called agent that is not told who called.
