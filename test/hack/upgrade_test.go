@@ -1225,6 +1225,23 @@ func TestAssertCrdsOnlyAdd(t *testing.T) {
                     bindings.'
                   rule: self.size() <= 1
 `
+	pinText := `                      On an Agent that declares spec.gates, with the EvalSuite CRD installed, a
+                      pin to the candidate the gate is evaluating — the revision the current
+                      spec mints, with its env sources' content — is refused with
+                      Degraded=True/PinnedRevisionNotEligible and nothing is rolled back. So
+                      is a pin to a revision status.eval.failed[] records against the suite
+                      in force, except while that suite is missing or cannot be read, when
+                      there is nothing to check against and the pin is admitted; an Agent CRD
+                      too old to keep status.eval keeps no failed[], so there the pin is
+                      admitted too. Any other pin is served without evaluation, under
+                      GatesBypassed=True/PinnedRollback. A pin admitted and not yet serving is
+                      judged again on each pass, so a suite edited to one it failed refuses
+                      it. A pin to the revision already serving is never refused, and reads
+                      GatesBypassed only while status.eval's pair records no Passed verdict
+                      for it (design 16 Q5, A25.5).
+`
+	passedText := `                      Passed verdict is recorded for a revision, never to decide a promotion.
+`
 	for _, tt := range []struct {
 		name string
 		// published is what the release's Agent CRD said.
@@ -1239,6 +1256,11 @@ func TestAssertCrdsOnlyAdd(t *testing.T) {
 		{name: "the checkout replaces the rule for at most one tool binding", published: string(agents) + oneBinding},
 		{name: "the checkout replaces that rule and removes a line", published: string(agents) + oneBinding + "removed: true\n", want: "change or remove"},
 		{name: "the checkout replaces a rule that only looks like it", published: string(agents) + strings.Replace(oneBinding, "<= 1", "<= 2", 1), want: "change or remove"},
+		{name: "the checkout replaces all three texts, as since v0.8.0", published: string(agents) + pinText + oneBinding + passedText},
+		{name: "the checkout replaces the two descriptions", published: string(agents) + pinText + passedText},
+		{name: "the checkout replaces half of a description", published: string(agents) + pinText[strings.Index(pinText, "\n")+1:], want: "change or remove"},
+		{name: "the checkout replaces a description twice", published: string(agents) + pinText + passedText + pinText, want: "change or remove"},
+		{name: "the checkout replaces a description and removes a line", published: string(agents) + pinText + "removed: true\n", want: "change or remove"},
 		{name: "the checkout drops a file", published: string(agents), extraFile: true, want: "CRD files differ"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

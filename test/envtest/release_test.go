@@ -322,6 +322,36 @@ func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
 		}
 	})
 
+	// The older revision has no copy at that position, and nothing was
+	// collected: the message must not say that something was.
+	t.Run("the spec reads one more source", func(t *testing.T) {
+		ns, _, a, dig := mk(t, "moresource", "cfg")
+		r := newReconciler(false)
+		if err := k8s.Create(context.Background(), &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "later"},
+			Data:       map[string][]byte{"token": []byte("x")},
+		}); err != nil {
+			t.Fatalf("create Secret: %v", err)
+		}
+		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), a); err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		a.Spec.Runtime.Env = append(a.Spec.Runtime.Env, corev1.EnvVar{Name: "TOKEN", ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "later"}, Key: "token"}}})
+		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: dig}
+		if err := k8s.Update(context.Background(), a); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		got := settle(t, r, a)
+		c := meta.FindStatusCondition(got.Status.Conditions, string(assaydv1alpha1.CondDegraded))
+		if c == nil || c.Reason != "ReleasePinUnresolvable" ||
+			!strings.Contains(c.Message, "the pinned revision never read that object") {
+			t.Errorf("a pin whose spec reads one more source than the revision did is %+v; want "+
+				"ReleasePinUnresolvable saying that the revision may never have read it", c)
+		}
+	})
+
 	t.Run("the spec's source list changed shape", func(t *testing.T) {
 		ns, _, a, dig := mk(t, "shapechange", "cfg1")
 		r := newReconciler(false)

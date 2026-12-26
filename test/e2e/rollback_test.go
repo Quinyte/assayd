@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	utilexec "k8s.io/client-go/util/exec"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -43,17 +45,18 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	writeSecret(t, ctx, secretName, "before")
 	applyGateSuite(t, ctx, name+"-suite")
 
-	env := func(marker string, reads bool) []corev1.EnvVar {
-		e := []corev1.EnvVar{{Name: "AGENT_NAME", Value: name}, {Name: "ANSWER_MARKER", Value: marker}}
-		if reads {
-			e = append(e, corev1.EnvVar{Name: "UPSTREAM_TOKEN", ValueFrom: &corev1.EnvVarSource{
-				SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Key: "token"}}})
+	// Every revision reads the Secret. The first rollback is made before the
+	// Secret changes, and a pin that already serves is not judged again.
+	env := func(marker string) []corev1.EnvVar {
+		return []corev1.EnvVar{
+			{Name: "AGENT_NAME", Value: name},
+			{Name: "ANSWER_MARKER", Value: marker},
+			{Name: "UPSTREAM_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Key: "token"}}},
 		}
-		return e
 	}
 	a := gatedAgent(name, img, name+"-suite")
-	a.Spec.Runtime.Env = env("first", false)
+	a.Spec.Runtime.Env = env("first")
 	createAgent(t, ctx, a)
 	first, _ := waitPassedAndActive(t, ctx, name, "")
 	waitForPublishedRoute(t, ctx, name, 3*time.Minute)
@@ -62,8 +65,7 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	host := emittedHostname(t, name, "assayd-e2e")
 	waitForMarker(t, ctx, "rollback-first", url, host, "first")
 
-	// Only the second revision reads the Secret.
-	editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) { s.Runtime.Env = env("second", true) })
+	editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) { s.Runtime.Env = env("second") })
 	second, secondRevision := waitPassedAndActive(t, ctx, name, first)
 	waitForMarker(t, ctx, "rollback-second", url, host, "second")
 
@@ -115,7 +117,7 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	// carries the new Secret, passes, and takes the calls.
 	editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
 		s.Release = nil
-		s.Runtime.Env = env("third", true)
+		s.Runtime.Env = env("third")
 	})
 	waitPassedAndActive(t, ctx, name, first)
 	calls.until(t, "third", 2*time.Minute)
@@ -123,6 +125,9 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	all := calls.stop()
 	t.Logf("%d calls: %d up to the first rollback, %d more until the second was refused, %d after that",
 		len(all), settled, underRefusal-settled, len(all)-underRefusal)
+	if n := len(calls.notSent); n > 0 {
+		t.Logf("%d more were never sent, the first because %v", n, calls.notSent[0])
+	}
 	for i, c := range all {
 		if c.code != "200" {
 			t.Logf("call %d was answered %q", i, c.code)
@@ -178,10 +183,12 @@ func writeSecret(t *testing.T, ctx context.Context, name, token string) {
 // serialCalls is one caller that sends a request, waits for its answer and
 // sends the next, until it is stopped.
 type serialCalls struct {
-	mu     sync.Mutex
-	all    []serialCall
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu  sync.Mutex
+	all []serialCall
+	// notSent holds the errors of the execs that reached no curl.
+	notSent []error
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 type serialCall struct {
@@ -201,6 +208,16 @@ func callWithoutBreak(t *testing.T, ctx context.Context, probe *probePod, url, h
 			out, err := probe.exec(ctx, cmd)
 			if ctx.Err() != nil {
 				return
+			}
+			// An exec that failed before curl gave an exit code sent no call that
+			// can be judged. curl's own failure is an exit code, and is a call.
+			var exit utilexec.ExitError
+			if err != nil && !errors.As(err, &exit) {
+				s.mu.Lock()
+				s.notSent = append(s.notSent, err)
+				s.mu.Unlock()
+				time.Sleep(time.Second)
+				continue
 			}
 			var body string
 			if body, c.code = splitCurl(out); err != nil {
@@ -254,7 +271,9 @@ func (s *serialCalls) moreBy(t *testing.T, marker string, n int, d time.Duration
 	from := s.len()
 	for deadline := time.Now().Add(d); s.len() < from+n; time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d of %d calls within %s", s.len()-from, n, d)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			t.Fatalf("only %d of %d calls within %s; not sent: %v", len(s.all)-from, n, d, s.notSent)
 		}
 	}
 	s.mu.Lock()

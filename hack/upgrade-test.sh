@@ -739,19 +739,42 @@ get_080_crd_apply_count() {
 # assert_crds_only_add <checkout> <published>: the checkout may add to the
 # published CRDs and may change nothing they already say. That is the premise
 # for expecting an Agent written for the published ones to be untouched.
-# One rule is excepted, word for word: at most one tool binding, which design
-# 35 replaces with rules that accept every Agent it accepted.
+# Three texts are excepted, each whole and word for word: the rule for at most
+# one tool binding, which design 35 replaces with rules that accept every Agent
+# it accepted; and two descriptions that design 38 makes untrue, of a rollback
+# pin and of status.eval.passed[]. A description validates nothing.
 assert_crds_only_add() {
-  local changes removed replaced
-  replaced="<                 - message: 'spec.tools holds at most one binding in this release (design
+  local changes removed left text
+  local replaced=(
+    "<                 - message: 'spec.tools holds at most one binding in this release (design
 <                     30): native tool policy compiles one binding. Remove the extra
 <                     bindings.'
 <                   rule: self.size() <= 1"
+    "<                       On an Agent that declares spec.gates, with the EvalSuite CRD installed, a
+<                       pin to the candidate the gate is evaluating — the revision the current
+<                       spec mints, with its env sources' content — is refused with
+<                       Degraded=True/PinnedRevisionNotEligible and nothing is rolled back. So
+<                       is a pin to a revision status.eval.failed[] records against the suite
+<                       in force, except while that suite is missing or cannot be read, when
+<                       there is nothing to check against and the pin is admitted; an Agent CRD
+<                       too old to keep status.eval keeps no failed[], so there the pin is
+<                       admitted too. Any other pin is served without evaluation, under
+<                       GatesBypassed=True/PinnedRollback. A pin admitted and not yet serving is
+<                       judged again on each pass, so a suite edited to one it failed refuses
+<                       it. A pin to the revision already serving is never refused, and reads
+<                       GatesBypassed only while status.eval's pair records no Passed verdict
+<                       for it (design 16 Q5, A25.5)."
+    "<                       Passed verdict is recorded for a revision, never to decide a promotion."
+  )
   [ "$(cd "$1" && ls)" = "$(cd "$2" && ls)" ] \
     || die "TEST 6 FAIL: checkout CRD files differ from v0.8.0's; update the CRD expectation"
   changes=$(diff -r "$2" "$1" || true)
   removed=$(grep '^<' <<< "${changes}" || true)
-  if [ -n "${removed}" ] && [ "${removed}" != "${replaced}" ]; then
+  left=${removed}
+  for text in "${replaced[@]}"; do
+    left=${left/"${text}"/}
+  done
+  if [ -n "${left//$'\n'/}" ]; then
     printf '%s\n' "${changes}" >&2
     die "TEST 6 FAIL: checkout CRDs change or remove what v0.8.0's say; update the CRD expectation"
   fi

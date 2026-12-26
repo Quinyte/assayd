@@ -1998,7 +1998,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:1492` in `phaseServingReport()` — constant at the call site
 - `internal/controller/agent_controller.go:2648` in `assessGates()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/pin_test.go`
+**Referenced by a test:** `test/envtest/pin_test.go`, `test/hack/upgrade_test.go`
 
 **State:** The Agent declares a gate and the EvalSuite CRD is installed, and either `spec.release.targetRevisionDigest` names a retained revision, not yet serving, that design 38 admits on this pass — a `Passed` verdict is recorded for it, against any suite, it is not the revision the current spec mints, and `status.eval.failed[]` does not record it against the suite in force, or there is no current suite digest to check it against — or the pin names the revision serving and `status.eval`'s pair records no `Passed` verdict for it; `status.eval.passed[]` does not enter that test. The second form is a statement about the record, not a claim that the gate was bypassed: its message says only what `status.eval` holds — no run; a run of another revision, in which case, where `passed[]` holds no entry for it, whether this one passed is not recorded, and, when `failed[]` names no pair of it either, whether it ever ran; a `Failed` verdict for it, naming the suite digest; a run of it with no verdict yet; or its pair with the verdict cleared — then the `passed[]` entry for it, naming its suite digest, where there is one, and how many pairs `failed[]` records for it.
 
@@ -2010,7 +2010,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Conditions:** `Degraded=True`, `Progressing=False`, `Ready=False`
 
-**Constant:** `ReasonPinnedSecretChanged` (`internal/controller/release.go:344`)
+**Constant:** `ReasonPinnedSecretChanged` (`internal/controller/release.go:351`)
 
 > ReasonPinnedSecretChanged is Degraded's reason for a pin to a revision that reads a Secret value which is no longer the live one.
 

@@ -321,9 +321,16 @@ func (r *AgentReconciler) verifyRetainedMaterial(ctx context.Context, agent *ass
 			obj = &corev1.ConfigMap{}
 		}
 		err := r.Get(ctx, types.NamespacedName{Namespace: runNS, Name: name}, obj)
+		if apierrors.IsNotFound(err) {
+			return &unresolvablePinError{digest: revDigest, reason: fmt.Sprintf(
+				"it has no immutable copy %q of %s, which the current spec reads. Either the copy was "+
+					"collected, or the pinned revision never read that object: a pin is refused while the "+
+					"spec's env sources differ from the pinned revision's. Clear the pin and revert the "+
+					"spec", name, ref)}
+		}
 		if err != nil {
 			return &unresolvablePinError{digest: revDigest, reason: fmt.Sprintf(
-				"its immutable copy %q of %s is missing or unreadable (%v). A revision whose "+
+				"its immutable copy %q of %s is unreadable (%v). A revision whose "+
 					"material has been collected cannot be served: the bytes it was evaluated "+
 					"with no longer exist and reading the user's object instead would serve "+
 					"content that revision never saw", name, ref, err)}

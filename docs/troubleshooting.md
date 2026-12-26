@@ -136,7 +136,7 @@ The Agent CRD predates `status.eval`. Apply the chart's CRDs.
 
 - **`PinnedRevisionNotEligible`**: the Agent has a gate, and the revision has no recorded pass, failed the current suite, or is the one the gate is evaluating. Clear the pin and revert the spec, or leave the pin in place and remove `spec.gates`. Do not clear the pin before you remove the gate, because that can promote a held candidate.
 - **`PinnedSecretChanged`**: a Secret value the revision reads has changed since. Clear the pin and revert the spec to get a revision with today's Secret.
-- **`ReleasePinUnresolvable`**: no retained revision has that digest, or one of its copies is gone, or its Secret cannot be read. `kubectl -n <run namespace> get deploy -l assayd.dev/agent=<agent>` lists the retained revisions.
+- **`ReleasePinUnresolvable`**: no retained revision has that digest, or one of its copies is gone, or its Secret cannot be read. It is also the answer while the current spec reads a ConfigMap or Secret that the pinned revision did not, or reads them in another order: clear the pin and revert the spec instead. `kubectl -n <run namespace> get deploy -l assayd.dev/agent=<agent>` lists the retained revisions.
 
 While the pin is refused, the operator does not repair the active revision's Deployment or Service.
 
