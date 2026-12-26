@@ -98,7 +98,7 @@
 **The human's decision, on 2026-12-26.**
 - **The first slice of design 38, which is the whole of design 38 as merged with this amendment, is approved for implementation in v0.10**, after design 37's code, with its five questions decided as recommended (design 38 §6): a gated Agent refuses a revision with no recorded pass; a pass against another suite counts; a changed Secret blocks a rollback on every Agent; nothing else that comes back with the revision is checked for now; and a refused pin still finishes the pass for the revision that serves.
 - Item 4's scope for v0.x gains design 38.
-- Design 38 governs where design 16's Q5 (a) says which pins are admitted, and where its A22.17 (a) leaves a refused pin's early return as built. Design 16 is not edited.
+- Design 38 governs where design 16's Q5 (a) says which pins are admitted, and where its A22.17 (a) leaves a refused pin's early return as built. It also replaces A25.5's rule on which gate checks read `status.eval.passed[]`: a pin now reads it. Design 16 is not edited.
 - The changed-Secret check reverses design 02 §3.3, which accepted that a rollback can bring back a rotated credential. Design 02 and ADR-0031 are amended with the code.
 
 **What it does not change.** A pin that already serves is not judged by the new rules. A rollback can still bring back a wider tool list, a tool route with no caller check, or an unsigned image. The edits that answered design 38's second critique round had no independent review, and every row of its §3 is still owed. Designs 03 and 16 stay frozen (item 3).
