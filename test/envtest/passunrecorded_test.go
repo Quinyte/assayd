@@ -134,7 +134,10 @@ func TestTheUnpassedStatementNamesARevisionActiveBeforeTheGate(t *testing.T) {
 // mints C, throughout C's run, with the unpinned sentence.
 func TestTheUnpassedStatementNamesAPinnedRevisionOnceItIsUnpinned(t *testing.T) {
 	_, a, r, revB, dB, sd := pinFixture(t, "unpassedpin")
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
+	reconcileOnce(t, r, a)
+	passForgotten(t, a)
 	reconcileOnce(t, r, a)
 	if got := liveAgent(t, a).Status.ActiveRevisionDigest; got != dB {
 		t.Fatalf("setup: the pin did not promote B (active %s)", got)
@@ -334,8 +337,9 @@ func passedTwice(t *testing.T, name string) (g *evalRig, revC, dC string) {
 }
 
 // A25.11, the later failure: B's entry is removed by its Failed verdict
-// against S2, so once B, pinned again under S3, is unpinned, the statement
-// names it, and goes on naming it while C fails against S3. C, active while
+// against S2, so a pin to B under S3 is refused (design 38). Once B serves by
+// pin with the gate removed, the restored gate's statement names it, and goes
+// on naming it, unpinned, while C fails against S3. C, active while
 // B's S2 run is recorded, is not named, because passed[] holds C.
 func TestALaterFailureRemovesThePassedEntry(t *testing.T) {
 	g, revC, dC := passedTwice(t, "laterfailure")
@@ -356,9 +360,15 @@ func TestALaterFailureRemovesThePassedEntry(t *testing.T) {
 	putSuite(t, g.ns, "smoke", evalCase("a", "one", "never", ""))
 	pinTo(t, g.a, g.dgst)
 	g.agentPass(t)
+	refusedPin(t, g.a, g.dgst, "no Passed verdict is recorded", "leave the pin in place and remove spec.gates")
+	gates := liveAgent(t, g.a).Spec.Gates
+	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) { a.Spec.Gates = nil })
+	g.agentPass(t)
 	if got := liveAgent(t, g.a).Status.ActiveRevisionDigest; got != g.dgst {
-		t.Fatalf("setup: the pin to B was not admitted (active %s)", got)
+		t.Fatalf("with the pin kept and the gate removed, B does not serve (active %s)", got)
 	}
+	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) { a.Spec.Gates = gates })
+	g.agentPass(t)
 	c := bypassed(t, g.a, g.rev, g.dgst, pinServing)
 	if !strings.Contains(c.Message, sd2) {
 		t.Errorf("the serving form does not name B's S2 record: %s", c.Message)
