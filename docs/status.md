@@ -27,7 +27,7 @@ Not every promotion is gated:
 
 - **No gate declared** — `GatesSkipped=True/NoGatesDeclared`
 - **EvalSuite CRD absent** — `GatesSkipped=True/EvalSuiteCRDAbsent`
-- **Admitted rollback pin not yet serving** — `GatesBypassed=True/PinnedRollback` once admitted, even when `status.eval` records a `Passed` verdict for that revision, because the pin selects a retained workload whose immutable material is verified, not a re-render of today's inputs. A pin outside the retained set is refused, not re-minted.
+- **Admitted rollback pin not yet serving** — `GatesBypassed=True/PinnedRollback` once admitted, even when `status.eval` records a `Passed` verdict for that revision, because the pin selects a retained workload whose immutable material is verified, not a re-render of today's inputs. On a gated Agent the pinned revision must have a recorded `Passed` verdict, or the pin is refused with `PinnedRevisionNotEligible`. On every Agent a pin is refused with `PinnedSecretChanged` when a Secret value the revision reads has changed. A pin outside the retained set is refused, not re-minted. See [design 38](designs/38-rollback-check.md).
 - **Admitted rollback pin that is serving** — `GatesBypassed` is omitted (the condition is removed) when the current `status.eval` pair records a `Passed` verdict for that revision; otherwise `GatesBypassed=True/PinnedRollback`.
 - **Gate removed from Agent** — held candidate promotes without verdict
 
@@ -51,16 +51,16 @@ The disclosed security gaps of v0.9.0 are listed with their issues in the [relea
 ## Known gaps
 
 - **Clause 5 has no e2e pin** — only envtest pins it; removing it survives gate e2e rows
-- **Q5 (a) admits three pin shapes** — superseded candidate pinned separately; spec-edit-and-pin; env-source edit lifting refusal
-- **Refused pin freezes serving revision's convergence** — route, `-auth`, drift stop converging while pin stands
+- **A rollback brings back what the revision carries** — its image, its tool policy (which can be weaker than today's) and its ConfigMap values are not checked; a pass against any suite counts; a pin that already serves is not judged again
+- **A refused pin leaves the active revision's Deployment and Service unrepaired** — a fault there is reported, and its route and `-auth` keep converging
 - **Chart RBAC is pinned by render, not on a cluster** — aggregation depends on cluster contents
 - **Designs 02 and 07 lag the code** — rollout steps 3–5 and A5.4 premise owed (#99, #100)
 
 ## Planned next
 
-v0.9.0 ([release notes](release-notes/v0.9.0.md)) follows v0.8.0 ([plan](roadmap/v0.8.md), [release notes](release-notes/v0.8.0.md)). It adds several tool bindings per Agent (#316) and the opt-in caller check on tools (#81), reports an auth policy changed under a served route (#93), evaluates agents that speak only JSON-RPC (#337), and says what an eval can reach (#317). Evaluating a candidate under its own tool policy is not built (#375). The rollback-pin eligibility half (#178) is still open.
+v0.9.0 ([release notes](release-notes/v0.9.0.md)) follows v0.8.0 ([plan](roadmap/v0.8.md), [release notes](release-notes/v0.8.0.md)). It adds several tool bindings per Agent (#316) and the opt-in caller check on tools (#81), reports an auth policy changed under a served route (#93), evaluates agents that speak only JSON-RPC (#337), and says what an eval can reach (#317). Evaluating a candidate under its own tool policy is not built (#375).
 
-The v0.10.0 plan is in [roadmap/v0.10.md](roadmap/v0.10.md). The end-to-end tests also run on Kubernetes 1.37 (#384). Agent-to-agent identity is built, and tested through an upgrade from v0.9.0 (#382). Not built yet: the rollback check (#178, #161).
+The v0.10.0 plan is in [roadmap/v0.10.md](roadmap/v0.10.md). The end-to-end tests also run on Kubernetes 1.37 (#384). Agent-to-agent identity is built, and tested through an upgrade from v0.9.0 (#382). The rollback check is built: a pin needs a recorded pass and unchanged Secrets (#178, #161).
 
 ## Try it
 

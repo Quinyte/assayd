@@ -20,3 +20,12 @@
 - Clearing the pin resumes the ordinary desired spec.
 
 **Consequence for the unimplemented two**: both need a per-revision record carrying that revision's gate verdict and resolved inputs. That record is `status.revisions[]`, which is not on the CRD, so design 02 §5 carries them as unavailable rather than the code implying a check it does not make.
+
+## Amendment 2 (2026-12-26, from design 38, approved by the human that day in ADR-0036 Amendment 8)
+
+**The two requirements Amendment 1 left unimplemented are built, without `status.revisions[]`.** Its last paragraph said both need a per-revision record that is not on the CRD. They do not, and that paragraph no longer describes the code:
+
+- **Gate evidence.** `status.eval` already keeps recorded passes, in its current pair and in `passed[]`. On a gated Agent, a pin to a revision with none is refused.
+- **Current security constraints.** One is checked: on every Agent, a pin to a revision that reads a Secret value which has changed since is refused. The live Secret is in the Agent's namespace, so no record is needed. Design 38 lists what a rollback already follows from today's rules, and what comes back with the revision unchecked: its image signature, its own tool policy and its ConfigMap values. The human decided that Secrets are the only thing checked for now (design 38 Q4).
+
+A pin that already serves is not judged again.

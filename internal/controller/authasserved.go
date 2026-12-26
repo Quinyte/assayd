@@ -242,26 +242,3 @@ func leadsNotAsServed(conds *conditionSet) bool {
 	c, ok := conds.get(assaydv1alpha1.CondPolicyApplyIncomplete)
 	return ok && c.Reason == ReasonAuthPolicyNotAsServed
 }
-
-// readyFollowsCarriedAdvice is for the one early return that leaves Ready as it
-// was stored. Ready repeats the delete advice of the two reports that give one,
-// so it takes the text this pass carried, or an upgrade would leave it telling
-// its reader to delete what the other conditions say to keep. With the gateway
-// off this pass carried neither report, and nothing writes a policy back. That
-// text stays until a pass gets past the pin, so it is worded to be true of a
-// gateway that has been turned on again.
-func (r *AgentReconciler) readyFollowsCarriedAdvice(agent *assaydv1alpha1.Agent, conds *conditionSet) {
-	ready := meta.FindStatusCondition(agent.Status.Conditions, string(assaydv1alpha1.CondReady))
-	if ready == nil || (ready.Reason != ReasonAuthPolicyNotAsServed && ready.Reason != ReasonForeignTrafficPolicy) {
-		return
-	}
-	held := *ready
-	if c, ok := conds.get(assaydv1alpha1.CondPolicyApplyIncomplete); ok && c.Reason == ready.Reason {
-		held.Message = c.Message
-	} else if !r.Gateway.Enabled {
-		held.Message = "stored before the gateway was turned off, which cleared the report this repeats: do " +
-			"not delete an auth policy because of it. The next pass that gets past spec.release judges " +
-			"Ready afresh"
-	}
-	conds.carry(held)
-}

@@ -19,15 +19,16 @@ import (
 const (
 	// ReasonPinnedRollback is GatesBypassed's reason for a pin the rule
 	// admits on a gated Agent: the pinned revision is promoted, not
-	// evaluated.
+	// evaluated again.
 	ReasonPinnedRollback = "PinnedRollback"
 	// ReasonPinnedRevisionNotEligible is Degraded's reason for a pin the rule
 	// refuses, through the unresolvable-pin path: nothing is rolled back.
 	ReasonPinnedRevisionNotEligible = "PinnedRevisionNotEligible"
 )
 
-// pinIneligible is design 16 Q5 (a), for a pin that resolved on an Agent
-// whose gate is declared and whose EvalSuite CRD is installed. It says why
+// pinIneligible is the pass rule of design 38, which stands on design 16 Q5
+// (a), for a pin that resolved on an Agent whose gate is declared and whose
+// EvalSuite CRD is installed. It says why
 // the pinned digest may not be served, or "" when it may. It is derived from
 // the spec and status on every pass and reads no stored judgement and no
 // condition, so nothing can be lost or forged between passes.
@@ -52,12 +53,18 @@ const (
 //     ten later failures, each of which replaces the verdict first. An Agent
 //     CRD that prunes status.eval (EvalRecordNotKept) keeps no failed[], so
 //     there a pin is never refused on it.
+//   - Any other digest needs a recorded pass, in status.eval's pair or in
+//     status.eval.passed[]. A pass against any suite counts, also when no
+//     suite can be read: a suite edit must not take every rollback away. So a
+//     revision that served before the gate was added, one whose run never
+//     finished, and any revision under a CRD that prunes status.eval are
+//     refused, because nothing says they passed.
 //
 // A pin admitted and not yet serving is judged again on each pass, so a suite
 // edited to one it failed refuses it before it serves. Because specDigest
 // follows the env sources' content, an edit to a referenced ConfigMap or
 // Secret, with no write to the Agent, mints a new candidate and lifts a
-// refusal of the old one, which is then a superseded candidate Q5 (a) admits.
+// "current candidate" refusal of the old one, which then needs a pass.
 func pinIneligible(pinDigest, specDigest string, status *assaydv1alpha1.AgentStatus,
 	suiteName, suiteDigest string) string {
 	if pinDigest == status.ActiveRevisionDigest {
@@ -67,15 +74,22 @@ func pinIneligible(pinDigest, specDigest string, status *assaydv1alpha1.AgentSta
 		return fmt.Sprintf("it is the current candidate: the revision the current spec mints, which "+
 			"the gate on EvalSuite %q evaluates before it serves. On a gated Agent a pin does not promote "+
 			"the revision the gate is evaluating (design 16 Q5 (a)). While this pin stands the release, "+
-			"its recorded candidate included, is left as it was. To serve it without a verdict, remove "+
-			"spec.gates and then pin it (design 16 Q9); otherwise clear the pin and let the gate decide", suiteName)
+			"its recorded candidate included, is left as it was. Clear the pin and let the gate decide; or, to "+
+			"serve it without a verdict, leave the pin in place and remove spec.gates (design 16 Q9)", suiteName)
 	}
 	if suiteDigest != "" && status.Eval != nil && pairFailed(status.Eval.Failed, pinDigest, suiteDigest) {
 		return fmt.Sprintf("status.eval.failed[] records it as failed against EvalSuite %q at digest "+
 			"%s, which is the suite in force, and on a gated Agent a pin does not serve a revision that "+
-			"fails the suite its owner declared (design 16 Q5 (a)). Pin another retained revision; or "+
-			"edit the suite, which gives a new suite digest this record does not hold; or remove "+
-			"spec.gates and then pin it (design 16 Q9)", suiteName, suiteDigest)
+			"fails the suite its owner declared (design 16 Q5 (a)). Pin another retained "+
+			"revision that has passed; or leave the pin in place and remove spec.gates, which serves it "+
+			"without a gate (design 16 Q9)", suiteName, suiteDigest)
+	}
+	if _, ok := recordedPass(status.Eval, pinDigest); !ok {
+		return fmt.Sprintf("no Passed verdict is recorded for it, in status.eval's pair or in "+
+			"status.eval.passed[], and on a gated Agent a pin serves only a revision that has passed (design "+
+			"38). To recover, clear the pin and revert the spec, so that the gate on EvalSuite %q evaluates "+
+			"the result; or leave the pin in place and remove spec.gates, which serves it without a gate and "+
+			"is recorded (design 16 Q9)", suiteName)
 	}
 	return ""
 }
@@ -110,14 +124,27 @@ func (r *AgentReconciler) pinRule(ctx context.Context, agent *assaydv1alpha1.Age
 		suiteDigest, unread = "", fmt.Sprintf("EvalSuite %q could not be read (%s)", suiteName, class)
 	}
 	if why := pinIneligible(pin.Digest, specDigest, status, suiteName, suiteDigest); why != "" {
-		return &unresolvablePinError{digest: pin.Digest, reason: why, ineligible: true}, ""
+		return &unresolvablePinError{digest: pin.Digest, reason: why, condReason: ReasonPinnedRevisionNotEligible}, ""
 	}
+	pass, _ := recordedPass(status.Eval, pin.Digest)
 	if unread != "" {
-		return nil, fmt.Sprintf("it is not the current candidate, and %s, so there is no current suite "+
-			"digest and status.eval.failed[] was not consulted", unread)
+		return nil, fmt.Sprintf("%s, and it is not the current candidate; %s, so there is no current suite "+
+			"digest and status.eval.failed[] was not consulted", pass, unread)
 	}
-	return nil, fmt.Sprintf("it is not the current candidate, and status.eval.failed[] does not record "+
-		"it against EvalSuite %q at its current digest %s", suiteName, suiteDigest)
+	return nil, fmt.Sprintf("%s, it is not the current candidate, and status.eval.failed[] does not record "+
+		"it against EvalSuite %q at its current digest %s", pass, suiteName, suiteDigest)
+}
+
+// recordedPass says where status.eval records a Passed verdict for the digest
+// and against which suite digest, and whether it does.
+func recordedPass(e *assaydv1alpha1.EvalStatus, digest string) (string, bool) {
+	if evalPassedFor(e, digest) {
+		return "status.eval records a Passed verdict for it against suite digest " + e.SuiteDigest, true
+	}
+	if p := passedEntry(e, digest); p != nil {
+		return "status.eval.passed[] records a Passed verdict for it against suite digest " + p.SuiteDigest, true
+	}
+	return "", false
 }
 
 // evalPassedFor reports whether status.eval's pair records a Passed verdict
@@ -204,7 +231,7 @@ func servingPinBypass(agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentS
 	msg := fmt.Sprintf("spec.release.targetRevisionDigest pins revision %s (digest %s), the revision "+
 		"serving, and it serves by pin", status.ActiveRevision, d)
 	if why != "" {
-		msg += "; design 16 Q5 (a) admitted the pin: " + why
+		msg += "; design 38 admitted the pin: " + why
 	}
 	return msg + ". " + servingRecord(status.Eval, d) + " While the pin stands nothing is evaluated " +
 		"in its place, and GatesPassed is asserted for the revision serving on each pass that reaches the promotion branch, as with no pin set, except on a pass that stops earlier"
@@ -267,7 +294,7 @@ func servingRecord(e *assaydv1alpha1.EvalStatus, d string) string {
 // pendingPinBypass is GatesBypassed's message for a pin admitted on this pass
 // whose revision is not yet serving.
 func pendingPinBypass(pin *releasePin, why string) string {
-	return fmt.Sprintf("spec.release.targetRevisionDigest pins revision %s (digest %s), which design 16 "+
-		"Q5 (a) admits: %s. It will be promoted once it is available, without its eval gate, and the eval "+
+	return fmt.Sprintf("spec.release.targetRevisionDigest pins revision %s (digest %s), which design 38 "+
+		"admits: %s. It will be promoted once it is available, without another eval, and the eval "+
 		"controller sends it no case. Until then it is judged again on each pass", pin.Revision, pin.Digest, why)
 }

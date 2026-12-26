@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/controller"
@@ -145,8 +146,9 @@ func TestR3ATypoPinBesideASpecThatLeftTheCandidateHoldsIt(t *testing.T) {
 	}
 }
 
-// R4: one write adds an env source and pins C, whose retained material has
-// no copy of it: verifyRetainedMaterial refuses the pin before the rule.
+// R4: the candidate reads a ConfigMap, its copy is deleted, and one write
+// moves the spec off it and pins it: the pin is refused for its material,
+// before the rule.
 func TestR4APinRefusedForItsMaterialHoldsTheCandidate(t *testing.T) {
 	g := newEvalRig(t, "holdr4", echo("a", "one"), echo("b", "two"))
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: g.ns, Name: "cfg"},
@@ -158,7 +160,21 @@ func TestR4APinRefusedForItsMaterialHoldsTheCandidate(t *testing.T) {
 		a.Spec.Runtime.Env = []corev1.EnvVar{{Name: "MODE", ValueFrom: &corev1.EnvVarSource{
 			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}, Key: "MODE"}}}}
-		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: g.dgst}
+	})
+	g.agentPass(t)
+	g.agentPass(t)
+	st := liveAgent(t, g.a).Status
+	rev, digest := st.CandidateRevision, st.CandidateRevisionDigest
+	if digest == "" || digest == g.dgst {
+		t.Fatalf("setup: the source did not mint a new candidate: %+v", st)
+	}
+	if err := k8s.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, client.InNamespace(runNS(g.ns)),
+		client.MatchingLabels{controller.MaterialRevisionLabel: rev}); err != nil {
+		t.Fatal(err)
+	}
+	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) {
+		a.Spec.Runtime.Image = imageOf('d')
+		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: digest}
 	})
 	g.agentPass(t)
 	c := condIs(t, g.a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ReleasePinUnresolvable")
@@ -166,7 +182,7 @@ func TestR4APinRefusedForItsMaterialHoldsTheCandidate(t *testing.T) {
 		t.Fatalf("setup: the pin was not refused for its material: %s", c.Message)
 	}
 	wantHold(t, g.a, 1)
-	if n := g.threeEvalPasses(t, g.rev); n != 0 {
+	if n := g.threeEvalPasses(t, rev); n != 0 {
 		t.Errorf("the candidate was sent %d cases beside a pin to it the spec no longer mints", n)
 	}
 }

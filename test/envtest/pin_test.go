@@ -19,14 +19,15 @@ import (
 	"github.com/Quinyte/assayd/internal/controller"
 )
 
-// Design 16 §1.1 build step 8: the pin rule, Q5 (a). Only while a gate is
-// declared, and the EvalSuite CRD is installed, a pin is refused when its
-// digest is the current candidate's, or appears in status.eval.failed[]
-// paired with the current suite digest. The refusal goes through the existing
-// unresolvable-pin path, Degraded=True/PinnedRevisionNotEligible, and the
-// current release is untouched. Any other pin promotes, not evaluated, under
-// GatesBypassed=True/PinnedRollback. Verdicts are written by the test, as in
-// gate_test.go, so that no run can overwrite the record under test.
+// The pin rule: design 16 §1.1 build step 8, Q5 (a), and design 38 on top of
+// it. Only while a gate is declared, and the EvalSuite CRD is installed, a pin
+// is refused when its digest is the current candidate's, appears in
+// status.eval.failed[] paired with the current suite digest, or has no recorded
+// pass. The refusal is Degraded=True/PinnedRevisionNotEligible, and the
+// current release is untouched. Any other pin promotes, not evaluated again,
+// under GatesBypassed=True/PinnedRollback. Verdicts are written by the test, as
+// in gate_test.go, so that no run can overwrite the record under test. What
+// design 38 adds beyond the pass rule is in rollback_test.go.
 
 const (
 	reasonPinnedRollback            = "PinnedRollback"
@@ -52,6 +53,29 @@ func failedRecord(rev, digest, sd string, failed ...assaydv1alpha1.EvalPair) *as
 		Cases: []assaydv1alpha1.EvalCaseRecord{{ID: "arithmetic", Outcome: assaydv1alpha1.EvalCaseFailed,
 			Reason: "Mismatch"}},
 		Failed: append(failed, assaydv1alpha1.EvalPair{RevisionDigest: digest, SuiteDigest: sd})}
+}
+
+// olderSuite is the digest of no suite these tests create.
+const olderSuite = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+
+// passOnRecord adds a Passed pair for digest to status.eval.passed[], where a
+// run start leaves the record it replaces (design 16 A25.4). It is against
+// olderSuite, so that no pin is admitted here by the suite in force.
+func passOnRecord(t *testing.T, a *assaydv1alpha1.Agent, digest string) {
+	t.Helper()
+	writeAgentStatus(t, a, func(st *assaydv1alpha1.AgentStatus) {
+		if st.Eval == nil {
+			st.Eval = &assaydv1alpha1.EvalStatus{}
+		}
+		st.Eval.Passed = append(st.Eval.Passed, assaydv1alpha1.EvalPair{RevisionDigest: digest, SuiteDigest: olderSuite})
+	})
+}
+
+// passForgotten empties status.eval.passed[]. A revision then serving by pin
+// is as one is that was pinned before design 38, or whose entry was evicted.
+func passForgotten(t *testing.T, a *assaydv1alpha1.Agent) {
+	t.Helper()
+	writeAgentStatus(t, a, func(st *assaydv1alpha1.AgentStatus) { st.Eval.Passed = nil })
 }
 
 // refusedPin asserts the refusal: Degraded=True/PinnedRevisionNotEligible,
@@ -128,6 +152,7 @@ func TestAPinOnAGatedAgentIsAdmittedOrRefusedByQ5(t *testing.T) {
 		revC, dC := gatedCandidate(t, r, a, imageOf('c'), "smoke")
 		writeAgentStatus(t, a, func(st *assaydv1alpha1.AgentStatus) {
 			st.Eval.Revision, st.Eval.RevisionDigest = revC, dC
+			st.Eval.Passed = []assaydv1alpha1.EvalPair{{RevisionDigest: dB, SuiteDigest: sd2}}
 			putCard(st, revC, dC, time.Now())
 		})
 		reconcileOnce(t, r, a)
@@ -168,7 +193,7 @@ func TestAPinOnAGatedAgentIsAdmittedOrRefusedByQ5(t *testing.T) {
 				got.Status.ActiveRevisionDigest, got.Status.Phase)
 		}
 		bypassed(t, a, revB, dB, pinServing)
-		a29UnevaluatedPin(t, a, revB, dB)
+		a29PassedEntry(t, a, revB, dB, sd2)
 
 		// The pin cleared: nothing is bypassed any more.
 		mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Release = nil })
@@ -255,9 +280,9 @@ func TestAPinOnAGatedAgentIsAdmittedOrRefusedByQ5(t *testing.T) {
 
 // T53: a pin while the suite is missing, and with the EvalSuite CRD absent.
 func TestAPinWithoutACurrentSuiteOrWithoutTheCRD(t *testing.T) {
-	// With no current suite digest only the current-candidate refusal
-	// applies, and a digest in failed[] is admitted: refusing would let a
-	// deleted suite block every rollback during an incident (Q5 (a), A6).
+	// With no current suite digest failed[] is not consulted: refusing on it
+	// would let a deleted suite block every rollback during an incident (Q5
+	// (a), A6). The candidate refusal and the pass rule still apply.
 	t.Run("the suite is missing", func(t *testing.T) {
 		ns := newNamespace(t)
 		a, r := servedUngated(t, ns, "pinnosuite")
@@ -279,6 +304,9 @@ func TestAPinWithoutACurrentSuiteOrWithoutTheCRD(t *testing.T) {
 		}
 
 		pinTo(t, a, dB)
+		reconcileOnce(t, r, a)
+		refusedPin(t, a, dB, "no Passed verdict is recorded")
+		passOnRecord(t, a, dB)
 		reconcileOnce(t, r, a)
 		if got := liveAgent(t, a).Status.ActiveRevisionDigest; got != dB {
 			t.Fatalf("with the suite missing, a pin to a digest in failed[] was not admitted (active %s)", got)
@@ -356,6 +384,8 @@ func TestAPinnedRollbackIsSentNoCase(t *testing.T) {
 			}
 		}
 	})
+	// It served before the gate was added, so the pin needs a pass on record.
+	passOnRecord(t, g.a, rollbackDigest)
 	pinTo(t, g.a, rollbackDigest)
 	g.agentPass(t)
 	if got := liveAgent(t, g.a).Status.CandidateRevisionDigest; got != rollbackDigest {
@@ -397,6 +427,7 @@ func TestAnAdmittedPinIsNotRefusedWhileItServes(t *testing.T) {
 		writeAgentStatus(t, a, func(st *assaydv1alpha1.AgentStatus) { st.Eval = failedRecord(revB, dB, sd1) })
 		reconcileOnce(t, r, a)
 		gatedCandidate(t, r, a, imageOf('c'), "smoke")
+		passOnRecord(t, a, dB)
 		return ns, a, r, revB, dB, sd1
 	}
 	stillServes := func(t *testing.T, a *assaydv1alpha1.Agent, r *controller.AgentReconciler, revB, dB string) {
@@ -550,7 +581,8 @@ func TestAPinToTheRevisionTheSpecMintsIsRefusedInOneWriteOrTwo(t *testing.T) {
 // one the spec mints. One write that edits the spec and pins the candidate
 // it leaves behind therefore admits the pin: the recorded candidate is no
 // longer the spec's revision. The coordinator's reading on review 2 of PR
-// #119, recorded for the amendment.
+// #119, recorded for the amendment. Design 38 asks a recorded pass of it, as of
+// any other pin: B, whose run never finished, is refused until it has one.
 func TestAPinToACandidateTheSpecHasLeftIsAdmitted(t *testing.T) {
 	ns := newNamespace(t)
 	mustCreateSuite(t, ns, "smoke")
@@ -561,6 +593,9 @@ func TestAPinToACandidateTheSpecHasLeftIsAdmitted(t *testing.T) {
 		a.Spec.Runtime.Image = imageOf('d')
 		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: dB}
 	})
+	reconcileOnce(t, r, a)
+	refusedPin(t, a, dB, "no Passed verdict is recorded", "remove spec.gates")
+	passOnRecord(t, a, dB)
 	reconcileOnce(t, r, a)
 	got := liveAgent(t, a)
 	if c := condition(got, assaydv1alpha1.CondDegraded); c != nil && c.Status == metav1.ConditionTrue {
@@ -673,6 +708,7 @@ func TestAPinWhoseMaterialIsGoneIsRefusedForThatFirst(t *testing.T) {
 // which the source resolution reports before any revision is computed.
 func TestAnAdmittedPinsBypassSurvivesAnEarlyExit(t *testing.T) {
 	ns, a, r, revB, dB, _ := pinFixture(t, "pinearly")
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	if got := liveAgent(t, a).Status.ActiveRevisionDigest; got != dB {
@@ -695,6 +731,7 @@ func TestAnAdmittedPinsBypassSurvivesAnEarlyExit(t *testing.T) {
 func TestAnAdmittedPinThatStopsResolvingWithdrawsItsBypass(t *testing.T) {
 	ns, a, r, revB, dB, _ := pinFixture(t, "pinlost")
 	markAvailable(t, ns, controller.WorkloadName("pinlost", revB), 0)
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	bypassed(t, a, revB, dB, pinPending)
@@ -763,6 +800,7 @@ func TestAComingUpPinStaysAdmittedAcrossPassesThatDoNotJudgeIt(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			name := fmt.Sprintf("pinstays%d", i)
 			ns, a, r, revB, dB, _ := pinFixture(t, name)
+			passOnRecord(t, a, dB)
 			markAvailable(t, ns, controller.WorkloadName(name, revB), 0)
 			pinTo(t, a, dB)
 			reconcileOnce(t, r, a)
@@ -796,6 +834,7 @@ func TestAComingUpPinIsJudgedAgainstAChangedSuite(t *testing.T) {
 	writeAgentStatus(t, a, func(st *assaydv1alpha1.AgentStatus) { st.Eval = failedRecord(revB, dB, sd1) })
 	putSuite(t, ns, "smoke", evalCase("arithmetic", "What is 3 + 3?", "6", ""))
 	markAvailable(t, ns, controller.WorkloadName("pinrejudge", revB), 0)
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	bypassed(t, a, revB, dB, pinPending)
@@ -843,6 +882,7 @@ func TestRePinningToTheServingRevisionWithdrawsTheBypass(t *testing.T) {
 			SuiteDigest: sd, Verdict: assaydv1alpha1.EvalVerdictPassed, Score: "1/1"}
 	})
 	markAvailable(t, ns, controller.WorkloadName("pinrepin", revB), 0)
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	bypassed(t, a, revB, dB, pinPending)
@@ -857,10 +897,10 @@ func TestRePinningToTheServingRevisionWithdrawsTheBypass(t *testing.T) {
 	}
 }
 
-// On an ungated Agent the pin is handled exactly as before Q5 (A5): its
-// material is verified after the supersession, so a refused pin's write
-// records the superseded candidate, as it always did.
-func TestAnUngatedPinKeepsTheOrderItHadBeforeQ5(t *testing.T) {
+// Design 38 R7: a refused pin leaves the rollout as it found it, on an ungated
+// Agent too. Before design 38 this one was judged after the supersession, so
+// its write recorded C as superseded for a rollback that did not happen.
+func TestAnUngatedPinsRefusalLeavesTheCandidateAsRecorded(t *testing.T) {
 	ns := newNamespace(t)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cfg"},
 		Data: map[string]string{"MODE": "safe"}}
@@ -904,16 +944,17 @@ func TestAnUngatedPinKeepsTheOrderItHadBeforeQ5(t *testing.T) {
 	reconcileOnce(t, r, a)
 	got := liveAgent(t, a)
 	condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ReleasePinUnresolvable")
-	if got.Status.CandidateRevisionDigest != "" || !strings.Contains(strings.Join(got.Status.SupersededCandidates, ","), dC) {
-		t.Errorf("an ungated pin's material refusal no longer records C's supersession, as it did before "+
-			"Q5: candidate %q, superseded %v", got.Status.CandidateRevisionDigest, got.Status.SupersededCandidates)
+	if got.Status.CandidateRevisionDigest != dC || strings.Contains(strings.Join(got.Status.SupersededCandidates, ","), dC) {
+		t.Errorf("the refused pin moved the rollout: candidate %q, superseded %v; want C (%s) still the candidate",
+			got.Status.CandidateRevisionDigest, got.Status.SupersededCandidates, dC)
 	}
 }
 
 // The current candidate follows the env sources' content, as the rollout
 // step's identity does: an edit to a referenced ConfigMap, with no write to
-// the Agent, mints a new candidate, and a refused pin to the old one becomes a
-// pin to a superseded candidate, which Q5 (a) admits. Recorded as a residue.
+// the Agent, mints a new candidate, and a pin to the old one is no longer
+// refused as the candidate. Q5 (a) then admitted it, recorded as a residue;
+// under design 38 it needs a recorded pass.
 func TestASourceContentEditLiftsACandidateRefusal(t *testing.T) {
 	ns, a, r, _, _, _ := pinFixture(t, "pincontent")
 	live := liveAgent(t, a)
@@ -936,6 +977,10 @@ func TestASourceContentEditLiftsACandidateRefusal(t *testing.T) {
 	if got.Generation != gen {
 		t.Fatalf("setup: the Agent was written (generation %d, was %d)", got.Generation, gen)
 	}
+	refusedPin(t, a, dC, "no Passed verdict is recorded")
+	passOnRecord(t, a, dC)
+	reconcileOnce(t, r, a)
+	got = liveAgent(t, a)
 	if got.Status.ActiveRevisionDigest != dC {
 		t.Fatalf("after the content edit, C is no longer the revision the spec mints, and the pin to it "+
 			"was not admitted (active %s)", got.Status.ActiveRevisionDigest)
@@ -977,7 +1022,10 @@ func TestAForgedGatesBypassedOnAServingPinIsRecomputedAway(t *testing.T) {
 // from current eval status, even though the spec and serving pin did not change.
 func TestAServingPinsBypassIsDerivedAgainAfterTheCRDReturns(t *testing.T) {
 	_, a, r, revB, dB, sd := pinFixture(t, "pinderive")
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
+	reconcileOnce(t, r, a)
+	passForgotten(t, a)
 	reconcileOnce(t, r, a)
 	bypassed(t, a, revB, dB, pinServing)
 	prev := r.EvalSuiteInstalled
@@ -1061,6 +1109,7 @@ func TestAServingPinThatPassedEarlierSaysOnlyWhatIsRecorded(t *testing.T) {
 func TestAPendingPinsBypassIsWithdrawnOnAnExitBeforeThePinStep(t *testing.T) {
 	ns, a, r, revB, dB, _ := pinFixture(t, "pinpendingexit")
 	markAvailable(t, ns, controller.WorkloadName("pinpendingexit", revB), 0)
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	bypassed(t, a, revB, dB, pinPending)
@@ -1092,6 +1141,7 @@ func TestAPendingPinsBypassIsWithdrawnOnAnExitBeforeThePinStep(t *testing.T) {
 func TestAPendingPinsBypassSurvivesAnExitAfterThePinStep(t *testing.T) {
 	ns, a, r, revB, dB, _ := pinFixture(t, "pinpendingcollide")
 	markAvailable(t, ns, controller.WorkloadName("pinpendingcollide", revB), 0)
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	bypassed(t, a, revB, dB, pinPending)
@@ -1111,6 +1161,7 @@ func TestTheEvalControllerHoldsAPinnedCandidateWhileTheSpecCannotBeDigested(t *t
 	ns, a, r, revB, dB, _ := pinFixture(t, "pinnodigest")
 	stub := newA2AStub()
 	markAvailable(t, ns, controller.WorkloadName("pinnodigest", revB), 0)
+	passOnRecord(t, a, dB)
 	pinTo(t, a, dB)
 	reconcileOnce(t, r, a)
 	if got := liveAgent(t, a).Status.CandidateRevisionDigest; got != dB {
