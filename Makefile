@@ -10,10 +10,11 @@ ENVTEST_K8S    ?= 1.36.x
 # `make envtest` runs the suite once. A scheduled workflow reruns it with
 # ENVTEST_COUNT=3 so that a test which cannot run twice in one process is caught,
 # which a single run never shows (#32). The timeout is above go test's own 10m:
-# one run on a CI runner measured 869 to 956 s in December 2026, and a run that
-# passes the bound is killed however healthy it is.
+# one run on a CI runner took 18 to 19 minutes in December 2026, and passed 20
+# with design 37's rows. A run that passes the bound is killed however healthy
+# it is.
 ENVTEST_COUNT   ?= 1
-ENVTEST_TIMEOUT ?= 20m
+ENVTEST_TIMEOUT ?= 30m
 CLUSTER        ?= assayd-local
 
 # Tool versions are pinned here, not floated with @latest. A build whose output

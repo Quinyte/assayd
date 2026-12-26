@@ -425,7 +425,7 @@ jobs:
             "Kubernetes v${FLOOR_K8S_MINOR}."*) ;;
             *) echo "::error::expected kube-apiserver ${FLOOR_K8S_MINOR}.x, got ${version}"; exit 1 ;;
           esac
-          KUBEBUILDER_ASSETS="${assets}" go test ./test/envtest/... -count=1 -timeout=20m -v 2>&1 | tee /tmp/envtest.log
+          KUBEBUILDER_ASSETS="${assets}" go test ./test/envtest/... -count=1 -timeout=30m -v 2>&1 | tee /tmp/envtest.log
           missing=0
           for row in TestOnlyAnAgentEditorWritesAnEvalSuite TestAStoredCardPathStaysEditable \
               TestAnAgentStoredWithUnreadFieldsCanStillBeUpdatedAndFinalized \
