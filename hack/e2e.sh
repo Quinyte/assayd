@@ -624,9 +624,10 @@ EOF
 fi
 
 echo "==> running e2e suite"
-# 40 minutes: design 32's rows wait out a ten-minute token, the shortest the API
-# server gives, plus the gateway's 60-second allowance.
-ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 40m -v ${E2E_RUN:+-run "${E2E_RUN}"}
+# 55 minutes: design 32's rows wait out a ten-minute token, the shortest the API
+# server gives, plus the gateway's 60-second allowance. The suite took 35 of the
+# former 40 minutes on GitHub in December 2026.
+ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 55m -v ${E2E_RUN:+-run "${E2E_RUN}"}
 
 # The direct-Service tests require the ordinary opt-out tier. Test ingress
 # afterwards, on a disposable cluster: the policy is retained when disabled.

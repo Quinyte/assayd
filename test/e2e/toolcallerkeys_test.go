@@ -39,7 +39,7 @@ const k3sServiceKey = "/var/lib/rancher/k3s/server/tls/service.key"
 // hack/e2e.sh runs this alone, last, and only on a cluster it may break. The
 // node's restart also restarts the operator and the gateway, so the times it
 // logs are for a key change on one node and not for the 60-second re-read alone;
-// envtest's TestKeyChangesAndAuthorizationPoliciesReachTheAgent covers that.
+// the unit test TestToolCallerKeyReaderReadsAgainOnItsInterval covers that.
 func TestAnOptedInAgentSurvivesATokenKeyChange(t *testing.T) {
 	node := os.Getenv("ASSAYD_E2E_KEY_ROTATION_NODE")
 	if node == "" {
