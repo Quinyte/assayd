@@ -2449,8 +2449,9 @@ ASSAYD_TOOL_TOKEN_FILE_<PREFIX>, and its token works at that host only.<br/>
 <hostPrefix>.<agent>.<namespace>.tools.<suffix>, which the agent finds in
 ASSAYD_TOOL_HOST_<PREFIX>: the prefix in upper case, with - as _. One
 binding may leave it out, and is served at the Agent's own tool host, in
-ASSAYD_TOOL_HOST. Changing it takes the tool away until the new revision
-is promoted (design 35).<br/>
+ASSAYD_TOOL_HOST. Changing it closes the old host at once, also for the
+revision that serves, which is then without the tool until a revision that
+uses the new host is promoted (designs 35 and 39).<br/>
         </td>
         <td>false</td>
       </tr><tr>

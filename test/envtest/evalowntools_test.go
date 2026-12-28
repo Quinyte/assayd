@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -132,7 +133,8 @@ func generationOf(t *testing.T, a *assaydv1alpha1.Agent, hostPrefix string) int6
 }
 
 // waitsForTools fails unless the last eval pass sent nothing more than it had
-// and the gate says EvalWaitingForTools, naming the binding and the fault.
+// and the gate says EvalWaitingForTools, naming the binding, if any, and the
+// fault.
 func (g *evalRig) waitsForTools(t *testing.T, sent int, binding, fault string) {
 	t.Helper()
 	if got := g.stub.postsTo(g.name); got != sent {
@@ -144,7 +146,11 @@ func (g *evalRig) waitsForTools(t *testing.T, sent int, binding, fault string) {
 	}
 	g.agentPass(t)
 	c := condIs(t, g.a, assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, controller.ReasonEvalWaitingForTools)
-	for _, want := range []string{`tool binding "` + binding + `"`, fault} {
+	wants := []string{fault}
+	if binding != "" {
+		wants = append(wants, `tool binding "`+binding+`"`)
+	}
+	for _, want := range wants {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("GatesPassed does not say %q: %s", want, c.Message)
 		}
@@ -599,26 +605,26 @@ func TestAPassWithTheAgentFromBeforeItsFirstPromotionLeavesItsToolsUp(t *testing
 // returns the error, and the gate names what could not be read.
 func TestNoCaseIsSentWhereACandidatesOwnHostCannotBeRead(t *testing.T) {
 	for name, row := range map[string]struct {
-		match func(g *evalRig) func(client.ObjectKey, client.Object) bool
-		fault string
+		match          func(g *evalRig) func(client.ObjectKey, client.Object) bool
+		binding, fault string
 	}{
 		"a2a-route": {func(g *evalRig) func(client.ObjectKey, client.Object) bool {
 			return func(k client.ObjectKey, o client.Object) bool {
 				_, ok := o.(*gatewayv1.HTTPRoute)
 				return ok && k.Namespace == runNS(g.ns)
 			}
-		}, "because its tools could not be read"},
+		}, "", "because its tools could not be read"},
 		"tool-route": {func(*evalRig) func(client.ObjectKey, client.Object) bool {
 			return func(k client.ObjectKey, o client.Object) bool {
 				_, ok := o.(*gatewayv1.HTTPRoute)
 				return ok && k.Namespace == suiteGatewayNamespace
 			}
-		}, "its route could not be read"},
+		}, "mcp", "its route could not be read"},
 		"tool-policy": {func(g *evalRig) func(client.ObjectKey, client.Object) bool {
 			return func(k client.ObjectKey, o client.Object) bool {
 				return o.GetObjectKind().GroupVersionKind() == controller.NewAgentgatewayPolicy().GroupVersionKind() && k.Namespace == suiteGatewayNamespace
 			}
-		}, "its policy could not be read"},
+		}, "mcp", "its policy could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := firstGatedRig(t, "own-read-"+name, completeToolBinding, echo("a", "one"))
@@ -631,7 +637,7 @@ func TestNoCaseIsSentWhereACandidatesOwnHostCannotBeRead(t *testing.T) {
 			if _, err := e.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)}); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, not the failed read", err)
 			}
-			g.waitsForTools(t, 0, "mcp", row.fault)
+			g.waitsForTools(t, 0, row.binding, row.fault)
 			driveUntil(t, g, "the promotion once it can be read", activeIs(g.dgst))
 		})
 	}
@@ -674,6 +680,76 @@ func TestARunStartLooksAtTheHostsAgainBeforeItsClaim(t *testing.T) {
 	g.waitsForTools(t, 0, "mcp", "its route is gone")
 	g.up(t, 4)
 	driveUntil(t, g, "the promotion", activeIs(g.dgst))
+}
+
+// E4, the same look, when it cannot be made: the pass returns the error and
+// claims nothing.
+func TestARunStartThatCannotLookAgainClaimsNothing(t *testing.T) {
+	g := firstGatedRig(t, "own-again-unread", completeToolBinding, echo("a", "one"))
+	g.up(t, 3)
+	fetched := false
+	e, err := controller.NewEvalReconciler(k8s, failingGet{k8s, func(k client.ObjectKey, o client.Object) bool {
+		_, ok := o.(*gatewayv1.HTTPRoute)
+		return ok && fetched && k.Namespace == suiteGatewayNamespace
+	}}, func() bool { return true }, g.r.Gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.A2A.HTTP = onCard{g.stub, func() { fetched = true }}
+	if _, err := e.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)}); !fetched || !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("the pass fetched the card: %t, and returned %v, not the failed read", fetched, err)
+	}
+	if got := g.stub.postsTo(g.name); got != 0 {
+		t.Errorf("%d cases were sent", got)
+	}
+	driveUntil(t, g, "the promotion", activeIs(g.dgst))
+}
+
+// E4, two hosts of its own: each is waited for.
+func TestEachOfACandidatesOwnHostsIsWaitedFor(t *testing.T) {
+	g := firstGatedRig(t, "own-two", func(a *assaydv1alpha1.Agent) {
+		completeToolBinding(a)
+		addOwnBinding(a)
+	}, echo("a", "one"))
+	for range 4 {
+		gatewayReports(t, g.a, "")
+		g.agentPass(t)
+	}
+	wantServes(t, "setup: the first host", g.a, "", readOnly)
+	g.evalPass(t)
+	g.waitsForTools(t, 0, "v2", "its route does not forward")
+
+	// The hold stays on the record while the candidate is away.
+	markAvailable(t, g.ns, controller.WorkloadName(g.name, g.rev), 0)
+	g.agentPass(t)
+	c := condition(liveAgent(t, g.a), assaydv1alpha1.CondGatesPassed)
+	if c == nil || !strings.Contains(c.Message, "only once it is available again and its own tool hosts are up") {
+		t.Errorf("GatesPassed does not say what starts the evals: %+v", c)
+	}
+	markAvailable(t, g.ns, controller.WorkloadName(g.name, g.rev), 1)
+	g.up(t, 4)
+	driveUntil(t, g, "the promotion", activeIs(g.dgst))
+}
+
+// The first pass after an edit has no candidate of the new spec yet. What it
+// says of a host that carries nothing is that nobody serves it, not that a
+// record is unreadable.
+func TestTheFirstPassAfterAnEditSaysWhyAHostServesNothing(t *testing.T) {
+	g := servedOwn(t, "own-first-pass")
+	mustEdit(t, g.a, addOwnBinding)
+	g.agentPass(t)
+	c := condIs(t, g.a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, controller.ReasonToolPolicyPending)
+	if !strings.Contains(c.Message, "hostPrefix v2: the serving revision does not have this binding") {
+		t.Errorf("ToolPolicyApplied says %s", c.Message)
+	}
+	first := firstGatedRig(t, "own-gate-gone", completeToolBinding, echo("a", "one"))
+	first.up(t, 4)
+	mustEdit(t, first.a, func(a *assaydv1alpha1.Agent) { a.Spec.Gates = nil })
+	first.agentPass(t)
+	c = condIs(t, first.a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, controller.ReasonToolPolicyPending)
+	if !strings.HasPrefix(c.Message, "waiting for a committed A2A serving route") {
+		t.Errorf("no revision served, and ToolPolicyApplied says %s", c.Message)
+	}
 }
 
 // E4, a Backend that no administrator approved, or no longer does once the Agent
@@ -1141,6 +1217,206 @@ func TestAPromotionNeverServesWithAnotherCandidatesList(t *testing.T) {
 			wantServes(t, "settled", g.a, "", readOnly)
 		})
 	}
+}
+
+// A candidate's evals wait until the host that an earlier candidate left has
+// stopped, where the new one has no list of its own there: that list would
+// otherwise be the one it passes with. That is so where the binding lost its
+// list and where it is gone.
+func TestNoCaseIsSentWhileAnEarlierCandidatesHostForwards(t *testing.T) {
+	for name, change := range map[string]func(*assaydv1alpha1.Agent){
+		"no-list":    func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil },
+		"no-binding": func(a *assaydv1alpha1.Agent) { a.Spec.Tools = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := firstGatedRig(t, "own-left-"+name, completeToolBinding, echo("a", "one"))
+			g.up(t, 4)
+			wantServes(t, "setup: the first candidate", g.a, "", readOnly)
+
+			live := g.r.Client
+			g.r.Client = refusedAlways{live, bindingRoute(t, g.a, "").Name}
+			_, digest := g.edit(t, change)
+			g.up(t, 1)
+			wantServes(t, "while the withdrawal is refused", g.a, "", readOnly)
+			g.evalPass(t)
+			g.waitsForTools(t, 0, "", "the tool host without a hostPrefix is not this revision's")
+			g.waitsForTools(t, 0, "", "its route still forwards")
+
+			e, err := controller.NewEvalReconciler(k8s, failingGet{k8s, func(k client.ObjectKey, o client.Object) bool {
+				_, ok := o.(*gatewayv1.HTTPRoute)
+				return ok && k.Namespace == suiteGatewayNamespace
+			}}, func() bool { return true }, g.r.Gateway)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.A2A.HTTP = g.stub
+			if _, err := e.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)}); !apierrors.IsServiceUnavailable(err) {
+				t.Errorf("the pass returned %v, not the failed read", err)
+			}
+			g.waitsForTools(t, 0, "", "its route could not be read")
+
+			g.r.Client = live
+			g.agentPass(t)
+			wantServes(t, "withdrawn", g.a, "", nothing)
+			g.evalPass(t)
+			g.waitsForTools(t, 0, "", "the Gateway does not report its route withdrawn yet")
+			if name == "no-list" {
+				c := condIs(t, g.a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, controller.ReasonToolBindingIncomplete)
+				if !strings.Contains(c.Message, "has no allowedTools; waiting for the Gateway") {
+					t.Errorf("ToolPolicyApplied does not say what it waits for: %s", c.Message)
+				}
+			}
+
+			g.up(t, 2)
+			driveUntil(t, g, "the promotion", activeIs(digest))
+			if got := g.stub.postsTo(g.name); got != 1 {
+				t.Errorf("%d cases were sent, want 1", got)
+			}
+			if got := serves(t, g.a, ""); got == readOnly {
+				t.Error("the promoted revision serves with an earlier candidate's list")
+			}
+		})
+	}
+}
+
+// Such a host whose route is somebody else's object now is not waited for.
+func TestAReplacedToolRouteHoldsNoEvals(t *testing.T) {
+	g := firstGatedRig(t, "own-left-taken", completeToolBinding, echo("a", "one"))
+	g.up(t, 4)
+	taken := bindingRoute(t, g.a, "")
+	taken.Labels = nil
+	deletedAndMadeAgain(t, taken)
+	_, digest := g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil })
+	driveUntil(t, g, "the promotion", activeIs(digest))
+}
+
+// Nor is one whose route is gone, also before the operator has seen that.
+func TestAToolRouteThatIsGoneHoldsNoEvals(t *testing.T) {
+	g := firstGatedRig(t, "own-left-gone", completeToolBinding, echo("a", "one"))
+	g.up(t, 4)
+	g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil })
+	g.agentPass(t)
+	g.evalPass(t)
+	g.waitsForTools(t, 0, "", "the Gateway does not report its route withdrawn yet")
+	if err := k8s.Delete(context.Background(), bindingRoute(t, g.a, "")); err != nil {
+		t.Fatal(err)
+	}
+	g.evalPass(t)
+	g.evalPass(t)
+	if got := g.stub.postsTo(g.name); got != 1 {
+		t.Errorf("%d cases were sent, want 1: %+v", got, g.eval(t))
+	}
+}
+
+// A candidate that drops the list of a host in use leaves the serving
+// revision's there, and its evals run as they did.
+func TestACandidateWithoutAListLeavesTheServingRevisionsHostUp(t *testing.T) {
+	g := servedOwn(t, "own-left-serving")
+	before := generationOf(t, g.a, "")
+	_, digest := g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil })
+	live := g.r.Reader
+	g.r.Reader = failingGet{k8s, func(k client.ObjectKey, o client.Object) bool {
+		_, ok := o.(*gatewayv1.HTTPRoute)
+		return ok && k.Namespace == runNS(g.ns)
+	}}
+	res, err := g.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)})
+	if err != nil || res.RequeueAfter == 0 || res.RequeueAfter > 5*time.Second {
+		t.Errorf("it is not known whose the host is, and the pass is repeated after %s (%v)", res.RequeueAfter, err)
+	}
+	g.r.Reader = live
+	g.up(t, 2)
+	if got := generationOf(t, g.a, ""); got != before {
+		t.Errorf("the serving revision's route went from generation %d to %d", before, got)
+	}
+	wantServes(t, "before the promotion", g.a, "", readOnly)
+	driveUntil(t, g, "the promotion", activeIs(digest))
+}
+
+// A promotion held by a withdrawal that is refused for good says so. The pass
+// ends there, so nothing else of it reaches the status.
+func TestAPromotionThatCannotWithdrawAHostSaysSo(t *testing.T) {
+	for name, hostPrefix := range map[string]string{"bare": "", "prefixed": "v2"} {
+		t.Run(name, func(t *testing.T) {
+			g := servedThenGated(t, "own-held-"+name, func(a *assaydv1alpha1.Agent) {
+				first := ownBinding("read")
+				first.Name, first.HostPrefix = "first", "first"
+				a.Spec.Tools = []assaydv1alpha1.ToolBinding{first}
+			}, echo("a", "one"))
+			from := liveAgent(t, g.a).Status.ActiveRevisionDigest
+			add := func(tool string) func(*assaydv1alpha1.Agent) {
+				return func(a *assaydv1alpha1.Agent) {
+					// The host "aaa" is withdrawn before v2, and after the one
+					// without a hostPrefix.
+					b, other := ownBinding(tool), ownBinding(tool)
+					b.Name, b.HostPrefix = "second", hostPrefix
+					other.Name, other.HostPrefix = "aaa", "aaa"
+					a.Spec.Tools = append(a.Spec.Tools[:1:1], b, other)
+				}
+			}
+			up := func(n int) {
+				for range n {
+					gatewayReports(t, g.a, "first", "aaa")
+					g.up(t, 1)
+				}
+			}
+			up(4)
+			rev, digest := g.edit(t, add("open"))
+			up(4)
+			g.evalPass(t)
+			g.evalPass(t)
+			if !verdictFor(digest, assaydv1alpha1.EvalVerdictPassed)(liveAgent(t, g.a)) {
+				t.Fatalf("setup: the second revision has not passed: %+v", g.eval(t))
+			}
+			g.edit(t, add("close"))
+			up(4)
+			mustEdit(t, g.a, add("open"))
+			live := g.r.Client
+			route := bindingRoute(t, g.a, hostPrefix)
+			g.r.Client = refusedAlways{live, route.Name}
+			for range 3 {
+				_, err := g.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)})
+				if !apierrors.IsForbidden(err) {
+					t.Fatalf("the pass returned %v, not the refusal", err)
+				}
+			}
+			a := liveAgent(t, g.a)
+			if a.Status.ActiveRevisionDigest != from {
+				t.Error("a revision was promoted while the host still had another candidate's list")
+			}
+			c := condIs(t, g.a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, controller.ReasonToolPolicyUnverifiable)
+			host := "the tool host without a hostPrefix"
+			if hostPrefix != "" {
+				host = "the tool host with hostPrefix " + hostPrefix
+			}
+			for _, want := range []string{"revision " + rev + " is not promoted yet", host, route.Name, "Forbidden"} {
+				if !strings.Contains(c.Message, want) {
+					t.Errorf("ToolPolicyApplied does not say %q: %s", want, c.Message)
+				}
+			}
+			if c.ObservedGeneration != a.Generation {
+				t.Errorf("ToolPolicyApplied is of generation %d, not %d", c.ObservedGeneration, a.Generation)
+			}
+			g.r.Client = live
+			up(4)
+			if got := liveAgent(t, g.a).Status.ActiveRevisionDigest; got != digest {
+				t.Errorf("once it can be withdrawn, %s is active", got)
+			}
+			condIs(t, g.a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionTrue, controller.ReasonToolBindingComplete)
+		})
+	}
+}
+
+// refusedAlways refuses every update of one route.
+type refusedAlways struct {
+	client.Client
+	name string
+}
+
+func (c refusedAlways) Update(ctx context.Context, o client.Object, opts ...client.UpdateOption) error {
+	if _, ok := o.(*gatewayv1.HTTPRoute); ok && o.GetName() == c.name {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "httproutes"}, c.name, errors.New("injected"))
+	}
+	return c.Client.Update(ctx, o, opts...)
 }
 
 // Such a host whose route is somebody else's object now is nothing that the

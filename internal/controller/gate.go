@@ -167,7 +167,7 @@ func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alp
 	}
 	s := r.toolReads().serving(ctx, agent, RunNamespaceName(agent.Namespace), status)
 	own := slices.ContainsFunc(agent.Spec.Tools, func(binding assaydv1alpha1.ToolBinding) bool {
-		return toolBindingComplete(&binding) && !s.uses(binding.HostPrefix)
+		return !s.uses(binding.HostPrefix)
 	})
 	switch {
 	case s.failed() != nil:

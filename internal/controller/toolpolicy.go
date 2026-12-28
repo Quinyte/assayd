@@ -636,10 +636,27 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 	}
 
 	if len(binding.AllowedTools) == 0 {
-		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
-			ReasonToolBindingIncomplete,
-			fmt.Sprintf("tool binding %q has no allowedTools", binding.Name))
-		return false, nil
+		message := fmt.Sprintf("tool binding %q has no allowedTools", binding.Name)
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolBindingIncomplete, message)
+		tp := toolRecord(status, hostPrefix)
+		if tp == nil {
+			return false, nil
+		}
+		// The candidate before this one may have had a list, and its host still
+		// carries it (design 39).
+		s := r.toolReads().serving(ctx, agent, runNS, status)
+		switch {
+		case s.failed() != nil:
+			return true, nil
+		case s.uses(hostPrefix):
+			return false, nil
+		}
+		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp)
+		if err == nil && !withdrawn {
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolBindingIncomplete, message+
+				"; waiting for the Gateway to report withdrawal of the policy that an earlier candidate left on its host")
+		}
+		return false, err
 	}
 
 	host := r.toolReads().hostPolicy(ctx, agent, runNS, status, hostPrefix, gated)
@@ -648,8 +665,9 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 	if host.stale {
 		// Withdrawing here would take the serving revision's tools away for a
 		// moment at any edit that lands while a pass runs.
+		// The edit brings a pass of its own.
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, host.reason, host.message)
-		return true, nil
+		return false, nil
 	}
 	if binding == nil {
 		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix))

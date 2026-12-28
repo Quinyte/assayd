@@ -12,6 +12,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
@@ -152,20 +154,14 @@ func (t toolReads) serving(ctx context.Context, agent *assaydv1alpha1.Agent, run
 	}
 	route, err := readServingRoute(ctx, t.reader, agent, runNS, name)
 	if err != nil {
-		unread := &unreadIntent{message: err.Error(), err: err}
-		// Somebody else's object at the name is an answer, not a failed read.
-		var foreign *routeCollisionError
-		if errors.As(err, &foreign) {
-			unread.err = nil
-		}
-		return servingTools{unread: unread}
+		return servingTools{unread: &unreadIntent{message: err.Error(), err: err}}
 	}
 	if route == nil || !route.DeletionTimestamp.IsZero() || !routePublished(route) {
 		s := servingTools{unpublished: true}
 		switch {
 		case status.ActiveRevisionDigest != "":
 			s.intent, s.unread = t.intentOf(ctx, agent, runNS, status.ActiveRevisionDigest, "the active revision")
-		case route == nil && status.ActiveRevision == "":
+		case route == nil:
 			s.first = true
 		default:
 			// A route object beside an empty status.activeRevision means that the
@@ -234,7 +230,7 @@ func (t toolReads) hostPolicy(ctx context.Context, agent *assaydv1alpha1.Agent, 
 		switch {
 		case s.unread != nil && errors.Is(s.unread.err, errAgentChanged):
 			return unverifiable(s.unread)
-		case s.unpublished && (tp == nil || status.ActiveRevisionDigest == "" || tp.ServingDigest != status.ActiveRevisionDigest):
+		case s.unpublished && (tp == nil || tp.ServingDigest != status.ActiveRevisionDigest):
 			// Only what the active revision already has is kept (design 39 §2).
 			return toolHostPolicy{reason: ReasonToolPolicyPending, message: waitingForA2A}
 		case s.unread != nil:
@@ -266,11 +262,15 @@ func (t toolReads) hostPolicy(ctx context.Context, agent *assaydv1alpha1.Agent, 
 }
 
 // withdrawSuperseded runs on a pass that promotes, before the A2A route names
-// the new revision: a host that carries another candidate's policy stops
-// forwarding first. The hosts were decided for the candidate that the pass
-// began with, and a pin or a restored spec can promote another revision on the
-// same pass, which would then serve with a list it never passed with. The next
-// pass gives the host to the revision that serves.
+// the new revision: the route of a host that carries another candidate's policy
+// is written first to forward nothing. It does not wait for the Gateway to
+// report that. The hosts were decided for the candidate that the pass began
+// with, and a pin or a restored spec can promote another revision on the same
+// pass, which would then serve with a list it never passed with. The next pass
+// gives the host to the revision that serves.
+//
+// A route that cannot be withdrawn holds the promotion. The pass then ends
+// without the status it had worked out, so ToolPolicyApplied is written alone.
 func (r *AgentReconciler) withdrawSuperseded(ctx context.Context, agent *assaydv1alpha1.Agent,
 	status *assaydv1alpha1.AgentStatus) error {
 	if status.ActiveRevisionDigest == agent.Status.ActiveRevisionDigest {
@@ -284,8 +284,24 @@ func (r *AgentReconciler) withdrawSuperseded(ctx context.Context, agent *assaydv
 		// A route that is not the operator's any more forwards nothing for it.
 		var replaced *toolRouteReplacedError
 		if _, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp); err != nil && !errors.As(err, &replaced) {
-			return err
+			held := agent.Status.DeepCopy()
+			meta.SetStatusCondition(&held.Conditions, metav1.Condition{
+				Type: string(assaydv1alpha1.CondToolPolicyApplied), Status: metav1.ConditionFalse,
+				Reason: ReasonToolPolicyUnverifiable, ObservedGeneration: agent.Generation,
+				Message: fmt.Sprintf("revision %s is not promoted yet: %s still carries another candidate's "+
+					"policy, and its route %s/%s could not be withdrawn (%s). It is tried again until it can be",
+					status.ActiveRevision, toolHostName(hostPrefix), tp.RouteNamespace, tp.RouteName, readErrorClass(err)),
+			})
+			return errors.Join(err, r.writeStatus(ctx, agent, held))
 		}
 	}
 	return nil
+}
+
+// toolHostName names a host in a message, by what the binding's writer set.
+func toolHostName(hostPrefix string) string {
+	if hostPrefix == "" {
+		return "the tool host without a hostPrefix"
+	}
+	return "the tool host with hostPrefix " + hostPrefix
 }

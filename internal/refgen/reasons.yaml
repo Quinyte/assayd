@@ -1187,8 +1187,10 @@ reasons:
       that would start a run or claim a case, and is not held by clause 5, when
       the recorded route or policy is missing, is not the one that the operator
       wrote, belongs to another revision, or is not reported current by the
-      Gateway; or when one of those reads, or the read of the serving revision's
-      tools, failed. The cause is often a Backend that is not approved, which
+      Gateway; or when a host that is not the candidate's still has the route
+      of an earlier candidate, which forwards or whose withdrawal the Gateway
+      does not report yet; or when one of those reads, or the read of the
+      serving revision's tools, failed. The cause is often a Backend that is not approved, which
       this message does not say: `ToolPolicyApplied` does.
     operator: >-
       Starts no run, claims and sends nothing, and records no outcome. The
@@ -1196,7 +1198,8 @@ reasons:
       branch, holds the candidate at zero traffic, phase `Held`,
       `Progressing=True/AwaitingGates`. `Ready` stays `True` where an earlier
       revision serves, and goes `False/AwaitingGates` where none does. The
-      message carries `blocked.message`, which names the first such binding.
+      message carries `blocked.message`, which names the first such binding or
+      host.
       The eval controller looks again after `AuthProbeInterval`, or at the
       retry backoff after a failed read.
     traffic: not-withdrawn
@@ -2105,7 +2108,10 @@ reasons:
       legacy name-only binding).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
-      Degraded or A2A serving. No route or policy is emitted.
+      Degraded or A2A serving. No route or policy is emitted. Where an
+      earlier candidate's policy is still on the binding's host, and the
+      serving revision does not use that host, the route is withdrawn, and the
+      message says so until the Gateway reports it (design 39).
     traffic: not-withdrawn
     note: >-
       This is a transitional state for Agents created before native tool policy.
@@ -2251,10 +2257,14 @@ reasons:
       verified. The second includes a ConfigMap of that name in the run
       namespace whose labels or content are not the operator's. For the
       revision the spec gives, the message names the ConfigMap, and it is
-      looked at again within a minute.
+      looked at again within a minute. Or a revision is due to be promoted
+      while a tool host still carries another candidate's policy, and the route
+      of that host could not be withdrawn; the message names both.
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
-      Degraded or A2A serving. Withdraws on a potential conflict.
+      Degraded or A2A serving. Withdraws on a potential conflict. Promotes
+      nothing while a host that it names could not be withdrawn, and tries
+      again; the revision that serves goes on serving.
     traffic: withdrawn
 
   - reason: ToolRouteNotAccepted

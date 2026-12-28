@@ -17,10 +17,11 @@ import (
 
 // toolsHold is the wait for a candidate's own tools (design 39): no run starts
 // and no case is claimed until each host that carries the candidate's policy is
-// up. The hosts come from the spec, which mints the candidate on every pass
-// that gets here, so a candidate whose own intent could not be recorded waits
-// too. A host that the serving revision uses is not the candidate's, and its
-// evals run as they did.
+// up, and each that carries an earlier candidate's has stopped. The hosts come
+// from the spec, which mints the candidate on every pass that gets here, so a
+// candidate whose own intent could not be recorded waits too, and from the
+// publication records. A host that the serving revision uses is not the
+// candidate's, and its evals run as they did.
 //
 // Every read is live. The error is a read that failed: it is not an answer, so
 // nothing is claimed on it, and the hold beside it names its class.
@@ -29,20 +30,23 @@ func (r *EvalReconciler) toolsHold(ctx context.Context, run *evalRun) (*assaydv1
 		return nil, nil
 	}
 	st := &run.agent.Status
-	var serving *servingTools
+	var own []assaydv1alpha1.ToolBinding
 	for _, binding := range sortedToolBindings(run.agent.Spec.Tools) {
-		if !toolBindingComplete(&binding) {
-			continue
+		if toolBindingComplete(&binding) {
+			own = append(own, binding)
 		}
-		if serving == nil {
-			s := toolReads{reader: r.uncached}.serving(ctx, run.agent, run.runNS, st)
-			if err := s.failed(); err != nil {
-				return &assaydv1alpha1.EvalBlocked{Reason: ReasonEvalWaitingForTools, Message: fmt.Sprintf("it is not "+
-					"known whether the serving revision uses the host of tool binding %q, because its tools could not be "+
-					"read (%s). No case is sent until they are read", binding.Name, readErrorClass(err))}, err
-			}
-			serving = &s
-		}
+	}
+	recorded := toolRecordPrefixes(st)
+	if len(own)+len(recorded) == 0 {
+		return nil, nil
+	}
+	serving := toolReads{reader: r.uncached}.serving(ctx, run.agent, run.runNS, st)
+	if err := serving.failed(); err != nil {
+		return &assaydv1alpha1.EvalBlocked{Reason: ReasonEvalWaitingForTools, Message: fmt.Sprintf("it is not "+
+			"known which tool hosts the serving revision uses, because its tools could not be read (%s). No case "+
+			"is sent until they are read", readErrorClass(err))}, err
+	}
+	for _, binding := range own {
 		if serving.uses(binding.HostPrefix) {
 			continue
 		}
@@ -54,7 +58,38 @@ func (r *EvalReconciler) toolsHold(ctx context.Context, run *evalRun) (*assaydv1
 			return waitingForTools(binding.Name, fault), err
 		}
 	}
+	for _, hostPrefix := range recorded {
+		if serving.uses(hostPrefix) || toolBindingFor(own, hostPrefix) != nil {
+			continue
+		}
+		if fault, err := r.leftToolHost(ctx, run.agent, toolRecord(st, hostPrefix)); fault != "" {
+			return &assaydv1alpha1.EvalBlocked{Reason: ReasonEvalWaitingForTools, Message: fmt.Sprintf("%s is not "+
+				"this revision's, and an earlier candidate's policy may still be in force there: %s. No case is "+
+				"sent until it has stopped", toolHostName(hostPrefix), fault)}, err
+		}
+	}
 	return nil, nil
+}
+
+// leftToolHost says why a host that is nobody's may still forward, or "". One
+// whose route is somebody else's object forwards nothing for the operator.
+func (r *EvalReconciler) leftToolHost(ctx context.Context, agent *assaydv1alpha1.Agent,
+	tp *assaydv1alpha1.ToolPolicyStatus) (string, error) {
+	var route gatewayv1.HTTPRoute
+	err := r.uncached.Get(ctx, types.NamespacedName{Namespace: tp.RouteNamespace, Name: tp.RouteName}, &route)
+	switch {
+	case apierrors.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return fmt.Sprintf("its route could not be read (%s)", readErrorClass(err)), err
+	case !ownsToolRoute(agent, tp, &route):
+		return "", nil
+	case routePublished(&route):
+		return "its route still forwards", nil
+	case !toolWithdrawalConfirmed(&route):
+		return "the Gateway does not report its route withdrawn yet", nil
+	}
+	return "", nil
 }
 
 func waitingForTools(binding, fault string) *assaydv1alpha1.EvalBlocked {
