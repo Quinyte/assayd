@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -45,6 +46,7 @@ type tryRun struct {
 	cardPath, card        string // what the agent says of itself, and where
 	cardAsks, refusals    int    // the gateway does not know the key for the first refusals
 	env                   []string
+	mu                    sync.Mutex // the gateway holds it while it answers
 }
 
 const tryStub = `#!/bin/bash
@@ -86,6 +88,8 @@ func newTryRun(t *testing.T) *tryRun {
 	r := &tryRun{dir: dir, stateDir: filepath.Join(dir, "assayd-quickstart-stub"), folder: filepath.Join(dir, "my-agent"),
 		cardPath: "/.well-known/agent-card.json", card: tryCard("HTTP+JSON", "http://localhost:8080")}
 	r.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		if req.Method == http.MethodGet && req.URL.Path == r.cardPath {
 			r.cardAsks++
 			if r.cardAsks <= r.refusals {
@@ -189,10 +193,16 @@ func (r *tryRun) run(t *testing.T, args ...string) (stdout, stderr string, code 
 	cmd.Dir = r.dir
 	cmd.Env = []string{"PATH=" + filepath.Join(r.dir, "bin") + ":" + os.Getenv("PATH"), "TMPDIR=" + r.dir,
 		"HOME=" + r.dir, "CLUSTER=stub"}
+	// The script asks the gateway from another process, so only this lock tells the
+	// race detector that a test sets the gateway up before and reads it after.
+	r.mu.Lock()
 	cmd.Env = append(cmd.Env, r.env...)
+	r.mu.Unlock()
 	var out, errs strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	err := cmd.Run()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if _, exited := err.(*exec.ExitError); err != nil && !exited {
 		t.Fatal(err)
 	}
