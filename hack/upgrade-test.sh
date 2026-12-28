@@ -25,12 +25,16 @@
 #      Pod, route or policy. Then one lists the other as a caller, and only
 #      then is it answered (design 37 D8, #382). The calls come from a copy of
 #      the caller's Pod, with the token and address the operator injected. It
-#      needs a Docker daemon that runs on this host, not in a VM.
+#      needs a Docker daemon that runs on this host, not in a VM. Last, with
+#      the 0.9.0 chart put back, an Agent that is deleted and created again
+#      loses its tools, and the upgrade brings them back (#394).
 #   8. Upgrade the published 0.9.0 release with two gated Agents and an earlier
 #      revision of each that was never evaluated. One already serves that
 #      revision by a pin, and the upgrade must leave it alone. On the other, a
 #      new pin to it is refused, and following the refusal's own advice serves
-#      it (design 38, #178).
+#      it. A third Agent has no gate, and serves its earlier revision by a pin
+#      although the Secret that revision copied has changed since: the upgrade
+#      must leave it alone too, and a new pin to it is refused (design 38, #178).
 #
 # TEST 3 runs on a separate cluster because TEST 2's teardown leaves
 # assayd-run-default and HEAD CRDs, which would make TEST 3's install inherit
@@ -1521,6 +1525,83 @@ put_090_operator_back() {
   log "    PASS: the v0.9.0 operator left the route for other Agents and its policy as they were"
 }
 
+apply_090_recreated_agent() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s -n default create -f - >/dev/null <<AGENTEOF
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: ${UPGRADE_AGENT}
+spec:
+  runtime:
+    image: ${RESPONDER_090_IMAGE}
+    env:
+      - name: AGENT_NAME
+        value: ${UPGRADE_AGENT}
+  expose:
+    a2a:
+      auth: apikey
+  tools:
+    - name: mcp
+      backendRef:
+        name: mcp-tools
+      allowedTools: [echo_text]
+AGENTEOF
+}
+
+# Prints "refused" when UPGRADE_AGENT reports that the record of its tools in
+# ConfigMap $1 is not its own.
+get_090_tool_refusal() {
+  local reason message
+  reason=$(get_tool_policy_condition reason) || return 1
+  message=$(get_tool_policy_condition message) || return 1
+  if [ "${reason}" = ToolPolicyUnverifiable ] && [[ "${message}" == *"tool material $1 does not match"* ]]; then echo refused; fi
+}
+
+# The UID of the Agent that ConfigMap $1 says it belongs to.
+get_090_tool_record_owner() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get configmap "$1" -o json |
+    jq -er '.metadata.labels["assayd.dev/agent-uid"]'
+}
+
+# #394. v0.9.0 leaves the record of a deleted Agent's tools behind while its
+# namespace has another Agent. The same Agent created again refuses the record
+# and has no tools. The upgrade alone must bring them back.
+recover_090_tools() {
+  local UPGRADE_AGENT=upgrade-recreated TOOL_HOST record old_uid new_uid digest route
+  log "  deleting an Agent with a tool on v0.9.0, and creating it again unchanged"
+  apply_090_recreated_agent
+  assert_upgrade_tool_policy "on v0.9.0, before it is deleted and before the" True
+  record=$(get_upgrade_agent_field '{.status.toolPolicy.materialName}')
+  old_uid=$(get_upgrade_agent_field '{.metadata.uid}')
+  digest=$(get_active_revision_digest)
+  [ -n "${record}" ] && [ -n "${old_uid}" ] && [ -n "${digest}" ] \
+    || die "TEST 7 FAIL: ${UPGRADE_AGENT} records no tools, UID or revision on v0.9.0"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" -n default delete agent "${UPGRADE_AGENT}" --timeout=120s >/dev/null
+  apply_090_recreated_agent
+  new_uid=$(get_upgrade_agent_field '{.metadata.uid}')
+  # Nothing in v0.9.0 replaces or deletes a record with another Agent's UID, so
+  # this is where the Agent stays, not a state on the way.
+  if ! wait_for_value refused 180 get_090_tool_refusal "${record}" || [ "$(get_090_tool_record_owner "${record}")" != "${old_uid}" ]; then
+    dump_upgrade_tool_policy before
+    die "TEST 7 FAIL: v0.9.0 did not refuse the record of the deleted Agent's tools, so there is nothing to recover from"
+  fi
+  log "    PASS: on v0.9.0 the Agent created again has no tools: ToolPolicyUnverifiable"
+
+  upgrade_to_head
+  wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 7 FAIL: HEAD operator image not running after the second upgrade"
+  assert_upgrade_tool_policy "with no edit to the Agent created again, after the" True
+  [ "$(get_upgrade_agent_field '{.metadata.uid}/{.metadata.generation}')" = "${new_uid}/1" ] && [ "$(get_active_revision_digest)" = "${digest}" ] \
+    || die "TEST 7 FAIL: ${UPGRADE_AGENT} was edited or has another revision, so its recovery says nothing about the old record"
+  [ "$(get_090_tool_record_owner "${record}")" = "${new_uid}" ] \
+    || die "TEST 7 FAIL: the record of its tools still names the deleted Agent"
+  route=$(get_upgrade_agent_field '{.status.toolPolicy.routeName}')
+  TOOL_HOST=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${GATEWAY_NS}" \
+    get httproute "${route}" -o jsonpath='{.spec.hostnames[0]}')
+  [ -n "${TOOL_HOST}" ] || die "TEST 7 FAIL: ${UPGRADE_AGENT}'s tool route names no host"
+  assert_080_tool "the tool of the Agent created again, after the upgrade" served ""
+  VERIFIED_090_TOOLS=yes
+}
+
 # Design 37 D8. Two live Agents of v0.9.0, one that proves itself to its tools,
 # must not notice the upgrade; then they use both new fields.
 run_090_upgrade() {
@@ -1593,13 +1674,19 @@ AGENTSEOF
 
   call_between_090_agents
   put_090_operator_back
+  recover_090_tools
   VERIFIED_090=yes
 }
 
 # --- TEST 8: design 38 --------------------------------------------------------
 
 # Create or edit UPGRADE_AGENT, ungated, so that its spec mints revision $1.
+# upgrade-rotated also reads a Secret.
 apply_rollback_agent() {
+  local secret=""
+  if [ "${UPGRADE_AGENT}" = upgrade-rotated ]; then
+    secret='- {name: UPSTREAM_TOKEN, valueFrom: {secretKeyRef: {name: rollback-creds, key: token}}}'
+  fi
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - >/dev/null <<AGENTEOF
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
@@ -1613,7 +1700,20 @@ spec:
         value: ${UPGRADE_AGENT}
       - name: RELEASE
         value: "$1"
+      ${secret}
 AGENTEOF
+}
+
+# write_rollback_secret <token>: the Secret that upgrade-rotated reads.
+write_rollback_secret() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - >/dev/null <<SECRETEOF
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rollback-creds
+stringData:
+  token: "$1"
+SECRETEOF
 }
 
 patch_rollback_agent() {
@@ -1663,12 +1763,26 @@ assert_rollback_refusal_says() {
   log "    PASS: the refusal says that no pass is recorded, and both ways out"
 }
 
+# assert_rollback_kept <digest> <workload>: HEAD has judged the pin that
+# UPGRADE_AGENT brought from v0.9.0, and serves it as before.
+assert_rollback_kept() {
+  # An edit that mints no revision and does not move the pin. Once its
+  # generation is observed, HEAD has judged this pin.
+  patch_rollback_agent merge '{"spec":{"runtime":{"replicas":2}}}'
+  wait_for_value "$1 True none" 120 get_rollback_state \
+    || die "TEST 8 FAIL: HEAD does not keep serving the revision ${UPGRADE_AGENT} was already pinned to"
+  [ "$(get_080_workload)" = "$2" ] \
+    || die "TEST 8 FAIL: ${UPGRADE_AGENT}'s pinned Deployment or its Pods changed after the upgrade: want $2, got $(get_080_workload || true)"
+  log "    PASS: ${UPGRADE_AGENT} still serves its pinned revision, on the same Deployment and Pods, and is Ready"
+}
+
 # Design 38 and #178. v0.9.0 let a gated Agent's pin serve a revision that had
-# no recorded pass. An Agent already on such a pin keeps serving it; a new one
-# is refused. Neither Agent has a gateway or a caller here: the e2e suite sends
-# calls through a rollback.
+# no recorded pass, and any Agent's pin serve one whose Secret has changed. An
+# Agent already on such a pin keeps serving it; a new one is refused. No Agent
+# has a gateway or a caller here: the e2e suite sends calls through a rollback.
 run_rollback_upgrade() {
-  local UPGRADE_AGENT pinned_old unpinned_old unpinned_new workload unpinned_workload old new
+  local UPGRADE_AGENT pinned_old unpinned_old unpinned_new rotated_old rotated_new
+  local workload unpinned_workload rotated_workload old new
   local operator_image="ghcr.io/quinyte/assayd-operator@${OPERATOR_090_DIGEST}"
   local -a VALUES_ARGS=(-f "${CHART_090_DIR}/values-local.yaml")
   create_kind_cluster_with_image "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_CREATED
@@ -1679,16 +1793,28 @@ run_rollback_upgrade() {
   wait_for_deployment assayd-system assayd-agent-operator 180
   wait_for_value "${operator_image}" 60 get_operator_image || die "TEST 8 FAIL: published operator image not running"
 
-  log "  giving two ungated Agents a first and a second revision"
-  for UPGRADE_AGENT in upgrade-pinned upgrade-unpinned; do
+  log "  giving three ungated Agents a first and a second revision"
+  write_rollback_secret before
+  for UPGRADE_AGENT in upgrade-pinned upgrade-unpinned upgrade-rotated; do
     apply_rollback_agent first
     old=$(wait_for_ready_revision_other_than none) || die "TEST 8 FAIL: ${UPGRADE_AGENT}'s first revision never served: $(get_rollback_state || true)"
     apply_rollback_agent second
     new=$(wait_for_ready_revision_other_than "${old}") || die "TEST 8 FAIL: ${UPGRADE_AGENT}'s second revision never served: $(get_rollback_state || true)"
-    if [ "${UPGRADE_AGENT}" = upgrade-pinned ]; then pinned_old="${old}"; else unpinned_old="${old}" unpinned_new="${new}"; fi
+    case "${UPGRADE_AGENT}" in
+      upgrade-pinned) pinned_old="${old}" ;;
+      upgrade-unpinned) unpinned_old="${old}" unpinned_new="${new}" ;;
+      upgrade-rotated) rotated_old="${old}" ;;
+    esac
   done
 
-  log "  gating both, and pinning one to its first revision, which no suite evaluated"
+  log "  pinning ${UPGRADE_AGENT}, which has no gate, to its first revision, and then changing its Secret"
+  patch_rollback_agent merge "{\"spec\":{\"release\":{\"targetRevisionDigest\":\"${rotated_old}\"}}}"
+  wait_for_value "${rotated_old} True none" 120 get_rollback_state \
+    || die "TEST 8 FAIL: v0.9.0 did not serve ${UPGRADE_AGENT}'s pinned first revision, so there is nothing to upgrade"
+  write_rollback_secret after
+  rotated_workload=$(get_080_workload) || die "TEST 8 FAIL: no workload for ${UPGRADE_AGENT} before the upgrade"
+
+  log "  gating the other two, and pinning one to its first revision, which no suite evaluated"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - >/dev/null <<SUITEEOF
 apiVersion: assayd.dev/v1alpha1
 kind: EvalSuite
@@ -1719,14 +1845,18 @@ SUITEEOF
   assert_upgrade_values_unchanged
   wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 8 FAIL: HEAD operator image not running after upgrade"
 
-  # An edit that mints no revision and does not move the pin. Once its
-  # generation is observed, HEAD has judged this pin.
-  patch_rollback_agent merge '{"spec":{"runtime":{"replicas":2}}}'
-  wait_for_value "${pinned_old} True none" 120 get_rollback_state \
-    || die "TEST 8 FAIL: HEAD does not keep serving the revision ${UPGRADE_AGENT} was already pinned to"
-  [ "$(get_080_workload)" = "${workload}" ] \
-    || die "TEST 8 FAIL: the pinned Deployment or its Pods changed after the upgrade: want ${workload}, got $(get_080_workload || true)"
-  log "    PASS: ${UPGRADE_AGENT} still serves its pinned revision, on the same Deployment and Pods, and is Ready"
+  assert_rollback_kept "${pinned_old}" "${workload}"
+  UPGRADE_AGENT=upgrade-rotated
+  assert_rollback_kept "${rotated_old}" "${rotated_workload}"
+
+  # The same pin, made now, breaks the rule that the upgrade did not apply to it.
+  patch_rollback_agent merge '{"spec":{"release":null}}'
+  rotated_new=$(wait_for_ready_revision_other_than "${rotated_old}") \
+    || die "TEST 8 FAIL: ${UPGRADE_AGENT} did not serve its own spec once the pin was cleared: $(get_rollback_state || true)"
+  patch_rollback_agent merge "{\"spec\":{\"release\":{\"targetRevisionDigest\":\"${rotated_old}\"}}}"
+  wait_for_value "${rotated_new} True PinnedSecretChanged" 120 get_rollback_state \
+    || die "TEST 8 FAIL: a new pin to a revision whose Secret has changed was not refused with the active revision left Ready"
+  log "    PASS: a new pin to the same revision is refused, because its Secret has changed since"
 
   UPGRADE_AGENT=upgrade-unpinned
   patch_rollback_agent merge "{\"spec\":{\"release\":{\"targetRevisionDigest\":\"${unpinned_old}\"}}}"
@@ -2398,7 +2528,7 @@ log "  TEST 6 PASS: both upgrades from v0.8.0 preserved the gated Agent and its 
 fi # TEST 6
 
 # =============================================================================
-# CLUSTER 6: TEST 7 (upgrade from 0.9.0, then calls between Agents, #382)
+# CLUSTER 6: TEST 7 (upgrade from 0.9.0, then calls between Agents, #382, #394)
 # =============================================================================
 if [ "${UPGRADE_TESTS:-7}" = 7 ]; then
 if $CLUSTER_4_CREATED && ! $CLUSTER_4_DELETED; then
@@ -2410,13 +2540,15 @@ CLUSTER_4_DELETED=false
 CLUSTER_4="assayd-upgrade-${RUN_ID}-6"
 KUBECONFIG_4="${TMPDIR_RUN}/kubeconfig-6"
 UPGRADE_TEST="TEST 7"
-log "TEST 7: upgrade from ${CHART_090} with two live Agents, then calls between them (#382)"
+log "TEST 7: upgrade from ${CHART_090} with two live Agents, then calls between them, then tools that v0.9.0 lost (#382, #394)"
 CHART_090_DIR="${TMPDIR_RUN}/090/assayd"
 helm pull "${CHART_REPO}@${CHART_090_DIGEST}" --untar --untardir "${TMPDIR_RUN}/090"
 VERIFIED_090=""
+VERIFIED_090_TOOLS=""
 run_090_upgrade
 [ "${VERIFIED_090}" = yes ] || die "TEST 7 FAIL: no post-upgrade verification"
-log "  TEST 7 PASS: the upgrade from v0.9.0 changed nothing, and the called Agent then answered only the Agent it lists"
+[ "${VERIFIED_090_TOOLS}" = yes ] || die "TEST 7 FAIL: the Agent created again was not checked"
+log "  TEST 7 PASS: the upgrade from v0.9.0 changed nothing, the called Agent then answered only the Agent it lists, and an Agent created again got its tools back"
 fi # TEST 7
 
 # =============================================================================
@@ -2432,13 +2564,13 @@ CLUSTER_4_DELETED=false
 CLUSTER_4="assayd-upgrade-${RUN_ID}-7"
 KUBECONFIG_4="${TMPDIR_RUN}/kubeconfig-7"
 UPGRADE_TEST="TEST 8"
-log "TEST 8: upgrade from ${CHART_090} with an Agent already rolled back to an unevaluated revision (#178)"
+log "TEST 8: upgrade from ${CHART_090} with Agents already rolled back to revisions that HEAD would refuse (#178)"
 CHART_090_DIR="${TMPDIR_RUN}/090/assayd"
 [ -d "${CHART_090_DIR}" ] || helm pull "${CHART_REPO}@${CHART_090_DIGEST}" --untar --untardir "${TMPDIR_RUN}/090"
 VERIFIED_ROLLBACK=""
 run_rollback_upgrade
 [ "${VERIFIED_ROLLBACK}" = yes ] || die "TEST 8 FAIL: no post-upgrade verification"
-log "  TEST 8 PASS: the upgrade from v0.9.0 kept the rollback in place, and refused a new one with no recorded pass"
+log "  TEST 8 PASS: the upgrade from v0.9.0 kept both rollbacks in place, and refused new ones to a revision with no recorded pass or with a changed Secret"
 fi # TEST 8
 
 # =============================================================================
@@ -2503,12 +2635,14 @@ echo "  - HEAD repaired both Agents' deleted tool HTTPRoutes and changed nothing
 echo "  - With spec.agents and agentCallers set, from a copy of the caller's Pod: 403 while another Agent was listed, answered once it was listed"
 echo "  - The called Agent's policy does not pass the token on. That none arrives is shown by the e2e suite, not here"
 echo "  - Its token for its tools, for another Agent and for the API server, and no token: 401. API-key callers were still served"
+echo "  - With the v0.9.0 chart back, an Agent deleted and created again had no tools; after the upgrade its tool answered, with no edit (#394)"
 echo ""
 fi
 if [ "${UPGRADE_TESTS:-8}" = 8 ]; then
-echo "TEST 8: Upgrade from ${CHART_090} with a rollback in place (cluster 7, #178)"
+echo "TEST 8: Upgrade from ${CHART_090} with two rollbacks in place (cluster 7, #178)"
 echo "  - Two gated Agents, each with an earlier revision that no suite evaluated"
 echo "  - One already pinned to it: still served after the upgrade, on the same Deployment and Pods"
+echo "  - An Agent with no gate, already pinned to a revision whose Secret has changed since: the same, and then a new pin to it was refused"
 echo "  - A new pin to the other's: refused, with the reason and both ways out, and the active revision kept serving"
 echo "  - With spec.gates removed, as the refusal advises: the same pin was served"
 echo "  - No calls are sent here. The e2e suite sends them through a rollback"

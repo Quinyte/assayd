@@ -1,5 +1,7 @@
 # Installing assayd
 
+This is the release-candidate guide. For a stable installation, use the [v0.9.0 install guide](https://github.com/Quinyte/assayd/blob/v0.9.0/docs/install.md) with the verified artifact digests from the v0.9.0 entry on [GitHub Releases](https://github.com/Quinyte/assayd/releases).
+
 This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
 **What you get:** authentication, the eval gate and, optionally, native tool policy. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
@@ -14,12 +16,12 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.33.0-0` (chart 0.9.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0-0` (chart 0.10.0-rc.1 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.7.1`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-Chart 0.9.0 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.7.1 standard CRDs in this guide keep that rule.
+Chart 0.10.0-rc.1 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.7.1 standard CRDs in this guide keep that rule.
 
 Gateway API CRDs are shared by every Gateway API controller in the cluster, so agree the version with their owners first. The standard bundle also installs the `safe-upgrades.gateway.networking.k8s.io` ValidatingAdmissionPolicy. From v1.7.0 it refuses Gateway API CRDs older than v1.7.0, so going back to an earlier bundle means removing that policy first.
 
@@ -126,7 +128,7 @@ gateway:
 
 On kind, include `kubeadm:cluster-admins` in `admission.apiKeyWriters.groups` alongside `system:masters`. On other clusters, use the identities described in [Admission identities](#admission-identities). Do not override the chart's pinned operator image. If this install will use tool Backends, [select a Backend writer](#backend-approval-procedure) before installing.
 
-### Path A: Published chart 0.9.0 (bring-your-own Gateway)
+### Path A: Published chart 0.10.0-rc.1 (bring-your-own Gateway)
 
 For the published chart, [prepare the Gateway and your values](#prepare-the-gateway-for-path-a) first. Use the same explicit `CONTEXT` here.
 
@@ -136,7 +138,7 @@ Pull the published version in an empty scratch directory. Stop unless Helm repor
 
 <!-- assayd-release:chart-pin -->
 ```bash
-helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.9.0
+helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.10.0-rc.1
 ```
 
 #### Install this version
@@ -516,7 +518,7 @@ EOF
 
 **`helm upgrade` never updates `crds/`.** Apply them before every upgrade, after confirming the release below.
 
-**Check the cluster version first.** Chart 0.9.0 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check the cluster version first.** Chart 0.10.0-rc.1 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
 ```bash
 CONTEXT=my-cluster   # your kube context
@@ -561,7 +563,7 @@ fi
 
 ### Path A: Upgrading from the published chart
 
-This example upgrades a published 0.8.0 release with a bring-your-own Gateway to 0.9.0. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
+This example upgrades a published 0.9.0 release with a bring-your-own Gateway to 0.10.0-rc.1. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
 
 #### Render and read the stored manifest
 
@@ -581,7 +583,7 @@ Stop if either command fails. Check that the rendered operator Deployment uses t
 
 #### Compare Namespaces and upgrade
 
-Apply the custom resource definitions (CRDs) server-side before upgrading. The Agent CRD has new fields since 0.8.0, listed in [Compatibility](compatibility.md#api). Use the same verified archive and overrides you rendered.
+Apply the custom resource definitions (CRDs) server-side before upgrading. The Agent CRD has new fields since 0.9.0, listed in [Compatibility](compatibility.md#api). Use the same verified archive and overrides you rendered.
 
 Before applying CRDs or upgrading, compare the Namespace names in `STORED_MANIFEST` and `RENDERED_FILE` from the preceding step. Stop if either manifest cannot be read or parsed, contains no objects, or if any stored Namespace is absent from the render. Resolve omissions using [Changing namespace settings](#changing-namespace-settings-on-an-existing-release) before using a separate, reviewed migration procedure.
 
@@ -596,7 +598,7 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd "${ASSAYD_CHART_FILE:?}" \
 
 The upgrade does not change a bring-your-own Gateway. If you already use native tool policy, keep its configuration and approved Backends. Otherwise, check these requirements before enabling it:
 
-- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-090-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. From 0.8.0 the delete is reserved: delete a route as an identity in `admission.toolRouteWriters` and a Backend as one in `admission.backendWriters`, or as the operator. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
+- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-0100-rc1-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. From 0.8.0 the delete is reserved: delete a route as an identity in `admission.toolRouteWriters` and a Backend as one in `admission.backendWriters`, or as the operator. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
 - **`gateway.url`** in your reviewed Helm overrides, set to that listener's in-cluster URL.
 - **An approved Backend** for each MCP server, written by an operator or a trusted identity listed in `admission.backendWriters`. The writer also needs RBAC. `admission.toolRouteWriters` is not needed for the operator's routes. See [Admission identities](#admission-identities) and [Approving a tool Backend](#approving-a-tool-backend).
 
@@ -629,9 +631,9 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" get deploy assayd-agent-o
 
 Stop if either command fails or the image is not the one you expected.
 
-**The operator needs new permissions in 0.9.0:** `get`, `create` and `delete` on `serviceaccounts`, and `get` on the non-resource URLs `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: deleting any Agent now looks for its ServiceAccount.
+**Coming from a chart older than 0.9.0, the operator needs new permissions:** `get`, `create` and `delete` on `serviceaccounts`, and `get` on the non-resource URLs `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: deleting any Agent now looks for its ServiceAccount.
 
-**Agent Pods restart once on an upgrade from a chart older than 0.8.0.** An upgrade from 0.8.0 with the same values and Agents does not restart them. Their pod template's `terminationGracePeriodSeconds` has been `operator.drainDeadline` plus 30 seconds since 0.8.0 (330 at the default), so each Agent's desired revision rolls out again, and again whenever you change `operator.drainDeadline`. A revision kept only for rollback is not re-rendered. Since 0.8.0 the operator also needs `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events, which the chart's ClusterRole grants. An upgrade with `--reuse-values` from an older chart has no `operator.drainDeadline`, so the chart leaves the flag out and the operator uses its own default of `5m`.
+**Agent Pods restart once on an upgrade from a chart older than 0.8.0.** An upgrade from 0.8.0 or 0.9.0 with the same values and Agents does not restart them. Their pod template's `terminationGracePeriodSeconds` has been `operator.drainDeadline` plus 30 seconds since 0.8.0 (330 at the default), so each Agent's desired revision rolls out again, and again whenever you change `operator.drainDeadline`. A revision kept only for rollback is not re-rendered. Since 0.8.0 the operator also needs `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events, which the chart's ClusterRole grants. An upgrade with `--reuse-values` from an older chart has no `operator.drainDeadline`, so the chart leaves the flag out and the operator uses its own default of `5m`.
 
 ### Changing namespace settings on an existing release
 
@@ -723,7 +725,7 @@ kubectl --context "${CONTEXT:?}" -n "${OPERATOR_NS:?}" scale deploy assayd-agent
 # Then re-run the wait loop above
 ```
 
-**If you skip the CRD step on an older install** (for example, upgrading from 0.4.x), missing CRDs or status fields can leave gated Agents at `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`, or gateway-enabled Agents at `PolicyApplyIncomplete=True/AuthRecordNotKept`. The CRDs of 0.6.0, 0.7.0 and 0.8.0 have one schema, and 0.9.0 adds fields to it. If you skip its CRDs, the API server drops `hostPrefix` and `callerAuth` and refuses a second binding. If you left older CRDs in place, apply the target CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
+**If you skip the CRD step on an older install** (for example, upgrading from 0.4.x), missing CRDs or status fields can leave gated Agents at `GatesSkipped=True/EvalSuiteCRDAbsent` or `GatesPassed=False/EvalRecordNotKept`, or gateway-enabled Agents at `PolicyApplyIncomplete=True/AuthRecordNotKept`. The CRDs of 0.6.0, 0.7.0 and 0.8.0 have one schema, and 0.9.0 and 0.10.0 each add fields to it. If you skip 0.10.0's CRDs on 0.9.0, the API server drops `agentCallers` and `spec.agents`. With CRDs older than 0.9.0's it also drops `hostPrefix` and `callerAuth`, and refuses a second binding. If you left older CRDs in place, apply the target CRDs, wait the configurable `evalSuiteCheckInterval` (default 30 s), then trigger a reconcile:
 
 ```bash
 : "${OPERATOR_NS:?confirm the release first}" && kubectl --context "${CONTEXT:?}" annotate agent -n demo echo assayd.dev/refresh-requested="$(date +%s)" --overwrite
@@ -967,7 +969,7 @@ The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run 
 
 ## Letting Agents call each other
 
-On `main`, after v0.9.0 ([design 37](designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342)). Without it, an Agent that calls another needs an API key, and the gateway cannot tell which Agent is calling. With it, the called Agent lists its callers and the gateway admits only them, by their Kubernetes ServiceAccount tokens, at a second address: `<agent>.<namespace>.agents.<suffix>`.
+New in 0.10.0 ([design 37](designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342)). Without it, an Agent that calls another needs an API key, and the gateway cannot tell which Agent is calling. With it, the called Agent lists its callers and the gateway admits only them, by their Kubernetes ServiceAccount tokens, at a second address: `<agent>.<namespace>.agents.<suffix>`.
 
 Both Agents say so, and both are in the same namespace:
 
@@ -998,7 +1000,7 @@ kubectl -n "${NS:?}" get agent "${CALLED:?}" \
 
 The calling Agent then runs as its own ServiceAccount, `assayd-agent-<name>`, as with `callerAuth`. Image pull secrets attached to `default` do not apply to it.
 
-**Before going back to v0.9.0, remove both fields and wait until each called Agent's `status.agentCallers` is empty.** v0.9.0's operator would leave the second address in place with its last list, and never clean it up.
+Before going back to an older chart, remove both fields, as in [Going back to chart 0.9.0](#going-back-to-chart-090).
 
 ### What it does not do
 
@@ -1010,8 +1012,30 @@ The calling Agent then runs as its own ServiceAccount, `assayd-agent-<name>`, as
 - **The called agent is not told who called**, so it cannot keep one caller's tasks from another. Nothing says which user is behind a call.
 - **It does not stop a Pod going around the gateway** ([#296](https://github.com/Quinyte/assayd/issues/296)).
 - **Changing the list interrupts every calling Agent briefly**, and so does a change of the cluster's signing keys. API-key callers are not affected. Removing a caller stops its new calls. A stream that is already open runs on (measured on the gateway alone).
+- **It needs the operator running.** While the operator is stopped, a caller you remove and an old cluster signing key stay admitted.
 - **No status compares the two lists.** If only one side lists the other, the calls get `403` or `404`, or the caller holds no token.
 - `AgentCallersApplied=True` is a control-plane report. It does not prove that every proxy applied the policy.
+
+### Going back to chart 0.9.0
+
+Operator 0.9.0 does not know `agentCallers` or `spec.agents`, and it checks less of a rollback pin. Before you go back:
+
+1. **Remove both fields from every Agent**, and wait until `status.agentCallers` is empty on each called one. Operator 0.9.0 would leave the second address in place with its last list, and never clean it up. It also does not see `spec.agents`, so it would give each calling Agent a new revision without the tokens.
+2. **Clear every refused `spec.release.targetRevisionDigest`.** Operator 0.9.0 can serve a pin that this version refuses, such as one to a revision with no recorded pass or with a Secret value from before a rotation. Without the pin, the current spec rolls out, so first make sure that it is the version you want to serve.
+
+This lists the Agents that need a look, and why:
+
+```bash
+kubectl --context "${CONTEXT:?}" get agents -A -o json | jq -r '.items[] |
+  [ (if ((.spec.agents // []) != []) then "spec.agents" else empty end),
+    (if ((.spec.expose.a2a.agentCallers // []) != []) then "agentCallers" else empty end),
+    (if .status.agentCallers then "status.agentCallers" else empty end),
+    (if (.spec.release.targetRevisionDigest // "") != "" and
+        .spec.release.targetRevisionDigest != .status.activeRevisionDigest then "pin not serving" else empty end) ] as $why |
+  select($why != []) | "\(.metadata.namespace)/\(.metadata.name): \($why | join(", "))"'
+```
+
+A pin that already serves is not listed, and can stay. When nothing is listed, run `helm upgrade` to chart 0.9.0 with your values, and keep the newer CRDs. To go back further, follow [Going back to chart 0.8.0](#going-back-to-chart-080) as well.
 
 ## 7. Uninstalling
 
@@ -1134,7 +1158,7 @@ CRDs remain after `helm uninstall`. To remove them:
 
 Use Helm 3.19.4 and cosign 3.1.5.
 
-Set `TAG` to `v0.9.0` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.9.0), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
+Set `TAG` to `v0.10.0-rc.1` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.10.0-rc.1), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
 
 <!-- assayd-release:chart-verify -->
 ```bash

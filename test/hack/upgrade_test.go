@@ -1078,6 +1078,75 @@ put_090_operator_back 2>&1`, objects, tt.after)
 	}
 }
 
+// #394. The recovery counts only if v0.9.0 really refused the old record, and
+// HEAD brought the tools back with no edit to the Agent. Each filter changes
+// what kubectl reads of the Agent created again: on v0.9.0, and once HEAD runs.
+func TestUpgrade090Recreated(t *testing.T) {
+	const nothingToRecover = "so there is nothing to recover from"
+	const notBack = "TEST 7 FAIL: ToolPolicyApplied did not reach True with no edit to the Agent created again"
+	const other = "was edited or has another revision"
+	for _, tt := range []struct{ name, before, after, want string }{
+		{"as fixed", ".", ".", "PASS: the tool of the Agent created again, after the upgrade: served"},
+		{"v0.9.0 has the tools", `.status = "True" | .reason = "Accepted"`, ".", nothingToRecover},
+		{"v0.9.0 refuses for another reason", `.reason = "BackendUnavailable"`, ".", nothingToRecover},
+		{"v0.9.0 refuses another record", `.message = "tool material other does not match"`, ".", nothingToRecover},
+		{"v0.9.0 took the record over", `.owner = "uid-2"`, ".", nothingToRecover},
+		{"HEAD still refuses the record", ".", `.status = "False"`, notBack},
+		{"the Agent was edited", ".", `.generation = 2`, other},
+		{"the Agent was created a third time", ".", `.uid = "uid-3"`, other},
+		{"the Agent has another revision", ".", `.digest = "other"`, other},
+		{"the record names the deleted Agent", ".", `.owner = "uid-1"`, "still names the deleted Agent"},
+		{"the route names no host", ".", `.host = ""`, "tool route names no host"},
+		{"the tool does not answer", ".", `.answer = "refused"`, "expected served from the tool route"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run090(t, ".", `
+export BEFORE="$3" AFTER="$4" IMAGE=head UPGRADE_TEST="TEST 7" RESPONDER_090_IMAGE=responder
+upgrade_to_head() { : > "$PODFS/head"; }
+get_operator_image() { echo head; }
+dump_upgrade_tool_policy() { :; }
+# TOOL_HOST is the name that the Agent's own route holds.
+probe_080_tool() { [ "$TOOL_HOST" = tool-host ] && field .answer; }
+field() {
+  local uid filter=. state
+  uid=uid-$(wc -l < "$PODFS/created")
+  state=$(jq -n --arg uid "$uid" '{uid: $uid, owner: "uid-1", generation: 1, digest: "d", host: "tool-host", answer: "served",
+    status: "True", reason: "Accepted", message: ""}')
+  if [ -e "$PODFS/head" ]; then state=$(jq '.owner = .uid' <<< "$state") filter=$AFTER
+  elif [ "$uid" = uid-2 ]; then
+    state=$(jq '.status = "False" | .reason = "ToolPolicyUnverifiable" | .message = "tool material record does not match"' <<< "$state") filter=$BEFORE
+  fi
+  jq -r "$filter | $1" <<< "$state"
+}
+kubectl() {
+  case "$*" in
+    *"-n default create -f -") echo >> "$PODFS/created"; grep -q "^  name: upgrade-recreated$" ;;
+    *"-n default delete agent upgrade-recreated"*) ;;
+    *"get configmap record -o json") jq -n --arg owner "$(field .owner)" '{metadata: {labels: {"assayd.dev/agent-uid": $owner}}}' ;;
+    *"get httproute tool-route -o jsonpath={.spec.hostnames[0]}") field .host ;;
+    *"get agent upgrade-recreated -o jsonpath="*)
+      case "$*" in
+        *"'ToolPolicyApplied')].status}") field .status ;;
+        *"'ToolPolicyApplied')].reason}") field .reason ;;
+        *"'ToolPolicyApplied')].message}") field .message ;;
+        *"={.status.toolPolicy.materialName}") echo record ;;
+        *"={.status.toolPolicy.routeName}") echo tool-route ;;
+        *"={.status.activeRevisionDigest}") field .digest ;;
+        *"={.metadata.uid}") field .uid ;;
+        *"={.metadata.uid}/{.metadata.generation}") field '"\(.uid)/\(.generation)"' ;;
+        *) echo "unexpected field: $*" >&2; return 2 ;;
+      esac ;;
+    *) echo "unexpected kubectl call: $*" >&2; return 2 ;;
+  esac
+}
+recover_090_tools 2>&1`, tt.before, tt.after)
+			if (err != nil) == strings.HasPrefix(tt.want, "PASS") || !strings.Contains(out, tt.want) {
+				t.Fatalf("want %q; got %v\n%s", tt.want, err, out)
+			}
+		})
+	}
+}
+
 // run090 sources the upgrade script over a stub cluster of two Agents, changed
 // by a jq filter, and runs the given shell with args from $3 on.
 func run090(t *testing.T, change, shell string, args ...string) (string, error) {
@@ -1152,17 +1221,28 @@ kubectl() {
 func TestRollbackUpgrade(t *testing.T) {
 	const pinned = `if .metadata.name == "upgrade-pinned" then %s else . end`
 	const unpinned = `if .metadata.name == "upgrade-unpinned" then %s else . end`
+	const rotated = `if .metadata.name == "upgrade-rotated" then %s else . end`
 	const refused = `if .status.conditions[1].reason == "PinnedRevisionNotEligible" then %s else . end`
+	const secretRefused = `if .status.conditions[1].reason == "PinnedSecretChanged" then %s else . end`
+	const kept, secretKept = "TEST 8 FAIL: HEAD does not keep serving the revision upgrade-pinned", "TEST 8 FAIL: HEAD does not keep serving the revision upgrade-rotated"
+	const secretNotRefused = "TEST 8 FAIL: a new pin to a revision whose Secret has changed was not refused"
 	const served = "PASS: upgrade-pinned still serves its pinned revision"
 	const notRefused = "TEST 8 FAIL: a new pin to a revision with no recorded pass was not refused"
 	for _, tt := range []struct{ name, change, workload, want string }{
 		{"as designed", ".", ".", "PASS: with spec.gates removed, as the refusal advises, the same pin is served"},
-		{"the serving pin is refused", fmt.Sprintf(pinned, `.status.conditions[1] = {type: "Degraded", status: "True", reason: "PinnedRevisionNotEligible"}`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
-		{"the serving pin is dropped", fmt.Sprintf(pinned, `.status.activeRevisionDigest = "d-second"`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
-		{"the pinned Agent is not Ready", fmt.Sprintf(pinned, `.status.conditions[0].status = "False"`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
-		{"HEAD never reconciles the pinned Agent", fmt.Sprintf(pinned, `.status.observedGeneration = 3`), ".", "TEST 8 FAIL: HEAD does not keep serving"},
-		{"the pinned Pods are replaced", ".", `if .items[0].metadata.uid == "pods-d-first" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: the pinned Deployment or its Pods changed"},
-		{"the pinned Deployment is written", ".", `if .items[0].metadata.uid == "deploy-d-first" then .items[0].metadata.generation = 2 else . end`, "TEST 8 FAIL: the pinned Deployment or its Pods changed"},
+		{"the serving pin is refused", fmt.Sprintf(pinned, `.status.conditions[1] = {type: "Degraded", status: "True", reason: "PinnedRevisionNotEligible"}`), ".", kept},
+		{"the serving pin is dropped", fmt.Sprintf(pinned, `.status.activeRevisionDigest = "d-second"`), ".", kept},
+		{"the pinned Agent is not Ready", fmt.Sprintf(pinned, `.status.conditions[0].status = "False"`), ".", kept},
+		{"HEAD never reconciles the pinned Agent", fmt.Sprintf(pinned, `.status.observedGeneration = 3`), ".", kept},
+		{"the pinned Pods are replaced", ".", `if .items[0].metadata.uid == "pods-d-first" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: upgrade-pinned's pinned Deployment or its Pods changed"},
+		{"the pinned Deployment is written", ".", `if .items[0].metadata.uid == "deploy-d-first" then .items[0].metadata.generation = 2 else . end`, "TEST 8 FAIL: upgrade-pinned's pinned Deployment or its Pods changed"},
+		{"the pin whose Secret changed is refused", fmt.Sprintf(rotated, `if .spec.pin == .status.activeRevisionDigest then .status.conditions[1] = {type: "Degraded", status: "True", reason: "PinnedSecretChanged"} else . end`), ".", secretKept},
+		{"the pin whose Secret changed is dropped", fmt.Sprintf(rotated, `.status.activeRevisionDigest = "d-second-after"`), ".", secretKept},
+		{"the Pods of the pin whose Secret changed are replaced", ".", `if .items[0].metadata.uid == "pods-d-first-before" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: upgrade-rotated's pinned Deployment or its Pods changed"},
+		{"clearing the pin serves nothing new", fmt.Sprintf(rotated, `if .spec.pin == null then .status.activeRevisionDigest = "d-first-before" else . end`), ".", "TEST 8 FAIL: upgrade-rotated did not serve its own spec once the pin was cleared"},
+		{"a new pin to a changed Secret is served", fmt.Sprintf(secretRefused, `.status.activeRevisionDigest = "d-first-before" | del(.status.conditions[1])`), ".", secretNotRefused},
+		{"a new pin to a changed Secret is refused for another reason", fmt.Sprintf(secretRefused, `.status.conditions[1].reason = "PinnedRevisionNotEligible"`), ".", secretNotRefused},
+		{"a new pin to a changed Secret is refused and not Ready", fmt.Sprintf(secretRefused, `.status.conditions[0].status = "False"`), ".", secretNotRefused},
 		{"a new pin is served", fmt.Sprintf(unpinned, `.status = {observedGeneration: .status.observedGeneration, activeRevisionDigest: "d-first", activeRevision: "d-first", conditions: [{type: "Ready", status: "True"}]}`), ".", notRefused},
 		{"refused for another reason", fmt.Sprintf(refused, `.status.conditions[1].reason = "ReleasePinUnresolvable"`), ".", notRefused},
 		{"refused and not Ready", fmt.Sprintf(refused, `.status.conditions[0].status = "False"`), ".", notRefused},
@@ -1180,6 +1260,9 @@ func TestRollbackUpgrade(t *testing.T) {
 			// Each fault is caught by its own check, not by an earlier one.
 			if strings.HasPrefix(tt.want, notRefused) && !strings.Contains(string(out), served) {
 				t.Fatalf("the pinned Agent's check did not pass first:\n%s", out)
+			}
+			if tt.want == secretNotRefused && !strings.Contains(string(out), "PASS: upgrade-rotated still serves its pinned revision") {
+				t.Fatalf("the check that the pin is kept did not pass first:\n%s", out)
 			}
 		})
 	}
@@ -1203,14 +1286,18 @@ get_operator_image() { if [ -e "$HEAD_RUNS" ]; then echo head; else echo "ghcr.i
 sleep() { SECONDS=$((SECONDS + 301)); }
 
 # The operator. An edit to an Agent is judged at once: v0.9.0 serves any pin,
-# HEAD refuses one on a gated Agent that is not already served.
+# HEAD refuses one that is not already served, on a gated Agent and on one whose
+# Secret has changed since. upgrade-rotated's digest ends in its Secret's token.
 reconcile() {
   local file="$TMPDIR_RUN/$1" head=false
   if [ -e "$HEAD_RUNS" ]; then head=true; fi
-  jq --argjson head "$head" '
+  jq --argjson head "$head" --arg token "$(cat "$TMPDIR_RUN/token")" '
+    (if .metadata.name == "upgrade-rotated" then "-" + $token else "" end) as $suffix |
     .metadata.generation += 1 | .status.observedGeneration = .metadata.generation |
     .status.conditions = [{type: "Ready", status: "True"}] |
-    if .spec.pin == null then .status.activeRevisionDigest = "d-" + .spec.release
+    if .spec.pin == null then .status.activeRevisionDigest = "d-" + .spec.release + $suffix
+    elif $head and .spec.pin != .status.activeRevisionDigest and (.spec.pin | endswith($suffix) | not) then
+      .status.conditions += [{type: "Degraded", status: "True", reason: "PinnedSecretChanged"}]
     elif $head and .spec.gates and .spec.pin != .status.activeRevisionDigest then
       .status.conditions += [{type: "Degraded", status: "True", reason: "PinnedRevisionNotEligible",
         message: "no Passed verdict is recorded for it. To recover, clear the pin and revert the spec; or leave the pin in place and remove spec.gates"}]
@@ -1241,12 +1328,13 @@ kubectl() {
     "apply -f -")
       body=$(cat)
       if [[ "$body" == *"kind: EvalSuite"* ]]; then return; fi
+      if [[ "$body" == *"kind: Secret"* ]]; then sed -n 's/^  token: "\(.*\)"$/\1/p' <<< "$body" > "$TMPDIR_RUN/token"; return; fi
       name=$(sed -n 's/^  name: //p' <<< "$body")
       [ -e "$TMPDIR_RUN/$name" ] || jq -n --arg name "$name" '{metadata: {name: $name, generation: 0}, spec: {}, status: {}}' > "$TMPDIR_RUN/$name"
       edit "$name" ".spec.release = $(sed -n '/RELEASE/{n;s/.*value: //p;}' <<< "$body")" ;;
     "apply --server-side --force-conflicts -f charts/assayd/crds/") : ;;
     "patch agent "*" --type=merge -p "*)
-      edit "$(cut -d' ' -f3 <<< "$args")" "${args#* -p } as \$p | .spec += (if \$p.spec.gates then {gates: true} else {} end) + (if \$p.spec.release then {pin: \$p.spec.release.targetRevisionDigest} else {} end)" ;;
+      edit "$(cut -d' ' -f3 <<< "$args")" "${args#* -p } as \$p | .spec += (if \$p.spec.gates then {gates: true} else {} end) + (if \$p.spec | has(\"release\") then {pin: \$p.spec.release.targetRevisionDigest} else {} end)" ;;
     "patch agent "*" --type=json -p "*'"op":"remove","path":"/spec/gates"'*)
       edit "$(cut -d' ' -f3 <<< "$args")" ".spec.gates = false" ;;
     "get agent "*" -o json") read_agent "$(cut -d' ' -f3 <<< "$args")" ;;
