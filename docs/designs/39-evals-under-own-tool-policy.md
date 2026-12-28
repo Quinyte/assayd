@@ -1,6 +1,6 @@
 # Design 39: evaluate a revision under its own tool policy
 
-- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. Nothing here is built. **Amendment A1 (§9) is proposed and is not part of that approval.** The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
+- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. Nothing here is built. **Amendment A1 (§9) was approved by the human on 2026-12-28 (ADR-0036 Amendment 11).** It had two critique rounds of its own, both REVISE, and the edits that answer the second had no independent review either. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-28 · **Issue**: [#375](https://github.com/Quinyte/assayd/issues/375)
 - **Track**: ADR-0036 item 2. Roadmap v0.10 D5 makes this a design only: no build is planned in v0.10.
 - **Stands on**: designs 30, 32, 35 and 36. It answers the questions that design 36 §4 left to a later attempt.
@@ -18,7 +18,7 @@ A candidate's evals never meet the tool policy it will get (design 36). An Agent
 - every tool of an Agent's **first** revision, because nothing serves yet;
 - a binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already.
 
-**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first. A1 (§9) is that amendment, and it is proposed, not approved.
+**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first. A1 (§9) is that amendment. It is approved and not built.
 
 **It does not cover a changed list or Backend on a host that the serving revision uses.** That host has to go on serving. To have such a change evaluated:
 
@@ -94,7 +94,7 @@ The owner took all five as recommended.
 - **Q1: approve this page?** Yes.
 - **Q2: when to build it?** First in the release after v0.10. It is small, and it removes the need to publish a first revision without its gate.
 - **Q3: may a candidate wait when its tools cannot come up?** Yes. A verdict given without its tools can be wrong, and a failed one is final. The other choice is to evaluate it without them, as today, and say so.
-- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done. (Loosened the same day by ADR-0036 Amendment 10: v0.11.0 does not wait for this part, #410.)
+- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done. (Loosened the same day by ADR-0036 Amendment 10: v0.11.0 does not wait for this part, #410. A1, §9, is that amendment. It says which older revisions are covered without a promotion.)
 - **Q5: close #375 once this is built?** Yes, with a host per revision left until someone asks for it.
 
 ## 8. What it does NOT do
@@ -106,9 +106,9 @@ The owner took all five as recommended.
 - An Agent whose A2A auth does not compile still gets no tools at a later promotion for a binding that it had before, or after its tools were withdrawn for any reason.
 - An agent that connects to its tools only once, when it starts, may start before its host is up, as today.
 
-## 9. Amendment A1 (proposed 2026-12-28): the first tool of an Agent that already serves without tools
+## 9. Amendment A1 (approved 2026-12-28): the first tool of an Agent that already serves without tools
 
-**Proposed. Nothing in this section is approved or built.** Issue: [#410](https://github.com/Quinyte/assayd/issues/410). It goes on top of §2. Two critique rounds, both REVISE; the edits that answer the second had no independent review ([round 1](reviews/39-a1-critique-r1.md), [round 2](reviews/39-a1-critique-r2.md)).
+**Approved by the human on 2026-12-28 (ADR-0036 Amendment 11). Nothing in this section is built.** Decision 2 is built with §2 (#375), because it closes a gap in it. Decision 1 is built after that (#410). Issue: [#410](https://github.com/Quinyte/assayd/issues/410). It goes on top of §2. Two critique rounds, both REVISE; the edits that answer the second had no independent review ([round 1](reviews/39-a1-critique-r1.md), [round 2](reviews/39-a1-critique-r2.md)).
 
 **Problem.** A revision without tools leaves no record about tools, and the operator cannot tell that from a lost record. So every host counts as used, and the Agent's first tool is evaluated without that tool. A wrong list passes and is promoted. A case that needs the tool cannot pass.
 
@@ -146,7 +146,7 @@ The way out is to put that revision's spec back without a pin, wait for its `non
 - **Read a missing record as "no tools".** After a lost status, a host in use would get the candidate's list. E5 forbids that.
 - **Compare digests**: if the candidate's spec without its tools has the serving revision's digest, that revision had none. It needs no record, but says nothing when the edit changes anything else, and a first tool usually comes with a new image or prompt.
 
-**Questions for the owner.**
+**Questions, with the owner's answers (2026-12-28).** The owner took both as recommended.
 
-- **A1-Q1: approve this amendment, with both decisions?** Recommended: yes. Decision 2 closes a gap in the part that is already approved.
-- **A1-Q2: is it enough to document the cases that stay uncovered?** Recommended: yes. They stay as they are today, and have a way out. The other choice is to add the digest comparison.
+- **A1-Q1: approve this amendment, with both decisions?** Yes. Decision 2 closes a gap in the part that is already approved.
+- **A1-Q2: is it enough to document the cases that stay uncovered?** Yes. They stay as they are today, and have a way out. The other choice is to add the digest comparison.
