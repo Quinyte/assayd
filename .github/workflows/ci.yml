@@ -617,8 +617,8 @@ jobs:
       - name: quickstart
         run: make quickstart
 
-      # What examples/echo.md and examples/my-agent/README.md have a reader do on
-      # that cluster.
+      # What examples/echo.md, examples/my-agent/README.md and
+      # examples/google-adk/README.md have a reader do on that cluster.
       - name: follow the example pages
         run: ./hack/examples-test.sh
 

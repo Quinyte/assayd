@@ -490,12 +490,17 @@ echo "==> installing the chart with quickstart values"
 # 1. It's specific to kind (other distros may have different admin groups)
 # 2. The quickstart values file is meant to be reusable across distros
 # 3. We're explicitly documenting the kind behavior here in the script
+#
+# backendWriters names the same administrator by user name, so that
+# examples/google-adk/tool-server.sh can approve a tool server. docs/install.md
+# asks for one user there, and never a kubeadm: group.
 helm upgrade --install assayd charts/assayd \
   -f charts/assayd/values-quickstart.yaml \
   --set operator.image.repository=assayd-operator \
   --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
   --set "admission.apiKeyWriters.groups={kubeadm:cluster-admins}" \
+  --set "admission.backendWriters.users={kubernetes-admin}" \
   --wait --timeout 5m
 
 # Wait for the Gateway to be programmed and its data plane up.

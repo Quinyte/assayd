@@ -77,6 +77,10 @@ If your `answer()` needs a Python package, add a line to the `Dockerfile` before
 
 Changing only the questions does not test the version that already serves. They are asked of the next version.
 
+### Go back to an earlier version
+
+Put the folder's files back as they were, with Git for example, and run it again. assayd checks that version like any other, and it takes over if it still passes.
+
 ### Give it a secret
 
 An agent that calls a model needs an API key. Keep it out of the image: put it in a Kubernetes Secret, and name the Secret in `agent.yaml`.

@@ -26,6 +26,7 @@ NAMESPACE="default"
 RUN_NAMESPACE="assayd-run-${NAMESPACE}"
 GATEWAY_NAMESPACE="assayd-gateway"
 VERDICT_SECONDS=180
+TOOLS_SECONDS=30
 
 WORK_DIR=""
 PF_PID=""
@@ -269,6 +270,32 @@ ENDPOINT='
   if .protocolBinding == "JSONRPC" then "JSONRPC " + $path
   else "HTTP+JSON " + ($path | rtrimstr("/")) + "/message:send" end'
 
+# wait_for_tools: an agent gets its tools after it has passed and has a key, and
+# only from a tool server that an administrator approved. Without them it would
+# still answer, but a question that needs one gets whatever it makes of that. For
+# a moment after a version takes over, the condition still speaks of the tools of
+# the one before, so the published list has to be this version's too.
+wait_for_tools() {
+  local deadline=$(($(date +%s) + TOOLS_SECONDS)) tools
+  [[ "$(of_kind Agent | jq '.[0].spec.tools // [] | length')" != 0 ]] || return 0
+  while true; do
+    tools="$(k get agent "${NAME}" -o json | jq -r '.metadata.generation as $generation |
+      .status.activeRevisionDigest as $active |
+      ([.status.toolPolicy // empty, .status.toolPolicies[]?] | all(.servingDigest == $active)) as $current |
+      first(.status.conditions[]? | select(.type == "ToolPolicyApplied" and .observedGeneration == $generation)) |
+      if .status != "True" then "\(.reason): \(.message)"
+      elif $current then "applied"
+      else "The gateway still has the list of tools of the version before." end')"
+    [[ "${tools}" != applied ]] || return 0
+    [[ $(date +%s) -lt ${deadline} ]] || break
+    sleep 1
+  done
+  indent <<<"${tools:-assayd has not said anything about its tools yet.}" >&2
+  fail "the version passed, but it cannot use its tools, so this script did not ask it anything." \
+    "spec.tools in ${FOLDER}/agent.yaml names the tool servers. Each must run and be approved first." \
+    "The example's own: ./examples/google-adk/tool-server.sh"
+}
+
 # ask QUESTION: asks through the gateway, with an API key, and prints the answer.
 CODE=""
 HOST=""
@@ -286,6 +313,9 @@ ask() {
     [[ "${key}" =~ ^[0-9a-f]{64}$ ]] || fail "could not read the key examples/api-key.sh made."
     (umask 077 && printf 'Authorization: Bearer %s' "${key}" > "${WORK_DIR}/key")
     mv "${WORK_DIR}/key" "${header}"
+  fi
+  if [[ "${STATE}" == passed ]]; then
+    wait_for_tools
   fi
   HOST="$(k -n "${RUN_NAMESPACE}" get httproute "${NAME}-serving" -o jsonpath='{.spec.hostnames[0]}')"
 
