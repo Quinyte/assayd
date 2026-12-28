@@ -2108,10 +2108,11 @@ reasons:
       legacy name-only binding).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
-      Degraded or A2A serving. No route or policy is emitted. Where an
-      earlier candidate's policy is still on the binding's host, and the
-      serving revision is known not to use that host, the route is withdrawn
-      and deleted (design 39). Otherwise a route that is there stays.
+      Degraded or A2A serving. No route or policy is emitted. A tool route
+      that is already there is withdrawn and deleted where the binding has no
+      backendRef. Where it only has no allowedTools, that is done if the
+      serving revision is known not to use the host (design 39), and the
+      serving revision's own route stays.
     traffic: not-withdrawn
     note: >-
       This is a transitional state for Agents created before native tool policy.

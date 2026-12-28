@@ -1374,6 +1374,38 @@ func TestACandidateWithoutAListLeavesTheServingRevisionsHostUp(t *testing.T) {
 	driveUntil(t, g, "the promotion", activeIs(digest))
 }
 
+// newAdmissionToken is an operator to which no earlier approval of a Backend
+// counts.
+type newAdmissionToken struct{ effectiveToolAttester }
+
+func (newAdmissionToken) Token() string { return "11111111-0000-0000-0000-000000000000-new" }
+
+// While it is not known whose a host is, a binding whose list was taken away
+// does not keep the host up against the other reasons to cut it.
+func TestABindingWithoutAListIsStillCutForTheOtherReasons(t *testing.T) {
+	for name, lose := range map[string]func(t *testing.T, g *evalRig){
+		"approval": func(_ *testing.T, g *evalRig) { g.r.ToolAttestation = newAdmissionToken{} },
+		"policy":   func(t *testing.T, g *evalRig) { mustDelete(t, bindingPolicy(t, g.a, "")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := servedOwn(t, "own-nolist-"+name)
+			g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil })
+			g.r.Reader = failingGet{k8s, func(k client.ObjectKey, o client.Object) bool {
+				_, ok := o.(*gatewayv1.HTTPRoute)
+				return ok && k.Namespace == runNS(g.ns)
+			}}
+			if !toolRouteForwards(bindingRoute(t, g.a, "")) {
+				t.Fatal("setup: the serving revision's host is down already")
+			}
+			lose(t, g)
+			_, _ = g.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)})
+			if toolRouteForwards(bindingRoute(t, g.a, "")) {
+				t.Error("the host still forwards")
+			}
+		})
+	}
+}
+
 // A promotion held by a withdrawal that is refused for good says so. The pass
 // ends there, so nothing else of it reaches the status.
 func TestAPromotionThatCannotWithdrawAHostSaysSo(t *testing.T) {

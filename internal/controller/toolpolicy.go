@@ -406,18 +406,6 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 		needsRevocation = true
 		reason = ReasonToolBindingUnsupported
 		message = "requiresApproval is not supported; withdrawing published tool route"
-	} else if len(binding.AllowedTools) == 0 {
-		// The candidate before this one may have had a list, and its host still
-		// carries it (design 39). The serving revision's host stays.
-		s := r.toolReads().serving(ctx, agent, RunNamespaceName(agent.Namespace), status)
-		if err := s.failed(); err != nil {
-			return fmt.Errorf("read which tool hosts the serving revision uses: %w", err)
-		}
-		if !s.uses(hostPrefix) {
-			needsRevocation = true
-			reason = ReasonToolBindingIncomplete
-			message = "tool binding has no allowedTools; withdrawing an earlier candidate's route"
-		}
 	}
 
 	// 2. Check if gateway namespace changed (cleanup using old coordinates).
@@ -472,11 +460,29 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 		}
 	}
 
+	// 5. The candidate before this one may have had a list, and its host still
+	// carries it (design 39). The serving revision's host stays. A failed read
+	// is returned only where nothing else withdraws the host.
+	var unread error
+	if !needsRevocation && len(binding.AllowedTools) == 0 {
+		s := r.toolReads().serving(ctx, agent, RunNamespaceName(agent.Namespace), status)
+		if err := s.failed(); err != nil {
+			unread = fmt.Errorf("read which tool hosts the serving revision uses: %w", err)
+		} else if !s.uses(hostPrefix) {
+			needsRevocation = true
+			reason = ReasonToolBindingIncomplete
+			message = "tool binding has no allowedTools; withdrawing an earlier candidate's route"
+		}
+	}
+
 	if !needsRevocation {
 		// Reversible drift withdraws now, but only Hook B may repair the
 		// policy or replace the publication record after confirmation.
 		intact, callerKeys, err := r.recordedToolPolicyIntact(ctx, agent, tp)
 		if intact && err == nil {
+			if unread != nil {
+				return unread
+			}
 			return r.checkRecordedToolForwarding(ctx, agent, hostPrefix, tp, callerKeys, conds)
 		}
 		if _, withdrawErr := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp); withdrawErr != nil {
