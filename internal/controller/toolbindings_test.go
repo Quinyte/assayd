@@ -305,11 +305,15 @@ func TestToolPassSummary(t *testing.T) {
 	}
 }
 
-// Design 36's notice is there when the operator compiles a policy for any of
+// The notice about tools is there when the operator compiles a policy for any of
 // the bindings, whichever place it has in the list.
 func TestTheEvalToolNoticeLooksAtEveryBinding(t *testing.T) {
 	incomplete := assaydv1alpha1.ToolBinding{Name: "mcp"}
-	r := &AgentReconciler{Gateway: gwConfigForTest()}
+	scheme := testScheme()
+	if err := gatewayv1.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	r := &AgentReconciler{Gateway: gwConfigForTest(), Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
 	for name, tc := range map[string]struct {
 		bindings []assaydv1alpha1.ToolBinding
 		want     bool
@@ -317,7 +321,7 @@ func TestTheEvalToolNoticeLooksAtEveryBinding(t *testing.T) {
 		"only the last is complete": {[]assaydv1alpha1.ToolBinding{incomplete, bindingFor("docs", "d")}, true},
 		"none is":                   {[]assaydv1alpha1.ToolBinding{incomplete, incomplete}, false},
 	} {
-		if got := r.evalToolNotice(context.Background(), agentWithBindings(tc.bindings...), "abc"); (got != "") != tc.want {
+		if got := r.evalToolNotice(context.Background(), agentWithBindings(tc.bindings...), &assaydv1alpha1.AgentStatus{}); (got != "") != tc.want {
 			t.Errorf("%s: the notice is %q", name, got)
 		}
 	}

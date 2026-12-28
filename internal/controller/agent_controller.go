@@ -544,7 +544,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// status tuples pass, attestation is effective, the Backend verifies, and no
 	// conflict blocks it.
 	if r.Gateway.Enabled {
-		toolRetry = tools.publish(ctx, r, runNS, status, conds) || toolRetry
+		toolRetry = tools.publish(ctx, r, runNS, gating == gateEnforced, status, conds) || toolRetry
 	}
 
 	owned, err := r.ownedWorkloads(ctx, &agent, runNS)
@@ -662,11 +662,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 		gate = gateDecision{}
 	case gating == gateEnforced:
 		gate = r.gateFor(ctx, &agent, status, desired, desiredDigest, ready)
-		gate.toolNotice = r.evalToolNotice(ctx, &agent, status.ActiveRevision)
+		gate.toolNotice = r.evalToolNotice(ctx, &agent, status)
 	}
 
 	r.phaseRollout(ctx, logger, &agent, status, conds, runNS, pin, pinWhy, gating,
 		desired, desiredDigest, ready, authHold, gate)
+	if err := r.withdrawSuperseded(ctx, &agent, status); err != nil {
+		return ctrl.Result{}, err
+	}
 	r.phaseServingReport(&agent, status, conds, pin, pinWhy, gating)
 
 	// The ACTIVE revision's Service is READ here — never converged, never
@@ -1464,10 +1467,8 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 			fmt.Sprintf("revision %s is serving", desired))
 		switch {
 		case gating == gateEnforced:
-			// status.activeRevision was just set, so this is never the
-			// notice for a first revision with none serving.
 			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(agent),
-				r.evalToolNotice(ctx, agent, status.ActiveRevision))
+				r.passedToolNotice(agent))
 		case gating == gateNone && findCondition(agent.Status.Conditions, string(assaydv1alpha1.CondGatesPassed)) != nil:
 			// A removed gate's GatesPassed, naming the revision now active
 			// (Q9, A5). On a pass that promotes, assessGates named

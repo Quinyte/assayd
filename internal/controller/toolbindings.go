@@ -159,14 +159,16 @@ func (p *toolPass) revoke(ctx context.Context, r *AgentReconciler, status *assay
 }
 
 // publish is Hook B for every binding in the spec, and for every binding that
-// Hook A has just reported on. It returns whether the pass must be repeated.
-func (p *toolPass) publish(ctx context.Context, r *AgentReconciler, runNS string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (retry bool) {
+// Hook A has just reported on. gated is whether this pass enforces the Agent's
+// gate, which is when its candidate gets the hosts that no serving revision
+// uses (design 39). It returns whether the pass must be repeated.
+func (p *toolPass) publish(ctx context.Context, r *AgentReconciler, runNS string, gated bool, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (retry bool) {
 	for _, hostPrefix := range p.hostPrefixes() {
 		if p.failed[hostPrefix] {
 			continue
 		}
 		report := p.report(hostPrefix)
-		again, err := r.reconcileTool(ctx, p.agent, hostPrefix, runNS, status, report)
+		again, err := r.reconcileTool(ctx, p.agent, hostPrefix, runNS, gated, status, report)
 		if err != nil {
 			log.FromContext(ctx).Error(err, "cannot reconcile tool publication", "hostPrefix", hostPrefix)
 			report.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,

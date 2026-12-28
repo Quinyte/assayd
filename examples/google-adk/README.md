@@ -80,7 +80,7 @@ Ask again. Do not worry about the name: this tool deletes nothing.
     delete_everything answered: deleted nothing, as promised
 ```
 
-A change to the list is a new version of the agent, so assayd asked it the question in `agent.yaml` before it took over. Take the line out and run it again, and the tool is refused again.
+A change to the list is a new version of the agent, so assayd asked it the question in `agent.yaml` before it took over. It was asked with the old list, though: see [What to know](#what-to-know). Take the line out and run it again, and the tool is refused again.
 
 ## The files
 
@@ -112,8 +112,9 @@ After you change `requirements.in`, run the command at the top of `requirements.
 
 ## What to know
 
-- **A new version is asked its questions with the old version's tools.** The first version has none: ADK logs that the tools failed to load, and answers without them. So when you allow a tool, let that version pass first, and add a question that needs the tool after that. [Evals and tools](../../docs/install.md#evals-and-tools) has the details.
-- **The card can change without a new version.** ADK lists the agent's tools in its card, and builds the card once, when the process starts. The first version starts before it has a tool route, so its card leaves out `echo_text`. After its Pod restarts, the card has it, and the operator reports [`CardDrifted`](../../docs/reference/conditions.md#carddrifted). That is a report: the agent keeps serving.
+- **The first version is asked its questions with its own tools. A later one is asked with the old list, for a tool server the agent already uses.** So when you add a line to `allowedTools`, let that version pass first, and add a question that needs the tool after that. A tool server you add under a `hostPrefix` is there from the first question. [Evals and tools](../../docs/install.md#evals-and-tools) has the details.
+- **A version can call its tools before it has passed**, because its questions may need them. A first version whose tool server is not approved is not asked anything: it waits, and the Agent says `EvalWaitingForTools`.
+- **The card can change without a new version.** ADK lists the agent's tools in its card, and builds the card once, when the process starts. If the gateway's list differs from the one it saw then, for example because you allowed another tool, the card changes when its Pod restarts, and the operator reports [`CardDrifted`](../../docs/reference/conditions.md#carddrifted). That is a report: the agent keeps serving.
 - **ADK's names allow no hyphen.** The operator requires the card's name to equal the Agent's `metadata.name`, and ADK takes it from the agent's name, so pick an Agent name with no hyphen that starts with a letter.
 - **The gateway governs the calls sent through it.** Nothing stops an agent from calling a tool server directly. See [the agent contract](../../docs/agent-contract.md#calling-an-mcp-tool).
 

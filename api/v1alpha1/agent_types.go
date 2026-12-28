@@ -311,8 +311,9 @@ type ToolBinding struct {
 	// <hostPrefix>.<agent>.<namespace>.tools.<suffix>, which the agent finds in
 	// ASSAYD_TOOL_HOST_<PREFIX>: the prefix in upper case, with - as _. One
 	// binding may leave it out, and is served at the Agent's own tool host, in
-	// ASSAYD_TOOL_HOST. Changing it takes the tool away until the new revision
-	// is promoted (design 35).
+	// ASSAYD_TOOL_HOST. Changing it closes the old host at once, also for the
+	// revision that serves, which is then without the tool until a revision that
+	// uses the new host is promoted (designs 35 and 39).
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +optional

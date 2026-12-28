@@ -217,6 +217,7 @@ echo "==> waiting for the verdict: assayd asks a version the questions in agent.
 STATE=unseen
 AGENT=null
 LOOKS=0
+TOOLS_DEADLINE=""
 DEADLINE=$(($(date +%s) + VERDICT_SECONDS))
 while [[ ("${STATE}" == unseen || "${STATE}" == waiting) && $(date +%s) -lt ${DEADLINE} ]]; do
   sleep 1
@@ -233,6 +234,12 @@ while [[ ("${STATE}" == unseen || "${STATE}" == waiting) && $(date +%s) -lt ${DE
       # A container that is starting again has its error in the run before.
       { revision_log "${REVISION}" true || revision_log "${REVISION}" || true; } | indent >&2
       exit 1
+    fi
+    # A version is asked nothing until its own tools are there. That takes a
+    # moment, or for ever if nobody approved its tool server.
+    if jq -e 'any(.status.conditions[]?; .type == "GatesPassed" and .reason == "EvalWaitingForTools")' <<<"${AGENT}" >/dev/null; then
+      TOOLS_DEADLINE="${TOOLS_DEADLINE:-$(($(date +%s) + TOOLS_SECONDS))}"
+      [[ $(date +%s) -lt ${TOOLS_DEADLINE} ]] || STATE=toolless
     fi
   fi
 done
@@ -270,11 +277,16 @@ ENDPOINT='
   if .protocolBinding == "JSONRPC" then "JSONRPC " + $path
   else "HTTP+JSON " + ($path | rtrimstr("/")) + "/message:send" end'
 
-# wait_for_tools: an agent gets its tools after it has passed and has a key, and
-# only from a tool server that an administrator approved. Without them it would
-# still answer, but a question that needs one gets whatever it makes of that. For
-# a moment after a version takes over, the condition still speaks of the tools of
-# the one before, so the published list has to be this version's too.
+# TOOL_HELP: what to look at when a version cannot have its tools.
+TOOL_HELP=("spec.tools in ${FOLDER}/agent.yaml names the tool servers. Each must run and be approved first."
+  "The example's own: ./examples/google-adk/tool-server.sh")
+
+# wait_for_tools: a version that has just taken over gets its own list on the
+# tool servers that the version before used too, and a tool server can lose its
+# approval at any time. Without its tools an agent would still answer, but a
+# question that needs one gets whatever it makes of that. For a moment after a
+# version takes over, the condition still speaks of the tools of the one before,
+# so the published list has to be this version's too.
 wait_for_tools() {
   local deadline=$(($(date +%s) + TOOLS_SECONDS)) tools
   [[ "$(of_kind Agent | jq '.[0].spec.tools // [] | length')" != 0 ]] || return 0
@@ -291,9 +303,7 @@ wait_for_tools() {
     sleep 1
   done
   indent <<<"${tools:-assayd has not said anything about its tools yet.}" >&2
-  fail "the version passed, but it cannot use its tools, so this script did not ask it anything." \
-    "spec.tools in ${FOLDER}/agent.yaml names the tool servers. Each must run and be approved first." \
-    "The example's own: ./examples/google-adk/tool-server.sh"
+  fail "the version passed, but it cannot use its tools, so this script did not ask it anything." "${TOOL_HELP[@]}"
 }
 
 # ask QUESTION: asks through the gateway, with an API key, and prints the answer.
@@ -382,6 +392,12 @@ case "${STATE}" in
     jq -r '.status.conditions[] | select(.type == "Ready").message' <<<"${AGENT}" | indent >&2
     fail "${FOLDER}/agent.yaml names a Secret or ConfigMap that is not in the namespace '${NAMESPACE}'." \
       "Create it, or correct the name, then run this again."
+    ;;
+
+  toolless)
+    jq -r '.status.conditions[] | select(.type == "ToolPolicyApplied" and .status == "False") |
+      "\(.reason): \(.message)"' <<<"${AGENT}" | indent >&2
+    fail "this version has no tools yet, so assayd asked it nothing and it gets no traffic." "${TOOL_HELP[@]}"
     ;;
 
   refused)
