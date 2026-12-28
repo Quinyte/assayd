@@ -88,7 +88,7 @@ func (e *unresolvablePinError) Error() string {
 // what this operator created for this Agent.
 //
 // **It selects and does not judge.** The pin step (phaseReleasePin) then checks
-// that the revision's copies are intact, that no Secret value it reads has
+// that the revision's copies are there, that no Secret value it reads has
 // changed since (pinnedSecrets), and, on a gated Agent, that the revision has
 // a recorded pass (pinRule). Those are design 38's answer to what ADR-0031
 // Amendment 1 asked of a rollback.

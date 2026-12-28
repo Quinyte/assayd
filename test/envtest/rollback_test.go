@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -512,6 +513,42 @@ func TestARollbackServesWhateverTheSpecReadsNow(t *testing.T) {
 			g.serving(t, g.dA())
 			condIs(t, g.a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
 		})
+	}
+}
+
+// docs/compatibility.md: a pin that an older operator left refused, only for
+// what the spec reads, takes effect with no edit to the Agent. Its revision has
+// no Pod available at first, so B serves until it has one.
+//
+// Mutations: compare the current spec's sources with the revision's copies;
+// keep a refusal that stands at this generation.
+func TestAPinLeftRefusedForTheSpecsSourcesTakesEffect(t *testing.T) {
+	g := newRollbackTarget(t, "rbupgrade", targetOpts{keepEnv: true})
+	putSource(t, g.ns, "ConfigMap", "aaa")
+	g.specReads(t, append(readsBoth(), keyFrom("ConfigMap", "aaa"))...)
+	markAvailable(t, g.ns, controller.WorkloadName(g.a.Name, g.revA()), 0)
+	pinTo(t, g.a, g.dA())
+	gen := liveAgent(t, g.a).Generation
+	writeAgentStatus(t, g.a, func(st *assaydv1alpha1.AgentStatus) {
+		for typ, s := range map[assaydv1alpha1.ConditionType]metav1.ConditionStatus{
+			assaydv1alpha1.CondDegraded: metav1.ConditionTrue, assaydv1alpha1.CondProgressing: metav1.ConditionFalse} {
+			meta.SetStatusCondition(&st.Conditions, metav1.Condition{Type: string(typ), Status: s,
+				Reason: reasonPinUnresolvable, Message: "left by v0.10.0", ObservedGeneration: gen})
+		}
+	})
+
+	g.r = newReconciler(true)
+	g.pass(t)
+	g.pass(t)
+	g.serving(t, g.dB)
+	if got := liveAgent(t, g.a).Status.CandidateRevisionDigest; got != g.dA() {
+		t.Fatalf("the pinned revision %s is not coming up: the candidate is %s", g.dA(), got)
+	}
+	markAvailable(t, g.ns, controller.WorkloadName(g.a.Name, g.revA()), 1)
+	g.pass(t)
+	g.serving(t, g.dA())
+	if got := liveAgent(t, g.a).Generation; got != gen {
+		t.Errorf("the Agent's spec was edited: generation %d, want %d", got, gen)
 	}
 }
 

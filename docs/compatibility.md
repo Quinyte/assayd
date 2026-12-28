@@ -51,7 +51,7 @@ To see what a gated Agent has a recorded pass for:
 kubectl -n <namespace> get agent <agent> -o jsonpath='{.status.eval.verdict}{" "}{.status.eval.revisionDigest}{"\n"}{range .status.eval.passed[*]}{"Passed "}{.revisionDigest}{"\n"}{end}'
 ```
 
-**Newly served, on `main` and not in v0.10.0** ([#412](https://github.com/Quinyte/assayd/issues/412)): a pin to a retained revision that read other Secrets or ConfigMaps than the current spec does. v0.10.0 refuses it with `ReleasePinUnresolvable`, unless the only difference is that the spec has dropped the last ones in the operator's sorted list. **A pin that stands refused for this alone takes effect when you upgrade, with no edit: the Agent's calls move to the pinned revision.** Before you upgrade, list the pins that are not serving, with the reason, and clear each one that you do not want served:
+**Newly served, on `main` and not in v0.10.0** ([#412](https://github.com/Quinyte/assayd/issues/412)): a pin to a retained revision that read other Secrets or ConfigMaps than the current spec does. v0.10.0 refuses it with `ReleasePinUnresolvable`, unless the only difference is that the spec has dropped the last ones in the operator's sorted list. **A pin that stands refused for this alone takes effect when you upgrade, with no edit: the Agent's calls move to the pinned revision.** Before you upgrade, list the pins that are not serving, with the reason, and clear each one that you do not want served. If you go back to v0.10.0 afterwards, a pin that serves this way keeps serving there, under `Degraded=ReleasePinUnresolvable`.
 
 ```bash
 kubectl get agents -A -o json | jq -r '.items[]

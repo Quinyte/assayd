@@ -259,16 +259,17 @@ func TestARollbackServesThePinnedRevisionsImage(t *testing.T) {
 	}
 }
 
-// The two refusals A66 claims and that nothing pinned until review found it
-// (reviews/02-step2-fable-review.md X2/T5/T6, both SURVIVED as mutations).
+// The refusal that A66 claims for a copy that is gone, which nothing pinned
+// until review found it (reviews/02-step2-fable-review.md MAJOR 2, T5). The
+// other one there, for a changed list of sources, is gone since A93.
 // Measured behaviour was correct; the point is that no test would have noticed
 // if it stopped being.
 func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
-	mk := func(t *testing.T, name, cmName string) (string, string, *assaydv1alpha1.Agent, string) {
+	mk := func(t *testing.T, name string) (string, string, *assaydv1alpha1.Agent, string) {
 		t.Helper()
 		ns := newNamespace(t)
 		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cfg"},
 			Data:       map[string]string{"MODE": "safe"},
 		}
 		if err := k8s.Create(context.Background(), cm); err != nil {
@@ -277,7 +278,7 @@ func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
 		a := mustCreateAgent(t, ns, name, func(a *assaydv1alpha1.Agent) {
 			a.Spec.Runtime.Env = []corev1.EnvVar{{Name: "MODE", ValueFrom: &corev1.EnvVarSource{
 				ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: cmName}, Key: "MODE"}}}}
+					LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}, Key: "MODE"}}}}
 		})
 		r := newReconciler(false)
 		got := settle(t, r, a)
@@ -294,7 +295,7 @@ func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
 	}
 
 	t.Run("its immutable copy has been collected", func(t *testing.T) {
-		ns, rev, a, dig := mk(t, "gonecopy", "cfg")
+		ns, rev, a, dig := mk(t, "gonecopy")
 		r := newReconciler(false)
 		var copies corev1.ConfigMapList
 		if err := k8s.List(context.Background(), &copies, client.InNamespace(runNS(ns)),
