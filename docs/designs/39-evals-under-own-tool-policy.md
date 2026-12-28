@@ -1,6 +1,6 @@
 # Design 39: evaluate a revision under its own tool policy
 
-- **Status**: **Draft, proposed and not approved.** Nothing here is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
+- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. Nothing here is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-28 · **Issue**: [#375](https://github.com/Quinyte/assayd/issues/375)
 - **Track**: ADR-0036 item 2. Roadmap v0.10 D5 makes this a design only: no build is planned in v0.10.
 - **Stands on**: designs 30, 32, 35 and 36. It answers the questions that design 36 §4 left to a later attempt.
@@ -18,7 +18,7 @@ A candidate's evals never meet the tool policy it will get (design 36). An Agent
 - every tool of an Agent's **first** revision, because nothing serves yet;
 - a binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already.
 
-**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 asks about closing this.
+**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first.
 
 **It does not cover a changed list or Backend on a host that the serving revision uses.** That host has to go on serving. To have such a change evaluated:
 
@@ -87,13 +87,15 @@ Owed before it is called done:
 - **Give a used host both lists during the evals.** The serving revision would get tools that no gate has passed for it, and a wrong list would still pass.
 - **Leave it at design 36's sentence.** It says that the gate has a gap, and leaves it.
 
-## 7. Questions for the owner
+## 7. Questions, with the owner's answers (2026-12-28)
 
-- **Q1: approve this page?** *Recommended: yes.*
-- **Q2: when to build it?** *Recommended: first in the release after v0.10.* It is small, and it removes the need to publish a first revision without its gate.
-- **Q3: may a candidate wait when its tools cannot come up?** *Recommended: yes.* A verdict given without its tools can be wrong, and a failed one is final. The other choice is to evaluate it without them, as today, and say so.
-- **Q4: should the build also cover the first tool of an Agent that serves without tools?** *Recommended: yes, as an amendment with its own review.* Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here.
-- **Q5: close #375 once this is built?** *Recommended: yes*, with a host per revision left until someone asks for it.
+The owner took all five as recommended.
+
+- **Q1: approve this page?** Yes.
+- **Q2: when to build it?** First in the release after v0.10. It is small, and it removes the need to publish a first revision without its gate.
+- **Q3: may a candidate wait when its tools cannot come up?** Yes. A verdict given without its tools can be wrong, and a failed one is final. The other choice is to evaluate it without them, as today, and say so.
+- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done.
+- **Q5: close #375 once this is built?** Yes, with a host per revision left until someone asks for it.
 
 ## 8. What it does NOT do
 
