@@ -1701,10 +1701,9 @@ reasons:
       `spec.release` pins a revision digest that no retained revision carries:
       collected, or never minted. A digest is a full SHA-256, so a typo reads the
       same as a collected revision. Or it pins a retained revision whose
-      immutable copies cannot be served: a copy the current spec would read,
-      or one the revision's own Deployment reads, a ConfigMap's or a Secret's,
-      is missing or unreadable, or was made from a source other than the one
-      the current spec has at its position. Or a live Secret the revision
+      immutable copies cannot be served: one that the revision's own Deployment
+      reads, a ConfigMap's or a Secret's, is missing or unreadable. What the
+      current spec reads does not matter. Or a live Secret the revision
       reads cannot be read, so whether it changed is not known. The copies are
       checked for a pin that already serves too; the live Secret is not.
     operator: >-

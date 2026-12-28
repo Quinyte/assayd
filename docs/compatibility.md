@@ -51,6 +51,15 @@ To see what a gated Agent has a recorded pass for:
 kubectl -n <namespace> get agent <agent> -o jsonpath='{.status.eval.verdict}{" "}{.status.eval.revisionDigest}{"\n"}{range .status.eval.passed[*]}{"Passed "}{.revisionDigest}{"\n"}{end}'
 ```
 
+**Newly served, on `main` and not in v0.10.0** ([#412](https://github.com/Quinyte/assayd/issues/412)): a pin to a retained revision that read other Secrets or ConfigMaps than the current spec does. v0.10.0 refuses it with `ReleasePinUnresolvable`, unless the only difference is that the spec has dropped the last ones in the operator's sorted list. **A pin that stands refused for this alone takes effect when you upgrade, with no edit: the Agent's calls move to the pinned revision.** Before you upgrade, list the pins that are not serving, with the reason, and clear each one that you do not want served:
+
+```bash
+kubectl get agents -A -o json | jq -r '.items[]
+  | (.spec.release.targetRevisionDigest // "") as $pin
+  | select($pin != "" and $pin != .status.activeRevisionDigest)
+  | "\(.metadata.namespace)/\(.metadata.name) \($pin) \([.status.conditions[]? | select(.type == "Degraded" and .status == "True") | .reason] | join(","))"'
+```
+
 ## Upgrading
 
 Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.10.0, check the published chart with the `--version 0.10.0` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.

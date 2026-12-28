@@ -828,9 +828,6 @@ func (r *AgentReconciler) judgeReleasePin(ctx context.Context, agent *assaydv1al
 	if err != nil || pin == nil {
 		return nil, "", err
 	}
-	if err := r.verifyRetainedMaterial(ctx, agent, runNS, pin.Revision, pin.Digest); err != nil {
-		return nil, "", err
-	}
 	if pin.Digest == status.ActiveRevisionDigest {
 		if _, lost := pinnedCopies(ctx, r, runNS, pin, readsOf(pin.podSpec)); lost != nil {
 			return nil, "", lost
