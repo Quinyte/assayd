@@ -240,8 +240,6 @@ while [[ ("${STATE}" == unseen || "${STATE}" == waiting) && $(date +%s) -lt ${DE
     if jq -e 'any(.status.conditions[]?; .type == "GatesPassed" and .reason == "EvalWaitingForTools")' <<<"${AGENT}" >/dev/null; then
       TOOLS_DEADLINE="${TOOLS_DEADLINE:-$(($(date +%s) + TOOLS_SECONDS))}"
       [[ $(date +%s) -lt ${TOOLS_DEADLINE} ]] || STATE=toolless
-    else
-      TOOLS_DEADLINE=""
     fi
   fi
 done
@@ -286,8 +284,9 @@ TOOL_HELP=("spec.tools in ${FOLDER}/agent.yaml names the tool servers. Each must
 # wait_for_tools: a version that has just taken over gets its own list on the
 # tool servers that the version before used too, and a tool server can lose its
 # approval at any time. Without its tools an agent would still answer, but a
-# question that needs one gets whatever it makes of that. For a moment after a version takes over, the condition still speaks of the tools of
-# the one before, so the published list has to be this version's too.
+# question that needs one gets whatever it makes of that. For a moment after a
+# version takes over, the condition still speaks of the tools of the one before,
+# so the published list has to be this version's too.
 wait_for_tools() {
   local deadline=$(($(date +%s) + TOOLS_SECONDS)) tools
   [[ "$(of_kind Agent | jq '.[0].spec.tools // [] | length')" != 0 ]] || return 0

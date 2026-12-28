@@ -243,7 +243,6 @@ func TestALaterRevisionIsEvaluatedAtTheHostsItAdds(t *testing.T) {
 	wantServes(t, "before the evals", g.a, "v2", openOnly)
 	serving("before the evals")
 	driveUntil(t, g, "the Failed verdict", verdictFor(digest, assaydv1alpha1.EvalVerdictFailed))
-	own := generationOf(t, g.a, "v2")
 	g.up(t, 3)
 	serving("after the failure")
 	wantServes(t, "after the failure", g.a, "v2", openOnly)
@@ -274,7 +273,7 @@ func TestALaterRevisionIsEvaluatedAtTheHostsItAdds(t *testing.T) {
 	g.up(t, 4)
 	g.both(t, 1)
 	condIs(t, g.a, assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, controller.ReasonEvalPairAlreadyFailed)
-	own = generationOf(t, g.a, "v2")
+	own := generationOf(t, g.a, "v2")
 	putSuite(t, g.ns, "smoke", echo("a", "two"))
 	driveUntil(t, g, "the promotion under the edited suite", activeIs(digest))
 	if g.stub.sent(g.name, rev, "two") != 1 {
