@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Quinyte
+# SPDX-License-Identifier: Apache-2.0
+#
+# The name agents use for the tool server in tool-server.yaml: agent.yaml's
+# `backendRef` is this. assayd sends no tool call to it until an administrator
+# has approved it, with a label that ./examples/google-adk/tool-server.sh adds
+# on the quickstart's cluster.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: mcp-tools
+  namespace: assayd-gateway
+spec:
+  mcp:
+    sessionRouting: Stateless
+    targets:
+      - name: mcpserver
+        static:
+          host: mcpserver.assayd-gateway.svc.cluster.local
+          port: 8080

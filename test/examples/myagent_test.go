@@ -24,9 +24,11 @@ import (
 // The agent of examples/my-agent, which a reader copies and changes.
 // hack/examples-test.sh runs it on a cluster, as its page says to.
 
-func decodeMyAgent(t *testing.T) (*assaydv1alpha1.EvalSuite, *assaydv1alpha1.Agent) {
+// decodeFolder reads a folder's agent.yaml: its EvalSuite and its Agent, in that
+// order, so that the suite exists when the Agent names it.
+func decodeFolder(t *testing.T, folder string) (*assaydv1alpha1.EvalSuite, *assaydv1alpha1.Agent) {
 	t.Helper()
-	docs := bytes.Split(readFile(t, "my-agent/agent.yaml"), []byte("\n---\n"))
+	docs := bytes.Split(readFile(t, folder+"/agent.yaml"), []byte("\n---\n"))
 	if len(docs) != 2 {
 		t.Fatalf("agent.yaml holds %d objects, want the EvalSuite and the Agent", len(docs))
 	}
@@ -44,7 +46,7 @@ func decodeMyAgent(t *testing.T) (*assaydv1alpha1.EvalSuite, *assaydv1alpha1.Age
 // The page renames a copy with one sed command that replaces the first match
 // on each line, and says how often the name occurs.
 func TestMyAgentCarriesItsNameWhereThePageSays(t *testing.T) {
-	suite, agent := decodeMyAgent(t)
+	suite, agent := decodeFolder(t, "my-agent")
 	if agent.Name != "my-agent" {
 		t.Errorf("the Agent is named %q, and the page's sed command replaces my-agent", agent.Name)
 	}
@@ -67,7 +69,7 @@ func TestMyAgentCarriesItsNameWhereThePageSays(t *testing.T) {
 
 // Applied by hand, the placeholder must not pass for an image.
 func TestMyAgentsPlaceholderIsNotAnImage(t *testing.T) {
-	_, agent := decodeMyAgent(t)
+	_, agent := decodeFolder(t, "my-agent")
 	if image := agent.Spec.Runtime.Image; digestPattern.MatchString(image) {
 		t.Errorf("the placeholder %q is a valid image reference", image)
 	}
@@ -75,7 +77,7 @@ func TestMyAgentsPlaceholderIsNotAnImage(t *testing.T) {
 
 // The real agent.py, asked by the client that assayd's eval runner uses.
 func TestMyAgentPassesItsOwnQuestions(t *testing.T) {
-	suite, agent := decodeMyAgent(t)
+	suite, agent := decodeFolder(t, "my-agent")
 	source := string(readFile(t, "my-agent/agent.py"))
 
 	if got := askMyAgent(t, source, agent.Name, suite); !allPassed(got) {

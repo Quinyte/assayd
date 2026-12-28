@@ -1,6 +1,6 @@
 # Installing assayd
 
-This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [examples/README.md](../examples/README.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
+This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [the echo agent](../examples/echo.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
 **What you get:** authentication, the eval gate and, optionally, native tool policy. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
 
@@ -27,7 +27,7 @@ Gateway API CRDs are shared by every Gateway API controller in the cluster, so a
 
 - `e2e (k3d)` — installs Gateway API and agentgateway, runs the full gateway tests
 - `e2e (kind)` — no gateway, skips gateway-dependent tests (and the NetworkPolicy check; kind's default CNI does not enforce it)
-- `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`, then follows [examples/my-agent](../examples/my-agent/) on it
+- `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`, then follows [examples/echo.md](../examples/echo.md) and [examples/my-agent](../examples/my-agent/) on it
 - `upgrade (kind)` — tests CRD upgrades from prior releases
 - `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` — the envtest and e2e suites, gateway included, at the chart's floor
 - `e2e (k3d, Kubernetes 1.37)` — the e2e suite, gateway included, on the highest Kubernetes minor CI tests
@@ -341,7 +341,7 @@ An Agent with no `expose` block, or with `spec.expose.a2a.auth: apikey`, is serv
 
 1. **Admission allowlist** (`admission.apiKeyWriters`): the chart's `assayd-api-keys` ValidatingAdmissionPolicy, scoped to run namespaces only, guards `ConfigMap`s carrying the `assayd.dev/api-keys` label. It admits the assayd operator, any identity in `admission.extraOperators`, and any user or group in `admission.apiKeyWriters`. Everyone else is refused any CREATE of a labelled `ConfigMap`, any UPDATE where the old or the new object carries the label (so removing the label is guarded too) and the write changes `data`, `binaryData`, `labels`, `immutable`, or adds a finalizer or ownerReference, and any DELETE of a labelled `ConfigMap`, except while its namespace is being deleted. Default: `apiKeyWriters.groups: ["system:masters"]`. On kind, the admin is in `kubeadm:cluster-admins`, not `system:masters`; list it with `--set admission.apiKeyWriters.groups='{kubeadm:cluster-admins}'`.
 
-2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [examples/README.md Prerequisites](../examples/README.md#prerequisites) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get. Cleanup in the auth smoke test also needs `get` and `delete` on ConfigMap `demo-api-keys` in `assayd-run-demo` and Pod `assayd-auth-probe` in `demo`. Deleting the key set also needs the identity to pass the admission allowlist above, as writing it does. To prove their removal, the separate `kubectl wait --for=delete` also needs `list` and `watch` for the respective resource types and namespaces, with a field selector for each object's name.
+2. **RBAC:** even if the admission policy allows the write, the caller needs Kubernetes RBAC grants. See [What api-key.sh needs](../examples/echo.md#what-api-keysh-needs) for the complete permission list required by `api-key.sh`: namespace list (cluster-scoped), ConfigMap get/create/patch, and HTTPRoute get. Cleanup in the auth smoke test also needs `get` and `delete` on ConfigMap `demo-api-keys` in `assayd-run-demo` and Pod `assayd-auth-probe` in `demo`. Deleting the key set also needs the identity to pass the admission allowlist above, as writing it does. To prove their removal, the separate `kubectl wait --for=delete` also needs `list` and `watch` for the respective resource types and namespaces, with a field selector for each object's name.
 
 Check the identity that will write the keys on your install context:
 

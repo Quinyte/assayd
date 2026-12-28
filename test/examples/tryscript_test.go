@@ -185,6 +185,15 @@ func (r *tryRun) objects(t *testing.T, objects ...obj) {
 	r.write(t, "objects.json", out.String())
 }
 
+// slowClock is one on which each look takes 50 seconds.
+func (r *tryRun) slowClock(t *testing.T) {
+	t.Helper()
+	clock := fmt.Sprintf("#!/bin/bash\nn=$(($(cat %[1]q 2>/dev/null || echo 0) + 50)); echo $n | tee %[1]q\n", filepath.Join(r.dir, "clock"))
+	if err := os.WriteFile(filepath.Join(r.dir, "bin", "date"), []byte(clock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (r *tryRun) suite(t *testing.T, name string, suite obj) { t.Helper(); r.writeJSON(t, name, suite) }
 
 func (r *tryRun) run(t *testing.T, args ...string) (stdout, stderr string, code int) {
@@ -559,14 +568,97 @@ func TestTryScriptVerdicts(t *testing.T) {
 func TestTryScriptGivesUp(t *testing.T) {
 	r := newTryRun(t)
 	r.writeJSON(t, "agent-1.json", status("", "v1", gateWaiting))
-	// A clock on which each look takes 50 seconds.
-	clock := fmt.Sprintf("#!/bin/bash\nn=$(($(cat %[1]q 2>/dev/null || echo 0) + 50)); echo $n | tee %[1]q\n", filepath.Join(r.dir, "clock"))
-	if err := os.WriteFile(filepath.Join(r.dir, "bin", "date"), []byte(clock), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	r.slowClock(t)
 	stdout, stderr, code := r.run(t, r.folder)
 	if want := "    GatesPassed (EvalAwaitingCard): no card yet\nerror: assayd reached no verdict in 180 seconds."; code != 1 || !strings.Contains(stderr, want) {
 		t.Errorf("exit code %d, want 1 and:\n%s\ngot:\n%s%s", code, want, stdout, stderr)
+	}
+}
+
+// A version gets its tools after it has passed, so a question that needs one has
+// to wait for them; and it is not asked when they never come, as an agent
+// without its tools would answer as if nothing were missing.
+func TestTryScriptWaitsForTheTools(t *testing.T) {
+	looks := func(conditions ...[5]any) (agents []obj) {
+		for _, c := range conditions {
+			agents = append(agents, scored(status("v1", "", gatePassed, ready, c), "v1", "1/1"))
+		}
+		return agents
+	}
+	other := [5]any{"CardDrifted", "False", "CardMatches", 5, "the same card"}
+	applied := [5]any{"ToolPolicyApplied", "True", "Applied", 5, "one tool"}
+	before := [5]any{"ToolPolicyApplied", "True", "Applied", 4, "one tool"}
+	// publishes adds the version whose list of tools the gateway has.
+	publishes := func(agents []obj, field string, digests ...string) []obj {
+		for i, digest := range digests {
+			status := agents[i]["status"].(obj)
+			status["activeRevisionDigest"] = "v2"
+			record := obj{"servingDigest": digest}
+			if field == "toolPolicies" {
+				status["toolPolicy"], status[field] = obj{"servingDigest": "v2"}, []obj{{"servingDigest": "v2"}, record}
+			} else {
+				status[field] = record
+			}
+		}
+		return agents
+	}
+	unapproved := [5]any{"ToolPolicyApplied", "False", "ToolBackendNotApproved", 5, "nobody approved mcp-tools"}
+	held := scored(status("v1", "v2", gateFailed, ready), "v2", "0/1", missedAnswer)
+	const answered = "    I heard Ada\n"
+
+	for name, tc := range map[string]struct {
+		agents  []obj // the first look is the verdict's
+		noTools bool
+		slow    bool // each look at the clock takes 50 seconds
+		code    int
+		want    string
+		looks   int
+	}{
+		"they are there":          {agents: looks(applied, applied), want: answered, looks: 2},
+		"after a while":           {agents: looks(other, other, unapproved, applied), want: answered, looks: 4},
+		"said before this change": {agents: looks(before, before, applied), want: answered, looks: 3},
+		// What the cluster says for a moment when a version takes over.
+		"those of the version before": {agents: publishes(looks(applied, applied, unapproved, applied), "toolPolicy", "v1", "v1", "v1", "v2"), want: answered, looks: 4},
+		"of one of two servers":       {agents: publishes(looks(applied, applied, applied), "toolPolicies", "v1", "v1", "v2"), want: answered, looks: 3},
+		"never this version's": {agents: publishes(looks(applied), "toolPolicy", "v1"), slow: true, code: 1, looks: 2,
+			want: "    The gateway still has the list of tools of the version before.\nerror: the version passed, but it cannot use its tools"},
+		"never": {agents: looks(unapproved), slow: true, code: 1, looks: 2,
+			want: "    ToolBackendNotApproved: nobody approved mcp-tools\nerror: the version passed, but it cannot use its tools"},
+		"assayd says nothing": {agents: looks(other), slow: true, code: 1, looks: 2,
+			want: "    assayd has not said anything about its tools yet.\nerror: the version passed, but it cannot use its tools"},
+		"an agent without tools": {agents: looks(other), noTools: true, want: answered, looks: 1},
+		// The version that answers is the one before, which has its tools.
+		"a held version": {agents: []obj{held}, code: 1, want: answered, looks: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTryRun(t)
+			agent := tryAgent()
+			if !tc.noTools {
+				agent["spec"].(obj)["tools"] = []obj{{"backendRef": obj{"name": "mcp-tools"}}}
+			}
+			r.objects(t, trySuite("Ada", "Hello, Ada"), agent)
+			for i, a := range tc.agents {
+				r.writeJSON(t, fmt.Sprintf("agent-%d.json", i+1), a)
+			}
+			if tc.slow {
+				r.slowClock(t)
+			}
+			stdout, stderr, code := r.run(t, r.folder)
+			if code != tc.code || !strings.Contains(stdout+stderr, tc.want) {
+				t.Errorf("exit code %d, want %d and:\n%s\ngot:\n%s%s", code, tc.code, tc.want, stdout, stderr)
+			}
+			if asked := len(r.asked); (asked == 1) != (tc.want == answered) {
+				t.Errorf("it asked the agent %d times", asked)
+			}
+			reads, err := os.ReadFile(filepath.Join(r.dir, "reads"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(reads)); got != strconv.Itoa(tc.looks) {
+				t.Errorf("it looked at the Agent %s times, want %d", got, tc.looks)
+			}
+		})
 	}
 }
 
