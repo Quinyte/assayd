@@ -183,6 +183,16 @@ func handler() http.Handler {
 	}
 	marker := os.Getenv("ANSWER_MARKER")
 
+	// ANSWER_TOOL has this agent complete a message that names no tool by
+	// calling that one, at the binding with the ANSWER_TOOL_HOST_PREFIX. A
+	// message says which tool to call in its metadata, and an EvalSuite's case
+	// has none, so without this no case could need a tool (design 39).
+	//
+	// ANSWER_TOOL_SENDS_TOKEN=false has every tool call go without the caller
+	// token the operator mounted: an agent that was never written to send it.
+	defaultTool, defaultPrefix := os.Getenv("ANSWER_TOOL"), os.Getenv("ANSWER_TOOL_HOST_PREFIX")
+	sendsToken := os.Getenv("ANSWER_TOOL_SENDS_TOKEN") != "false"
+
 	// A2A_BINDING is the one binding this agent speaks: HTTP+JSON, or JSONRPC
 	// for an agent that answers no HTTP+JSON request at all (design 33). Any
 	// other value stops the process: a typo that fell back to HTTP+JSON would
@@ -427,7 +437,12 @@ func handler() http.Handler {
 		// ADR-0030's clause with its subject — "one agent completes one A2A task
 		// and one MCP tool call through the gateway" — where before the MCP call
 		// came from a test Pod and no agent made one.
-		if tool, _ := m.Metadata["tool"].(string); tool != "" {
+		tool, _ := m.Metadata["tool"].(string)
+		hostPrefix, _ := m.Metadata["hostPrefix"].(string)
+		if tool == "" {
+			tool, hostPrefix = defaultTool, defaultPrefix
+		}
+		if tool != "" {
 			// Design 30: use ASSAYD_TOOL_HOST (operator-injected) as the Host header.
 			// Fall back to MCP_TOOL_HOST for backward compatibility in tests.
 			toolHost, tokenFile := os.Getenv("ASSAYD_TOOL_HOST"), os.Getenv("ASSAYD_TOOL_TOKEN_FILE")
@@ -436,16 +451,22 @@ func handler() http.Handler {
 			}
 			// Design 35: metadata.hostPrefix picks the binding with that prefix,
 			// by the variables the operator gives it. There is no fallback.
-			if prefix, _ := m.Metadata["hostPrefix"].(string); prefix != "" {
-				suffix := "_" + strings.ToUpper(strings.ReplaceAll(prefix, "-", "_"))
+			if hostPrefix != "" {
+				suffix := "_" + strings.ToUpper(strings.ReplaceAll(hostPrefix, "-", "_"))
 				toolHost, tokenFile = os.Getenv("ASSAYD_TOOL_HOST"+suffix), os.Getenv("ASSAYD_TOOL_TOKEN_FILE"+suffix)
 				if toolHost == "" {
 					refuse(w, "ASSAYD_TOOL_HOST"+suffix+" is not set")
 					return
 				}
 			}
+			if !sendsToken {
+				tokenFile = ""
+			}
 			t := &task{ID: newID("task"), ContextID: contextID,
 				Metadata: map[string]string{"agent": name, "gateway": gateway, "tool": tool}}
+			if marker != "" {
+				t.Metadata["marker"] = marker
+			}
 			result, err := callTool(r.Context(), gateway, toolHost, tokenFile, tool,
 				strings.Join(texts, " "))
 			if err != nil {

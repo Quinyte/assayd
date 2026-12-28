@@ -35,6 +35,12 @@
 #      it. A third Agent has no gate, and serves its earlier revision by a pin
 #      although the Secret that revision copied has changed since: the upgrade
 #      must leave it alone too, and a new pin to it is refused (design 38, #178).
+#   9. Upgrade the published 0.10.0 release with a first revision that waits at
+#      its gate, and with a serving revision whose next one waits and adds a
+#      tool. HEAD gives a waiting revision the tools that 0.10.0 kept from it
+#      (design 39, #375). The upgrade must change no revision and no Pod, and
+#      the serving revision's routes and policies must stay as they are. Then
+#      both waiting revisions pass, on the Pods they had.
 #
 # TEST 3 runs on a separate cluster because TEST 2's teardown leaves
 # assayd-run-default and HEAD CRDs, which would make TEST 3's install inherit
@@ -79,7 +85,12 @@ CHART_090="0.9.0"
 CHART_090_DIGEST="sha256:4c866ad4438d46d8b3ccdd98d3900e54454c35b0cba196475e83bf47a886fd24"
 OPERATOR_090_DIGEST="sha256:f1a4ecc26befc8fc59e67c7feb9612f26a59c55105f5111e77f30c5c42ce4816"
 
-# The test and the Agent that the helpers TEST 6 to TEST 8 share work for.
+# v0.10.0's, from its GitHub release (TEST 9).
+CHART_0100="0.10.0"
+CHART_0100_DIGEST="sha256:65fd48a14067b2a80461431a50b5f0ccb5cab770f4f9ebe9683e4561ea172f20"
+OPERATOR_0100_DIGEST="sha256:42db422b853e9d21b1cade2fb2fc3a145cf51d1aca9e9eb2867634df8882687c"
+
+# The test and the Agent that the helpers TEST 6 to TEST 9 share work for.
 UPGRADE_TEST="TEST 6"
 UPGRADE_AGENT="upgrade-test"
 
@@ -614,8 +625,9 @@ probe_080_request() {
     "${SERVING_URL}/message:send"
 }
 
+# assert_080_gateway_probe <phase> <anonymous HTTP status> [answer]
 assert_080_gateway_probe() {
-  local phase="$1" expected_anonymous="$2" deadline=$((SECONDS + 90)) attempt=0
+  local phase="$1" expected_anonymous="$2" answer="${3:-echo: probe}" deadline=$((SECONDS + 90)) attempt=0
   local keyed anonymous keyed_code anonymous_code keyed_body anonymous_body
   while true; do
     attempt=$((attempt + 1))
@@ -630,9 +642,9 @@ assert_080_gateway_probe() {
       anonymous_code=transport-error; anonymous_body="${anonymous}"
     fi
     if [ "${keyed_code}" = 200 ] && [ "${anonymous_code}" = "${expected_anonymous}" ] &&
-      jq -e --arg agent "${UPGRADE_AGENT}" '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == $agent and
-        .task.artifacts[0].parts[0].text == "echo: probe"' >/dev/null 2>&1 <<< "${keyed_body}"; then
-      log "    PASS: Gateway ${phase} upgrade: keyed HTTP ${keyed_code} TASK_STATE_COMPLETED (${UPGRADE_AGENT}, echo: probe); anonymous HTTP ${anonymous_code}"
+      jq -e --arg agent "${UPGRADE_AGENT}" --arg answer "${answer}" '.task.status.state == "TASK_STATE_COMPLETED" and .task.metadata.agent == $agent and
+        .task.artifacts[0].parts[0].text == $answer' >/dev/null 2>&1 <<< "${keyed_body}"; then
+      log "    PASS: Gateway ${phase} upgrade: keyed HTTP ${keyed_code} TASK_STATE_COMPLETED (${UPGRADE_AGENT}, ${answer}); anonymous HTTP ${anonymous_code}"
       return 0
     fi
     if [ "${SECONDS}" -ge "${deadline}" ]; then
@@ -678,10 +690,11 @@ mint_080_token() {
 }
 
 # What the upgrade must not touch on an Agent that did not opt in: the active
-# revision's Deployment, down to its generation, and its Pods.
+# revision's Deployment, down to its generation, and its Pods. With $1, that
+# revision's.
 get_080_workload() {
-  local active selector deploy pods
-  active=$(get_upgrade_agent_field '{.status.activeRevision}') || return 1
+  local active="${1:-}" selector deploy pods
+  [ -n "${active}" ] || active=$(get_upgrade_agent_field '{.status.activeRevision}') || return 1
   [ -n "${active}" ] || return 1
   selector="assayd.dev/agent=${UPGRADE_AGENT},assayd.dev/revision=${active}"
   deploy=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get deploy -A -l "${selector}" -o json) || return 1
@@ -1421,7 +1434,7 @@ load_090_responder() {
   digest=$(docker push "${pushed}" 2>&1 | tee "${out}.push" | sed -n 's/^.*digest: \(sha256:[0-9a-f]\{64\}\) .*/\1/p') || true
   kill "${forward}" 2>/dev/null || true
   wait "${forward}" 2>/dev/null || true
-  [ -n "${digest}" ] || die "TEST 7 FAIL: the responder was not pushed to the registry on the node, which needs a Docker daemon on this host: $(cat "${out}" "${out}.push")"
+  [ -n "${digest}" ] || die "${UPGRADE_TEST} FAIL: the responder was not pushed to the registry on the node, which needs a Docker daemon on this host: $(cat "${out}" "${out}.push")"
   RESPONDER_090_IMAGE="localhost:5000/assayd-responder@${digest}"
 }
 
@@ -1874,6 +1887,322 @@ SUITEEOF
   VERIFIED_ROLLBACK=yes
 }
 
+# --- TEST 9: design 39 --------------------------------------------------------
+
+# apply_0100_suite <name>
+apply_0100_suite() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - >/dev/null <<SUITEEOF
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: $1
+spec:
+  dataset:
+    cases:
+      - id: echo-hello
+        message: "hello"
+        expect:
+          contains: "echo: hello"
+SUITEEOF
+}
+
+# apply_0100_agent <suite> [second]: create UPGRADE_AGENT with one tool, or give
+# it a second revision, which adds one on a host of its own.
+apply_0100_agent() {
+  local added=""
+  if [ "${2:-}" = second ]; then
+    added='- {name: files, hostPrefix: files, backendRef: {name: mcp-tools}, allowedTools: [echo_text], rateLimitPerMinute: 600}'
+  fi
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - >/dev/null <<AGENTEOF
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: ${UPGRADE_AGENT}
+spec:
+  runtime:
+    image: ${ECHO_RESPONDER_IMAGE}
+    env:
+      - name: AGENT_NAME
+        value: ${UPGRADE_AGENT}
+  expose:
+    a2a:
+      auth: apikey
+  gates:
+    - evalSuiteRef: $1
+  tools:
+    - name: mcp
+      backendRef:
+        name: mcp-tools
+      allowedTools: [echo_text]
+      rateLimitPerMinute: 600
+    ${added}
+AGENTEOF
+}
+
+# apply_0100_toolless_agent [allowed tool]: create UPGRADE_AGENT with no tool, or
+# add its first, with which its new revision answers. The published echo image
+# calls no tool, so this Agent runs the checkout's responder.
+apply_0100_toolless_agent() {
+  local calls="" tools=""
+  if [ -n "${1:-}" ]; then
+    calls='- {name: ANSWER_TOOL, value: echo_text}'
+    tools="tools: [{name: mcp, backendRef: {name: mcp-tools}, allowedTools: [$1], rateLimitPerMinute: 600}]"
+  fi
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply -f - >/dev/null <<AGENTEOF
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: ${UPGRADE_AGENT}
+spec:
+  runtime:
+    image: ${RESPONDER_090_IMAGE}
+    env:
+      - {name: AGENT_NAME, value: ${UPGRADE_AGENT}}
+      ${calls}
+  expose:
+    a2a:
+      auth: apikey
+  gates:
+    - evalSuiteRef: upgrade-gate
+  ${tools}
+AGENTEOF
+}
+
+# What UPGRADE_AGENT's status keeps of its serving revision's tools, or "nothing".
+get_0100_kept_tools() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json |
+    jq -er '.status | (.activeRevisionDigest | select(. != null and . != "")) as $serving | .toolIntentChecksums[$serving] // "nothing"'
+}
+
+# "<verdict> <reason of GatesPassed> <serving revision's digest>" once the
+# candidate of UPGRADE_AGENT's current spec has a verdict, and its tool host
+# carries that candidate's list: with no such host, its case fails as well.
+get_0100_candidate_verdict() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json |
+    jq -er 'select(.status.observedGeneration == .metadata.generation) | .status |
+      select((.candidateRevisionDigest // "") != "" and .eval.revisionDigest == .candidateRevisionDigest) |
+      select(.toolPolicy.servingDigest == .candidateRevisionDigest) |
+      "\(.eval.verdict) \(.conditions[] | select(.type == "GatesPassed") | .reason) \(.activeRevisionDigest)"'
+}
+
+# get_0100_successor <digest>: "passed" once UPGRADE_AGENT serves the revision of
+# its current spec, which is another one than <digest> and has passed.
+get_0100_successor() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json |
+    jq -er --arg before "$1" 'select(.status.observedGeneration == .metadata.generation) | .status |
+      select(.activeRevisionDigest != $before and .eval.revisionDigest == .activeRevisionDigest and .eval.verdict == "Passed") | "passed"'
+}
+
+# assert_0100_first_tool: upgrade-toolless is given its first tool, with a list
+# that lacks the tool its case needs, and then with one that has it.
+assert_0100_first_tool() {
+  local UPGRADE_AGENT=upgrade-toolless serving
+  serving=$(get_active_revision_digest) || die "TEST 9 FAIL: could not read ${UPGRADE_AGENT}'s serving revision"
+  log "  giving ${UPGRADE_AGENT} its first tool, with a list that lacks the one its case needs"
+  apply_0100_toolless_agent delete_everything
+  wait_for_value "Failed EvalFailed ${serving}" 300 get_0100_candidate_verdict \
+    || die "TEST 9 FAIL: the wrong list of ${UPGRADE_AGENT}'s first tool did not fail its evals: $(get_condition "${UPGRADE_AGENT}" GatesPassed message)"
+  log "    PASS: the wrong list failed its evals"
+  assert_080_gateway_probe wrong-list 401
+  apply_0100_toolless_agent echo_text
+  wait_for_value passed 300 get_0100_successor "${serving}" \
+    || die "TEST 9 FAIL: the right list of ${UPGRADE_AGENT}'s first tool did not pass its evals: $(get_condition "${UPGRADE_AGENT}" GatesPassed message)"
+  log "    PASS: the right list passed its evals and serves"
+  assert_080_gateway_probe first-tool 401 "tool echo_text: echo: probe"
+}
+
+# "waiting" once the operator has reconciled UPGRADE_AGENT's current spec, and
+# its candidate runs and waits for a suite that does not exist.
+get_0100_waiting() {
+  local agent candidate
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json) || return 1
+  candidate=$(jq -er 'select(.status.observedGeneration == .metadata.generation and
+      any(.status.conditions[]; .type == "GatesPassed" and .status == "False" and .reason == "EvalSuiteNotFound")) |
+    .status.candidateRevision | select(. != null and . != "")' <<< "${agent}") || return 1
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get deploy \
+    -l "assayd.dev/agent=${UPGRADE_AGENT},assayd.dev/revision=${candidate}" -o json |
+    jq -er 'select((.items | length) == 1 and .items[0].status.readyReplicas == 1) | "waiting"'
+}
+
+# What the upgrade must not touch: the Agents' revisions, and each of the four
+# revisions' Deployment and Pod. Anything missing fails, so two empty readings
+# cannot match.
+get_0100_revisions() {
+  local agents deploys pods
+  agents=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o json) || return 1
+  deploys=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get deploy -o json) || return 1
+  pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get pods -o json) || return 1
+  jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" '
+    {agents: ($a.items | map({key: .metadata.name, value: (.status |
+        [.activeRevision, .activeRevisionDigest, .candidateRevision, .candidateRevisionDigest] | map(. // ""))}) | from_entries),
+     deployments: ($d.items | map({key: .metadata.name, value: [.metadata.uid, .metadata.generation]}) | from_entries),
+     pods: ($p.items | map({key: .metadata.name, value: .metadata.uid}) | from_entries)} |
+    select((.deployments | length) == 4 and (.pods | length) == 4 and
+      (.agents["upgrade-serving"] | length == 4 and all(. != "")) and
+      (.agents["upgrade-toolless"] | length == 4 and .[0] != "" and .[2] == "") and
+      (.agents["upgrade-waiting"] | length == 4 and .[0] == "" and .[2] != ""))'
+}
+
+# Every route and policy there is, by name.
+get_0100_publication() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get httproute,agentgatewaypolicy -A -o json |
+    jq -eS '.items | map({key: "\(.kind)/\(.metadata.namespace)/\(.metadata.name)",
+      value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries'
+}
+
+# assert_0100_published_stays <before>: HEAD adds hosts for the two waiting
+# revisions, and what v0.10.0 had published for the two serving ones stays.
+assert_0100_published_stays() {
+  local after
+  after=$(get_0100_publication) || die "TEST 9 FAIL: could not read the routes and policies after the upgrade"
+  jq -en --argjson b "$1" --argjson a "${after}" '($b | length) == 6 and all($b | to_entries[]; $a[.key] == .value)' >/dev/null || {
+    diff -u <(printf '%s\n' "$1") <(printf '%s\n' "${after}") >&2 || true
+    die "TEST 9 FAIL: the upgrade changed a route or a policy of a serving revision"
+  }
+  log "    PASS: the serving revisions' three routes and three policies are unchanged"
+}
+
+# Prints the name of the tool route recorded for UPGRADE_AGENT: the one without
+# a hostPrefix, or the one with hostPrefix $1.
+get_0100_tool_route() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json |
+    jq -er --arg prefix "$1" 'if $prefix == "" then .status.toolPolicy else (.status.toolPolicies // [] | .[] | select(.hostPrefix == $prefix)) end | .routeName'
+}
+
+# assert_0100_no_tool <hostPrefix or ""> <whose>: before the upgrade, v0.10.0 has
+# given that revision no tool host. A read that fails is a failure, not absence.
+assert_0100_no_tool() {
+  local agent
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json) \
+    || die "TEST 9 FAIL: could not read ${UPGRADE_AGENT} before the upgrade"
+  jq -e --arg prefix "$1" 'if .kind != "Agent" then false
+      elif $prefix == "" then .status.toolPolicy == null
+      else all(.status.toolPolicies[]?; .hostPrefix != $prefix) end' <<<"${agent}" >/dev/null \
+    || die "TEST 9 FAIL: v0.10.0 published $2 tool, so the upgrade shows nothing"
+}
+
+# assert_0100_tool <what> <hostPrefix or "">: UPGRADE_AGENT's tool answers at the
+# address of that host.
+assert_0100_tool() {
+  local route TOOL_HOST deadline=$(( SECONDS + 180 ))
+  until route=$(get_0100_tool_route "$2") && [ -n "${route}" ]; do
+    [ "${SECONDS}" -lt "${deadline}" ] || { dump_upgrade_tool_policy after; die "TEST 9 FAIL: $1: ${UPGRADE_AGENT} was given no such tool host"; }
+    sleep 2
+  done
+  TOOL_HOST=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n "${GATEWAY_NS}" \
+    get httproute "${route}" -o jsonpath='{.spec.hostnames[0]}') || true
+  [ -n "${TOOL_HOST}" ] || die "TEST 9 FAIL: $1: the tool route names no host"
+  assert_080_tool "$1" served ""
+}
+
+# assert_0100_promoted <digest> <workload>: UPGRADE_AGENT serves the revision
+# that waited over the upgrade, on the Deployment and the Pod it waited with.
+assert_0100_promoted() {
+  wait_for_value 'Ready/True/apikey/True' 180 get_upgrade_serving_state \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT} did not pass its gate after the upgrade: $(get_condition "${UPGRADE_AGENT}" GatesPassed message)"
+  wait_for_value "$1" 60 get_active_revision_digest \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT} does not serve the revision that waited over the upgrade"
+  [ "$(get_080_workload)" = "$2" ] \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT}'s Deployment or its Pod changed by its promotion: want $2, got $(get_080_workload || true)"
+  assert_080_gateway_probe promoted-after 401
+}
+
+# Prints the workload of UPGRADE_AGENT's candidate, as get_080_workload does.
+get_0100_waiting_workload() {
+  local revision
+  revision=$(get_upgrade_agent_field '{.status.candidateRevision}') || return 1
+  get_080_workload "${revision}"
+}
+
+# Design 39 and #375. v0.10.0 kept a waiting revision's own tools from it: a
+# first revision had none, and a later one had the serving revision's. HEAD
+# gives them to it, and puts nothing new in the digest or on the Pod.
+#
+# #410. v0.10.0 kept nothing of a serving revision that lists no tools, so its
+# next revision's first tool could not have a host. HEAD keeps that it has none.
+run_0100_upgrade() {
+  local UPGRADE_AGENT API_KEY SERVING_URL TOOLS_URL RESPONDER_090_IMAGE revisions published
+  local first_digest first_workload next_digest next_workload
+  local -a VALUES_ARGS
+  install_published_release "${CHART_0100_DIR}" "${OPERATOR_0100_DIGEST}"
+  load_090_responder
+
+  log "  creating a gated Agent that serves, and one whose first revision waits for its suite"
+  apply_0100_suite upgrade-gate
+  UPGRADE_AGENT=upgrade-serving
+  apply_0100_agent upgrade-gate
+  create_upgrade_api_key
+  wait_for_value 'Ready/True/apikey/True' 300 get_upgrade_serving_state \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT} did not report Ready before the upgrade"
+  assert_upgrade_tool_policy before True
+  assert_080_gateway_probe before 401
+
+  log "  creating a gated Agent that serves without any tool"
+  UPGRADE_AGENT=upgrade-toolless
+  apply_0100_toolless_agent
+  wait_for_value 'Ready/True/apikey/True' 300 get_upgrade_serving_state \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT} did not report Ready before the upgrade"
+  assert_080_gateway_probe before 401
+  wait_for_value nothing 30 get_0100_kept_tools \
+    || die "TEST 9 FAIL: v0.10.0 kept something of ${UPGRADE_AGENT}'s tools, so the upgrade shows nothing"
+
+  UPGRADE_AGENT=upgrade-serving
+  log "  giving ${UPGRADE_AGENT} a second revision, which adds a tool and waits for its suite"
+  apply_0100_agent upgrade-later second
+  wait_for_value waiting 180 get_0100_waiting \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT}'s second revision does not wait at the gate before the upgrade"
+  assert_0100_no_tool files "the waiting revision's"
+  next_digest=$(get_upgrade_agent_field '{.status.candidateRevisionDigest}')
+  next_workload=$(get_0100_waiting_workload) || die "TEST 9 FAIL: no workload for ${UPGRADE_AGENT}'s waiting revision"
+
+  UPGRADE_AGENT=upgrade-waiting
+  apply_0100_agent upgrade-later
+  wait_for_value waiting 180 get_0100_waiting \
+    || die "TEST 9 FAIL: ${UPGRADE_AGENT}'s first revision does not wait at the gate before the upgrade"
+  assert_0100_no_tool "" "the waiting first revision's"
+  first_digest=$(get_upgrade_agent_field '{.status.candidateRevisionDigest}')
+  first_workload=$(get_0100_waiting_workload) || die "TEST 9 FAIL: no workload for ${UPGRADE_AGENT}'s waiting revision"
+
+  revisions=$(get_0100_revisions) || die "TEST 9 FAIL: could not read the Agents' revisions and Pods before the upgrade"
+  published=$(get_0100_publication) || die "TEST 9 FAIL: could not read the routes and policies before the upgrade"
+
+  log "  applying checkout CRDs server-side"
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+  upgrade_to_head
+  assert_upgrade_values_unchanged
+  wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 9 FAIL: HEAD operator image not running after upgrade"
+
+  # Only HEAD gives these, so once they are there it has reconciled every Agent.
+  UPGRADE_AGENT=upgrade-toolless
+  wait_for_value none 180 get_0100_kept_tools \
+    || die "TEST 9 FAIL: HEAD did not keep that ${UPGRADE_AGENT}'s serving revision has no tools"
+  log "    PASS: ${UPGRADE_AGENT}'s serving revision is kept as one without tools"
+  UPGRADE_AGENT=upgrade-waiting
+  assert_0100_tool "the waiting first revision's own tool" ""
+  UPGRADE_AGENT=upgrade-serving
+  assert_0100_tool "the tool that the waiting second revision adds" files
+  assert_0100_tool "the serving revision's tool" ""
+  if [ "$(get_0100_revisions)" != "${revisions}" ]; then
+    diff -u <(printf '%s\n' "${revisions}") <(get_0100_revisions || true) >&2 || true
+    die "TEST 9 FAIL: the upgrade changed a revision, a Deployment or a Pod"
+  fi
+  log "    PASS: all four revisions are the same, on the same Deployments and Pods"
+  assert_0100_published_stays "${published}"
+  assert_080_gateway_probe after 401
+  assert_0100_first_tool
+
+  log "  creating the suite that both revisions wait for"
+  apply_0100_suite upgrade-later
+  # Nothing watches suites: a held Agent looks again after five minutes, or
+  # when it changes. An annotation is no part of the revision.
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s annotate agent upgrade-serving upgrade-waiting -n default assayd-upgrade-test/suite=created >/dev/null \
+    || die "TEST 9 FAIL: could not annotate the two Agents"
+  assert_0100_promoted "${next_digest}" "${next_workload}"
+  UPGRADE_AGENT=upgrade-waiting
+  assert_0100_promoted "${first_digest}" "${first_workload}"
+  VERIFIED_0100=yes
+}
+
 # --- Main --------------------------------------------------------------------
 main() {
 # Enable strict mode inside main, not at source time.
@@ -1902,8 +2231,8 @@ helm show chart "${CHART_REPO}" --version "${CHART_SMOKE}" >/dev/null 2>&1 \
 # The focused lanes omit the other upgrade cases, not either v0.8.0 path.
 case "${UPGRADE_TESTS:-}" in
   '') ;;
-  6|7|8) log "UPGRADE_TESTS=${UPGRADE_TESTS}: running only TEST ${UPGRADE_TESTS}" ;;
-  *) die "UPGRADE_TESTS must be unset, 6, 7 or 8" ;;
+  6|7|8|9) log "UPGRADE_TESTS=${UPGRADE_TESTS}: running only TEST ${UPGRADE_TESTS}" ;;
+  *) die "UPGRADE_TESTS must be unset, 6, 7, 8 or 9" ;;
 esac
 
 # Build the operator image ONCE at start, then load it into each cluster.
@@ -2574,6 +2903,28 @@ log "  TEST 8 PASS: the upgrade from v0.9.0 kept both rollbacks in place, and re
 fi # TEST 8
 
 # =============================================================================
+# CLUSTER 8: TEST 9 (upgrade from 0.10.0 with revisions at the gate, #375)
+# =============================================================================
+if [ "${UPGRADE_TESTS:-9}" = 9 ]; then
+if $CLUSTER_4_CREATED && ! $CLUSTER_4_DELETED; then
+  log "deleting ${CLUSTER_4} (TEST 8 is done)"
+  delete_kind_cluster "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_DELETED
+fi
+CLUSTER_4_CREATED=false
+CLUSTER_4_DELETED=false
+CLUSTER_4="assayd-upgrade-${RUN_ID}-8"
+KUBECONFIG_4="${TMPDIR_RUN}/kubeconfig-8"
+UPGRADE_TEST="TEST 9"
+log "TEST 9: upgrade from ${CHART_0100} with revisions that wait at the gate and get their own tools (#375)"
+CHART_0100_DIR="${TMPDIR_RUN}/0100/assayd"
+helm pull "${CHART_REPO}@${CHART_0100_DIGEST}" --untar --untardir "${TMPDIR_RUN}/0100"
+VERIFIED_0100=""
+run_0100_upgrade
+[ "${VERIFIED_0100}" = yes ] || die "TEST 9 FAIL: no post-upgrade verification"
+log "  TEST 9 PASS: the upgrade from v0.10.0 changed no revision and no Pod, the revisions at the gate got their own tools and passed, and so did the first tool of an Agent that served without any"
+fi # TEST 9
+
+# =============================================================================
 # Summary
 # =============================================================================
 echo ""
@@ -2646,6 +2997,18 @@ echo "  - An Agent with no gate, already pinned to a revision whose Secret has c
 echo "  - A new pin to the other's: refused, with the reason and both ways out, and the active revision kept serving"
 echo "  - With spec.gates removed, as the refusal advises: the same pin was served"
 echo "  - No calls are sent here. The e2e suite sends them through a rollback"
+echo ""
+fi
+if [ "${UPGRADE_TESTS:-9}" = 9 ]; then
+echo "TEST 9: Upgrade from ${CHART_0100} with revisions at the gate (cluster 8, #375, #410)"
+echo "  - Installed v0.10.0 by OCI digest; applied the checkout CRDs, then Helm upgrade to HEAD"
+echo "  - A first revision that waited, and a serving one whose next one waited and added a tool"
+echo "  - Another Agent that served without any tool, on the checkout's responder"
+echo "  - Same revisions, Deployments and Pods, and the serving revisions' routes and policies unchanged"
+echo "  - HEAD gave both waiting revisions their own tools, which answered at their addresses"
+echo "  - Once their suite existed, both passed and served on the Pods they had waited with"
+echo "  - Their cases use no tool. The e2e suite runs evals that call one"
+echo "  - HEAD kept that the third Agent's revision has no tools. Its first tool then failed its evals with the wrong list, while that revision answered, and passed and served with the right one"
 echo ""
 fi
 }

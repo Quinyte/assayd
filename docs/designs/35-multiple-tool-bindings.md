@@ -105,3 +105,10 @@ Each row runs through the operator's own objects and the real controller, in `te
 - Without `callerAuth`, any Pod that reaches the gateway and knows a binding's host may use it, as today.
 - **An Agent CRD from before this change** refuses a second binding. It drops an unknown `hostPrefix` from a lone one, which is then served at the Agent's own host. `kubectl apply` refuses the unknown field by default. Other clients may not.
 - It does not change evals (#317), approvals, or direct egress ([#296](https://github.com/Quinyte/assayd/issues/296)).
+
+## 8. Amendments
+
+**A1 (2026-12-28, [#375](https://github.com/Quinyte/assayd/issues/375), design 39).** Three statements above change for a gated Agent:
+- §4, "What is published" and "Adding a binding": a binding that the serving revision does not have is published with the **candidate's** content before its evals, where the serving revision's tools are known. Its evals use the new tool, and the host does not change at the promotion. Without a gate it still answers 404 until the promotion.
+- §4, "Condition": `ToolPolicyApplied` is `True` when every binding is applied with the content of the revision whose host it is. For a candidate's host the message names that revision.
+- §7, "A candidate still talks to the serving revision's servers", holds for hosts that the serving revision uses. Its advice, add a binding instead of repointing one, is now also how to have the change evaluated.

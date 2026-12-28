@@ -4,8 +4,8 @@
 # The questions the agent has to answer correctly, and the Agent. It is allowed
 # one tool of the two that the tool server offers.
 #
-# The question needs no tool: a first version has none until it has passed
-# (https://github.com/Quinyte/assayd/issues/317).
+# The question needs no tool, though one that does would work too: a first
+# version is asked with the tools it lists below.
 apiVersion: assayd.dev/v1alpha1
 kind: EvalSuite
 metadata:

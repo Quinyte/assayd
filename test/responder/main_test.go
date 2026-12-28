@@ -802,6 +802,66 @@ func TestToolHostHeaderPriority(t *testing.T) {
 	})
 }
 
+// Design 39: a case of an EvalSuite is a message with no metadata, so an agent
+// whose case needs a tool calls it without being told to. A message that names
+// its own tool and binding still gets those.
+func TestAMessageThatNamesNoToolGetsTheAgentsOwn(t *testing.T) {
+	mcp, seen := fakeMCP(t, fakeOpts{})
+	defer mcp.Close()
+	t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+	t.Setenv("ASSAYD_TOOL_HOST", "tools.assayd.test")
+	t.Setenv("ASSAYD_TOOL_HOST_MORE_FILES", "more-files.assayd.test")
+	t.Setenv("ANSWER_TOOL", "echo_text")
+	t.Setenv("ANSWER_MARKER", "two")
+	ask := func(prefix, metadata, wantHost string) {
+		t.Helper()
+		*seen = nil
+		t.Setenv("ANSWER_TOOL_HOST_PREFIX", prefix)
+		srv := httptest.NewServer(handler())
+		defer srv.Close()
+		resp := sendV1(t, srv.URL, `{"message":{"messageId":"m","role":"ROLE_USER","parts":[{"text":"hello"}]`+metadata+`}}`)
+		defer resp.Body.Close()
+		var out toolAnswer
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Task == nil {
+			t.Fatalf("not a SendMessageResponse carrying a task: %v", err)
+		}
+		if out.Task.Status.State != "TASK_STATE_COMPLETED" || len(out.Task.Artifacts) == 0 ||
+			out.Task.Artifacts[0].Parts[0].Text != "tool echo_text: echo: hello" || out.Task.Metadata["marker"] != "two" {
+			t.Errorf("the tool did not answer the task under this revision's marker: %+v", out.Task)
+		}
+		if want := "/mcp " + wantHost + " tools/call"; len(*seen) == 0 || (*seen)[len(*seen)-1] != want {
+			t.Errorf("the calls were %v, want the last to be %q", *seen, want)
+		}
+	}
+	ask("", "", "tools.assayd.test")
+	ask("more-files", "", "more-files.assayd.test")
+	ask("more-files", `,"metadata":{"tool":"echo_text"}`, "tools.assayd.test")
+}
+
+// Design 39: an agent that was never written to send its caller token sends
+// none, though the operator has mounted one.
+func TestAnAgentCanLeaveItsToolTokenOut(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	mcp, _ := fakeMCP(t, fakeOpts{onRequest: func(r *http.Request) { got = append(got, r.Header.Get("Authorization")) }})
+	defer mcp.Close()
+	t.Setenv("ASSAYD_GATEWAY_URL", mcp.URL)
+	t.Setenv("ASSAYD_TOOL_TOKEN_FILE", file)
+	t.Setenv("ANSWER_TOOL_SENDS_TOKEN", "false")
+	srv := httptest.NewServer(handler())
+	defer srv.Close()
+
+	if out := sendTool(t, srv.URL, "echo_text", "x"); out.Task.Status.State != "TASK_STATE_COMPLETED" {
+		t.Fatalf("task state %q, want TASK_STATE_COMPLETED", out.Task.Status.State)
+	}
+	if want := []string{"", "", ""}; !slices.Equal(got, want) {
+		t.Errorf("the requests carried %q, want no token", got)
+	}
+}
+
 // Design 32: the kubelet replaces the token file as the token nears its expiry,
 // so every request reads it again. The fake replaces it between the requests of
 // one tool call.

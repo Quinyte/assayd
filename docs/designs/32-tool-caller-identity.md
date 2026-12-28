@@ -96,3 +96,5 @@ Each row runs through the operator's own policy and the real controller, in `tes
 - **Key rotation:** the pass over the recorded publication now compares the policy's keys with the last good read, and withdraws the route when they differ. The route comes back once a full pass can publish the new keys. A removed key still stays trusted while the operator is down, or cannot read the keys or the tool admission authority.
 - **Promotion:** the old unchecked route also stays open while the current spec cannot be resolved after the switch. `ToolPolicyApplied` then stays `True` and says `the caller is not checked`.
 - **Publishing:** the note that the keys are not fresh is added by a full pass only.
+
+**A2 (2026-12-28, [#375](https://github.com/Quinyte/assayd/issues/375), design 39).** §4's "The gate does not test this" now holds only on a host that the serving revision uses. On any other, such as every host of a first revision, the candidate's evals meet its own check, and an agent that never sends its token fails a case that needs the tool.

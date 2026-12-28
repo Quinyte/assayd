@@ -575,9 +575,48 @@ func TestTryScriptGivesUp(t *testing.T) {
 	}
 }
 
-// A version gets its tools after it has passed, so a question that needs one has
-// to wait for them; and it is not asked when they never come, as an agent
-// without its tools would answer as if nothing were missing.
+// assayd asks a version nothing before its own tools are there. The script
+// allows them a moment, and does not wait the three minutes of a slow verdict
+// for a tool server that nobody approved.
+func TestTryScriptSaysWhyAVersionIsNotAsked(t *testing.T) {
+	toolless := status("", "v1", [5]any{"GatesPassed", "False", "EvalWaitingForTools", 5, "no host yet"},
+		[5]any{"ToolPolicyApplied", "False", "ToolBackendNotApproved", 5, "nobody approved mcp-tools"})
+	const why = "    ToolBackendNotApproved: nobody approved mcp-tools\n" +
+		"error: this version has no tools yet, so assayd asked it nothing and it gets no traffic."
+	passed := scored(status("v1", "", gatePassed, ready), "v1", "1/1")
+	for name, tc := range map[string]struct {
+		agents []obj
+		slow   bool // each look at the clock takes 50 seconds
+		code   int
+		want   string
+	}{
+		"for a moment": {agents: []obj{toolless, toolless, passed}, want: "    I heard Ada\n"},
+		"for good":     {agents: []obj{toolless}, slow: true, code: 1, want: why},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newTryRun(t)
+			for i, a := range tc.agents {
+				r.writeJSON(t, fmt.Sprintf("agent-%d.json", i+1), a)
+			}
+			if tc.slow {
+				r.slowClock(t)
+			}
+			stdout, stderr, code := r.run(t, r.folder)
+			if code != tc.code || !strings.Contains(stdout+stderr, tc.want) {
+				t.Errorf("exit code %d, want %d and:\n%s\ngot:\n%s%s", code, tc.code, tc.want, stdout, stderr)
+			}
+			if asked := len(r.asked); (asked == 1) != (tc.code == 0) {
+				t.Errorf("it asked the agent %d times", asked)
+			}
+		})
+	}
+}
+
+// A version that has just taken over may still be waiting for its tools, so a
+// question that needs one has to wait for them; and it is not asked when they
+// never come, as an agent without its tools would answer as if nothing were
+// missing.
 func TestTryScriptWaitsForTheTools(t *testing.T) {
 	looks := func(conditions ...[5]any) (agents []obj) {
 		for _, c := range conditions {

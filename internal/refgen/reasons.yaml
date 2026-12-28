@@ -878,13 +878,13 @@ reasons:
       promotes it (Q9).
       Where the gateway is enabled and any of the Agent's `spec.tools` bindings
       is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
-      the message ends with a sentence saying that evals
-      do not use a revision's own tool policy, and, while `status.activeRevision`
-      is empty, with a second saying that this revision has no tool route during
-      its evals and how to publish it unevaluated first (design 36). Neither is
-      there where `status.activeRevision` is empty but the serving route exists,
-      as after a lost status, or cannot be read. The second is also left out
-      where the A2A route's auth does not compile. `Ready` never carries either.
+      the message ends with one of two sentences. Where the serving revision
+      does not use the host of one of those bindings, or no revision serves
+      yet, it says that a pass covers a revision's own tool policy only on such
+      hosts (design 39). Elsewhere it says that evals do not use a revision's
+      own tool policy (design 36). Neither is there where
+      `status.activeRevision` is empty but the serving route exists, as after a
+      lost status, or where a read failed. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -923,13 +923,13 @@ reasons:
       pair, which the record does not hold.
       Where the gateway is enabled and any of the Agent's `spec.tools` bindings
       is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
-      the message ends with a sentence saying that evals
-      do not use a revision's own tool policy, and, while `status.activeRevision`
-      is empty, with a second saying that this revision has no tool route during
-      its evals and how to publish it unevaluated first (design 36). Neither is
-      there where `status.activeRevision` is empty but the serving route exists,
-      as after a lost status, or cannot be read. The second is also left out
-      where the A2A route's auth does not compile. `Ready` never carries either.
+      the message ends with one of two sentences. Where the serving revision
+      does not use the host of one of those bindings, or no revision serves
+      yet, it says that a pass covers a revision's own tool policy only on such
+      hosts (design 39). Elsewhere it says that evals do not use a revision's
+      own tool policy (design 36). Neither is there where
+      `status.activeRevision` is empty but the serving route exists, as after a
+      lost status, or where a read failed. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where the Agent has
@@ -955,9 +955,9 @@ reasons:
       exists, never merely because the promotion branch ran.
       Where the gateway is enabled and any of the Agent's `spec.tools` bindings
       is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
-      the message ends with a sentence saying that evals
-      do not use a revision's own tool policy (design 36): a pass does not
-      show that the revision works under the policy it now serves with.
+      the message ends with a sentence saying that a pass covers a revision's
+      own tool policy only on the tool hosts that no serving revision used
+      during its evals (design 39). Which hosts those were is not recorded.
     traffic: not-withdrawn
 
   - reason: EvalPaused
@@ -970,8 +970,9 @@ reasons:
       records: nothing writes `blocked` on a pass whose candidate is not
       available. Where `blocked` records a clause-5 hold on an exempt `Lock`,
       the run resumes only once the candidate is available and that hold,
-      re-read then, has cleared; where it records
-      `EvalCandidateUnaddressable`, only once the candidate is available and
+      re-read then, has cleared; where it records `EvalWaitingForTools`, only
+      once the candidate is available and its own tool hosts, read again then,
+      are up; and where it records `EvalCandidateUnaddressable`, only once the candidate is available and
       its address, derived again then, can be derived.
     operator: >-
       Sets `GatesPassed=False` with this reason in the not-ready branches,
@@ -979,7 +980,8 @@ reasons:
       the candidate at zero traffic. The message names how many of the
       suite's cases have an outcome, k of N, or says no run has started, and
       when a clause-5 hold is recorded for the current `Lock`, that it must
-      clear too; beside a matched run-start refusal, names the refusal and
+      clear too; beside a matched `EvalWaitingForTools`, names the tool binding
+      and says its host must be up; beside a matched run-start refusal, names the refusal and
       says no run starts until it is answered; and beside a matched
       `EvalCandidateUnaddressable`, names the fault and says a run starts or
       resumes only once the address can be derived.
@@ -1059,13 +1061,13 @@ reasons:
       sent.
       Where the gateway is enabled and any of the Agent's `spec.tools` bindings
       is complete (`backendRef`, `allowedTools`, no `requiresApproval`),
-      the message ends with a sentence saying that evals
-      do not use a revision's own tool policy, and, while `status.activeRevision`
-      is empty, with a second saying that this revision has no tool route during
-      its evals and how to publish it unevaluated first (design 36). Neither is
-      there where `status.activeRevision` is empty but the serving route exists,
-      as after a lost status, or cannot be read. The second is also left out
-      where the A2A route's auth does not compile. `Ready` never carries either.
+      the message ends with one of two sentences. Where the serving revision
+      does not use the host of one of those bindings, or no revision serves
+      yet, it says that a pass covers a revision's own tool policy only on such
+      hosts (design 39). Elsewhere it says that evals do not use a revision's
+      own tool policy (design 36). Neither is there where
+      `status.activeRevision` is empty but the serving route exists, as after a
+      lost status, or where a read failed. `Ready` never carries either.
     traffic: not-withdrawn
     note: >-
       A candidate whose address the eval controller cannot derive reads
@@ -1173,6 +1175,42 @@ reasons:
       empty, only when that changes it, and comes round once per
       `CardDriftInterval`. The Agent reconciler makes no
       such read; it reads the result from `status.eval.blocked`.
+
+  - reason: EvalWaitingForTools
+    state: >-
+      `status.eval.blocked` records that a tool host which carries the
+      candidate's own policy is not up, and `status.eval.blockedFor` matches the
+      current candidate, suite and `Lock`. Those are the hosts of the
+      candidate's complete bindings that the serving revision does not use: all
+      of them for an Agent's first revision and for the first tools of an Agent
+      that serves a revision recorded as having none, and otherwise a binding
+      under a new `hostPrefix` (design 39). The eval controller writes it on a pass
+      that would start a run or claim a case, and is not held by clause 5, when
+      the recorded route or policy is missing, is not the one that the operator
+      wrote, belongs to another revision, or is not reported current by the
+      Gateway; or when a host that is not the candidate's still has the route
+      of an earlier candidate, which forwards or whose withdrawal the Gateway
+      does not report yet; or when one of those reads, or the read of the
+      serving revision's tools, failed. The cause is often a Backend that is not approved, which
+      this message does not say: `ToolPolicyApplied` does.
+    operator: >-
+      Starts no run, claims and sends nothing, and records no outcome. The
+      Agent reconciler sets `GatesPassed=False` with this reason in the gate
+      branch, holds the candidate at zero traffic, phase `Held`,
+      `Progressing=True/AwaitingGates`. `Ready` stays `True` where an earlier
+      revision serves, and goes `False/AwaitingGates` where none does. The
+      message carries `blocked.message`, which names the first such binding or
+      host.
+      The eval controller looks again after `AuthProbeInterval`, or at the
+      retry backoff after a failed read.
+    traffic: not-withdrawn
+    note: >-
+      It waits for as long as the host is not up; nothing times it out. The ways
+      out are to clear what `ToolPolicyApplied` reports, take the binding out of
+      the spec, or remove the gate, which serves the revision without its evals.
+      The live route and policy are read, not the Backend, so a change to the
+      Backend, or a lost approval, holds the evals only after the Agent
+      reconciler has seen it.
 
   - reason: ExternalRegistrationUnimplemented
     state: >-
@@ -2046,9 +2084,11 @@ reasons:
   - reason: ToolBindingComplete
     state: >-
       Every binding in `spec.tools` has backendRef, allowedTools, and optionally
-      rateLimitPerMinute, each one's route and policy are published with the
-      serving revision's content and confirmed in live spec/status, and no
-      publication record of a removed binding remains (design 35).
+      rateLimitPerMinute, each one's route and policy are published and
+      confirmed in live spec/status, and no publication record of a removed
+      binding remains (design 35). A host carries the serving revision's
+      content, or, where that revision does not use it, a gated candidate's
+      (design 39).
     operator: >-
       Sets `ToolPolicyApplied=True` with this reason. Does not change Ready,
       Degraded or A2A serving.
@@ -2069,7 +2109,11 @@ reasons:
       legacy name-only binding).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
-      Degraded or A2A serving. No route or policy is emitted.
+      Degraded or A2A serving. No route or policy is emitted. A tool route
+      that is already there is withdrawn and deleted where the binding has no
+      backendRef. Where it only has no allowedTools, that is done if the
+      serving revision is known not to use the host (design 39), and the
+      serving revision's own route stays.
     traffic: not-withdrawn
     note: >-
       This is a transitional state for Agents created before native tool policy.
@@ -2186,16 +2230,18 @@ reasons:
   - reason: ToolPolicyPending
     state: >-
       The tool route or policy has no current status yet — absent entry, missing
-      condition, or observedGeneration behind (design 30 A1.1). Or the serving
-      revision does not have this binding: it was added after that revision, or
-      `spec.release` pins one from before it (design 35).
+      condition, or observedGeneration behind (design 30 A1.1). Or no revision
+      serves yet and none is held at a gate. Or the serving revision does not
+      have this binding and no gated candidate has it either: it was added after
+      that revision, or `spec.release` pins one from before it (design 35).
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
       Degraded or A2A serving.
     traffic: not-withdrawn
     note: >-
       This is the initial state before the route and policy converge. A
-      binding that the serving revision does not have is not served: if an
+      binding that the serving revision does not have is not served, except
+      with the policy of a gated candidate that has it (design 39): if an
       earlier revision had published it, its route is withdrawn.
 
   - reason: ToolPolicyRejected
@@ -2213,10 +2259,14 @@ reasons:
       verified. The second includes a ConfigMap of that name in the run
       namespace whose labels or content are not the operator's. For the
       revision the spec gives, the message names the ConfigMap, and it is
-      looked at again within a minute.
+      looked at again within a minute. Or a revision is due to be promoted
+      while a tool host still carries another candidate's policy, and the route
+      of that host could not be withdrawn; the message names both.
     operator: >-
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
-      Degraded or A2A serving. Withdraws on a potential conflict.
+      Degraded or A2A serving. Withdraws on a potential conflict. Promotes
+      nothing while a host that it names could not be withdrawn, and tries
+      again; the revision that serves goes on serving.
     traffic: withdrawn
 
   - reason: ToolRouteNotAccepted
