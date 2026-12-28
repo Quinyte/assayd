@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-<!-- Nothing yet. -->
+### Added
+
+- **Run an agent of your own on the quickstart's cluster with one command.** `./examples/try.sh FOLDER` builds the folder's image, gives it to assayd, waits for the verdict and asks the agent a question through the gateway. A version that answers wrong is held, and the script shows the question it got wrong while the version before it still answers. [`examples/my-agent`](examples/my-agent/README.md) is a small Python agent to start from. The script works only with the cluster `make quickstart` creates. ([#400](https://github.com/Quinyte/assayd/issues/400))
+
+### Changed
+
+- **`make quickstart` also starts a local image registry.** It is a Docker container named `<cluster>-registry`, reachable only from your machine on the first free port from 5001 to 5010. `make quickstart-clean` removes it. A cluster made before this change has none: run `make quickstart-clean` and `make quickstart` again to use `examples/try.sh`.
 
 ## [0.10.0]
 

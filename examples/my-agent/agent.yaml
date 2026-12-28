@@ -1,0 +1,23 @@
+# The questions your agent has to answer correctly before it takes any traffic.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: my-agent-suite
+spec:
+  dataset:
+    cases:
+      - id: greets-by-name
+        message: "Ada"
+        expect:
+          contains: "Hello, Ada"
+---
+# Your agent. try.sh puts the image it builds in place of AGENT_IMAGE.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: my-agent
+spec:
+  runtime:
+    image: AGENT_IMAGE
+  gates:
+    - evalSuiteRef: my-agent-suite

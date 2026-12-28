@@ -27,7 +27,7 @@ Gateway API CRDs are shared by every Gateway API controller in the cluster, so a
 
 - `e2e (k3d)` — installs Gateway API and agentgateway, runs the full gateway tests
 - `e2e (kind)` — no gateway, skips gateway-dependent tests (and the NetworkPolicy check; kind's default CNI does not enforce it)
-- `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`
+- `quickstart (kind)` — installs the gateway stack on kind through `hack/quickstart.sh`, then follows [examples/my-agent](../examples/my-agent/) on it
 - `upgrade (kind)` — tests CRD upgrades from prior releases
 - `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` — the envtest and e2e suites, gateway included, at the chart's floor
 - `e2e (k3d, Kubernetes 1.37)` — the e2e suite, gateway included, on the highest Kubernetes minor CI tests
@@ -185,7 +185,7 @@ Use the checkout's quickstart values to render the Gateway and its namespace whi
 
 **CRDValidationRatcheting:** the Agent CRD's transition rules (`optionalOldSelf=true`) rely on validation ratcheting, which is GA from Kubernetes 1.33, the chart's floor.
 
-**On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. `make quickstart-clean` removes it.
+**On kind:** run `make quickstart` (`hack/quickstart.sh`). It creates its own kind cluster, builds and loads the operator image, installs the chart with the quickstart values, and applies `examples/`. It also runs an image registry in Docker, reachable only from your machine, so that `examples/try.sh` can run [an agent of your own](../examples/my-agent/README.md). `make quickstart-clean` removes both.
 
 Quickstart does not change your shell's kubeconfig. Before continuing to §4 (API keys), set the private `KUBECONFIG` and `CONTEXT` in your shell. Use the exact path from the `export KUBECONFIG=...` line printed by quickstart:
 

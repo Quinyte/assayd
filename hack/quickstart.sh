@@ -6,7 +6,8 @@
 # example agent, and demonstrates the eval gate.
 #
 # Target: under 10 minutes (measured 1m23s–2m on various machines).
-#   1. Creates a kind cluster (refuses if it exists)
+#   1. Creates a kind cluster (refuses if it exists), and a local image
+#      registry it can pull from, for examples/try.sh
 #   2. Installs Gateway API and agentgateway
 #   3. Builds and loads the operator image
 #   4. Installs the chart with the quickstart values
@@ -39,6 +40,13 @@ CLUSTER="${CLUSTER:-assayd-quickstart}"
 NAMESPACE="default"
 IMAGE_TAG="quickstart-$(date +%s)-$$"
 IMAGE="assayd-operator:${IMAGE_TAG}"
+
+# The local registry: a container of this name on kind's Docker network, which
+# the cluster's nodes pull `localhost:<port>/...` images from. An Agent's image
+# is pinned by digest and pulled at every Pod start, so `kind load` is not
+# enough for an agent you built yourself.
+REGISTRY_NAME="${CLUSTER}-registry"
+REGISTRY_IMAGE="docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 
 # GWAPI_VERSION and AGW_VERSION are pinned in lib.sh.
 GATEWAY_NS="assayd-gateway"
@@ -102,6 +110,7 @@ print_delete_instructions() {
   if [[ -n "${KCFG}" ]]; then
     echo "  # or manually:"
     echo "  #   kind delete cluster --name ${CLUSTER} --kubeconfig \"${KCFG}\""
+    echo "  #   docker rm -f -v ${REGISTRY_NAME}"
     echo "  #   docker rmi ${IMAGE} 2>/dev/null || true"
     echo "  #   rm -rf \"${STATE_DIR}\""
   fi
@@ -153,7 +162,43 @@ kind_nodes() {
   docker ps -a --no-trunc --filter "label=io.x-k8s.kind.cluster=$1" --format '{{.ID}}' | sort
 }
 
-# Delete the cluster, image, and state directory -- only for a cluster this
+# start_registry runs the local registry, tells every node where it is, and
+# sets REGISTRY_ADDRESS.
+# Requires: STATE_DIR with the cluster's owner record, and kind's Docker
+# network, so it runs after `kind create cluster`.
+#
+# The port is one of a fixed ten and not one Docker picks: Docker picks a new
+# one each time the container starts, and the images the cluster runs are named
+# by the port. 5000 is not among them because macOS listens there.
+start_registry() {
+  local port id node err=""
+  echo "==> starting a local image registry (${REGISTRY_NAME})"
+  for port in 5001 5002 5003 5004 5005 5006 5007 5008 5009 5010; do
+    # Create, record, then start: --delete removes only what is recorded.
+    id="$(docker create --name "${REGISTRY_NAME}" --network kind --restart=unless-stopped \
+      -p "127.0.0.1:${port}:5000" "${REGISTRY_IMAGE}")"
+    printf '%s\n' "${id}" > "${STATE_DIR}/registry"
+    if err="$(docker start "${id}" 2>&1 >/dev/null)"; then
+      while read -r node; do
+        docker exec -i "${node}" sh -c 'mkdir -p "$1" && cat > "$1/hosts.toml"' \
+          sh "/etc/containerd/certs.d/localhost:${port}" <<EOF
+[host."http://${REGISTRY_NAME}:5000"]
+EOF
+      done < "${STATE_DIR}/owner"
+      REGISTRY_ADDRESS="localhost:${port}"
+      echo "    images pushed to localhost:${port} can run in the cluster"
+      return 0
+    fi
+    # Most likely the port is taken; the next one may not be.
+    docker rm -f -v "${id}" >/dev/null
+    rm -f "${STATE_DIR}/registry"
+  done
+  echo "ERROR: could not start the local registry on any port from 5001 to 5010. Docker said:" >&2
+  echo "       ${err}" >&2
+  return 1
+}
+
+# Delete the cluster, registry, image, and state directory -- only for a cluster this
 # script created, as recorded in its (non-symlinked) state directory.
 delete_cluster() {
   local state_dir="${TMPDIR:-/tmp}/assayd-quickstart-${CLUSTER}"
@@ -220,6 +265,27 @@ delete_cluster() {
         del_error=1
       fi
     done <<<"${recorded}"
+  fi
+
+  # Remove the local registry, by the ID the run recorded. A container of the
+  # same name with another ID is not ours.
+  local registry_id="" registry_found
+  if [[ -f "${state_dir}/registry" && ! -L "${state_dir}/registry" ]]; then
+    registry_id="$(head -1 "${state_dir}/registry")"
+  fi
+  if [[ -n "${registry_id}" ]]; then
+    echo "==> deleting the local registry"
+    if ! registry_found="$(docker ps -a --no-trunc --filter "id=${registry_id}" --format '{{.ID}}')"; then
+      echo "ERROR: could not list docker containers; registry ${registry_id:0:12} not removed" >&2
+      del_error=1
+    elif [[ -z "${registry_found}" ]]; then
+      echo "    registry ${registry_id:0:12} does not exist"
+    elif docker rm -f -v "${registry_id}" >/dev/null; then
+      echo "    removed registry container ${registry_id:0:12}"
+    else
+      echo "ERROR: failed to remove registry container ${registry_id:0:12}" >&2
+      del_error=1
+    fi
   fi
 
   # Remove the operator image the run built, as recorded in its state dir.
@@ -311,6 +377,14 @@ if kind get clusters 2>/dev/null | grep -qx "${CLUSTER}"; then
   exit 1
 fi
 
+# Refuse before anything is created if the registry's name is taken, for example
+# by a run whose state directory was removed by hand.
+if docker container inspect "${REGISTRY_NAME}" >/dev/null 2>&1; then
+  echo "error: a Docker container named '${REGISTRY_NAME}' already exists." >&2
+  echo "       If an earlier quickstart left it, remove it first: docker rm -f -v ${REGISTRY_NAME}" >&2
+  exit 1
+fi
+
 # Create the state directory atomically. This prevents symlink attacks where a
 # pre-existing symlink at the kubeconfig path could redirect writes to an
 # attacker-controlled location.
@@ -371,12 +445,23 @@ echo ""
 
 # Create the kind cluster.
 echo "==> creating kind cluster ${CLUSTER}"
-kind create cluster --name "${CLUSTER}" --kubeconfig "${KCFG}" --wait 5m
+# The patch has containerd read start_registry's hosts.toml. Before 2.2, which
+# is in kind's node image for Kubernetes 1.35, it reads none by default.
+kind create cluster --name "${CLUSTER}" --kubeconfig "${KCFG}" --wait 5m --config - <<'EOF'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry]
+    config_path = "/etc/containerd/certs.d"
+EOF
 # The ownership record --delete requires: the node containers this run
 # created, written only after the create succeeded, so a same-named cluster
 # someone else created first is never recorded as ours.
 kind_nodes "${CLUSTER}" > "${STATE_DIR}/owner" || { echo "ERROR: could not record the cluster's nodes" >&2; exit 1; }
 [[ -s "${STATE_DIR}/owner" ]] || { echo "ERROR: kind created no node containers for ${CLUSTER}" >&2; exit 1; }
+
+start_registry
 
 # Pre-load agentgateway images to speed up install.
 preload_agw_images kind "${CLUSTER}"
@@ -583,6 +668,9 @@ kill "${PF_PID}" 2>/dev/null || true
 wait "${PF_PID}" 2>/dev/null || true
 PF_PID=""
 
+# Written last: examples/try.sh takes it to mean that the quickstart finished.
+printf '%s\n' "${REGISTRY_ADDRESS}" > "${STATE_DIR}/registry-address"
+
 # Calculate elapsed time.
 END_TIME="${EPOCHSECONDS:-$(date +%s)}"
 ELAPSED=$((END_TIME - START_TIME))
@@ -597,6 +685,9 @@ echo "============================================================"
 echo ""
 echo "The echo agent is running and answers through the gateway."
 echo "A bad revision was applied and held by its failing eval."
+echo ""
+echo "Next, run an agent of your own. This one is a small Python file you can change:"
+echo "  ./examples/try.sh examples/my-agent"
 echo ""
 echo "To re-run the curl yourself, start port-forwarding in another terminal:"
 echo "  export KUBECONFIG=\"${KCFG}\""

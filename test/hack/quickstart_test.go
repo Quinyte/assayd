@@ -361,6 +361,8 @@ func TestQuickstartArgParsing(t *testing.T) {
 //	STUB_CURL_FAIL=1: curl writes partial response then exits 28
 //	STUB_HEADER_INTERRUPT=1: simulate interrupted header write (triggers cleanup)
 //	STUB_DOCKER_DOWN=1: `docker info` and `kind create` fail as they do with the daemon stopped
+//	STUB_REGISTRY_EXISTS=1: a container with the local registry's name is there already
+//	STUB_BUSY_PORTS="5001 5002": `docker start` fails for a registry on one of these ports
 func quickstartStubScript(logFile, stateDir, pidFile string) string {
 	return fmt.Sprintf(`#!/bin/bash
 # Unified stub for quickstart.sh testing. Dispatches on basename and argv.
@@ -399,6 +401,26 @@ case "$tool" in
       pull) exit 0 ;;
       save) exit 0 ;;
       build) exit 0 ;;
+      container) [[ "${STUB_REGISTRY_EXISTS:-}" == "1" ]] || exit 1 ;;
+      create)
+        # The ID carries the port, so that start knows which one it is for.
+        for arg in "$@"; do
+          if [[ "$arg" == 127.0.0.1:*:5000 ]]; then
+            port="${arg#127.0.0.1:}"
+            echo "registry-on-${port%%:5000}"
+          fi
+        done
+        ;;
+      start)
+        if [[ " ${STUB_BUSY_PORTS:-} " == *" ${2#registry-on-} "* ]]; then
+          echo "Error response from daemon: Bind for 127.0.0.1:${2#registry-on-} failed: port is already allocated" >&2
+          exit 1
+        fi
+        ;;
+      exec)
+        # docker exec -i NODE sh -c SCRIPT sh DIR, with the file on stdin
+        cat > "$LOG.hosts.$3$(tr / _ <<< "${!#}")"
+        ;;
     esac
     ;;
   kind)
@@ -420,6 +442,9 @@ case "$tool" in
             echo "kind: Config" >> "${!j}"
             echo "clusters: [{name: stub-test}]" >> "${!j}"
             chmod 600 "${!j}"
+          fi
+          if [[ "${!i}" == "--config" ]]; then
+            cat > "$LOG.kind-config"
           fi
         done
         exit 0

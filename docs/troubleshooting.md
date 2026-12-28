@@ -48,6 +48,8 @@ What this tells you:
 - **4 GiB of memory for Docker was enough** for the one-node cluster.
 - **Docker reported `linux/arm64`,** and the quickstart pulls the gateway images for the architecture Docker reports. Whether any container ran under emulation was not checked.
 
+This run was before the quickstart started a local image registry and before `examples/try.sh` existed. Neither has been run on a Mac.
+
 Not tried: Colima, Rancher Desktop, Podman and an Intel Mac. If you use Colima and a cluster fails to start, see the inotify note in [supply-chain.md](supply-chain.md).
 
 ### Windows with WSL2

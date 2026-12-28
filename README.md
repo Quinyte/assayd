@@ -23,6 +23,14 @@ make quickstart
 
 It takes about 1 m 20 s – 1 m 45 s on a laptop. At the end you see a `200` with `echo: hello` through the gateway and a held bad revision.
 
+Then run an agent of your own. It is one small Python file, and one command builds it, has assayd check it and asks it a question:
+
+```bash
+./examples/try.sh examples/my-agent
+```
+
+[Your own agent](examples/my-agent/README.md) goes on from there: break it, see it held, and make it yours.
+
 ```bash
 make quickstart-clean   # delete the cluster and state
 ```
@@ -55,6 +63,7 @@ More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-o
 | [docs/status.md](docs/status.md) | What assayd does and does not do today, pending work |
 | [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades, and approving MCP tool Backends |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes |
+| [examples/my-agent/](examples/my-agent/) | Your own agent on the quickstart's cluster, from one small Python file |
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [examples/google-adk/](examples/google-adk/) | A Google ADK agent behind the gate, with one tool allowed and one refused |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
