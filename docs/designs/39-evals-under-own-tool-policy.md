@@ -1,6 +1,6 @@
 # Design 39: evaluate a revision under its own tool policy
 
-- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. **Built** ([#375](https://github.com/Quinyte/assayd/issues/375)), with decision 2 of A1. What the build settled, and where each row of §5 is measured, are in A2 (§10). The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
+- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. **Built** ([#375](https://github.com/Quinyte/assayd/issues/375)), with decision 2 of A1. What the build settled, and where each row of §5 is measured, are in A2 (§10). **Amendment A1 (§9) was approved by the human on 2026-12-28 (ADR-0036 Amendment 11).** It had two critique rounds of its own, both REVISE, and the edits that answer the second had no independent review either. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-28 · **Issue**: [#375](https://github.com/Quinyte/assayd/issues/375)
 - **Track**: ADR-0036 item 2. Roadmap v0.10 D5 makes this a design only: no build is planned in v0.10.
 - **Stands on**: designs 30, 32, 35 and 36. It answers the questions that design 36 §4 left to a later attempt.
@@ -18,7 +18,7 @@ A candidate's evals never meet the tool policy it will get (design 36). An Agent
 - every tool of an Agent's **first** revision, because nothing serves yet;
 - a binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already.
 
-**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first.
+**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first. A1 (§9) is that amendment. It is approved and not built.
 
 **It does not cover a changed list or Backend on a host that the serving revision uses.** That host has to go on serving. To have such a change evaluated:
 
@@ -94,7 +94,7 @@ The owner took all five as recommended.
 - **Q1: approve this page?** Yes.
 - **Q2: when to build it?** First in the release after v0.10. It is small, and it removes the need to publish a first revision without its gate.
 - **Q3: may a candidate wait when its tools cannot come up?** Yes. A verdict given without its tools can be wrong, and a failed one is final. The other choice is to evaluate it without them, as today, and say so.
-- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done. (Loosened the same day by ADR-0036 Amendment 10: v0.11.0 does not wait for this part, #410.)
+- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done. (Loosened the same day by ADR-0036 Amendment 10: v0.11.0 does not wait for this part, #410. A1, §9, is that amendment. It says which older revisions are covered without a promotion.)
 - **Q5: close #375 once this is built?** Yes, with a host per revision left until someone asks for it.
 
 ## 8. What it does NOT do
@@ -106,6 +106,51 @@ The owner took all five as recommended.
 - An Agent whose A2A auth does not compile still gets no tools at a later promotion for a binding that it had before, or after its tools were withdrawn for any reason.
 - An agent that connects to its tools only once, when it starts, may start before its host is up, as today.
 
+## 9. Amendment A1 (approved 2026-12-28): the first tool of an Agent that already serves without tools
+
+**Approved by the human on 2026-12-28 (ADR-0036 Amendment 11). Decision 2 is built, with §2 (#375), because it closes a gap in it. Decision 1 is not built yet** and comes after that (#410). Issue: [#410](https://github.com/Quinyte/assayd/issues/410). It goes on top of §2. Two critique rounds, both REVISE; the edits that answer the second had no independent review ([round 1](reviews/39-a1-critique-r1.md), [round 2](reviews/39-a1-critique-r2.md)).
+
+**Problem.** A revision without tools leaves no record about tools, and the operator cannot tell that from a lost record. So every host counts as used, and the Agent's first tool is evaluated without that tool. A wrong list passes and is promoted. A case that needs the tool cannot pass.
+
+**Decision 1. A revision whose spec lists no tools is recorded as having none.** `status.toolIntentChecksums` holds a checksum for each kept revision with tools. For one without, it now holds the word `none`, kept as long as a checksum would be. That revision uses no host, so §2's rule gives the candidate all of its own. **A missing record stays unreadable.** The digest covers `spec.tools`, so no ConfigMap goes with the word.
+
+**Decision 2. A host is unused only if `status.activeRevision` does not use it either**, and a record of that revision that cannot be read counts as using it. §2 asks only the revision that the A2A route names. While the route lags behind a promotion, for example because the operator's write to it was refused, that is the revision before. If the spec changes again then, the new candidate's list goes on a host of the revision that has just passed, and once the write works that revision serves with it for one pass. §2 alone does this for a new `hostPrefix`; decision 1 would add the first tool. Until the route has moved, that candidate is evaluated without the host, as today.
+
+**Which Agents are covered.** `none` is written where a checksum is written today: for the revision that the spec describes, when no pin is set, in a pass that gets that far. So an Agent from before the upgrade is covered after one pass if its spec still describes the revision that serves. A serving revision has no `none`, and its next first tool is evaluated without it as today, when:
+
+- this operator has not completed a pass with it in the spec and no pin. It was made before the upgrade and the spec has moved on, a pin brought it back, or something that it reads was missing;
+- the status was lost, and the spec changed before the next pass;
+- it lists a binding that the operator cannot compile, such as one with no `backendRef`.
+
+The way out is to put that revision's spec back without a pin, wait for its `none`, and add the tool again. In the third case, promote a revision that lists no tools first. **If the revision with the tool already has a verdict, passed or failed, change its suite or spec too.** A verdict is final for that pair, so one that passed without its tool would be promoted again with no case sent.
+
+**What the operator says.** `GatesPassed` uses §2's new sentence for these candidates, and adds that an Agent's first tool after it served without any is covered only if the operator had recorded that it had none before those evals started. The active revision counts as serving there too. It keeps today's where no record was found, except after a lost status, where it says nothing, as today. After a rollback to a revision with `none`, `ToolPolicyApplied` says that the revision does not have the binding. The field's description, the pages that §2 names, §2's third paragraph and §8's first point change too.
+
+**What it costs.** §4 now also holds for these Agents: a first tool can be called before any pass, a failed candidate keeps it, and one whose tools cannot come up waits. At the upgrade each Agent without tools gets one status write, and no Pod or revision changes. An older operator that finds `none` does what it does today, with another message.
+
+**Measured** with throwaway changes on a real API server, **no gateway and no tool call** ([research](../research/evals-under-own-tool-policy-2026-12.md), F): the first tool waited for its host, was evaluated with its own list, and kept its route through the promotion. The uncovered cases were as listed, and decision 2 closed the gap it names.
+
+**Owed before it is called done:**
+
+| # | Assertion | Falsifier |
+|---|---|---|
+| E12 | e2e: an Agent serves without tools and is under calls. Its next revision adds a tool. With a list that lacks the tool its case needs, it **fails its evals**. With the right list it passes and is promoted, and its first call works. No call to the serving revision fails before the promotion | Do not record `none` |
+| E13 | Upgrade, e2e: an Agent without tools, made by the release before, gets `none` with no new revision and no new Pod, and then passes E12 | Record it only for a revision made after the upgrade |
+| E14 | envtest: the candidate gets nothing where the serving revision has no record, for each case above, and where a revision with tools lost its record | Read a missing record as `none`; record `none` for a binding that cannot be compiled |
+| E15 | envtest: `none` stays while its revision can be rolled back to, and goes with it. After that rollback `ToolPolicyApplied` says that the revision does not have the binding | Drop it at the promotion; never drop it; read it as unreadable |
+| E16 | envtest: the A2A route's write is refused at a promotion and the spec changes again. No host that the active revision uses ever carries the new list, for a first tool and for a new `hostPrefix`. The same with the active revision's record gone | Ask only the revision that the route names; read a missing record of the active one as "unused" |
+| E17 | `GatesPassed` says each sentence where this section puts it. This replaces E10's part about an Agent that served without tools | Keep E10 as it was; say the new sentence with no record |
+
+**Alternatives.**
+
+- **Read a missing record as "no tools".** After a lost status, a host in use would get the candidate's list. E5 forbids that.
+- **Compare digests**: if the candidate's spec without its tools has the serving revision's digest, that revision had none. It needs no record, but says nothing when the edit changes anything else, and a first tool usually comes with a new image or prompt.
+
+**Questions, with the owner's answers (2026-12-28).** The owner took both as recommended.
+
+- **A1-Q1: approve this amendment, with both decisions?** Yes. Decision 2 closes a gap in the part that is already approved.
+- **A1-Q2: is it enough to document the cases that stay uncovered?** Yes. They stay as they are today, and have a way out. The other choice is to add the digest comparison.
+
 ## 10. Amendment A2 (2026-12-28, from the build of #375, uncritiqued): what the build settled
 
 No rule changes. The words of §2 that the code had to settle:
@@ -115,10 +160,11 @@ No rule changes. The words of §2 that the code had to settle:
 - **A binding that no rule gives to anyone** is withdrawn, or not published, as before. Without a gate, a revision's own hosts still come up at its promotion.
 - **Every promotion still withdraws and publishes again each host that both revisions use** (design 35 §4). The candidate's own hosts already carry its policy, so they do not change.
 
-**Three things that the page did not say, or said too shortly:**
+**Four things that the page did not say, or said too shortly:**
 
-- **A lost status write at the first promotion can take the host away for some passes**, as a refused write to the A2A route can (§3). With an API key, the A2A route's object is then there beside an empty `status.activeRevision`, which §2 reads as a lost status. The host comes back once the promotion is recorded.
+- **A lost status write at the first promotion can take the host away for some passes**, as a refused write to the A2A route can (§3). With an API key, the A2A route's object is then there beside an empty `status.activeRevision`, which §2 reads as a lost status. The host comes back once the promotion is recorded. A pass whose copy of the Agent is only behind sees the same two things, so it reads the live Agent, finds the promotion there, and leaves the host as it is.
 - **"The Backend is not approved" in E4 means never approved, or found to be so by the Agent controller.** Approval lost after that pass is the case of §3 where a case can be sent.
+- **A pin or a restored spec can promote another revision than the candidate whose list is on a host.** The A2A route would then name a revision that uses that host while the host still has the candidate's list, for one pass. So a pass that promotes first withdraws each host that carries neither the outgoing nor the new revision's list. If it cannot, it promotes nothing and is tried again. The host then comes back with the new revision's list, as a host that both revisions use does.
 - **On the pass that promotes, `ToolPolicyApplied` still calls the revision a candidate.** The next pass corrects it.
 
 **An edit that lands while a pass runs no longer takes the serving revision's tools away.** Each decision on a tool host reads the live Agent. Before this build, a pass that held an older copy than the live one read that as "no tools" and withdrew the serving revision's host until the next pass. E2 found it on a real cluster: calls to the serving revision failed for about half a second when the new binding was added. Such a pass now leaves every tool host as it is. A read that fails for another reason, such as an API error, still withdraws, as before.
@@ -128,9 +174,11 @@ No rule changes. The words of §2 that the code had to settle:
 | Row | Where |
 |---|---|
 | E1 | `TestAFirstRevisionIsEvaluatedUnderItsOwnTools` (`test/e2e`). An Agent with `auth: oauth`, whose A2A address never opens, is what catches both falsifiers there: with the other two auth types the address can open before another pass runs. `TestAFirstRevisionIsEvaluatedUnderItsOwnToolPolicy` (`test/envtest`) has that pass |
-| E2 | `TestAToolThatALaterRevisionAddsIsEvaluatedBeforeItServes` (`test/e2e`), with calls to the serving revision all the while; `TestALaterRevisionIsEvaluatedAtTheHostsItAdds` and `TestAnEditDuringAPassLeavesTheServingToolsUp` (`test/envtest`) |
+| E2 | `TestAToolThatALaterRevisionAddsIsEvaluatedBeforeItServes` (`test/e2e`), with calls to the serving revision all the while; `TestALaterRevisionIsEvaluatedAtTheHostsItAdds`, `TestAnEditDuringAPassLeavesTheServingToolsUp` and `TestAPassWithTheAgentFromBeforeItsFirstPromotionLeavesItsToolsUp` (`test/envtest`) |
 | E3 | `TestAFirstRevisionIsEvaluatedUnderItsOwnCallerCheck` (`test/e2e`), `TestACandidatesOwnHostChecksItsCaller` (`test/envtest`) |
 | E4 to E7, E11 | `evalowntools_test.go` (`test/envtest`), each test naming its row |
+| The first and third of the four things above | `TestALostRecordGivesTheCandidateNoHost`, `TestAPromotionNeverServesWithAnotherCandidatesList` and `TestAReplacedToolRouteHoldsNoPromotion` (`test/envtest`) |
+| No gate | `TestAnUngatedRevisionGetsTheHostItAddsAtItsPromotion` (`test/envtest`) |
 | E8, E10 | `evalowntools_test.go` and `evaltoolnotice_test.go` (`test/envtest`) |
 | E9 | TEST 9 of `hack/upgrade-test.sh`, from v0.10.0. A revision that waited at the gate there also gets its own tools, passes and is promoted, on the Pod it waited with. Its cases use no tool |
 | E16, for a new `hostPrefix` | `TestAHostOfTheActiveRevisionIsNeverTheNextCandidates` (`test/envtest`). Its part on a first tool goes with decision 1 of A1 |
