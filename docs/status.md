@@ -4,7 +4,7 @@
 
 ## What is true today
 
-Evidence as of `main` at `4864c41` (2026-12-28), the operator code of v0.10.0-rc.1 (agentgateway 1.8.1, Gateway API v1.7.1; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 52208664305 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and in the lanes on Kubernetes 1.33 and 1.37, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases, and `TestAnOptedInAgentSurvivesATokenKeyChange` reported `SKIP` there and `PASS` in its own phase. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy, and the token-key test's is that it needs a disposable k3d cluster. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
+Evidence as of `main` at `4864c41` (2026-12-28), the operator code of v0.10.0 (agentgateway 1.8.1, Gateway API v1.7.1; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 52208664305 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and in the lanes on Kubernetes 1.33 and 1.37, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases, and `TestAnOptedInAgentSurvivesATokenKeyChange` reported `SKIP` there and `PASS` in its own phase. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy, and the token-key test's is that it needs a disposable k3d cluster. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
 
 | Capability | Ships & measured | Limits |
 |---|---|---|
@@ -44,7 +44,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 - **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#296](https://github.com/Quinyte/assayd/issues/296)). An administrator can write an egress policy by hand; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd).
 - **Knowledge-graph and drift work is designed, not built.** Designs are hypotheses until their Status line says otherwise.
 
-The disclosed security gaps are listed with their issues in the release notes: [v0.9.0](release-notes/v0.9.0.md#known-security-gaps), and the [v0.10.0 draft](release-notes/v0.10.0.md#known-security-gaps) for this candidate.
+The disclosed security gaps of v0.10.0 are listed with their issues in the [release notes](release-notes/v0.10.0.md#known-security-gaps).
 
 `docs/designs/02-agent-crd-operator.md` §5 is the authoritative list. `SECURITY.md` repeats it.
 
@@ -58,9 +58,9 @@ The disclosed security gaps are listed with their issues in the release notes: [
 
 ## Planned next
 
-v0.9.0 is the latest stable release ([release notes](release-notes/v0.9.0.md)). v0.10.0 is in release candidates ([plan](roadmap/v0.10.md), [draft notes](release-notes/v0.10.0.md)). It lets an Agent say which other Agents may call it (#382), refuses a new rollback pin with no recorded pass, on an Agent with a gate, or with a changed Secret value (#178, #161), withdraws or reports a tool route that was replaced (#383), gives a recreated Agent its tools back (#394), and adds end-to-end tests on Kubernetes 1.37 (#384).
+v0.10.0 ([plan and outcome](roadmap/v0.10.md), [release notes](release-notes/v0.10.0.md)) follows v0.9.0 ([release notes](release-notes/v0.9.0.md)). It lets an Agent say which other Agents may call it (#382), refuses a new rollback pin with no recorded pass, on an Agent with a gate, or with a changed Secret value (#178, #161), withdraws or reports a tool route that was replaced (#383), gives a recreated Agent its tools back (#394), and adds end-to-end tests on Kubernetes 1.37 (#384).
 
-Evaluating a candidate under its own tool policy is designed and not built (#375, [design 39](designs/39-evals-under-own-tool-policy.md)).
+Two open issues moved to the [v0.11.0 milestone](https://github.com/Quinyte/assayd/milestone/6). Evaluating a candidate under its own tool policy is designed and not built (#375, [design 39](designs/39-evals-under-own-tool-policy.md)). Verifying workload image signatures waits for a policy-controller release (#86).
 
 ## Try it
 
