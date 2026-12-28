@@ -1,0 +1,107 @@
+# Design 39: evaluate a revision under its own tool policy
+
+- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. Nothing here is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
+- **Phase**: P1 · **Size**: S · **Date**: 2026-12-28 · **Issue**: [#375](https://github.com/Quinyte/assayd/issues/375)
+- **Track**: ADR-0036 item 2. Roadmap v0.10 D5 makes this a design only: no build is planned in v0.10.
+- **Stands on**: designs 30, 32, 35 and 36. It answers the questions that design 36 §4 left to a later attempt.
+- **Amends, once built**: design 30's serving revision selection (tools while no A2A route is published), design 35 §4 (a host answers 404 until its revision is promoted; what `ToolPolicyApplied` means) and design 36's notice.
+- **Charter**: slow plane only. No pod, primitive, dependency or API field.
+
+## 1. Problem
+
+A candidate's evals never meet the tool policy it will get (design 36). An Agent's **first** revision has no tools at all while it is evaluated. A later one has the serving revision's tools. So a wrong allowlist can pass, and so can an agent that never sends its caller token. A right one can fail: **a gated Agent cannot add a tool together with a case that needs it**. The way out today is to publish once without the gate.
+
+## 2. Decision
+
+**A tool host that the serving revision does not use carries the gated candidate's policy.** Today it carries nothing until the promotion. Each binding has its own host (design 35), so this covers:
+
+- every tool of an Agent's **first** revision, because nothing serves yet;
+- a binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already.
+
+**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first.
+
+**It does not cover a changed list or Backend on a host that the serving revision uses.** That host has to go on serving. To have such a change evaluated:
+
+1. Add it as a second binding with a new `hostPrefix`, and have the agent use that binding's variables: `ASSAYD_TOOL_HOST_<PREFIX>`, and with `callerAuth` also `ASSAYD_TOOL_TOKEN_FILE_<PREFIX>`. It takes one of the eight bindings.
+2. Let that revision be promoted.
+3. Remove the old binding. This cuts the old host **at once**, for the serving revision too, whether or not the new revision then passes.
+
+A rollback to a revision from before step 1 needs the old binding back in the spec beside the pin. Without it, that revision serves with no tools.
+
+**The serving revision** is the one that the live A2A route names. While no A2A route is published, it is `status.activeRevision`. A first revision is one where that is empty and no object has the A2A route's name, so a lost status beside a live route is not a first revision (design 36 A1). If the serving revision's recorded tool intent cannot be read or verified, every host counts as used, as today.
+
+**While no A2A route is published, the serving revision keeps the tools it already has**, and is given no new ones. This is for API keys, the default: there the A2A address opens some passes after the first promotion, and the tools that the revision has just passed with would go away in between. It also changes Agents that serve today: they lose their tools while their A2A address is withdrawn, and would now keep them. Removing the binding, losing the Backend's approval or turning the gateway off still cuts them.
+
+**No case is sent until those hosts are up.** For each host that this rule gives to the candidate, the eval controller reads the route and the policy live before it starts a run and before each claim. Both must be the recorded objects and hold what the operator would write, and the Gateway must report them current, with the route forwarding. The candidate's hosts come from its spec, so one whose own tool intent could not be recorded waits too. Until then the gate says `EvalWaitingForTools`, names the binding, and points to `ToolPolicyApplied` for the cause. It comes after `EvalWaitingForAuth` and before `EvalCandidateUnaddressable` and the refusals to start a run. For every other host, evals run as today.
+
+**What the operator says changes.** Where the rule gives the candidate nothing, `GatesPassed` keeps today's text. Elsewhere design 36's advice to publish once without the gate goes, and the sentence states a limit that is true of older passes too: a pass covers a revision's own tool policy only on hosts that no serving revision used, and only if its evals started under a release with this rule. `ToolPolicyApplied` can now be `True` for a candidate's host, and its message names the revision. `docs/agent-contract.md`, `docs/install.md` and the conditions reference say the same.
+
+## 3. The four questions in #375
+
+| Question | Answer |
+|---|---|
+| Which revisions keep a route during a promotion? | The serving one keeps every host that it uses and that is still in the spec, as today. A host that only the candidate uses normally does not change at the promotion. If the operator's write to the A2A route is refused at that moment, the host goes away and comes back within some passes |
+| How does the eval controller know that a route is live? | The status record says which objects and which revision. The live route and policy say whether they are in force now. The record alone is never enough. **The Backend is not read.** A change to it, or a lost approval, is seen at the Agent controller's next pass, and a case sent before that can pass or fail for good. So can one where anything changes between the read and the agent's call |
+| What happens on opting out? | There is nothing to opt into |
+| Is losing tools at a promotion acceptable for a running task? | This design does not change it. On a host that both revisions use, the list changes at the promotion. After a change made through a new `hostPrefix`, the old Pods keep the old host until its binding is removed |
+
+## 4. What it costs
+
+- **A candidate that has not passed can call real tools of its own.** Until now it could reach only the serving revision's. Whoever can edit a gated Agent can open a tool host with any list, on any Backend that an administrator approved, before any pass. Until now they had to pass the gate or remove it. A new host also has its own rate limit beside the old one's.
+- **A candidate that failed keeps those hosts** until another replaces it, so that an edited suite can be run on it. Without `callerAuth`, any Pod that reaches the gateway can call them, as with every tool host today.
+- **A candidate whose own tools cannot come up now waits**, for example while its Backend is not approved. Today it is evaluated without them, and promoted if its suite needs none. The ways out are to get the Backend approved, take the binding out, or remove the gate. The serving revision is not affected.
+- **At the upgrade**, a run in progress is not started again. Its remaining cases run with the tools, so one verdict can mix both. A pair that already failed stays failed; edit the suite or the spec.
+- **Removing the gate** withdraws a candidate's own hosts for a moment while it is promoted.
+- **Going back to an older operator** needs no preparation. It withdraws the host and waits for the promotion, as it does now.
+
+## 5. Evidence
+
+Measured on 2026-12-28 with throwaway changes to main at `4864c41`: the operator's two controllers on a real API server, **with no gateway and no tool call** ([research](../research/evals-under-own-tool-policy-2026-12.md)). That 1.8.1's proxy keeps two hosts of one Agent apart is P1 to P4 of design 36's research.
+
+- **S1**: a first revision was held at 0 cases until its host was up, and its route did not change through the promotion. With an API key, and with an auth type that does not compile, the route did not change either.
+- **S2**: a later revision's new host came up beside the serving one, which did not change. Evals waited for it, and the promotion did not change it. Dropping the old binding afterwards worked.
+- **S3**: a changed list on a used host was evaluated as today, and so was one after a lost status.
+- **S4**: no case was sent with the policy widened or deleted, with the route deleted or pointed elsewhere, with the Backend not approved, or with the candidate's intent not recorded. With the Backend changed or its approval removed after the last pass, **a case was sent**.
+- **S5**: the three steps for a changed list worked. A pin to the revision before them had no tools until the old binding was back.
+- **S6**: the first tool of an Agent that served without tools was evaluated without it.
+
+Owed before it is called done:
+
+| # | Assertion | Falsifier |
+|---|---|---|
+| E1 | e2e, `auth: none` and API key: a first revision whose list lacks the tool that its case needs **fails its evals**. With the tool in the list it passes and is promoted, and its first call after that works. The route's generation is the same from the evals until the A2A address is open | Take the intent from the A2A route only; withdraw while no A2A route is published |
+| E2 | e2e: E1 for a tool that a later revision adds under a new `hostPrefix`, while the serving revision is under calls. None of its calls fails before the promotion | Give the candidate a host that the serving revision uses |
+| E3 | e2e: with `callerAuth`, a first revision whose agent sends its token passes, and one that sends none fails | Leave the check out of the candidate's policy |
+| E4 | envtest: no case is sent while the route or the policy is missing, changed, someone else's, pointed at another Backend, not reported current, or another revision's; nor while the Backend is not approved or the candidate's intent is not recorded. The message names the binding | Drop each check in turn; trust the record alone; read an unrecorded candidate intent as "no tools" |
+| E5 | envtest: after a lost status beside a live A2A route, nothing of the candidate is published at a host that the serving revision uses, and nothing is held. The same with an unreadable serving intent | Decide on `status.activeRevision` alone; treat an unreadable intent as "not in use" |
+| E6 | envtest: an Agent whose A2A route is withdrawn keeps its tools, and its candidate gets only the hosts that the active revision does not use. A refused write to the A2A route at a promotion ends with every host up | Decide on the A2A route alone |
+| E7 | envtest: a failed candidate keeps its hosts, and an edited suite runs on it. The next candidate replaces them, and one without the binding withdraws them | Withdraw on failure; keep by name alone |
+| E8 | envtest: an incomplete binding, or a disabled gateway, holds nothing | Wait for every binding |
+| E9 | Upgrade: an Agent waiting at the gate, and a serving one, keep their Pods and revisions | Put anything new in the digest |
+| E10 | `GatesPassed` says the new sentence for a first and a later revision. It keeps today's for an Agent that served without tools, an unreadable serving intent and a lost status | Say the new sentence everywhere; keep design 36's text |
+| E11 | envtest: the three steps for a changed list, a pin to the first revision, and the old binding put back | Keep the old host after its binding is gone |
+
+## 6. Alternatives
+
+- **A host per revision, opt-in.** This is design 36's cut slice, and round 1 reviewed a new version of it here. It would also cover a changed list on a used host without a second binding, and its rollout worked in the lab (R1, R2 in the research). It needs a new field, a new status list, `callerAuth`, clean-up by label, and up to eight more routes for each kept revision. Old Pods would keep their old list, even one that failed the gate. Nobody has asked for it, and a new `hostPrefix` does the same job by hand.
+- **Give a used host both lists during the evals.** The serving revision would get tools that no gate has passed for it, and a wrong list would still pass.
+- **Leave it at design 36's sentence.** It says that the gate has a gap, and leaves it.
+
+## 7. Questions, with the owner's answers (2026-12-28)
+
+The owner took all five as recommended.
+
+- **Q1: approve this page?** Yes.
+- **Q2: when to build it?** First in the release after v0.10. It is small, and it removes the need to publish a first revision without its gate.
+- **Q3: may a candidate wait when its tools cannot come up?** Yes. A verdict given without its tools can be wrong, and a failed one is final. The other choice is to evaluate it without them, as today, and say so.
+- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done.
+- **Q5: close #375 once this is built?** Yes, with a host per revision left until someone asks for it.
+
+## 8. What it does NOT do
+
+- A changed list or Backend on a host in use is still evaluated under the serving revision's policy, and an Agent's first tool after it has served without any is still evaluated without it.
+- If an object that is not the operator's has the A2A route's name, a first revision is evaluated without its tools, as today.
+- A pass proves only the tools that the suite's cases use.
+- "Reported current" is the Gateway controller's word, not proof that every proxy has it.
+- An Agent whose A2A auth does not compile still gets no tools at a later promotion for a binding that it had before, or after its tools were withdrawn for any reason.
+- An agent that connects to its tools only once, when it starts, may start before its host is up, as today.
