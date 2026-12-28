@@ -617,8 +617,9 @@ jobs:
       - name: quickstart
         run: make quickstart
 
-      # What examples/my-agent/README.md has a reader do on that cluster.
-      - name: your own agent
+      # What examples/echo.md and examples/my-agent/README.md have a reader do on
+      # that cluster.
+      - name: follow the example pages
         run: ./hack/examples-test.sh
 
       - name: delete the quickstart

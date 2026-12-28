@@ -132,6 +132,14 @@ func TestQuickstartStartsALocalRegistry(t *testing.T) {
 			}
 			calls := q.calls(t)
 
+			// A reader whose first run ends with an agent that is held is told that it
+			// is meant to be, and what to do next.
+			for _, want := range []string{"so echo reads Held. That is meant to happen", "examples/echo.md", "  ./examples/try.sh examples/my-agent\n"} {
+				if _, ending, _ := strings.Cut(out, "QUICKSTART COMPLETE"); !strings.Contains(ending, want) {
+					t.Errorf("the ending does not say %q:\n%s", want, ending)
+				}
+			}
+
 			// Reachable from this machine only, on kind's network, by digest.
 			create := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, createRegistryCall(tc.port)) })
 			if create < 0 || !strings.Contains(calls[create], "@sha256:") {

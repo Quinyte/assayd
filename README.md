@@ -63,8 +63,8 @@ More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-o
 | [docs/status.md](docs/status.md) | What assayd does and does not do today, pending work |
 | [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades, and approving MCP tool Backends |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes |
+| [examples/](examples/) | Where to start: see a bad version held, run your own agent, then give one tools |
 | [examples/my-agent/](examples/my-agent/) | Your own agent on the quickstart's cluster, from one small Python file |
-| [examples/](examples/) | The quickstart's echo agent step by step |
 | [examples/google-adk/](examples/google-adk/) | A Google ADK agent behind the gate, with one tool allowed and one refused |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
 | [docs/roadmap/v0.10.md](docs/roadmap/v0.10.md) | The v0.10.0 roadmap and its outcome; [v0.8.md](docs/roadmap/v0.8.md) is complete |

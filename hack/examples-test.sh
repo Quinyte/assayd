@@ -2,15 +2,17 @@
 # SPDX-FileCopyrightText: 2026 Quinyte
 # SPDX-License-Identifier: Apache-2.0
 #
-# Follows examples/my-agent/README.md on the cluster `make quickstart` made, and
-# holds the page to what happens: each command must be on the page, and each
-# output the page shows must be what the command printed.
+# Follows examples/echo.md and examples/my-agent/README.md on the cluster
+# `make quickstart` made, and holds the pages to what happens: each command must
+# be on the page, and each output a page shows must be what the command printed.
+# test/examples/pages_test.go holds it to running every command that
+# examples/README.md and examples/echo.md give.
 #
-# It edits examples/my-agent as the page says to, and puts it back at the end.
+# It needs a cluster as the quickstart left it. It edits examples/my-agent as the
+# page says to, and puts it back at the end.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-PAGE=examples/my-agent/README.md
 COPY=examples/weather
 if [[ -e "${COPY}" ]]; then
   echo "error: ${COPY} exists. The page's copy goes there, so move yours away first." >&2
@@ -18,15 +20,23 @@ if [[ -e "${COPY}" ]]; then
 fi
 BACKUP="$(mktemp -d)"
 cp -R examples/my-agent/. "${BACKUP}/"
-trap 'cp -R "${BACKUP}/." examples/my-agent/; rm -rf "${BACKUP}" "${COPY}"' EXIT
+FORWARD=""
+cleanup() {
+  [[ -z "${FORWARD}" ]] || kill "${FORWARD}" 2>/dev/null || true
+  cp -R "${BACKUP}/." examples/my-agent/
+  rm -rf "${BACKUP}" "${COPY}"
+}
+trap cleanup EXIT
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
 # follow STATUS COMMAND: runs a command the page gives, which must exit STATUS.
+PAGE=""
 OUTPUT=""
+says() { grep -qF -- "$1" "${PAGE}" || fail "${PAGE} does not say: $1"; }
 follow() {
   local want="$1" command="$2" got=0
-  grep -qF -- "${command}" "${PAGE}" || fail "${PAGE} does not say: ${command}"
+  says "${command}"
   echo "\$ ${command}"
   OUTPUT="$(bash -c "${command}" 2>&1)" || got=$?
   printf '%s\n' "${OUTPUT}"
@@ -47,6 +57,87 @@ edit() {
   sed -i.bak "s/$2/$3/" "$1"
   rm -f "$1.bak"
 }
+
+# until_shows SECONDS TEXT COMMAND: a command that is not on a page, run until it
+# prints TEXT.
+until_shows() {
+  local seconds="$1" text="$2" command="$3"
+  SECONDS=0
+  until OUTPUT="$(bash -c "${command}" 2>&1)" && [[ "${OUTPUT}" == *"${text}"* ]]; do
+    [[ ${SECONDS} -lt ${seconds} ]] || fail "not within ${seconds} seconds: ${text}. The last output:
+${OUTPUT}"
+    sleep 1
+  done
+}
+
+# setting COMMAND: an `export` the page gives, made here for the commands after it.
+setting() { says "$1"; eval "$1"; }
+
+PAGE=examples/echo.md
+
+setting 'export KUBECONFIG="${TMPDIR:-/tmp}/assayd-quickstart-assayd-quickstart/kubeconfig"'
+
+# 1. See what is held. The page's two codes are the ones a reader gets only until
+# the image or the operator changes, so the row is held to its shape.
+follow 0 'kubectl --context kind-assayd-quickstart get agents'
+COLUMNS_SHOWN="$(grep '^NAME ' "${PAGE}")" || fail "${PAGE} does not show the columns"
+[[ "${OUTPUT}" == "${COLUMNS_SHOWN}"* ]] || fail "the columns are not the ones ${PAGE} shows"
+HELD='echo   Held    [0-9a-f]{10}   [0-9a-f]{10}   0/1 '
+grep -qE "^${HELD}" "${PAGE}" || fail "${PAGE} does not show echo held"
+grep -qE "^${HELD}" <<<"${OUTPUT}" || fail "echo is not held as ${PAGE} shows"
+
+# 2. See why
+follow 0 "kubectl --context kind-assayd-quickstart get agent echo -o jsonpath='{range .status.eval.cases[*]}{.id}: {.outcome}, {.reason}{\"\\n\"}{end}'"
+shown 2
+
+# 3. Put it right, then bring the bad version back
+follow 0 'kubectl --context kind-assayd-quickstart apply -f examples/echo-agent.yaml'
+until_shows 30 'Ready//' "kubectl --context kind-assayd-quickstart get agent echo \
+  -o jsonpath='{.status.phase}/{.status.candidateRevision}/'"
+follow 0 'kubectl --context kind-assayd-quickstart apply -f examples/bad-revision.yaml'
+until_shows 30 'Held/EvalPairAlreadyFailed//' "kubectl --context kind-assayd-quickstart get agent echo \
+  -o jsonpath='{.status.phase}/{.status.conditions[?(@.type==\"GatesPassed\")].reason}/{.status.eval.score}/'"
+
+# 4. Call it yourself
+says 'kubectl --context kind-assayd-quickstart -n assayd-gateway port-forward svc/assayd 18080:8080'
+kubectl --context kind-assayd-quickstart -n assayd-gateway port-forward svc/assayd 18080:8080 >/dev/null &
+FORWARD=$!
+# The key is made here only to be used here, but a job log is public.
+follow_with_key() {
+  says "$1"
+  echo "\$ $1"
+  OUTPUT="$(bash -c "$1" 2>&1)" || fail "it failed: $1
+$(sed -E 's/[0-9a-f]{64}/<key>/g' <<<"${OUTPUT}")"
+  CALL="$(sed -n '/^  curl /,/ -d /p' <<<"${OUTPUT}")"
+  [[ "${CALL}" == *Bearer* ]] || fail "it printed no curl command that uses the key"
+}
+follow_with_key './examples/api-key.sh --context kind-assayd-quickstart --namespace default --agent echo --gateway-url http://localhost:18080'
+until_shows 120 'echo: hello' "${CALL}"
+says 'until then the gateway answers `authentication failed`'
+until_shows 5 'authentication failed' "${CALL/Bearer /Bearer not-}"
+
+# On your own cluster: this one stands in for it
+says 'export CONTEXT=my-cluster'
+export CONTEXT=kind-assayd-quickstart
+setting 'export NAMESPACE=echo-demo'
+follow 0 'kubectl --context "$CONTEXT" create namespace "$NAMESPACE"'
+follow 0 'kubectl --context "$CONTEXT" -n "$NAMESPACE" apply -f examples/echo-suite.yaml'
+follow 0 'kubectl --context "$CONTEXT" -n "$NAMESPACE" apply -f examples/echo-agent.yaml'
+follow 0 "kubectl --context \"\$CONTEXT\" -n \"\$NAMESPACE\" wait agent echo --for=jsonpath='{.status.auth.mode}'=apikey --timeout=10m"
+follow_with_key './examples/api-key.sh --context "$CONTEXT" --namespace "$NAMESPACE" --agent echo --gateway-url http://localhost:18080'
+follow 0 'kubectl --context "$CONTEXT" -n "$NAMESPACE" wait agent echo --for=condition=Ready --timeout=5m'
+until_shows 120 'echo: hello' "${CALL}"
+follow 0 'kubectl --context "$CONTEXT" -n "$NAMESPACE" apply -f examples/bad-revision.yaml'
+follow 0 "kubectl --context \"\$CONTEXT\" -n \"\$NAMESPACE\" wait agent echo --for=jsonpath='{.status.eval.verdict}'=Failed --timeout=5m"
+follow 0 'kubectl --context "$CONTEXT" delete namespace "$NAMESPACE"'
+kubectl --context "${CONTEXT}" wait --for=delete "namespace/assayd-run-${NAMESPACE}" --timeout=2m || fail "the run namespace stayed"
+kill "${FORWARD}" 2>/dev/null || fail "the way in to the gateway closed by itself"
+FORWARD=""
+# examples/try.sh needs no setting from the reader.
+unset KUBECONFIG
+echo "PASS: ${PAGE} does what it says"
+
+PAGE=examples/my-agent/README.md
 
 # 1. Run it
 follow 0 './examples/try.sh examples/my-agent'
