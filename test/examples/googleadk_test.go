@@ -20,7 +20,8 @@ import (
 // Both Agent manifests are the same Agent but for the wrong answer, so the held
 // revision in the guide is held for its answer.
 func TestTheADKBadRevisionDiffersOnlyInItsAnswer(t *testing.T) {
-	good, bad := decodeAgent(t, "google-adk/agent.yaml"), decodeAgent(t, "google-adk/bad-revision.yaml")
+	_, good := decodeFolder(t, "google-adk")
+	bad := decodeAgent(t, "google-adk/bad-revision.yaml")
 	env := bad.Spec.Runtime.Env
 	want := corev1.EnvVar{Name: "STAND_IN_ANSWER", Value: "Lyon"}
 	if n := len(env); n == 0 || env[n-1] != want {
@@ -35,7 +36,7 @@ func TestTheADKBadRevisionDiffersOnlyInItsAnswer(t *testing.T) {
 // The operator refuses a card whose name is not the Agent's, and ADK refuses a
 // name that is not a Python identifier.
 func TestTheADKAgentIsNamedAsItsCardIs(t *testing.T) {
-	a := decodeAgent(t, "google-adk/agent.yaml")
+	_, a := decodeFolder(t, "google-adk")
 	if !slices.Contains(a.Spec.Runtime.Env, corev1.EnvVar{Name: "AGENT_NAME", Value: a.Name}) {
 		t.Errorf("agent.yaml's env %v does not set AGENT_NAME to the Agent's name, %q", a.Spec.Runtime.Env, a.Name)
 	}
@@ -47,7 +48,7 @@ func TestTheADKAgentIsNamedAsItsCardIs(t *testing.T) {
 // The placeholder has to be one the Agent CRD refuses, so that a reader who
 // skips the sed is told, and one the guide's sed replaces.
 func TestTheADKImagePlaceholdersAreRefusedAndReplaced(t *testing.T) {
-	guide := string(readFile(t, "google-adk/README.md"))
+	guide := string(readFile(t, "google-adk/own-cluster.md"))
 	for file, placeholder := range map[string]string{
 		"agent.yaml": "AGENT_IMAGE", "bad-revision.yaml": "AGENT_IMAGE", "tool-server.yaml": "TOOL_IMAGE",
 	} {
@@ -67,12 +68,12 @@ func TestTheADKImagePlaceholdersAreRefusedAndReplaced(t *testing.T) {
 // The suite is the one the Agent gates on, and asks for no tool: a first
 // version has no tool route until it is published (#317).
 func TestTheADKSuiteNeedsNoTool(t *testing.T) {
-	a, s := decodeAgent(t, "google-adk/agent.yaml"), decodeSuite(t, "google-adk/suite.yaml")
+	s, a := decodeFolder(t, "google-adk")
 	if len(a.Spec.Gates) != 1 || a.Spec.Gates[0].EvalSuiteRef != s.Name {
 		t.Errorf("agent.yaml gates on %v, want only %q", a.Spec.Gates, s.Name)
 	}
 	if len(s.Spec.Dataset.Cases) == 0 {
-		t.Fatal("suite.yaml has no cases")
+		t.Fatal("the suite has no cases")
 	}
 	for _, c := range s.Spec.Dataset.Cases {
 		if strings.HasPrefix(c.Message, "use ") {
