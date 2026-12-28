@@ -140,7 +140,8 @@ const (
 		"reach at most the tools of the revision serving at the time, and none if none was"
 	ownToolNoticeText = ". A pass covers a revision's own tool policy only on the tool hosts that no " +
 		"serving revision used during its evals, and only if they started under a release that gives a " +
-		"candidate those hosts; it does not cover the first tool of an Agent that had served without any"
+		"candidate those hosts; it covers the first tool of an Agent that had served without any only if the " +
+		"operator had recorded that it had none before those evals started"
 )
 
 // compilesToolPolicy reports whether the operator compiles a tool policy for

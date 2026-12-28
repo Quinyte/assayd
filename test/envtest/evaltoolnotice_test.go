@@ -30,7 +30,8 @@ const (
 	// ownToolNotice is for a candidate with a host of its own, and for a pass.
 	ownToolNotice = "A pass covers a revision's own tool policy only on the tool hosts that no serving " +
 		"revision used during its evals, and only if they started under a release that gives a candidate those " +
-		"hosts; it does not cover the first tool of an Agent that had served without any"
+		"hosts; it covers the first tool of an Agent that had served without any only if the operator had " +
+		"recorded that it had none before those evals started"
 	noToolNotice = ""
 )
 
@@ -277,19 +278,24 @@ func TestTheEvalToolNoticeIsWithheldWhereTheServingRecordWasLost(t *testing.T) {
 	noticeIs(t, a, metav1.ConditionFalse, controller.ReasonEvalRunning, noToolNotice)
 }
 
-// Design 39 E10, a serving revision whose tools are not known: one that has none
-// records that nowhere, and one whose record is gone cannot be told from it.
-// Either counts as using every host, so design 36's sentence stays, also on a
-// candidate that adds a host.
-func TestTheEvalToolNoticeKeepsItsFirstFormWhereTheServingToolsAreNotKnown(t *testing.T) {
-	g := servedThenGated(t, "notice-first-tool", func(*assaydv1alpha1.Agent) {}, evalCase("a", "one", "nope", ""))
+// Design 39 E17. An Agent that served without tools is recorded as having none,
+// so its first tool has a host of its own, and the new sentence from its run on.
+func TestTheEvalToolNoticeOfAFirstTool(t *testing.T) {
+	g := servedThenGated(t, "notice-first-tool", noToolsAtAll, evalCase("a", "one", "nope", ""))
 	mustEdit(t, g.a, completeToolBinding)
 	dB := revision.MustDigest(liveAgent(t, g.a).Spec)
 	g.bringUp(t)
 	g.up(t, 3)
+	g.steady(t, metav1.ConditionFalse, controller.ReasonEvalRunning, ownToolNotice)
 	driveUntil(t, g, "the Failed verdict", verdictFor(dB, assaydv1alpha1.EvalVerdictFailed))
-	g.steady(t, metav1.ConditionFalse, controller.ReasonEvalFailed, evalToolNotice)
+	g.steady(t, metav1.ConditionFalse, controller.ReasonEvalFailed, ownToolNotice)
+}
 
+// Design 39 E10, a serving revision whose tools are not known: its record is
+// gone. It counts as using every host, so design 36's sentence stays, also on a
+// candidate that adds a host. A first tool in that place is in
+// evalfirsttool_test.go.
+func TestTheEvalToolNoticeKeepsItsFirstFormWhereTheServingToolsAreNotKnown(t *testing.T) {
 	u := servedThenGated(t, "notice-unread", completeToolBinding, evalCase("a", "one", "nope", ""))
 	loseIntent(t, u.a, u.active)
 	mustEdit(t, u.a, func(a *assaydv1alpha1.Agent) { a.Spec.Tools = append(a.Spec.Tools, ownBinding("open")) })

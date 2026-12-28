@@ -73,8 +73,11 @@ func (t toolReads) intentOf(ctx context.Context, agent *assaydv1alpha1.Agent, ru
 		return toolIntent{}, &unreadIntent{err: errAgentChanged, message: errAgentChanged.Error()}
 	}
 	checksum := live.Status.ToolIntentChecksums[digest]
-	if checksum == "" {
+	switch checksum {
+	case "":
 		return toolIntent{}, &unreadIntent{message: "no verified tool intent checksum for " + whose}
+	case noTools:
+		return toolIntent{}, nil
 	}
 	rev := digest[:revision.HashLength]
 	name := ToolMaterialName(agent.Name, agent.Namespace, rev)
