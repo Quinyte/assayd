@@ -25,7 +25,7 @@ import (
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// Design 39, rows E1 to E3: a revision that waits at the gate is evaluated
+// Design 39, rows E1 to E3 and E12: a revision that waits at the gate is evaluated
 // under its own tool policy, on the pinned gateway with the installed operator.
 //
 // The case needs a tool, because the Agent answers it by calling echo_text
@@ -194,6 +194,58 @@ func (o *ownTools) firstAnswer(t *testing.T, ctx context.Context, credential str
 	t.Fatalf("%s never answered through the gateway; the last answer was %s", o.name, got)
 }
 
+// underCalls calls the Agent until its A2A route names another revision than
+// serving, which answers with marker. What it returns waits for that, and
+// requires every answer to have been the serving revision's.
+func (o *ownTools) underCalls(t *testing.T, ctx context.Context, serving assaydv1alpha1.AgentSpec, marker string) func() {
+	t.Helper()
+	calls := make(chan []ownAnswer, 1)
+	calling, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	go func() {
+		var got []ownAnswer
+		for calling.Err() == nil {
+			one := o.ask(t, calling, permittedKey)
+			route, err := getEmittedRoute(calling, t, o.name)
+			if err != nil {
+				continue
+			}
+			if route.GetLabels()[controller.LabelRevision] != revision.MustHash(serving) {
+				break
+			}
+			got = append(got, one)
+		}
+		calls <- got
+	}()
+	return func() {
+		t.Helper()
+		// A call with no answer at all is the probe's own trouble or the
+		// machine's, and is logged.
+		before, failed, unanswered := 0, 0, 0
+		for _, got := range <-calls {
+			if got.err != nil || got.code == 0 {
+				unanswered++
+				t.Logf("a call got no answer: %s", got)
+				continue
+			}
+			before++
+			if got.completed() && got.marker == marker {
+				continue
+			}
+			if failed++; failed <= 3 {
+				t.Errorf("call %d before the promotion was not answered by the serving revision: %s", before, got)
+			}
+		}
+		if failed > 0 {
+			t.Errorf("%d of %d calls before the promotion were not answered by the serving revision", failed, before)
+		}
+		t.Logf("%d calls answered by the serving revision before the promotion, %d with no answer", before-failed, unanswered)
+		if before < 20 {
+			t.Errorf("only %d calls before the promotion; the serving revision was not under calls", before)
+		}
+	}
+}
+
 // E1.
 func TestAFirstRevisionIsEvaluatedUnderItsOwnTools(t *testing.T) {
 	ctx := context.Background()
@@ -270,26 +322,7 @@ func TestAToolThatALaterRevisionAddsIsEvaluatedBeforeItServes(t *testing.T) {
 	o.firstAnswer(t, ctx, permittedKey)
 	serving := o.toolRoute(t, ctx, "")
 
-	// Callers of the serving revision, whose every answer needs its tool. They
-	// stop at the first answer after which the A2A route names another revision.
-	calls := make(chan []ownAnswer, 1)
-	calling, stop := context.WithCancel(ctx)
-	defer stop()
-	go func() {
-		var got []ownAnswer
-		for calling.Err() == nil {
-			one := o.ask(t, calling, permittedKey)
-			route, err := getEmittedRoute(calling, t, o.name)
-			if err != nil {
-				continue
-			}
-			if route.GetLabels()[controller.LabelRevision] != revision.MustHash(r1) {
-				break
-			}
-			got = append(got, one)
-		}
-		calls <- got
-	}()
+	unfailing := o.underCalls(t, ctx, r1, "one")
 
 	// The new revision asks at its new host, and no longer lists the tool on the
 	// host that the serving revision uses. That host has to keep the old list.
@@ -324,30 +357,61 @@ func TestAToolThatALaterRevisionAddsIsEvaluatedBeforeItServes(t *testing.T) {
 	}
 	o.routeUnchanged(t, ctx, filesPrefix, evaluating, "the new revision served")
 
-	// A call with no answer at all is the probe's own trouble or the machine's,
-	// and is logged.
-	before, failed, unanswered := 0, 0, 0
-	for _, got := range <-calls {
-		if got.err != nil || got.code == 0 {
-			unanswered++
-			t.Logf("a call got no answer: %s", got)
-			continue
+	unfailing()
+}
+
+// E12: the same for the first tool of a revision that serves without any. The
+// case and the callers get their answer from the serving revision with no tool,
+// and from the later ones only with it.
+func TestTheFirstToolOfAServingAgentIsEvaluatedBeforeItServes(t *testing.T) {
+	ctx := context.Background()
+	f := newToolBindings(t, ctx, "probe-own-first")
+	ensureRunNamespace(t, ctx)
+	ensureAPIKeys(t, ctx)
+	o := newOwnTools(t, ctx, f, "own-first")
+	a := o.agentWith("apikey", "one")
+	setEnv(&a.Spec, "ANSWER_TOOL", "")
+	setEnv(&a.Spec, "ANSWER_PREFIX", "tool echo_text: echo: ")
+	createAgent(t, ctx, a)
+	r1 := a.Spec
+	o.evaluated(t, ctx, r1, assaydv1alpha1.EvalVerdictPassed)
+	o.promoted(t, ctx, r1)
+	o.firstAnswer(t, ctx, permittedKey)
+	unfailing := o.underCalls(t, ctx, r1, "one")
+
+	r2 := editAgent(t, ctx, o.name, func(s *assaydv1alpha1.AgentSpec) {
+		s.Tools = []assaydv1alpha1.ToolBinding{listing(plainBinding(), "delete_everything")}
+		setEnv(s, "ANSWER_TOOL", "echo_text")
+		setEnv(s, "ANSWER_MARKER", "two")
+	})
+	o.held(t, ctx, "", "", "mcpserver", r2, revision.MustHash(r1), "delete_everything")
+	assertRouteNames(t, ctx, o.name, r1)
+
+	r3 := editAgent(t, ctx, o.name, func(s *assaydv1alpha1.AgentSpec) {
+		s.Tools[0].AllowedTools = []string{"echo_text"}
+		setEnv(s, "ANSWER_MARKER", "three")
+	})
+	waitForAgent(t, ctx, o.name, 5*time.Minute, "the evals of the right list begun", func(a *assaydv1alpha1.Agent) bool {
+		return a.Status.Eval != nil && a.Status.Eval.RevisionDigest == revision.MustDigest(r3)
+	})
+	evaluating := o.toolRoute(t, ctx, "")
+	o.evaluated(t, ctx, r3, assaydv1alpha1.EvalVerdictPassed)
+	o.waitServerLogged(t, ctx, "mcpserver", o.asked)
+	o.promoted(t, ctx, r3)
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		got := o.ask(t, ctx, permittedKey)
+		if got.marker == "three" {
+			if !got.completed() {
+				t.Errorf("the promoted revision's first answer did not come from its tool: %s", got)
+			}
+			break
 		}
-		before++
-		if got.completed() && got.marker == "one" {
-			continue
-		}
-		if failed++; failed <= 3 {
-			t.Errorf("call %d before the promotion was not answered by the serving revision's tool: %s", before, got)
+		if time.Now().After(deadline) {
+			t.Fatalf("the promoted revision never answered; the last answer was %s", got)
 		}
 	}
-	if failed > 0 {
-		t.Errorf("%d of %d calls before the promotion were not answered by the serving revision's tool", failed, before)
-	}
-	t.Logf("%d calls answered by the serving revision's tool before the promotion, %d with no answer", before-failed, unanswered)
-	if before < 20 {
-		t.Errorf("only %d calls before the promotion; the serving revision was not under calls", before)
-	}
+	o.routeUnchanged(t, ctx, "", evaluating, "the new revision served")
+	unfailing()
 }
 
 // E3.

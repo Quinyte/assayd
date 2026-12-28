@@ -1,6 +1,6 @@
 # Design 39: evaluate a revision under its own tool policy
 
-- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. **Built** ([#375](https://github.com/Quinyte/assayd/issues/375)), with decision 2 of A1. What the build settled, and where each row of §5 is measured, are in A2 (§10). **Amendment A1 (§9) was approved by the human on 2026-12-28 (ADR-0036 Amendment 11).** It had two critique rounds of its own, both REVISE, and the edits that answer the second had no independent review either. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
+- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. **Built** ([#375](https://github.com/Quinyte/assayd/issues/375)), with decision 2 of A1; decision 1 of A1 is built too ([#410](https://github.com/Quinyte/assayd/issues/410)). What the build settled, and where each row of §5 is measured, are in A2 (§10). **Amendment A1 (§9) was approved by the human on 2026-12-28 (ADR-0036 Amendment 11).** It had two critique rounds of its own, both REVISE, and the edits that answer the second had no independent review either. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-28 · **Issue**: [#375](https://github.com/Quinyte/assayd/issues/375)
 - **Track**: ADR-0036 item 2. Roadmap v0.10 D5 makes this a design only: no build is planned in v0.10.
 - **Stands on**: designs 30, 32, 35 and 36. It answers the questions that design 36 §4 left to a later attempt.
@@ -16,9 +16,10 @@ A candidate's evals never meet the tool policy it will get (design 36). An Agent
 **A tool host that the serving revision does not use carries the gated candidate's policy.** Today it carries nothing until the promotion. Each binding has its own host (design 35), so this covers:
 
 - every tool of an Agent's **first** revision, because nothing serves yet;
-- a binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already.
+- a binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already;
+- the **first tool** of an Agent that already serves without tools, if the operator has recorded that the serving revision has none (A1, §9).
 
-**It does not cover the first tool of an Agent that already serves without tools.** Such a revision records nothing about tools, and the operator cannot tell that from a lost record. Its candidate is evaluated without the tool, and the way out stays the one of today: publish that revision once without the gate. `GatesPassed` goes on saying that evals do not use a revision's own policy. Q4 has the build close this, with a design amendment first. A1 (§9) is that amendment. It is approved and not built.
+**Without that record, a first tool is not covered.** The operator cannot tell a revision without tools from a lost record. Its candidate is then evaluated without the tool. A1 says when the record is missing, and gives the way out. Publishing that revision once without the gate works too, untested. `GatesPassed` goes on saying there that evals do not use a revision's own policy.
 
 **It does not cover a changed list or Backend on a host that the serving revision uses.** That host has to go on serving. To have such a change evaluated:
 
@@ -99,7 +100,8 @@ The owner took all five as recommended.
 
 ## 8. What it does NOT do
 
-- A changed list or Backend on a host in use is still evaluated under the serving revision's policy, and an Agent's first tool after it has served without any is still evaluated without it.
+- A changed list or Backend on a host in use is still evaluated under the serving revision's policy.
+- An Agent's first tool after it has served without any is evaluated without it where the operator has not recorded that the serving revision has none (A1, §9).
 - If an object that is not the operator's has the A2A route's name, a first revision is evaluated without its tools, as today.
 - A pass proves only the tools that the suite's cases use.
 - "Reported current" is the Gateway controller's word, not proof that every proxy has it.
@@ -108,7 +110,7 @@ The owner took all five as recommended.
 
 ## 9. Amendment A1 (approved 2026-12-28): the first tool of an Agent that already serves without tools
 
-**Approved by the human on 2026-12-28 (ADR-0036 Amendment 11). Decision 2 is built, with §2 (#375), because it closes a gap in it. Decision 1 is not built yet** and comes after that (#410). Issue: [#410](https://github.com/Quinyte/assayd/issues/410). It goes on top of §2. Two critique rounds, both REVISE; the edits that answer the second had no independent review ([round 1](reviews/39-a1-critique-r1.md), [round 2](reviews/39-a1-critique-r2.md)).
+**Approved by the human on 2026-12-28 (ADR-0036 Amendment 11). Decision 2 is built, with §2 (#375), because it closes a gap in it. Decision 1 is built after it (#410).** Issue: [#410](https://github.com/Quinyte/assayd/issues/410). It goes on top of §2. Two critique rounds, both REVISE; the edits that answer the second had no independent review ([round 1](reviews/39-a1-critique-r1.md), [round 2](reviews/39-a1-critique-r2.md)).
 
 **Problem.** A revision without tools leaves no record about tools, and the operator cannot tell that from a lost record. So every host counts as used, and the Agent's first tool is evaluated without that tool. A wrong list passes and is promoted. A case that needs the tool cannot pass.
 
@@ -187,6 +189,11 @@ The rule of §2 is unchanged. The build adds one wait and one withdrawal, for a 
 | No gate | `TestAnUngatedRevisionGetsTheHostItAddsAtItsPromotion` (`test/envtest`) |
 | E8, E10 | `evalowntools_test.go` and `evaltoolnotice_test.go` (`test/envtest`) |
 | E9 | TEST 9 of `hack/upgrade-test.sh`, from v0.10.0. A revision that waited at the gate there also gets its own tools, passes and is promoted, on the Pod it waited with. Its cases use no tool |
-| E16, for a new `hostPrefix` | `TestAHostOfTheActiveRevisionIsNeverTheNextCandidates` (`test/envtest`). Its part on a first tool goes with decision 1 of A1 |
+| E12 | `TestTheFirstToolOfAServingAgentIsEvaluatedBeforeItServes` (`test/e2e`), with calls to the serving revision all the while; `TestTheFirstToolOfAServingAgentIsEvaluatedUnderItsOwnPolicy` (`test/envtest`) |
+| E13 | TEST 9 of `hack/upgrade-test.sh`, from v0.10.0: an Agent without tools gets `none` on the same revision and Pod, and its first tool then fails with the wrong list and passes with the right one. The calls all the while are E12's |
+| E14 | `TestAFirstToolGetsNoHostWhereTheServingToolsAreNotRecorded` (`test/envtest`) |
+| E15 | `TestARevisionWithoutToolsIsRememberedWhileItCanBeRolledBackTo` (`test/envtest`) |
+| E16 | `TestAHostOfTheActiveRevisionIsNeverTheNextCandidates` (`test/envtest`) |
+| E17 | `TestTheEvalToolNoticeOfAFirstTool`, and the test of E14 where nothing is recorded (`test/envtest`) |
 
 Not measured: more than one replica of the proxy.

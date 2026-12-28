@@ -212,6 +212,12 @@ func truncateName(name string, maxLen int) string {
 	return name
 }
 
+// noTools is what status.toolIntentChecksums holds for a revision whose spec
+// lists no tools (design 39 A1). The digest that it is kept under covers
+// spec.tools, so no ConfigMap goes with it. It is not said of a revision with
+// a binding that cannot be compiled, which has no record.
+const noTools = "none"
+
 // snapshotToolIntent records the desired revision's tool intent on the mint
 // path, including when its workload is not available or its Backend is not
 // approved. A pin only selects retained material; it never runs this path. It
@@ -220,6 +226,9 @@ func truncateName(name string, maxLen int) string {
 func (r *AgentReconciler) snapshotToolIntent(ctx context.Context, agent *assaydv1alpha1.Agent,
 	runNS, rev, digest string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) bool {
 	checksum := toolIntentChecksum(agent.Spec.Tools)
+	if len(agent.Spec.Tools) == 0 {
+		checksum = noTools
+	}
 	if checksum == "" {
 		return true
 	}
@@ -228,10 +237,12 @@ func (r *AgentReconciler) snapshotToolIntent(ctx context.Context, agent *assaydv
 			fmt.Sprintf("recorded tool intent checksum does not match revision %s", rev))
 		return true
 	}
-	if _, err := r.ensureToolMaterial(ctx, agent, runNS, rev, digest, agent.Spec.Tools); err != nil {
-		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
-			fmt.Sprintf("cannot record tool intent for revision %s: %s", rev, toolIntentFault(ctx, err, ToolMaterialName(agent.Name, agent.Namespace, rev))))
-		return false
+	if checksum != noTools {
+		if _, err := r.ensureToolMaterial(ctx, agent, runNS, rev, digest, agent.Spec.Tools); err != nil {
+			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
+				fmt.Sprintf("cannot record tool intent for revision %s: %s", rev, toolIntentFault(ctx, err, ToolMaterialName(agent.Name, agent.Namespace, rev))))
+			return false
+		}
 	}
 	if status.ToolIntentChecksums == nil {
 		status.ToolIntentChecksums = make(map[string]string)
