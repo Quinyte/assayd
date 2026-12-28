@@ -51,7 +51,7 @@ type mcpBuildInput struct {
 var mcpInputs = [...]mcpBuildInput{
 	{"go.mod", "sha256:28f4155f868123214f2134f9a8259f4950d2e6b90dec5b29206db359b14b6f96"},
 	{"go.sum", "sha256:12cc09f226ed59076b44a5e358fe586c67642fc4152ddc29e6c939445b2d4505"},
-	{mcpDockerfile, "sha256:ea13992c111702996ca9d5124cd9dd2d00b65251fc08d68f166d431448b767b8"},
+	{mcpDockerfile, "sha256:f5199627aa488a8330b0d917915b94b0cc9c8defebb67c841c3f7b93a292d2ca"},
 	{"test/mcpserver/main.go", "sha256:cc46b1b048b0fd5beb75c28370057a14f18b6217837d5def3dbd816f83f4a798"},
 }
 
