@@ -50,7 +50,9 @@ func TestTheGoogleADKExampleIsGatedPublishedAndHeldToItsTools(t *testing.T) {
 	applyADKToolServer(t, ctx, gwNS, mcpImg)
 
 	var suite assaydv1alpha1.EvalSuite
-	adkManifest(t, "suite.yaml", "", "", &suite)
+	var a, bad assaydv1alpha1.Agent
+	adkManifests(t, "agent.yaml", "AGENT_IMAGE", adkImg, &suite, &a)
+	adkManifests(t, "bad-revision.yaml", "AGENT_IMAGE", adkImg, &bad)
 	suite.Namespace = "assayd-e2e"
 	_ = k8s.Delete(ctx, suite.DeepCopy())
 	if r := waitGone(t, ctx, client.ObjectKeyFromObject(&suite), time.Minute, func() client.Object { return &assaydv1alpha1.EvalSuite{} }); !r.gone {
@@ -61,9 +63,6 @@ func TestTheGoogleADKExampleIsGatedPublishedAndHeldToItsTools(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), suite.DeepCopy()) })
 
-	var a, bad assaydv1alpha1.Agent
-	adkManifest(t, "agent.yaml", "AGENT_IMAGE", adkImg, &a)
-	adkManifest(t, "bad-revision.yaml", "AGENT_IMAGE", adkImg, &bad)
 	a.Namespace = "assayd-e2e"
 	createAgent(t, ctx, &a)
 
@@ -120,12 +119,18 @@ func TestTheGoogleADKExampleIsGatedPublishedAndHeldToItsTools(t *testing.T) {
 	}
 }
 
-// adkManifest decodes one of the example's manifests, strictly, with its image
-// placeholder filled in as the guide fills it in.
-func adkManifest(t *testing.T, file, placeholder, image string, into any) {
+// adkManifests decodes the objects in one of the example's files, strictly, with
+// the image placeholder filled in as the guide fills it in.
+func adkManifests(t *testing.T, file, placeholder, image string, into ...client.Object) {
 	t.Helper()
-	if err := yaml.UnmarshalStrict(adkFile(t, file, placeholder, image), into); err != nil {
-		t.Fatalf("decode %s: %v", file, err)
+	docs := bytes.Split(adkFile(t, file, placeholder, image), []byte("\n---\n"))
+	if len(docs) != len(into) {
+		t.Fatalf("%s has %d documents, want %d", file, len(docs), len(into))
+	}
+	for i := range into {
+		if err := yaml.UnmarshalStrict(docs[i], into[i]); err != nil {
+			t.Fatalf("decode %s: %v", file, err)
+		}
 	}
 }
 
@@ -134,9 +139,6 @@ func adkFile(t *testing.T, file, placeholder, image string) []byte {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "google-adk", file))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if placeholder == "" {
-		return raw
 	}
 	line := []byte("image: " + placeholder + "\n")
 	if n := bytes.Count(raw, line); n != 1 {
@@ -149,16 +151,10 @@ func adkFile(t *testing.T, file, placeholder, image string) []byte {
 // points, and waits for it.
 func applyADKToolServer(t *testing.T, ctx context.Context, gwNS, image string) {
 	t.Helper()
-	docs := bytes.Split(adkFile(t, "tool-server.yaml", "TOOL_IMAGE", image), []byte("\n---\n"))
-	if len(docs) != 2 {
-		t.Fatalf("tool-server.yaml has %d documents, want a Deployment and a Service", len(docs))
-	}
 	var d appsv1.Deployment
 	var svc corev1.Service
-	for i, into := range []client.Object{&d, &svc} {
-		if err := yaml.UnmarshalStrict(docs[i], into); err != nil {
-			t.Fatalf("decode tool-server.yaml: %v", err)
-		}
+	adkManifests(t, "tool-server.yaml", "TOOL_IMAGE", image, &d, &svc)
+	for _, into := range []client.Object{&d, &svc} {
 		into.SetNamespace(gwNS)
 		_ = k8s.Delete(ctx, into.DeepCopyObject().(client.Object))
 		if err := k8s.Create(ctx, into); err != nil {

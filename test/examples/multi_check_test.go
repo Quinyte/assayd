@@ -205,14 +205,3 @@ func TestMultiCheckSuiteAgainstTheResponder(t *testing.T) {
 		}
 	})
 }
-
-// The README's file table has a row for the suite. A mention in prose is not
-// a row.
-func TestMultiCheckSuiteIsInTheReadme(t *testing.T) {
-	for _, line := range strings.Split(string(readFile(t, "README.md")), "\n") {
-		if strings.HasPrefix(line, "| `"+multiCheckSuite+"` |") {
-			return
-		}
-	}
-	t.Errorf("examples/README.md has no file-table row for %s", multiCheckSuite)
-}

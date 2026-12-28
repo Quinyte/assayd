@@ -490,12 +490,17 @@ echo "==> installing the chart with quickstart values"
 # 1. It's specific to kind (other distros may have different admin groups)
 # 2. The quickstart values file is meant to be reusable across distros
 # 3. We're explicitly documenting the kind behavior here in the script
+#
+# backendWriters names the same administrator by user name, so that
+# examples/google-adk/tool-server.sh can approve a tool server. docs/install.md
+# asks for one user there, and never a kubeadm: group.
 helm upgrade --install assayd charts/assayd \
   -f charts/assayd/values-quickstart.yaml \
   --set operator.image.repository=assayd-operator \
   --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.image.pullPolicy=Never \
   --set "admission.apiKeyWriters.groups={kubeadm:cluster-admins}" \
+  --set "admission.backendWriters.users={kubernetes-admin}" \
   --wait --timeout 5m
 
 # Wait for the Gateway to be programmed and its data plane up.
@@ -684,7 +689,9 @@ echo "QUICKSTART COMPLETE in ${MINUTES}m${SECONDS_REM}s"
 echo "============================================================"
 echo ""
 echo "The echo agent is running and answers through the gateway."
-echo "A bad revision was applied and held by its failing eval."
+echo "It was then given a bad version, which got its question wrong. assayd held"
+echo "that version back, so echo reads Held. That is meant to happen: the good"
+echo "version still answers every caller. examples/echo.md shows how to look at it."
 echo ""
 echo "Next, run an agent of your own. This one is a small Python file you can change:"
 echo "  ./examples/try.sh examples/my-agent"
