@@ -1,10 +1,10 @@
 # Design 39: evaluate a revision under its own tool policy
 
-- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. Nothing here is built. The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
+- **Status**: **The first slice was approved by the human on 2026-12-28 (ADR-0036 Amendment 9)**, to be built first in the release after v0.10. The first slice is the whole of this document as merged with that amendment. Two critique rounds, both REVISE; the edits that answer the second had no independent review. **Built** ([#375](https://github.com/Quinyte/assayd/issues/375)), with decision 2 of A1. What the build settled, and where each row of §5 is measured, are in A2 (§10). The human's approvals, by design and part, are listed in `docs/designs/README.md`. Reviews: [round 1](reviews/39-critique-r1.md), [round 2](reviews/39-critique-r2.md).
 - **Phase**: P1 · **Size**: S · **Date**: 2026-12-28 · **Issue**: [#375](https://github.com/Quinyte/assayd/issues/375)
 - **Track**: ADR-0036 item 2. Roadmap v0.10 D5 makes this a design only: no build is planned in v0.10.
 - **Stands on**: designs 30, 32, 35 and 36. It answers the questions that design 36 §4 left to a later attempt.
-- **Amends, once built**: design 30's serving revision selection (tools while no A2A route is published), design 35 §4 (a host answers 404 until its revision is promoted; what `ToolPolicyApplied` means) and design 36's notice.
+- **Amends**: design 30's serving revision selection (tools while no A2A route is published), design 35 §4 (a host answers 404 until its revision is promoted; what `ToolPolicyApplied` means) and design 36's notice.
 - **Charter**: slow plane only. No pod, primitive, dependency or API field.
 
 ## 1. Problem
@@ -105,3 +105,34 @@ The owner took all five as recommended.
 - "Reported current" is the Gateway controller's word, not proof that every proxy has it.
 - An Agent whose A2A auth does not compile still gets no tools at a later promotion for a binding that it had before, or after its tools were withdrawn for any reason.
 - An agent that connects to its tools only once, when it starts, may start before its host is up, as today.
+
+## 10. Amendment A2 (2026-12-28, from the build of #375, uncritiqued): what the build settled
+
+No rule changes. The words of §2 that the code had to settle:
+
+- **"The gated candidate"** is `status.candidateRevision` in a pass that enforces the Agent's gate. A pinned revision that is not available yet is recorded there too, and then gets the hosts that the serving revision does not use. While a pin is refused, the candidate before it keeps its hosts.
+- **"The tools it already has"** are the bindings whose publication record names `status.activeRevision`.
+- **A binding that no rule gives to anyone** is withdrawn, or not published, as before. Without a gate, a revision's own hosts still come up at its promotion.
+- **Every promotion still withdraws and publishes again each host that both revisions use** (design 35 §4). The candidate's own hosts already carry its policy, so they do not change.
+
+**Three things that the page did not say, or said too shortly:**
+
+- **A lost status write at the first promotion can take the host away for some passes**, as a refused write to the A2A route can (§3). With an API key, the A2A route's object is then there beside an empty `status.activeRevision`, which §2 reads as a lost status. The host comes back once the promotion is recorded.
+- **"The Backend is not approved" in E4 means never approved, or found to be so by the Agent controller.** Approval lost after that pass is the case of §3 where a case can be sent.
+- **On the pass that promotes, `ToolPolicyApplied` still calls the revision a candidate.** The next pass corrects it.
+
+**An edit that lands while a pass runs no longer takes the serving revision's tools away.** Each decision on a tool host reads the live Agent. Before this build, a pass that held an older copy than the live one read that as "no tools" and withdrew the serving revision's host until the next pass. E2 found it on a real cluster: calls to the serving revision failed for about half a second when the new binding was added. Such a pass now leaves every tool host as it is. A read that fails for another reason, such as an API error, still withdraws, as before.
+
+**Where each row is measured.** Each rule named as a falsifier was taken out, and the test failed:
+
+| Row | Where |
+|---|---|
+| E1 | `TestAFirstRevisionIsEvaluatedUnderItsOwnTools` (`test/e2e`). An Agent with `auth: oauth`, whose A2A address never opens, is what catches both falsifiers there: with the other two auth types the address can open before another pass runs. `TestAFirstRevisionIsEvaluatedUnderItsOwnToolPolicy` (`test/envtest`) has that pass |
+| E2 | `TestAToolThatALaterRevisionAddsIsEvaluatedBeforeItServes` (`test/e2e`), with calls to the serving revision all the while; `TestALaterRevisionIsEvaluatedAtTheHostsItAdds` and `TestAnEditDuringAPassLeavesTheServingToolsUp` (`test/envtest`) |
+| E3 | `TestAFirstRevisionIsEvaluatedUnderItsOwnCallerCheck` (`test/e2e`), `TestACandidatesOwnHostChecksItsCaller` (`test/envtest`) |
+| E4 to E7, E11 | `evalowntools_test.go` (`test/envtest`), each test naming its row |
+| E8, E10 | `evalowntools_test.go` and `evaltoolnotice_test.go` (`test/envtest`) |
+| E9 | TEST 9 of `hack/upgrade-test.sh`, from v0.10.0. A revision that waited at the gate there also gets its own tools, passes and is promoted, on the Pod it waited with. Its cases use no tool |
+| E16, for a new `hostPrefix` | `TestAHostOfTheActiveRevisionIsNeverTheNextCandidates` (`test/envtest`). Its part on a first tool goes with decision 1 of A1 |
+
+Not measured: more than one replica of the proxy.

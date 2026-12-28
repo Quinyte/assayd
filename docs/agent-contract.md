@@ -117,7 +117,8 @@ Each binding in `spec.tools` has its own host, and behind it its own MCP server,
 
 - **Open one MCP connection per binding.** The endpoint is the same for all, `<ASSAYD_GATEWAY_URL>/mcp`; only the `Host` header picks the server. Tool lists are not merged. An agent written for one tool host needs a change to use a second.
 - **Send each token only to its own host.** The gateway answers `401` to another binding's token where the host checks callers. Where it does not, the gateway passes the token on, and that MCP server could use it on the first binding until it expires.
-- **A binding that the serving revision does not have is not served.** A gated candidate that adds one finds its host answering `404` during its evals. If a revision changes which server a host stands for, its calls during the gate still reach the old one, so add a binding rather than repoint one.
+- **A host that the serving revision does not use carries a gated candidate's own policy, from before its evals** ([design 39](designs/39-evals-under-own-tool-policy.md)). Without a gate it answers `404` until the revision that adds it is promoted. If a revision changes which server a host in use stands for, its calls during the gate still reach the old one, so add a binding with a new `hostPrefix` rather than repoint one.
+- **Your agent may start before its tool host is up.** Its evals wait for the host, but its Pod does not. Connect when a task needs the tool, or try again, rather than once at start.
 - **Two bindings may name one MCP server.** The Agent then has both allowlists, each with its own rate limit.
 
 [Several tool servers for one Agent](install.md#several-tool-servers-for-one-agent) has the administrator's side.
@@ -127,7 +128,8 @@ Each binding in `spec.tools` has its own host, and behind it its own MCP server,
 - **Q1 (per-Agent, not caller isolation):** the policy is per Agent and binding, not per caller. Unless the binding sets `callerAuth`, any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
 - **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly ([#296](https://github.com/Quinyte/assayd/issues/296); an administrator can write a policy by hand, see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd)). The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
-- **Evals do not use a revision's own tool policy** ([design 36](designs/36-evals-under-candidate-tool-policy.md)): through the tool route they reach at most the tools of the revision serving at the time. While no revision serves yet there are none, because no tool route exists until one is published. `GatesPassed` says so. See [Evals and tools](install.md#evals-and-tools).
+- **Evals use a revision's own tool policy only on the hosts that the serving revision does not use** ([design 39](designs/39-evals-under-own-tool-policy.md)): every tool of an Agent's first revision, and a binding that a later one adds under a new `hostPrefix`. On a host in use they reach the serving revision's tools, so a changed list there is tested with the old one. The first tool of an Agent that has served without any is not there during the evals at all. `GatesPassed` states the limit. See [Evals and tools](install.md#evals-and-tools).
+- **A revision that has not passed its gate can call its own tools for real** on those hosts, and one that failed keeps them until another replaces it.
 - **Publication is verified at the control plane:** `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
 
 ### When the Agent must prove who it is (design 32)
@@ -137,7 +139,7 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 - **Read the file for each request.** A value read once stops working within the hour.
 - **Do not log the token, and send it only to `ASSAYD_GATEWAY_URL`.** The tools listener is plain HTTP. Whoever copies the token can call this Agent's tools until it expires, up to an hour plus 60 seconds, even after the Pod is gone.
 - **The gateway uses `Authorization` for this check**, so your agent cannot send its own `Authorization` header to the MCP server.
-- **The eval gate does not catch a missing token.** A candidate's evals run under the serving revision's policy, or with no tool route at all where none serves. An agent that never sends its token can pass them, be promoted, and then have no tools.
+- **The eval gate catches a missing token only at a host that the serving revision does not use**, which is every host of a first revision, and only if a case needs the tool. Where the serving revision uses the host, the evals run under its policy. So an agent that never sends its token can pass them, be promoted, and then have no tools, if the revision before it had no such check.
 - **The Pod runs as its own ServiceAccount**, not `default`. Image pull secrets attached to `default` stop applying.
 
 [Checking who calls a tool](install.md#checking-who-calls-a-tool) has the administrator's side and the rest of the limits.

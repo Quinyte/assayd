@@ -340,8 +340,15 @@ func (r *AgentReconciler) currentServingRoute(
 func (r *AgentReconciler) liveServingRoute(
 	ctx context.Context, agent *assaydv1alpha1.Agent, runNS, name string,
 ) (*gatewayv1.HTTPRoute, error) {
+	return readServingRoute(ctx, r.reader(), agent, runNS, name)
+}
+
+// readServingRoute is liveServingRoute through the given reader.
+func readServingRoute(
+	ctx context.Context, reader client.Reader, agent *assaydv1alpha1.Agent, runNS, name string,
+) (*gatewayv1.HTTPRoute, error) {
 	var rt gatewayv1.HTTPRoute
-	switch err := r.reader().Get(ctx, client.ObjectKey{Namespace: runNS, Name: name}, &rt); {
+	switch err := reader.Get(ctx, client.ObjectKey{Namespace: runNS, Name: name}, &rt); {
 	case apierrors.IsNotFound(err):
 		return nil, nil
 	case err != nil:

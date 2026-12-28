@@ -42,6 +42,7 @@ const (
 	ReasonEvalAwaitingCard           = "EvalAwaitingCard"
 	ReasonEvalBindingUnsupported     = "EvalBindingUnsupported"
 	ReasonEvalWaitingForAuth         = "EvalWaitingForAuth"
+	ReasonEvalWaitingForTools        = "EvalWaitingForTools"
 	ReasonEvalCandidateUnaddressable = "EvalCandidateUnaddressable"
 	ReasonEvalPairAlreadyFailed      = "EvalPairAlreadyFailed"
 	ReasonEvalFailed                 = "EvalFailed"
@@ -129,53 +130,64 @@ func (d gateDecision) report(c *conditionSet) {
 	c.set(assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, d.reason, message)
 }
 
-// Design 36 §2's two sentences, each with the full stop that ends the message
-// it follows.
+// What GatesPassed adds about tools, each with the full stop that ends the
+// message it follows. evalToolNoticeText is design 36 §2's, for a candidate
+// whose evals reach the serving revision's tools at most. ownToolNoticeText is
+// design 39 §2's. It states the rule's limits and not what one past run
+// reached, because nothing records that.
 const (
 	evalToolNoticeText = ". Evals do not use a revision's own tool policy; through the tool route they " +
 		"reach at most the tools of the revision serving at the time, and none if none was"
-	firstRevisionToolNoticeText = ". No revision is serving, so this one has no tool route during its " +
-		"evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate"
+	ownToolNoticeText = ". A pass covers a revision's own tool policy only on the tool hosts that no " +
+		"serving revision used during its evals, and only if they started under a release that gives a " +
+		"candidate those hosts; it does not cover the first tool of an Agent that had served without any"
 )
 
-// evalToolNotice is what GatesPassed adds about tools, or "" where the
-// operator compiles no tool policy for this spec: the gateway is off, or no
-// binding is complete (design 36 §2). It is computed from the
-// spec, the gateway setting, status.activeRevision and, where that is empty,
-// the serving route, so it reads the same on every later pass and after a
-// restart. It says nothing of what one past run reached, because nothing
-// records that.
-//
-// The serving route is first written after a promotion, so an empty
-// status.activeRevision beside one means that the status was lost or not yet
-// written, not that this is a first revision. An earlier revision may still
-// serve with its tools, and the way out could put an unevaluated revision in
-// its place. Nothing is said then, nor where the route cannot be read. The way
-// out is also left off where the serving route's own inputs do not compile:
-// removing the gate would activate the revision and publish no route, so it
-// would skip the evaluation and still give no tools (design 36 A1).
-func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alpha1.Agent,
-	activeRevision string) string {
-	complete := slices.ContainsFunc(agent.Spec.Tools, func(binding assaydv1alpha1.ToolBinding) bool {
+// compilesToolPolicy reports whether the operator compiles a tool policy for
+// this spec: the gateway is on and a binding is complete.
+func (r *AgentReconciler) compilesToolPolicy(agent *assaydv1alpha1.Agent) bool {
+	return r.Gateway.Enabled && slices.ContainsFunc(agent.Spec.Tools, func(binding assaydv1alpha1.ToolBinding) bool {
 		return toolBindingComplete(&binding)
 	})
-	if !r.Gateway.Enabled || !complete {
+}
+
+// evalToolNotice is what GatesPassed adds about tools for a held candidate, or
+// "" where the operator compiles no tool policy for this spec. It is decided
+// from the spec and from which revision serves, as the tool hosts are
+// (hostPolicy), so it reads the same on every later pass and after a restart.
+//
+// Nothing is said where neither sentence is known to hold: a read failed, or
+// status names no active revision and yet some object has the A2A route's name
+// and its tools cannot be read. An earlier revision may still serve then
+// (design 36 A1).
+func (r *AgentReconciler) evalToolNotice(ctx context.Context, agent *assaydv1alpha1.Agent,
+	status *assaydv1alpha1.AgentStatus) string {
+	if !r.compilesToolPolicy(agent) {
 		return ""
 	}
-	if activeRevision != "" {
-		return evalToolNoticeText
-	}
-	// As in gateFor, "-serving" leaves room for every admitted name.
-	name, _ := compiler.ServingRouteName(agent.Name)
-	runNS := RunNamespaceName(agent.Namespace)
-	route, err := r.currentServingRoute(ctx, agent, runNS, name)
-	if err != nil || route != nil {
+	s := r.toolReads().serving(ctx, agent, RunNamespaceName(agent.Namespace), status)
+	own := slices.ContainsFunc(agent.Spec.Tools, func(binding assaydv1alpha1.ToolBinding) bool {
+		return toolBindingComplete(&binding) && !s.uses(binding.HostPrefix)
+	})
+	switch {
+	case s.failed() != nil:
+		return ""
+	case own:
+		return ownToolNoticeText
+	case s.unread != nil && status.ActiveRevision == "":
 		return ""
 	}
-	if !desiredAuth(agent, runNS).compiles() {
-		return evalToolNoticeText
+	return evalToolNoticeText
+}
+
+// passedToolNotice is what a pass adds about tools once its revision serves.
+// Which hosts were its own during the evals is not recorded, so it states the
+// rule, which is true of every pass.
+func (r *AgentReconciler) passedToolNotice(agent *assaydv1alpha1.Agent) string {
+	if !r.compilesToolPolicy(agent) {
+		return ""
 	}
-	return evalToolNoticeText + firstRevisionToolNoticeText
+	return ownToolNoticeText
 }
 
 // gateInput is everything decideGate reads, gathered by the reconciler.
@@ -256,9 +268,10 @@ type gateInput struct {
 //  8. status.eval.blocked, applied only while status.eval.blockedFor matches
 //     the current pair and the current Lock's deadline (A12): a refusal
 //     written while an exempt Lock stood stops applying the moment it ends.
-//     Its reason is one of four: EvalCandidateUnaddressable, a run-start
-//     refusal (EvalBindingUnsupported or EvalAwaitingCard), or clause 5's
-//     hold (EvalWaitingForAuth).
+//     Its reason is one of five: EvalCandidateUnaddressable, a run-start
+//     refusal (EvalBindingUnsupported or EvalAwaitingCard), clause 5's hold
+//     (EvalWaitingForAuth), or the wait for the candidate's own tool hosts
+//     (EvalWaitingForTools, design 39).
 //
 // In the exempt state — a J2 or K2 Lock that meets clauses 1 to 4 — §1.1's
 // "What the gate branch derives in the exempt state":
@@ -273,8 +286,8 @@ type gateInput struct {
 //  7. blockedFor does not match: EvalWaitingForAuth, saying the eval
 //     controller has not yet evaluated clause 5 for this Lock.
 //  8. blocked set: its reason, with blocked.message — clause 5's hold
-//     (EvalWaitingForAuth), EvalCandidateUnaddressable, or a run-start
-//     refusal.
+//     (EvalWaitingForAuth), EvalWaitingForTools, EvalCandidateUnaddressable,
+//     or a run-start refusal.
 //
 // So both arms answer a failed pair at 4, and differ only in the exempt
 // state's not-yet-evaluated row and the other's transaction row.
@@ -407,6 +420,8 @@ func decideGate(in gateInput) gateDecision {
 			d = gateDecision{reason: ReasonEvalAwaitingCard, readyReason: reasonAwaitingGates}
 		case ReasonEvalWaitingForAuth:
 			d = gateDecision{reason: ReasonEvalWaitingForAuth, readyReason: reasonAwaitingGates}
+		case ReasonEvalWaitingForTools:
+			d = gateDecision{reason: ReasonEvalWaitingForTools, readyReason: reasonAwaitingGates}
 		}
 		if d.reason != "" {
 			d.message = fmt.Sprintf("the eval controller recorded for %s that no case can be sent: %s",
@@ -436,6 +451,10 @@ func noVerdictRows(in gateInput, pair string) gateDecision {
 			when = "once it is available again and the clause-5 hold " +
 				"the eval controller recorded for this Lock before it went away has cleared, which it " +
 				"re-reads then"
+		case matched && e.Blocked.Reason == ReasonEvalWaitingForTools:
+			when = fmt.Sprintf("only once it is available again and its own tool hosts are up, which the "+
+				"eval controller recorded that they were not, and reads again then (%s: %s)",
+				e.Blocked.Reason, e.Blocked.Message)
 		case matched && e.Blocked.Reason == ReasonEvalCandidateUnaddressable:
 			// The address is derived again on the first pass after the
 			// candidate is available, before anything is claimed.

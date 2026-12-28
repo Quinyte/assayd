@@ -27,8 +27,6 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
-	"github.com/Quinyte/assayd/internal/compiler"
-	"github.com/Quinyte/assayd/internal/revision"
 )
 
 // Design 30: tool policy emission, lifecycle and teardown.
@@ -588,62 +586,6 @@ func toolWithdrawalConfirmed(route *gatewayv1.HTTPRoute) bool {
 	return CheckToolRouteStatus(route, GatewayConfig{Namespace: route.Namespace, Name: string(parent.Name)}) == ToolRouteConverged
 }
 
-// committedToolIntent binds immutable tool material to the revision named by
-// the live serving route. A pending rollout or a rollback pin can make the
-// Agent spec describe a different revision; neither is evidence of routing.
-func (r *AgentReconciler) committedToolIntent(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string) (
-	bindings []assaydv1alpha1.ToolBinding, digest, materialName, reason, message string,
-) {
-	name, err := compiler.ServingRouteName(agent.Name)
-	if err != nil {
-		return nil, "", "", ReasonToolPolicyUnverifiable, err.Error()
-	}
-	route, err := r.liveServingRoute(ctx, agent, runNS, name)
-	if err != nil {
-		return nil, "", "", ReasonToolPolicyUnverifiable, err.Error()
-	}
-	if route == nil || !route.DeletionTimestamp.IsZero() || !routePublished(route) {
-		return nil, "", "", ReasonToolPolicyPending, "waiting for a committed A2A serving route"
-	}
-	digest = route.Annotations[RevisionDigestAnnotation]
-	rev := route.Labels[LabelRevision]
-	decoded, err := hex.DecodeString(digest)
-	if err != nil || len(decoded) != sha256.Size || len(route.Spec.Rules) != 1 ||
-		len(route.Spec.Rules[0].BackendRefs) != 1 || rev != digest[:revision.HashLength] {
-		return nil, "", "", ReasonToolPolicyUnverifiable, "cannot identify a single committed A2A revision"
-	}
-	ref := route.Spec.Rules[0].BackendRefs[0]
-	if string(ref.Name) != WorkloadName(agent.Name, rev) || (ref.Group != nil && *ref.Group != "") ||
-		(ref.Kind != nil && *ref.Kind != "Service") || (ref.Namespace != nil && string(*ref.Namespace) != runNS) {
-		return nil, "", "", ReasonToolPolicyUnverifiable, "A2A route backend does not match its recorded revision"
-	}
-	var live assaydv1alpha1.Agent
-	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(agent), &live); err != nil {
-		return nil, "", "", ReasonToolPolicyUnverifiable, fmt.Sprintf("cannot read the live Agent tool intent: %v", err)
-	}
-	checksum := live.Status.ToolIntentChecksums[digest]
-	if live.UID != agent.UID || live.Generation != agent.Generation || checksum == "" {
-		return nil, "", "", ReasonToolPolicyUnverifiable, "no verified tool intent checksum for the committed A2A revision"
-	}
-	materialName = ToolMaterialName(agent.Name, agent.Namespace, rev)
-	var cm corev1.ConfigMap
-	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: runNS, Name: materialName}, &cm); err != nil {
-		return nil, "", "", ReasonToolPolicyUnverifiable, fmt.Sprintf("cannot read committed tool intent: %v", err)
-	}
-	data := []byte(cm.Data["intent.json"])
-	if !cm.DeletionTimestamp.IsZero() || cm.Immutable == nil || !*cm.Immutable ||
-		cm.Labels[MaterialAgentUIDLabel] != string(agent.UID) || cm.Labels[MaterialRevisionLabel] != rev ||
-		cm.Labels[ToolMaterialLabel] != "true" || cm.Annotations[MaterialDigestAnnotation] != digest ||
-		cm.Annotations["assayd.dev/intent-checksum"] != checksum || fmt.Sprintf("%x", sha256.Sum256(data)) != checksum {
-		return nil, "", "", ReasonToolPolicyUnverifiable, "committed tool intent does not match its revision checksum or provenance"
-	}
-	bindings, err = decodeToolIntent(data)
-	if err != nil {
-		return nil, "", "", ReasonToolPolicyUnverifiable, "cannot decode committed tool intent"
-	}
-	return bindings, digest, materialName, "", ""
-}
-
 // reconcileTool is Hook B for one binding (toolPass calls it for each): runs right after ensureRunNamespace succeeds.
 // It stages the route PREPARED (no backendRefs), writes the policy, and adds
 // backendRefs ONLY when BOTH status tuples pass AND attestation is effective
@@ -652,7 +594,7 @@ func (r *AgentReconciler) committedToolIntent(ctx context.Context, agent *assayd
 // Design 30 A1.1: a tool-policy problem never changes Ready, Degraded, or A2A
 // serving. A tool-only retry or error is handled independently by Reconcile.
 func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alpha1.Agent, hostPrefix string,
-	runNS string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (needsRequeue bool, err error) {
+	runNS string, gated bool, status *assaydv1alpha1.AgentStatus, conds *conditionSet) (needsRequeue bool, err error) {
 
 	logger := log.FromContext(ctx).WithName("tool-policy")
 
@@ -700,25 +642,25 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 		return false, nil
 	}
 
-	committed, servingDigest, materialName, reason, message := r.committedToolIntent(ctx, agent, runNS)
+	host := r.toolReads().hostPolicy(ctx, agent, runNS, status, hostPrefix, gated)
+	committed, servingDigest, materialName := host.intent.bindings, host.intent.digest, host.intent.materialName
 	binding = toolBindingFor(committed, hostPrefix)
+	if host.stale {
+		// Withdrawing here would take the serving revision's tools away for a
+		// moment at any edit that lands while a pass runs.
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, host.reason, host.message)
+		return true, nil
+	}
 	if binding == nil {
 		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, toolRecord(status, hostPrefix))
 		if err != nil {
 			return false, err
 		}
-		if committed != nil {
-			reason, message = ReasonToolPolicyPending,
-				"the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted"
-			if !withdrawn {
-				message = "the serving revision does not have this binding; waiting for the Gateway to report withdrawal of its tool publication"
-			}
+		message := host.message
+		if host.absent && !withdrawn {
+			message = "the serving revision does not have this binding; waiting for the Gateway to report withdrawal of its tool publication"
 		}
-		if reason == ReasonToolPolicyPending {
-			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyPending, message)
-		} else {
-			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable, message)
-		}
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, host.reason, message)
 		return false, nil
 	}
 
@@ -1037,6 +979,10 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 		if hasBackend {
 			msg := fmt.Sprintf("tool policy applied for binding %q with backend %s; %s",
 				binding.Name, binding.BackendRef.Name, caller.report)
+			if host.candidate {
+				msg += fmt.Sprintf("; no serving revision uses its host, so it carries the policy of candidate "+
+					"revision %s", status.CandidateRevision)
+			}
 			if conflictResult.HasNarrowing() {
 				msg += fmt.Sprintf(" (narrowing policies may restrict access: %v)", conflictResult.NarrowingPolicies)
 			}

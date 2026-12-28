@@ -351,6 +351,18 @@ func (r *EvalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 			return ctrl.Result{}, readErr
 		}
 	}
+	// Then the candidate's own tool hosts (design 39), before its address and a
+	// run-start refusal in blocked's list, as clause 5's hold is and for the
+	// same reason.
+	if hold == nil {
+		var readErr error
+		if hold, readErr = r.toolsHold(ctx, &run); readErr != nil {
+			if res, done, err := r.syncBlocked(ctx, &run, hold); done || err != nil {
+				return res, err
+			}
+			return ctrl.Result{}, readErr
+		}
+	}
 
 	switch {
 	case hold != nil:
@@ -359,7 +371,7 @@ func (r *EvalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		if res, done, err := r.syncBlocked(ctx, &run, hold); done || err != nil {
 			return res, err
 		}
-		logger.V(1).Info("clause 5 holds the exempt Lock; no case is claimed", "hold", hold.Message)
+		logger.V(1).Info("no case is claimed while a hold stands", "reason", hold.Reason, "hold", hold.Message)
 		return r.wait(waitTransaction)
 	case !recorded || e.Verdict != assaydv1alpha1.EvalVerdictRunning || e.EndpointPath == "" || e.CardDigest == "":
 		// A Running record with no endpoint or card digest is one a CRD
@@ -461,7 +473,8 @@ func (r *EvalReconciler) clearSuperseded(ctx context.Context, agent *assaydv1alp
 // pass computed differs from the stored one, and reads both back (step 11).
 // blocked is the pass's one computation, in §1.1's precedence: clause 5's
 // hold on an exempt Lock, on a pass that therefore neither starts a run nor
-// claims a case; otherwise EvalCandidateUnaddressable on a pass that would
+// claims a case; otherwise the wait for the candidate's own tool hosts, on
+// such a pass too (toolsHold); otherwise EvalCandidateUnaddressable on a pass that would
 // start a run or claim a case and cannot derive the candidate's address
 // (candidateAddress); otherwise a run-start refusal on a pass that would
 // start a run (startRun); otherwise empty. It is called only on a pass on
@@ -811,7 +824,9 @@ func (r *EvalReconciler) fetchCard(ctx context.Context, addr, path string) ([]by
 // address it would claim it for, EvalCandidateUnaddressable if that cannot be
 // derived and empty otherwise. A run-start pass whose address fails here
 // writes nothing more, and returns the error; the next pass, a mid-run one,
-// writes the reason.
+// writes the reason. A run-start pass has fetched the card since it read the
+// candidate's own tool hosts, so it reads them again before its claim; if one is
+// down it claims nothing, and the next pass writes why.
 func (r *EvalReconciler) nextCase(ctx context.Context, run *evalRun, written bool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	key := client.ObjectKeyFromObject(run.agent)
@@ -881,6 +896,13 @@ func (r *EvalReconciler) nextCase(ctx context.Context, run *evalRun, written boo
 	cs := evalclient.Case{Address: addr, Path: run.agent.Status.Eval.EndpointPath, Message: next.Message,
 		Expect: next.Expect, TimeoutSeconds: run.suite.Spec.CaseTimeoutSeconds}
 
+	if written {
+		if hold, err := r.toolsHold(ctx, run); err != nil {
+			return ctrl.Result{}, err
+		} else if hold != nil {
+			return r.wait(waitTransaction)
+		}
+	}
 	if r.BeforeClaimCheck != nil {
 		r.BeforeClaimCheck(ctx, key)
 	}

@@ -843,23 +843,37 @@ For an existing Backend, read the current token with the helper above and update
 
 ## Evals and tools
 
-**An eval does not use the tool policy of the revision it tests.** An Agent has one tool route for each binding, and it follows the serving revision ([design 36](designs/36-evals-under-candidate-tool-policy.md)):
+**A gated revision is evaluated with its own tools on every tool host that the serving revision does not use** ([design 39](designs/39-evals-under-own-tool-policy.md)). Each binding has a host of its own, so what an eval reaches depends on the binding:
 
-| Revision under test | Tools it reaches through the tool route during its evals |
+| Binding of the revision under test | What its evals reach there |
 |---|---|
-| A gated revision while **no revision serves yet**: the Agent's first, or one that replaces it before any has served | **None.** The route is published only once a revision serves |
-| A gated revision while another one serves | At most those of the serving revision: its allowlist and its Backend |
+| Any binding of the Agent's **first** revision, or of one that replaces it before any has served | **Its own** allowlist, Backend and caller check |
+| A binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already | **Its own**, while the serving revision's hosts do not change |
+| A binding on a host that the serving revision uses, with a **changed list** or Backend | The **serving** revision's. The change applies at the promotion, untested |
+| The **first tool** of an Agent that already serves without any | Nothing. The host answers `404` until the promotion |
 
-So a pass does not show that a new allowlist, Backend or caller token works. A case that needs a tool the serving revision lacks fails, whatever the new revision allows.
+**Three things to know before you rely on it:**
 
-**If no revision serves yet and the suite needs a tool, publish one revision without the gate:**
+- **A revision that has not passed yet can call its real tools.** Whoever can edit a gated Agent can open a tool host with any list, on any Backend that an administrator approved, before any pass. A revision that failed keeps its hosts until another replaces it, so that you can fix the suite and run it again. Without `callerAuth`, any Pod that reaches the gateway can call them, as with every tool host.
+- **A revision whose tools cannot come up waits.** No case is sent until each of its own hosts is up. `GatesPassed` says `EvalWaitingForTools` and names the binding, and `ToolPolicyApplied` says why, most often that its [Backend is not approved](#approving-a-tool-backend). Nothing times this out. Get the Backend approved, take the binding out, or remove the gate. A revision that serves already is not affected.
+- **A changed list on a tool in use is tested with the old list.** To test the new one, use a second binding, as below.
 
-1. [Approve its Backend](#approving-a-tool-backend) first. While no revision serves, `ToolPolicyApplied` reports only that it waits for a serving route, so a missing or unapproved Backend does not show.
-2. Apply the Agent with its `spec.tools` binding and no `spec.gates`, or remove `spec.gates` from the held one. **This revision serves without an evaluation, even if it has failed one**, and reports `GatesSkipped=True/NoGatesDeclared`.
+**To have a changed list or Backend evaluated:**
+
+1. Add it as a second binding with a new `hostPrefix`, and have the agent use that binding's variables: `ASSAYD_TOOL_HOST_<PREFIX>`, and with `callerAuth` also `ASSAYD_TOOL_TOKEN_FILE_<PREFIX>`. It takes one of the eight bindings.
+2. Let that revision pass and be promoted.
+3. Remove the old binding. This cuts the old host **at once**, for the revision that serves too, whether or not the new one then passes.
+
+A rollback to a revision from before step 1 needs the old binding back in the spec beside the pin. Without it, that revision serves with no tools.
+
+**To add the first tool to an Agent that already serves without any**, publish that revision once without the gate:
+
+1. [Approve its Backend](#approving-a-tool-backend) first.
+2. Add the `spec.tools` binding and remove `spec.gates` in one edit. **This revision serves without an evaluation, even if it has failed one**, and reports `GatesSkipped=True/NoGatesDeclared`.
 3. Wait for `ToolPolicyApplied=True`. If it stays `False` with a message that it waits for a serving route, the cause is on `Ready`, `PolicyCompileFailed` or `PolicyApplyIncomplete`. Otherwise its own reason and message say what is wrong.
-4. Add `spec.gates`. The serving revision keeps serving and is not evaluated: it reports `GatesPassed=False/ActiveRevisionNotEvaluated`. The next revision is held until it passes, with these tools.
+4. Add `spec.gates` again. The serving revision keeps serving and is not evaluated: it reports `GatesPassed=False/ActiveRevisionNotEvaluated`. The next revision is held until it passes, with these tools.
 
-From 0.9.0, `GatesPassed` says this for an Agent with the gateway enabled and at least one complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`. It says nothing while `status.activeRevision` is empty but the Agent's route exists, as after a status lost in a backup restore: an earlier revision may still be serving there. **Do not remove the gate in that state.** If the spec now names a different revision, that one would serve unevaluated in its place. `GatesPassed` also leaves out the way out above where `PolicyCompileFailed` is `True` for the A2A route, for example with `auth: oauth`: no route, and so no tool route, is published for that Agent with or without a gate.
+`GatesPassed` states the limit for an Agent with the gateway enabled and at least one complete binding (`backendRef`, `allowedTools` and no `requiresApproval`), under the reasons `EvalRunning`, `EvalFailed`, `EvalPairAlreadyFailed` and `EvalPassed`. It does not say which hosts a past pass covered, because nothing records that; a pass from before this release covered none. It says nothing while `status.activeRevision` is empty but the Agent's route exists, as after a status lost in a backup restore: an earlier revision may still be serving there. **Do not remove the gate in that state.** If the spec now names a different revision, that one would serve unevaluated in its place.
 
 ## Several tool servers for one Agent
 
@@ -955,7 +969,7 @@ The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run 
 
 ### What the check does not do
 
-- **It needs a change in the agent.** An agent that does not send the token gets `401` from its tools. The eval gate does not catch this before promotion.
+- **It needs a change in the agent.** An agent that does not send the token gets `401` from its tools. The evals catch this before promotion only at a host that the serving revision does not use, which is every host of a first revision, and only if a case needs the tool. If you add `callerAuth` to a binding that already serves, test it another way first.
 - **The token can be copied.** The `tools` listener is plain HTTP. Whoever copies the token can act as that Agent for up to an hour plus 60 seconds. Deleting the Pod does not stop it. Neither does deleting the Agent, if one of the same name is made again.
 - **It trusts the run namespace.** Anyone who can create Pods or request tokens there can act as its Agents.
 - **It protects one Agent's route, not the MCP server.** If an Agent without `callerAuth` uses the same Backend, its route is still open to any Pod.
