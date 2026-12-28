@@ -2,14 +2,15 @@
 # SPDX-FileCopyrightText: 2026 Quinyte
 # SPDX-License-Identifier: Apache-2.0
 #
-# Follows examples/echo.md and examples/my-agent/README.md on the cluster
-# `make quickstart` made, and holds the pages to what happens: each command must
-# be on the page, and each output a page shows must be what the command printed.
+# Follows examples/echo.md, examples/my-agent/README.md and
+# examples/google-adk/README.md on the cluster `make quickstart` made, and holds
+# the pages to what happens: each command must be on the page, and each output a
+# page shows must be what the command printed.
 # test/examples/pages_test.go holds it to running every command that
-# examples/README.md and examples/echo.md give.
+# examples/README.md, examples/echo.md and examples/google-adk/README.md give.
 #
-# It needs a cluster as the quickstart left it. It edits examples/my-agent as the
-# page says to, and puts it back at the end.
+# It needs a cluster as the quickstart left it. It edits both agents as their
+# pages say to, and puts them back at the end.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -19,11 +20,11 @@ if [[ -e "${COPY}" ]]; then
   exit 1
 fi
 BACKUP="$(mktemp -d)"
-cp -R examples/my-agent/. "${BACKUP}/"
+cp -R examples/my-agent examples/google-adk "${BACKUP}/"
 FORWARD=""
 cleanup() {
   [[ -z "${FORWARD}" ]] || kill "${FORWARD}" 2>/dev/null || true
-  cp -R "${BACKUP}/." examples/my-agent/
+  cp -R "${BACKUP}/." examples/
   rm -rf "${BACKUP}" "${COPY}"
 }
 trap cleanup EXIT
@@ -162,13 +163,39 @@ SECONDS=0
 follow 0 './examples/try.sh examples/my-agent'
 [[ "${OUTPUT}" == *"passed: 1/1 right"*"Goodbye, Ada!"* ]] || fail "the held version did not pass its corrected question"
 [[ ${SECONDS} -lt 60 ]] || fail "it took ${SECONDS} seconds to ask the corrected question"
+# Go back to an earlier version: with its question, the first one takes over again
+edit examples/my-agent/agent.py Goodbye Hello
+edit examples/my-agent/agent.yaml 'Goodbye, Ada' 'Hello, Ada'
+follow 0 './examples/try.sh examples/my-agent'
+[[ "${OUTPUT}" == *"passed: 1/1 right"*"Hello, Ada!"* ]] || fail "the earlier version did not take over"
 
 # 3. Make it yours: the copy is an agent of its own, beside the first
 follow 0 'cp -r examples/my-agent examples/weather'
 follow 0 "sed -i.bak 's/my-agent/weather/' examples/weather/agent.*"
-edit "${COPY}/agent.py" 'Goodbye, {question}!' 'It rains in {question}.'
-edit "${COPY}/agent.yaml" 'Goodbye, Ada' 'rains in Ada'
+edit "${COPY}/agent.py" 'Hello, {question}!' 'It rains in {question}.'
+edit "${COPY}/agent.yaml" 'Hello, Ada' 'rains in Ada'
 follow 0 './examples/try.sh examples/weather'
 [[ "${OUTPUT}" == *"passed: 1/1 right"*"It rains in Ada."* ]] || fail "the copy did not answer"
+
+echo "PASS: ${PAGE} does what it says"
+
+PAGE=examples/google-adk/README.md
+
+follow 0 './examples/google-adk/tool-server.sh'
+follow 0 './examples/try.sh examples/google-adk'
+shown 1
+follow 0 './examples/try.sh examples/google-adk "use echo_text: hello"'
+shown 2
+follow 0 './examples/try.sh examples/google-adk "use delete_everything: x"'
+shown 3
+# The page has the reader add this line below the last one in the file.
+[[ "$(tail -1 examples/google-adk/agent.yaml)" == '        - echo_text' ]] || fail "agent.yaml does not end with the list of tools"
+says '        - delete_everything'
+echo '        - delete_everything' >> examples/google-adk/agent.yaml
+follow 0 './examples/try.sh examples/google-adk "use delete_everything: x"'
+shown 4
+cp "${BACKUP}/google-adk/agent.yaml" examples/google-adk/agent.yaml
+follow 0 './examples/try.sh examples/google-adk "use delete_everything: x"'
+[[ "${OUTPUT}" == *"unknown resource"* ]] || fail "the tool was not refused again"
 
 echo "PASS: ${PAGE} does what it says"

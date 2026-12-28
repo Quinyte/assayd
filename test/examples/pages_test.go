@@ -55,10 +55,10 @@ func TestFrontPageListsEveryExample(t *testing.T) {
 // reader's.
 var ran = regexp.MustCompile(`(?m)^(?:follow 0|follow_with_key|setting|says) (?:'([^'\n]*)'|"([^\n]*)")$`)
 
-// Every command block on the front page and the echo page holds only commands CI
-// runs, so neither can come to give one nobody has tried. hack/examples-test.sh
-// holds the other direction: it runs only what is on a page. Neither checks that
-// the script keeps the page's order.
+// Every command block on the front page, the echo page and the page about tools
+// holds only commands CI runs, so none can come to give one nobody has tried.
+// hack/examples-test.sh holds the other direction: it runs only what is on a
+// page. Neither checks that the script keeps the page's order.
 func TestEveryCommandOnThePagesIsRun(t *testing.T) {
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), "hack", "examples-test.sh"))
 	if err != nil {
@@ -84,7 +84,7 @@ func TestEveryCommandOnThePagesIsRun(t *testing.T) {
 		run[m[1]+strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`).Replace(m[2])] = true
 	}
 
-	for _, name := range []string{"README.md", "echo.md"} {
+	for _, name := range []string{"README.md", "echo.md", "google-adk/README.md"} {
 		commands := 0
 		bash := false
 		for _, line := range strings.Split(string(readFile(t, name)), "\n") {

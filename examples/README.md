@@ -2,7 +2,7 @@
 
 assayd asks a new version of your agent some questions before it gets any callers. If an answer is wrong, the new version is held back and the old one keeps answering.
 
-These examples show that on your own machine, first with a ready-made agent and then with yours. You need Git, Docker, kind, kubectl, helm, jq, openssl, curl, make and Bash. The first two need no model API key and no account anywhere.
+These examples show that on your own machine, first with a ready-made agent, then with yours, then with tools. You need Git, Docker, kind, kubectl, helm, jq, openssl, curl, make and Bash. None of them needs a model API key, or an account anywhere.
 
 Run every command from the repository's root.
 
@@ -26,7 +26,15 @@ This is an agent in one small Python file. The command builds it, has assayd che
 
 ## 3. Give an agent tools
 
-[The Google ADK example](google-adk/README.md) is an agent built with a framework. It may use one tool and is refused another. It needs more setting up than the first two: assayd on a cluster of your own, an image registry that cluster can pull from, and an administrator to approve the tool server.
+```bash
+./examples/google-adk/tool-server.sh
+```
+
+```bash
+./examples/try.sh examples/google-adk "use echo_text: hello"
+```
+
+The first command starts a tool server and approves it. The second runs an agent built with a framework, Google's ADK, and has it use a tool. [Give an agent tools](google-adk/README.md) goes on from there: see it refused a tool, then allow it that one.
 
 ## Clean up
 
