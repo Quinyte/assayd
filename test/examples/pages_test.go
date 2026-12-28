@@ -55,8 +55,8 @@ func TestFrontPageListsEveryExample(t *testing.T) {
 // reader's.
 var ran = regexp.MustCompile(`(?m)^(?:follow 0|follow_with_key|setting|says) (?:'([^'\n]*)'|"([^\n]*)")$`)
 
-// Every command block on the front page, the echo page and the page about tools
-// holds only commands CI runs, so none can come to give one nobody has tried.
+// Every command block on these pages holds only commands CI runs, so none can
+// come to give one nobody has tried.
 // hack/examples-test.sh holds the other direction: it runs only what is on a
 // page. Neither checks that the script keeps the page's order.
 func TestEveryCommandOnThePagesIsRun(t *testing.T) {
@@ -84,13 +84,13 @@ func TestEveryCommandOnThePagesIsRun(t *testing.T) {
 		run[m[1]+strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\$`, `$`).Replace(m[2])] = true
 	}
 
-	for _, name := range []string{"README.md", "echo.md", "google-adk/README.md"} {
+	for _, name := range []string{"README.md", "echo.md", "google-adk/README.md", "agent-to-agent/README.md"} {
 		commands := 0
 		bash := false
 		for _, line := range strings.Split(string(readFile(t, name)), "\n") {
 			switch {
 			case strings.Contains(line, "```"):
-				if !slices.Contains([]string{"```bash", "```text", "```yaml", "```"}, line) {
+				if !slices.Contains([]string{"```bash", "```text", "```yaml", "```python", "```"}, line) {
 					t.Errorf("examples/%s has a code block this test cannot read: %q", name, line)
 				}
 				bash = line == "```bash"

@@ -102,8 +102,15 @@ func allPassed(outcomes map[string]evalclient.Outcome) bool {
 	return len(outcomes) > 0
 }
 
-// askMyAgent runs agent.py on a free port, checks its card, and asks the suite.
+// askMyAgent runs agent.py and asks it the suite.
 func askMyAgent(t *testing.T, source, name string, suite *assaydv1alpha1.EvalSuite) map[string]evalclient.Outcome {
+	t.Helper()
+	return runSuite(t, startAgent(t, source, name), suite)
+}
+
+// startAgent runs agent.py on a free port, with env added to the environment,
+// checks its card, and returns its address.
+func startAgent(t *testing.T, source, name string, env ...string) string {
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -119,6 +126,7 @@ func askMyAgent(t *testing.T, source, name string, suite *assaydv1alpha1.EvalSui
 		t.Fatal(err)
 	}
 	cmd := exec.Command(python, file)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -139,5 +147,5 @@ func askMyAgent(t *testing.T, source, name string, suite *assaydv1alpha1.EvalSui
 	if card.Name != name {
 		t.Errorf("the card names %q and agent.yaml names %q; assayd refuses the version", card.Name, name)
 	}
-	return runSuite(t, addr, suite)
+	return addr
 }
