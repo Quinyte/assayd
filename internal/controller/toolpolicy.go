@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -84,7 +85,8 @@ const (
 	// ReasonToolPolicyOverridden: foreign policy with local limiter.
 	ReasonToolPolicyOverridden = "ToolPolicyOverridden"
 
-	// ReasonToolPolicyUnverifiable: cannot read Gateway or policies.
+	// ReasonToolPolicyUnverifiable: cannot read the Gateway or policies, or
+	// cannot record or verify the revision's tool intent.
 	ReasonToolPolicyUnverifiable = "ToolPolicyUnverifiable"
 
 	// ReasonToolCallerKeysUnavailable: the serving revision asks for a check on
@@ -214,27 +216,47 @@ func truncateName(name string, maxLen int) string {
 
 // snapshotToolIntent records the desired revision's tool intent on the mint
 // path, including when its workload is not available or its Backend is not
-// approved. A pin only selects retained material; it never runs this path.
+// approved. A pin only selects retained material; it never runs this path. It
+// returns false when the ConfigMap could not be written or was refused, which a
+// later pass may find mended.
 func (r *AgentReconciler) snapshotToolIntent(ctx context.Context, agent *assaydv1alpha1.Agent,
-	runNS, rev, digest string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) {
+	runNS, rev, digest string, status *assaydv1alpha1.AgentStatus, conds *conditionSet) bool {
 	checksum := toolIntentChecksum(agent.Spec.Tools)
 	if checksum == "" {
-		return
+		return true
 	}
 	if recorded := status.ToolIntentChecksums[digest]; recorded != "" && recorded != checksum {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
 			fmt.Sprintf("recorded tool intent checksum does not match revision %s", rev))
-		return
+		return true
 	}
 	if _, err := r.ensureToolMaterial(ctx, agent, runNS, rev, digest, agent.Spec.Tools); err != nil {
 		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolPolicyUnverifiable,
-			fmt.Sprintf("cannot record tool intent for revision %s: %v", rev, err))
-		return
+			fmt.Sprintf("cannot record tool intent for revision %s: %s", rev, toolIntentFault(ctx, err, ToolMaterialName(agent.Name, agent.Namespace, rev))))
+		return false
 	}
 	if status.ToolIntentChecksums == nil {
 		status.ToolIntentChecksums = make(map[string]string)
 	}
 	status.ToolIntentChecksums[digest] = checksum
+	return true
+}
+
+// refusedToolMaterial is why an existing ConfigMap is not this revision's.
+type refusedToolMaterial string
+
+func (e refusedToolMaterial) Error() string { return string(e) }
+
+// toolIntentFault words a failure for the condition. An API error is logged and
+// not quoted: a webhook can vary its text on every call, and each new message is
+// a status write that starts another pass (design 03 A90).
+func toolIntentFault(ctx context.Context, err error, name string) string {
+	var refused refusedToolMaterial
+	if errors.As(err, &refused) {
+		return refused.Error()
+	}
+	log.FromContext(ctx).Info("tool intent not recorded", "configMap", name, "error", err.Error())
+	return fmt.Sprintf("tool material %s could not be read or written; the operator logs carry the error", name)
 }
 
 // pruneToolIntentChecksums prunes the authoritative markers along with the
@@ -308,17 +330,36 @@ func (r *AgentReconciler) ensureToolMaterial(ctx context.Context, agent *assaydv
 
 	// Verify the existing ConfigMap matches.
 	if existing.DeletionTimestamp != nil {
-		return "", fmt.Errorf("tool material %s is terminating; requeueing until it is gone", name)
+		return "", refusedToolMaterial(fmt.Sprintf("tool material %s is terminating; requeueing until it is gone", name))
 	}
 
-	if !reflect.DeepEqual(existing.Labels, labels) || existing.Annotations[MaterialDigestAnnotation] != revDigest {
-		return "", fmt.Errorf("tool material %s does not match the revision's provenance", name)
+	// The same Agent created again has the same revision, and so this name.
+	// Operators before v0.10.0 deleted the Agent and not this ConfigMap, so one
+	// under another UID may be its predecessor's (design 30 A3).
+	predecessors := maps.Clone(labels)
+	predecessors[MaterialAgentUIDLabel] = existing.Labels[MaterialAgentUIDLabel]
+	if existing.Labels[MaterialAgentUIDLabel] == "" || !maps.Equal(existing.Labels, predecessors) ||
+		existing.Annotations[MaterialDigestAnnotation] != revDigest {
+		return "", refusedToolMaterial(fmt.Sprintf("tool material %s does not match the revision's provenance", name))
 	}
 	if existing.Immutable == nil || !*existing.Immutable || !reflect.DeepEqual(existing.Data, map[string]string{"intent.json": string(data)}) ||
 		len(existing.BinaryData) != 0 || existing.Annotations["assayd.dev/intent-checksum"] != checksum {
-		return "", fmt.Errorf("tool material %s does not contain the expected immutable intent", name)
+		return "", refusedToolMaterial(fmt.Sprintf("tool material %s does not contain the expected immutable intent", name))
 	}
-
+	if left := existing.Labels[MaterialAgentUIDLabel]; left != string(agent.UID) {
+		// The name holds a hash, so another Agent's could be the same. Taking a
+		// living Agent's intent would withdraw its tools.
+		var agents assaydv1alpha1.AgentList
+		if err := r.reader().List(ctx, &agents, client.InNamespace(agent.Namespace)); err != nil {
+			return "", fmt.Errorf("check whose tool material %s is: %w", name, err)
+		}
+		if slices.ContainsFunc(agents.Items, func(a assaydv1alpha1.Agent) bool { return string(a.UID) == left }) {
+			return "", refusedToolMaterial(fmt.Sprintf("tool material %s belongs to another Agent", name))
+		}
+	}
+	if err := r.repairMetadata(ctx, &existing, labels, annotations, name); err != nil {
+		return "", err
+	}
 	return name, nil
 }
 
