@@ -365,7 +365,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:1586` in `convergeGateway()` — from the local `reason`, one of 18 reasons it folds to
 - `internal/controller/agent_controller.go:1722` in `withholdReady()` — from `w.reason`, one of the 14 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_keysource_cluster_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authkeysource_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
+**Referenced by a test:** `internal/controller/authserved_unit_test.go`, `test/conformance/slice_keysource_cluster_test.go`, `test/e2e/keysource_test.go`, `test/envtest/authkeysource_test.go`, `test/examples/tryscript_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
 **State:** On a pass of a SERVED API-key Agent (`status.auth.mode` is `apikey`) that leaves the transaction slot empty — including the pass on which a `Create` or `Lock` reaches `Served` — a live, uncached list of the ConfigMaps its live `<agent>-auth` selects (by `matchLabels`, in the policy's own namespace) succeeded and found no entry in `data`: no ConfigMap carries the label, or none that does holds an entry in `data`. An entry under `binaryData` is not counted, because agentgateway 1.5.0 builds its key set from `data` alone, and the message says how many of the ConfigMaps hold entries only there (design 03 A89, §9 D8 (R1)). A key under `binaryData` beside any `data` entry in any labelled ConfigMap reads present, and is not reported. While the policy is enforcing, every request then gets `401`, with a key or without one.
 
@@ -933,7 +933,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:1264` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/card_test.go`
+**Referenced by a test:** `internal/controller/card_test.go`, `test/examples/tryscript_test.go`
 
 **State:** The fetched card's `name` differs from the Agent's name — the workload is not the agent this CR describes.
 
@@ -1041,7 +1041,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:1264` in `phaseCard()` — from `ce.reason`, one of the 7 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/card_test.go`, `test/envtest/card_test.go`, `test/envtest/service_test.go`
+**Referenced by a test:** `internal/controller/card_test.go`, `test/envtest/card_test.go`, `test/envtest/service_test.go`, `test/examples/tryscript_test.go`
 
 **State:** The revision's Service could not be read, has no ClusterIP, or the HTTP fetch failed or answered a status that is neither 200 nor a redirect.
 
@@ -1188,7 +1188,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:2251` in `reportUnresolvedSources()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/authasserved_test.go`, `test/envtest/ingresspolicy_test.go`, `test/envtest/rollback_test.go`, `test/envtest/unpinnedhold_test.go`
+**Referenced by a test:** `test/envtest/authasserved_test.go`, `test/envtest/ingresspolicy_test.go`, `test/envtest/rollback_test.go`, `test/envtest/unpinnedhold_test.go`, `test/examples/tryscript_test.go`
 
 **State:** A ConfigMap or Secret named by `spec.runtime.env[].valueFrom` or `spec.runtime.envFrom` is missing or unreadable, so the revision cannot be hashed.
 
@@ -1208,7 +1208,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/evalcontroller_test.go`, `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/envtest/pin_test.go`, `test/envtest/suite_reads_test.go`
+**Referenced by a test:** `internal/controller/evalcontroller_test.go`, `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/gate_test.go`, `test/envtest/pin_test.go`, `test/envtest/suite_reads_test.go`, `test/examples/tryscript_test.go`
 
 **State:** A gated candidate has no card digest recorded in `status.cards[]` for its full digest, whether or not it has a `Passed` verdict for the current suite (a failed drift re-read clears a recorded one); or `status.eval.blocked` records that the eval controller's run-start card fetch failed or did not match the recorded digest, and `status.eval.blockedFor` matches the current candidate, suite and `Lock`; in either case with no `Failed` verdict for the pair and no entry in `failed[]`, which are answered first.
 
@@ -1228,7 +1228,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/evalcontroller_test.go`, `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `internal/evalclient/endpoint_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/exemption_test.go`
+**Referenced by a test:** `internal/controller/evalcontroller_test.go`, `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `internal/evalclient/endpoint_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/exemption_test.go`, `test/examples/tryscript_test.go`
 
 **State:** `status.eval.blocked` records that the candidate's card has no usable 1.0 interface in a binding the eval speaks, `HTTP+JSON` or `JSONRPC`, and `status.eval.blockedFor` matches the current candidate, suite and `Lock`. The eval controller writes it at run start for a card whose interfaces do not decode as A2A 1.0 interfaces (a field of the wrong JSON type), or that has a 1.0 interface in neither binding, or whose judged interface has a url that does not parse, names a tenant, carries a query or a fragment, or has a path the eval does not admit. The judged interface is the first `HTTP+JSON` 1.0 one, or the first `JSONRPC` 1.0 one where the card has none; a refused one is not passed over for another. The eval admits only a path written with ASCII letters, digits and `-` `.` `_` `~` `/` `:` `@` `$` `&` `+` `,` `;` `=`, with no percent-escape, and refuses every other path, including some that would go on the wire as written: the eval records the path decoded, and only such a path is both recorded and sent exactly as the card wrote it. It also refuses an endpoint path longer than 1024 characters, or one with no leading `/`, which a relative card URL gives. For `HTTP+JSON` the endpoint path is the card's path with one trailing `/` trimmed and `/message:send` appended. For `JSONRPC` it is the card's path unchanged, or `/` where there is none, and one that ends in `/message:send` is refused, because the recorded path is what tells the binding. A `JSONRPC` url with no `//`, such as `agent.example:8080/rpc`, is refused too: it has no path to read.
 
@@ -1269,7 +1269,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
 - `internal/controller/agent_controller.go:1437` in `phaseRollout()` — from `gate.readyReason`, one of the 4 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/exemption_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/quickstart_test.go`, `test/hack/release_floor_eval_test.go`
+**Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/exemption_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/examples/tryscript_test.go`, `test/hack/quickstart_test.go`, `test/hack/release_floor_eval_test.go`
 
 **State:** `status.eval` records a `Failed` verdict for the candidate's full digest against the digest of the suite read in this pass.
 
@@ -1309,7 +1309,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/gate.go:129` in `report()` — from `d.reason`, one of the 12 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/exemption_test.go`
+**Referenced by a test:** `internal/controller/exemption_test.go`, `internal/controller/gate_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/exemption_test.go`, `test/examples/tryscript_test.go`
 
 **State:** The pair of the candidate's full digest and the current suite digest is in `status.eval.failed[]`, and `status.eval` does not record that pair's `Failed` verdict, which would give `EvalFailed`.
 
@@ -1330,7 +1330,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:2740` in `assessPromotedGate()` — constant at the call site
 - `internal/controller/agent_controller.go:2746` in `assessPromotedGate()` — constant at the call site
 
-**Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/e2e/rollback_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
+**Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/adk_test.go`, `test/e2e/gate_test.go`, `test/e2e/rollback_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/examples/tryscript_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
 **State:** `status.eval`'s pair records `Passed` for the revision being promoted or serving, by its full digest; or, for the revision serving, `status.eval.passed[]` holds an entry for it, as after a revert to a revision that passed once a later run start has replaced its record (design 16 A25.5), or a pin to such a revision, on the passes design 16 §1.1 says the promotion branch asserts `GatesPassed` on (A29.1). For a candidate, the gate was satisfied: the verdict in the pair is for the suite digest read in this pass, and a card digest is recorded for the candidate.
 
