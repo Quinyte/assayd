@@ -66,11 +66,12 @@ Two open issues moved to the [v0.11.0 milestone](https://github.com/Quinyte/assa
 
 ```bash
 make quickstart   # kind: a gated agent answering through the gateway
+./examples/try.sh examples/my-agent
 make test         # unit, envtest, chart, docs, conformance
 make e2e          # k3d: installs the gateway stack and runs test/e2e
 ```
 
-`make quickstart` creates a kind cluster, builds and loads the operator, installs Gateway API and agentgateway, and runs the examples. It takes about 1 m 20 s – 1 m 45 s on a laptop.
+`make quickstart` creates a kind cluster, builds and loads the operator, installs Gateway API and agentgateway, and runs the echo example. It takes about 1 m 20 s – 1 m 45 s on a laptop. It also starts a local image registry, and `examples/try.sh` uses it to run [an agent from a folder](../examples/my-agent/README.md) on that cluster.
 
 `make e2e` needs Docker and k3d (and `jq` for the opt-in ingress phase). It creates a cluster with a wired-in registry, builds and pushes the responder and MCP server fixtures, installs Gateway API and agentgateway, and runs `test/e2e`. Some tests **skip and report an axis unverified** rather than pass — NetworkPolicy enforcement belongs to the CNI, and on one that does not implement it a policy is accepted and silently does nothing.
 

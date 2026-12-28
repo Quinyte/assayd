@@ -617,6 +617,16 @@ jobs:
       - name: quickstart
         run: make quickstart
 
+      # What examples/my-agent/README.md has a reader do on that cluster.
+      - name: your own agent
+        run: ./hack/examples-test.sh
+
+      - name: delete the quickstart
+        run: |
+          make quickstart-clean
+          left="$(docker ps -aq --filter name=assayd-quickstart)"
+          [[ -z "${left}" ]] || { docker ps -a; echo "::error::quickstart-clean left containers"; exit 1; }
+
       - name: diagnostics on failure
         if: failure()
         run: |
@@ -625,7 +635,8 @@ jobs:
           export KUBECONFIG
           kind export kubeconfig --name assayd-quickstart 2>/dev/null || true
           echo "==> Agent conditions:"
-          kubectl describe agent echo 2>/dev/null || true
+          kubectl describe agents 2>/dev/null || true
+          kubectl -n assayd-run-default get pods -o wide 2>/dev/null || true
           echo ""
           echo "==> Operator logs:"
           kubectl -n assayd-system logs -l app.kubernetes.io/component=agent-operator --tail=200 2>/dev/null || true
