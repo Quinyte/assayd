@@ -58,7 +58,7 @@ More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-o
 | [examples/](examples/) | The quickstart's echo agent step by step |
 | [examples/google-adk/](examples/google-adk/) | A Google ADK agent behind the gate, with one tool allowed and one refused |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
-| [docs/roadmap/v0.10.md](docs/roadmap/v0.10.md) | The active v0.10.0 roadmap; [v0.8.md](docs/roadmap/v0.8.md) is complete |
+| [docs/roadmap/v0.10.md](docs/roadmap/v0.10.md) | The v0.10.0 roadmap and its outcome; [v0.8.md](docs/roadmap/v0.8.md) is complete |
 | [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |
 | [SECURITY.md](SECURITY.md) | Security policy and what is NOT yet enforced |
 

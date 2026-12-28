@@ -1,6 +1,6 @@
-# Compatibility in v0.10.0-rc.1
+# Compatibility in v0.10.0
 
-This prerelease adds fields to the Agent CRD and refuses some rollback pins that v0.9.0 accepted. The EvalSuite CRD, the operator's permissions, the admission policies and the Kubernetes floor are unchanged from v0.9.0. See the [candidate release notes](release-notes/v0.10.0-rc.1.md) and [Upgrading](#upgrading).
+v0.10.0 adds fields to the Agent CRD and refuses some rollback pins that v0.9.0 accepted. The EvalSuite CRD, the operator's permissions, the admission policies and the Kubernetes floor are unchanged from v0.9.0. See the [release notes](release-notes/v0.10.0.md) and [Upgrading](#upgrading).
 
 ## API
 
@@ -10,13 +10,13 @@ Deprecations and breaking changes are announced in the [changelog](../CHANGELOG.
 
 v0.9.0 adds `spec.tools[].hostPrefix`, `spec.tools[].callerAuth` and `status.toolPolicies` to the Agent CRD, and allows 8 entries in `spec.tools` instead of one. It removes no field, and a binding that v0.8.0 accepted needs no edit. An Agent whose served auth policy is no longer the one the operator recorded now reads `Ready=False` with the reason `AuthPolicyNotAsServed`, including in cases v0.8.0 did not report.
 
-v0.10.0 adds to the Agent CRD the optional fields `spec.expose.a2a.agentCallers`, `spec.agents` and `status.agentCallers`, and the condition `AgentCallersApplied`. An Agent with `spec.agents` gets two new variables, `ASSAYD_AGENT_GATEWAY_URL` and `ASSAYD_AGENT_TOKEN_DIR`, and runs as its own ServiceAccount. No field is removed and no Agent needs an edit. An Agent that sets neither field keeps its revision, Pods, routes and policies. The operator needs no new permission. Apply the CRDs before you set either: an API server with the older CRD drops them. Before going back to v0.9.0, [remove both and wait](install.md#going-back-to-chart-090): its operator would leave the Agents' route in place with its last list ([setup and limits](install.md#letting-agents-call-each-other), [design 37](designs/37-agent-to-agent-identity.md)).
+v0.10.0 adds to the Agent CRD the optional fields `spec.expose.a2a.agentCallers`, `spec.agents` and `status.agentCallers`, and the condition `AgentCallersApplied`. An Agent with `spec.agents` gets two new variables, `ASSAYD_AGENT_GATEWAY_URL` and `ASSAYD_AGENT_TOKEN_DIR`, and runs as its own ServiceAccount. No field is removed and no Agent needs an edit. An Agent that sets neither field keeps its revision and Pods, and its routes and policies apart from the cases in the [release notes](release-notes/v0.10.0.md#before-you-upgrade). The operator needs no new permission. Apply the CRDs before you set either: an API server with the older CRD drops them. Before going back to v0.9.0, [remove both and wait](install.md#going-back-to-chart-090): its operator would leave the Agents' route in place with its last list ([setup and limits](install.md#letting-agents-call-each-other), [design 37](designs/37-agent-to-agent-identity.md)).
 
 v0.7.0 changes no CRD schema: its `crds/` are byte-identical to v0.6.0's. It does change one status behaviour. The existing reason `WorkloadRejected` now covers every non-transient create or update refusal the API server returns, not only `Invalid` ones; before, other refusals (such as a `Forbidden` from RBAC, an admission policy or a webhook) wrote no status. Transient errors still return for retry. The one exception is a `Forbidden` create carrying `NamespaceTerminatingCause` that a live read confirms: it reads `Pending/RunNamespaceUnavailable`. See the [condition reference](reference/conditions.md).
 
 ## Platform and integrations
 
-| Surface | v0.10.0-rc.1 scope |
+| Surface | v0.10.0 scope |
 |---|---|
 | Kubernetes | The chart declares **1.33.0** as its floor ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)), so Helm refuses 1.30–1.32. CI measures the floor on every code change: `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` are required checks. The k3d and kind lanes run **1.35.x**. CI also runs the whole k3d e2e suite, gateway included, on **1.37.x**: `e2e (k3d, Kubernetes 1.37)`. That lane is new since v0.9.0, whose published artifacts it never ran. No e2e lane runs 1.34 or 1.36. Validation ratcheting, which the Agent CRD's transition rules rely on, is GA from 1.33. |
 | Gateway | Optional and off by default. The tested stack is standard Gateway API **v1.7.1** and agentgateway **1.8.1**; v0.8.0 was tested with Gateway API v1.6.3. These are test pins, not a guarantee about other combinations. Install the gateway controller and its CRDs separately; see [install prerequisites](install.md#prerequisites). The agentgateway contract checks (`make conformance-cluster`) run in CI weekly and on pull requests that change the pins. |
@@ -35,7 +35,7 @@ v0.9.0 and v0.10.0 change no admission policy. v0.8.0 refuses operations that v0
 
 ## Rollback pins
 
-These pins are newly refused from v0.10.0 ([design 38](designs/38-rollback-check.md)). A refused pin rolls nothing back: the active revision keeps serving, and `Degraded` names the reason. **An Agent that already serves by a pin when you upgrade keeps serving it.**
+These pins are newly refused from v0.10.0 ([design 38](designs/38-rollback-check.md)). A refused pin rolls nothing back: the active revision keeps serving, and `Degraded` names the reason. Its route and auth policy go on following the spec, which v0.9.0 did not do: a change from `auth: none` to `apikey` that waited behind a refused pin applies when you upgrade. **An Agent that already serves by a pin when you upgrade keeps serving it.**
 
 | Newly refused `spec.release.targetRevisionDigest` | Reason | The way out |
 |---|---|---|
@@ -53,9 +53,9 @@ kubectl -n <namespace> get agent <agent> -o jsonpath='{.status.eval.verdict}{" "
 
 ## Upgrading
 
-Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.10.0-rc.1, check the published chart with the `--version 0.10.0-rc.1` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
+Follow [the upgrade procedure](install.md#6-upgrading) for your current chart and namespace setup. When upgrading to v0.10.0, check the published chart with the `--version 0.10.0` pull, then verify and pull its release digest. Use that same local archive for the render, CRDs and `helm upgrade`; do not resolve the chart by version again. Carry forward the reviewed deployment settings for your release rather than copying the sample settings, but drop or update any `operator.image.digest` or `operator.image.tag` override. The chart pins its release's image, and a carried-over digest takes precedence, which would leave the old operator running. Render the chart and check the operator image before upgrading. Run `helm upgrade` with `--reset-values` and the same reviewed overrides you rendered. Without new values Helm reuses the previous release's values, and `--reuse-values` reuses them explicitly, either of which can keep an old image digest. After the upgrade, check the live operator Deployment's image.
 
-**Check your cluster version first.** Chart 0.10.0-rc.1 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check your cluster version first.** Chart 0.10.0 refuses to install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
 **From a chart older than 0.9.0, the operator needs new permissions.** From v0.9.0 its ClusterRole has `get`, `create` and `delete` on `serviceaccounts`, and `get` on `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart grants them. If you manage the role yourself, add them before you upgrade.
 
