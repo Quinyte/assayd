@@ -938,6 +938,8 @@ type AgentStatus struct {
 	AgentCallers *AgentCallersStatus `json:"agentCallers,omitempty"`
 	// ToolIntentChecksums records the checksum of the immutable tool intent
 	// of each retained revision, keyed by its full SHA-256 revision digest.
+	// It holds the word none for a revision whose spec lists no tools. A
+	// revision without an entry is one whose tools are not known.
 	// The published revision's checksum is retained until withdrawal.
 	// +optional
 	ToolIntentChecksums map[string]string `json:"toolIntentChecksums,omitempty"`
