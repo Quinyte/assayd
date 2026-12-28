@@ -364,7 +364,7 @@ func TestTryScriptVerdicts(t *testing.T) {
 			before: passed("v1"),
 			after: []obj{scored(status("v1", "v2", [5]any{"GatesPassed", "False", "EvalPairAlreadyFailed", 5, "failed before"}, ready),
 				"v2", "")},
-			wantCode: 1, wantOut: []string{"HELD:", "    You ran this version before."}, dontWant: []string{"greets (Mismatch)"}, wantAsked: "Ada",
+			wantCode: 1, wantOut: []string{"HELD:", "    You ran this version before. It got a question wrong then, so assayd does not ask it again."}, dontWant: []string{"greets (Mismatch)"}, wantAsked: "Ada",
 		},
 		"held, then only the questions were corrected": {
 			before: held(gateFailed), after: []obj{held(gateFailed), held(gateFailed), passed("v2")}, questionsBefore: "Hello, Bob",

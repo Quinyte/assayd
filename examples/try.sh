@@ -335,7 +335,7 @@ case "${STATE}" in
         .status.eval.cases[] | select(.outcome != "Passed") | .id as $id | .reason as $reason |
         first($cases[] | select(.id == $id)) |
         "    \($id) (\($reason // "no reason given"))\n      asked:    \(.message)\n      expected: \(.expect | to_entries | map("\(.key) \"\(.value)\"") | join(", "))"
-      else "    You ran this version before. assayd asks a version the same questions only once." end' <<<"${AGENT}"
+      else "    You ran this version before. It got a question wrong then, so assayd does not ask it again." end' <<<"${AGENT}"
     echo "    The version's own log:"
     revision_log "${REVISION}" | sed 's/^/      /' || true
     if [[ -n "$(jq -r '.status.activeRevision // empty' <<<"${AGENT}")" ]]; then
