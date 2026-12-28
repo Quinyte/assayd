@@ -16,8 +16,8 @@ import (
 const (
 	// Move both for each release series. TestTheUpgradeRowMatchesTheChangelog
 	// fails while they differ from the newest release in CHANGELOG.md.
-	upgradeSeries      = "v0.9.0"
-	upgradeBaselineTag = "v0.8.0"
+	upgradeSeries      = "v0.10.0"
+	upgradeBaselineTag = "v0.9.0"
 	upgradeServer      = "v1.35.0"
 	upgradeNodeImage   = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
 	upgradeOperator    = "assayd-agent-operator"

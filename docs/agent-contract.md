@@ -144,7 +144,7 @@ With `callerAuth: ServiceAccountToken`, your agent needs a code change. A client
 
 ## Calling another Agent (design 37)
 
-On `main`, after v0.9.0. An Agent that lists others in `spec.agents` gets a token for each, made out to that one Agent. The called Agent must also list the caller, in `spec.expose.a2a.agentCallers`. Both are in the same namespace. The responder does it in `callAgent` (`test/responder/main.go`), and `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` runs it through the real gateway.
+New in 0.10.0. An Agent that lists others in `spec.agents` gets a token for each, made out to that one Agent. The called Agent must also list the caller, in `spec.expose.a2a.agentCallers`. Both are in the same namespace. The responder does it in `callAgent` (`test/responder/main.go`), and `TestAnAgentCallsAnotherWithOnlyWhatIsInjected` runs it through the real gateway.
 
 | | |
 |---|---|

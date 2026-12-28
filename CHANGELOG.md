@@ -7,13 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- Nothing yet. -->
+
+## [0.10.0-rc.1]
+
+The first release candidate for v0.10.0. An Agent can say which other Agents may call it, a rollback is checked before it is served, and an Agent that is deleted and created again gets its tools back. The Agent CRD has new fields. The operator's permissions and the admission policies are the same as in v0.9.0. See [release notes](docs/release-notes/v0.10.0-rc.1.md). This is not the stable v0.10.0 release.
+
 ### Added
 
 - **An Agent can say which other Agents may call it.** `spec.expose.a2a.agentCallers` names up to 64 Agents of the same namespace. The operator then publishes a second address for the Agent, `<agent>.<namespace>.agents.<suffix>`, where the gateway admits only their Kubernetes ServiceAccount tokens, made out to that address. The new condition `AgentCallersApplied` names the Agents that may call. API-key callers keep the address, policy and keys they have. The calling Agent names up to 16 Agents in `spec.agents`. Its Pods then run as their own ServiceAccount, with a one-hour token for each called Agent in the directory `ASSAYD_AGENT_TOKEN_DIR`, to send to `ASSAYD_AGENT_GATEWAY_URL`. The calling agent has to send the token, so it needs a code change. An Agent that sets neither field gets no new object and no new revision. **Before going back to an older operator, remove both fields:** it would leave the second address in place with its last list. See [Letting Agents call each other](docs/install.md#letting-agents-call-each-other) for the setup and its limits. ([design 37](docs/designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342), [#382](https://github.com/Quinyte/assayd/issues/382))
 
 ### Changed
 
-- **A rollback is checked before it is served.** On an Agent with a gate, `spec.release.targetRevisionDigest` now needs a recorded `Passed` verdict for that revision, against any suite; without one the pin is refused with `PinnedRevisionNotEligible`. On every Agent, a pin to a revision that reads a Secret value which has changed since is refused with the new reason `PinnedSecretChanged`, so a rollback cannot bring back a key you rotated. The message names the way out. **On upgrade**, an Agent already serving by a pin keeps serving it. A new pin to a revision from before the gate, or from before a rotation, is refused. See [compatibility](docs/compatibility.md#rollback-pins) and [design 38](docs/designs/38-rollback-check.md). ([#178](https://github.com/Quinyte/assayd/issues/178))
+- **A rollback is checked before it is served.** On an Agent with a gate, `spec.release.targetRevisionDigest` now needs a recorded `Passed` verdict for that revision, against any suite; without one the pin is refused with `PinnedRevisionNotEligible`. On every Agent, a pin to a revision that reads a Secret value which has changed since is refused with the new reason `PinnedSecretChanged`, so that a rollback does not bring back a key you rotated. The message names the way out. **On upgrade**, an Agent already serving by a pin keeps serving it. A new pin to a revision from before the gate, or from before a rotation, is refused. See [compatibility](docs/compatibility.md#rollback-pins) and [design 38](docs/designs/38-rollback-check.md). ([#178](https://github.com/Quinyte/assayd/issues/178))
 - **The e2e also runs on Kubernetes 1.37.** A new CI job, `e2e (k3d, Kubernetes 1.37)`, runs the whole k3d e2e suite, gateway included, on k3s 1.37, next to the lanes on 1.33 and 1.35. The rendered chart is also checked against the 1.37 schemas. The floor stays at 1.33. See [compatibility](docs/compatibility.md). ([#384](https://github.com/Quinyte/assayd/issues/384))
 
 ### Fixed
@@ -326,7 +332,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.10.0-rc.1...HEAD
+[0.10.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.9.0...v0.10.0-rc.1
 [0.9.0]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0
 [0.9.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0-rc.2
 [0.9.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0-rc.1

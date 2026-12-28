@@ -2020,7 +2020,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/release.go:157` in `finishRefusedPin()` — from the local `reason`, one of 3 reasons it folds to
 - `internal/controller/release.go:160` in `finishRefusedPin()` — from the local `reason`, one of 3 reasons it folds to
 
-**Referenced by a test:** `test/e2e/rollback_test.go`, `test/envtest/rollback_test.go`
+**Referenced by a test:** `test/e2e/rollback_test.go`, `test/envtest/rollback_test.go`, `test/hack/upgrade_test.go`
 
 **State:** `spec.release.targetRevisionDigest` names a retained revision, other than the one serving, that reads a Secret through `env` or `envFrom`, and a value it reads there is not the live one: the value was changed, or the key or the Secret is gone. The revision serves its own copy, made when it was minted, so a rollback would bring the old value back. Read from the revision's own Deployment, so a Secret the current spec no longer names counts. On every Agent, gated or not (design 38).
 
@@ -2896,7 +2896,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/toolpolicy.go:838` in `reconcileTool()` — constant at the call site
 - `internal/controller/toolpolicy.go:875` in `reconcileTool()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/toolbindings_test.go`, `test/envtest/toolpolicy_test.go`, `test/envtest/toolpublication_test.go`, `test/envtest/toolrecreate_test.go`
+**Referenced by a test:** `test/envtest/toolbindings_test.go`, `test/envtest/toolpolicy_test.go`, `test/envtest/toolpublication_test.go`, `test/envtest/toolrecreate_test.go`, `test/hack/upgrade_test.go`
 
 **State:** The Gateway or policies in the Gateway namespace could not be read, or the revision's recorded tool intent could not be written, read or verified. The second includes a ConfigMap of that name in the run namespace whose labels or content are not the operator's. For the revision the spec gives, the message names the ConfigMap, and it is looked at again within a minute.
 

@@ -25,31 +25,31 @@ import (
 	"github.com/Quinyte/assayd/internal/revision"
 )
 
-// The recorded published v0.8.0 image index and its linux/amd64 child.
+// The recorded published v0.9.0 image index and its linux/amd64 child.
 const (
-	upgradeBaselineImage = "sha256:19f0cec046f07d4db63402a22f21c443ca9a75752cafc84f8f5d55e03c181330"
-	upgradeBaselineAMD64 = "sha256:22021c3f86ec8c09d0e7a0adcc0785339322862c4968d12a7f14c63c8ee772b2"
+	upgradeBaselineImage = "sha256:f1a4ecc26befc8fc59e67c7feb9612f26a59c55105f5111e77f30c5c42ce4816"
+	upgradeBaselineAMD64 = "sha256:c6ef9d13e8c713bd7ccc0ffbe0bef02cdb4e80e5b78e2c35bdb8f8bfd6751349"
 )
 
 func upgradeHandoffs(t *testing.T, fixture string, compiled compiledFloorRecipes, scenario string) (target, baseline, targetArchive, baselineArchive string) {
 	t.Helper()
 	baseline = filepath.Join(fixture, "baseline")
-	baselineArchive = filepath.Join(baseline, "oci", "by-digest", "assayd-0.8.0.tgz")
+	baselineArchive = filepath.Join(baseline, "oci", "by-digest", "assayd-0.9.0.tgz")
 	if err := os.MkdirAll(filepath.Dir(baselineArchive), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldBytes := floorChart(t, "0.8.0")
+	oldBytes := floorChart(t, "0.9.0")
 	writeFloorFile(t, baselineArchive, oldBytes, 0o600)
-	// The exact canonical v0.8.0 record from read_public_release_record.
+	// The exact canonical v0.9.0 record from read_public_release_record.
 	// Only the archive bytes and their local SHA-256 are hermetic stand-ins.
 	oldRecord := map[string]any{
-		"schema": 1, "repository": "Quinyte/assayd", "tag": "v0.8.0", "run_id": "51636321296",
-		"commit": "ffc0d6b914725c014f821543fbe18dc0dffae1bd", "image_digest": upgradeBaselineImage,
-		"chart_digest": "sha256:fa8475c45dd319f35254d734ad7d73360e47824a4103c3da907627cf2c26fd31",
+		"schema": 1, "repository": "Quinyte/assayd", "tag": "v0.9.0", "run_id": "51892087633",
+		"commit": "380ca06aeddfe79d8b952549e197f8a298b4ebce", "image_digest": upgradeBaselineImage,
+		"chart_digest": "sha256:4c866ad4438d46d8b3ccdd98d3900e54454c35b0cba196475e83bf47a886fd24",
 	}
 	switch scenario {
 	case "other-baseline":
-		oldRecord["tag"], oldRecord["run_id"] = "v0.7.0", "99"
+		oldRecord["tag"], oldRecord["run_id"] = "v0.8.0", "99"
 	case "baseline-null-legacy-tag", "target-null-legacy-tag":
 		oldRecord["tag"], oldRecord["run_id"] = "v0.7.0", nil
 	case "baseline-null-modern-tag":
@@ -86,8 +86,8 @@ func upgradeHandoffs(t *testing.T, fixture string, compiled compiledFloorRecipes
 		archive := m["verified_chart"].(string)
 		switch scenario {
 		case "other-series":
-			m["record"].(map[string]any)["tag"] = "v0.8.0-rc.1"
-			m["release_url"] = "https://github.com/Quinyte/assayd/releases/tag/v0.8.0-rc.1"
+			m["record"].(map[string]any)["tag"] = "v0.9.0-rc.1"
+			m["release_url"] = "https://github.com/Quinyte/assayd/releases/tag/v0.9.0-rc.1"
 		case "target-null-modern-tag":
 			m["record"].(map[string]any)["run_id"] = nil
 		case "target-null-legacy-tag":
@@ -126,8 +126,8 @@ func TestPublishedUpgradeRejectsWrongInputsBeforeTools(t *testing.T) {
 	const invalid = "missing or invalid release provenance"
 	const invalidBaseline = "read verified upgrade baseline: " + invalid
 	for _, tc := range []struct{ scenario, want string }{
-		{"other-baseline", "upgrade baseline: expected v0.8.0, got v0.7.0"},
-		{"other-series", "upgrade supports the v0.9.0 release series, got v0.8.0-rc.1"},
+		{"other-baseline", "upgrade baseline: expected v0.9.0, got v0.8.0"},
+		{"other-series", "upgrade supports the v0.10.0 release series, got v0.9.0-rc.1"},
 		{"baseline-null-legacy-tag", invalidBaseline},
 		{"baseline-null-modern-tag", invalidBaseline},
 		{"baseline-wrong-schema", invalidBaseline},
@@ -232,7 +232,7 @@ func TestPublishedUpgrade(t *testing.T) {
 		apply, upgrade       bool
 	}{
 		{"complete", "", true, true},
-		{"wrong-baseline-runtime", "verify running upgrade operator for v0.8.0: operator-image-id: exit status 1", false, false},
+		{"wrong-baseline-runtime", "verify running upgrade operator for v0.9.0: operator-image-id: exit status 1", false, false},
 		{"history-pending", "latest deployed assayd Helm revision 1", false, false},
 		{"namespace-omitted", "omits stored Namespace extra-owned", false, false},
 		{"empty-stored", "namespace gate stored release", false, false},
@@ -349,9 +349,9 @@ const upgradeCases = `  'helm '*' install assayd '*)
     [[ $(<"$fixture/used-values") == *'"profile":"local"'* && $(<"$fixture/used-values") != *'"image"'* ]] || exit 71 ;;
   'helm '*' history assayd -n default --max 1 -o json')
     [[ -f "$fixture/proxy-last-rpc" && -f "$fixture/auth-before" ]] || exit 71
-    version=0.8.0 revision=1 status=deployed
+    version=0.9.0 revision=1 status=deployed
     if [[ -f "$fixture/upgraded" ]]; then
-      version=0.9.0-rc.1 revision=2
+      version=0.10.0-rc.1 revision=2
       if [[ "$scenario" == helm-revision-not-advanced ]]; then revision=1; fi
     elif [[ "$scenario" == history-pending ]]; then status=pending-upgrade; fi
     printf '[{"chart":"assayd-%s","app_version":"%s","revision":%s,"status":"%s"}]' "$version" "$version" "$revision" "$status" ;;
