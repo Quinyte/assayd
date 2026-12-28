@@ -1,5 +1,7 @@
 # assayd examples
 
+If you are bringing your own container, follow the [guide to putting your own agent behind the gate](../docs/guides/your-own-agent.md) first. It covers A2A 1.0, building and pushing an image, digest pinning, and observing passing and held revisions.
+
 A minimal example that shows assayd's core loop: a revision passes its EvalSuite and takes traffic; a bad revision fails and is held while the good one keeps serving.
 
 For an agent built with a framework, that also calls tools through the gateway, see the [Google ADK example](google-adk/README.md).
