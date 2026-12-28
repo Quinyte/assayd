@@ -134,3 +134,480 @@ OP rev4 candidate, route up (eval held before that: true) | active=rev3 | shared
 OP rev4 promoted | active=rev4 | shared gen=4 serves=p39o-new: sum | rev1 deploy=false route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route
 OP rev5 candidate, route up (eval held before that: false) | active=rev5 | shared gen=6 serves=p39o-new: max | rev1 deploy=false route-gen=0 serves=no route | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route | rev5 deploy=true route-gen=0 serves=no route
 OP rev5 promoted | active=rev5 | shared gen=6 serves=p39o-new: max | rev1 deploy=false route-gen=0 serves=no route | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route | rev5 deploy=true route-gen=0 serves=no route
+# F: the first tool of an Agent that serves without tools. 'records' is status.toolIntentChecksums, shortened: digest=checksum, or 'none'.
+# Runs named 'today' and 'old operator' have the S rule without the new record. Runs named 'main' are main at e1cec93 unchanged but for the word in the status.
+F today, first tool, prefix '' | rev 1 serves without tools | active=126e cand= sent=1 | verdict Passed
+F today, first tool, prefix '' | rev 1 serves without tools |   records:
+F today, first tool, prefix '' | rev 2 waiting, Gateway silent | active=126e cand=ff21 sent=2 | verdict Passed
+F today, first tool, prefix '' | rev 2 waiting, Gateway silent |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F today, first tool, prefix '' | rev 2 waiting, Gateway silent |   records: ff21=d7fb75
+F today, first tool, prefix '' | rev 2 evaluated | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F today, first tool, prefix '' | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F today, first tool, prefix '' | rev 2 evaluated |   records: ff21=d7fb75
+F today, first tool, prefix '' | rev 2 promoted | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F today, first tool, prefix '' | rev 2 promoted |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F today, first tool, prefix '' | rev 2 promoted |   records: ff21=d7fb75
+F today, first tool, prefix 'v2' | rev 1 serves without tools | active=126e cand= sent=1 | verdict Passed
+F today, first tool, prefix 'v2' | rev 1 serves without tools |   records:
+F today, first tool, prefix 'v2' | rev 2 waiting, Gateway silent | active=126e cand=8d1d sent=2 | verdict Passed
+F today, first tool, prefix 'v2' | rev 2 waiting, Gateway silent |   ToolPolicyApplied=False/ToolPolicyUnverifiable: hostPrefix v2: no verified tool intent checksum for the committed A2A revision
+F today, first tool, prefix 'v2' | rev 2 waiting, Gateway silent |   records: 8d1d=464842
+F today, first tool, prefix 'v2' | rev 2 evaluated | active=8d1d cand= sent=2 | host v2: notice-backend: open gen=2 | verdict Passed
+F today, first tool, prefix 'v2' | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F today, first tool, prefix 'v2' | rev 2 evaluated |   records: 8d1d=464842
+F today, first tool, prefix 'v2' | rev 2 promoted | active=8d1d cand= sent=2 | host v2: notice-backend: open gen=2 | verdict Passed
+F today, first tool, prefix 'v2' | rev 2 promoted |   ToolPolicyApplied=True/ToolBindingComplete: hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F today, first tool, prefix 'v2' | rev 2 promoted |   records: 8d1d=464842
+F with the record, first tool, prefix '' | rev 1 serves without tools | active=126e cand= sent=1 | verdict Passed
+F with the record, first tool, prefix '' | rev 1 serves without tools |   records: 126e=none
+F with the record, first tool, prefix '' | rev 2 waiting, Gateway silent | active=126e cand=ff21 sent=1 | host (none): nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+F with the record, first tool, prefix '' | rev 2 waiting, Gateway silent |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F with the record, first tool, prefix '' | rev 2 waiting, Gateway silent |   records: 126e=none ff21=d7fb75
+F with the record, first tool, prefix '' | rev 2 evaluated | active=126e cand=ff21 sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F with the record, first tool, prefix '' | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F with the record, first tool, prefix '' | rev 2 evaluated |   records: 126e=none ff21=d7fb75
+F with the record, first tool, prefix '' | rev 2 promoted | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F with the record, first tool, prefix '' | rev 2 promoted |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F with the record, first tool, prefix '' | rev 2 promoted |   records: ff21=d7fb75 126e=none
+F with the record, first tool, prefix 'v2' | rev 1 serves without tools | active=126e cand= sent=1 | verdict Passed
+F with the record, first tool, prefix 'v2' | rev 1 serves without tools |   records: 126e=none
+F with the record, first tool, prefix 'v2' | rev 2 waiting, Gateway silent | active=126e cand=8d1d sent=1 | host v2: nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+F with the record, first tool, prefix 'v2' | rev 2 waiting, Gateway silent |   ToolPolicyApplied=False/ToolPolicyPending: hostPrefix v2: tool route and policy pending convergence (its host reaches Backend notice-backend or nothing)
+F with the record, first tool, prefix 'v2' | rev 2 waiting, Gateway silent |   records: 126e=none 8d1d=464842
+F with the record, first tool, prefix 'v2' | rev 2 evaluated | active=126e cand=8d1d sent=2 | host v2: notice-backend: open gen=2 | verdict Passed
+F with the record, first tool, prefix 'v2' | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F with the record, first tool, prefix 'v2' | rev 2 evaluated |   records: 126e=none 8d1d=464842
+F with the record, first tool, prefix 'v2' | rev 2 promoted | active=8d1d cand= sent=2 | host v2: notice-backend: open gen=2 | verdict Passed
+F with the record, first tool, prefix 'v2' | rev 2 promoted |   ToolPolicyApplied=True/ToolBindingComplete: hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F with the record, first tool, prefix 'v2' | rev 2 promoted |   records: 126e=none 8d1d=464842
+F fails then fixed | rev 2 failed | active=126e cand=40ea sent=2 | host (none): notice-backend: wrong gen=2 | verdict Failed
+F fails then fixed | rev 2 failed |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F fails then fixed | rev 2 failed |   records: 126e=none 40ea=fbb463
+F fails then fixed | tool taken out again | active=126e cand= sent=2 | verdict Failed
+F fails then fixed | tool taken out again |   ToolPolicyApplied=False/ToolBindingIncomplete: tool binding removed or incomplete; withdrawing published route (withdrawal pending)
+F fails then fixed | tool taken out again |   records: 126e=none 40ea=fbb463
+F fails then fixed | rev 3 with the right list | active=ff21 cand= sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F fails then fixed | rev 3 with the right list |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F fails then fixed | rev 3 with the right list |   records: 126e=none 40ea=fbb463 ff21=d7fb75
+F upgrade, spec untouched | old operator | active=126e cand= sent=1 | verdict Passed
+F upgrade, spec untouched | old operator |   records:
+F upgrade, spec untouched | new operator, one pass | active=126e cand= sent=1 | verdict Passed
+F upgrade, spec untouched | new operator, one pass |   records: 126e=none
+F upgrade, spec untouched | new operator, two passes | active=126e cand= sent=1 | verdict Passed
+F upgrade, spec untouched | new operator, two passes |   records: 126e=none
+F upgrade, spec untouched | rev 2 evaluated | active=126e cand=ff21 sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F upgrade, spec untouched | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F upgrade, spec untouched | rev 2 evaluated |   records: 126e=none ff21=d7fb75
+F upgrade, spec untouched | settled | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F upgrade, spec untouched | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F upgrade, spec untouched | settled |   records: 126e=none ff21=d7fb75
+F upgrade, first tool already in the spec | old operator, rev 2 failed | active=126e cand=ff21 sent=2 | verdict Failed
+F upgrade, first tool already in the spec | old operator, rev 2 failed |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F upgrade, first tool already in the spec | old operator, rev 2 failed |   records: ff21=d7fb75
+F upgrade, first tool already in the spec | new operator | active=126e cand=ff21 sent=2 | verdict Failed
+F upgrade, first tool already in the spec | new operator |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F upgrade, first tool already in the spec | new operator |   records: ff21=d7fb75
+F upgrade, first tool already in the spec | spec put back | active=126e cand= sent=2 | verdict Failed
+F upgrade, first tool already in the spec | spec put back |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F upgrade, first tool already in the spec | spec put back |   records: 126e=none ff21=d7fb75
+F upgrade, first tool already in the spec | tool added again | active=126e cand=ff21 sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F upgrade, first tool already in the spec | tool added again |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F upgrade, first tool already in the spec | tool added again |   records: 126e=none ff21=d7fb75
+F upgrade, first tool already in the spec | settled | active=ff21 cand= sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F upgrade, first tool already in the spec | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F upgrade, first tool already in the spec | settled |   records: 126e=none ff21=d7fb75
+F status lost, spec edited meanwhile=false | recovered | active=126e cand= sent=2 | verdict Passed
+F status lost, spec edited meanwhile=false | recovered |   records: 126e=none
+F status lost, spec edited meanwhile=false | rev 2 evaluated | active=126e cand=ff21 sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F status lost, spec edited meanwhile=false | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F status lost, spec edited meanwhile=false | rev 2 evaluated |   records: 126e=none ff21=d7fb75
+F status lost, spec edited meanwhile=false | settled | active=ff21 cand= sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F status lost, spec edited meanwhile=false | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F status lost, spec edited meanwhile=false | settled |   records: 126e=none ff21=d7fb75
+F status lost, spec edited meanwhile=true | rev 2 evaluated | active= cand=ff21 sent=2 | verdict Passed
+F status lost, spec edited meanwhile=true | rev 2 evaluated |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F status lost, spec edited meanwhile=true | rev 2 evaluated |   records: ff21=d7fb75
+F status lost, spec edited meanwhile=true | settled | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F status lost, spec edited meanwhile=true | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F status lost, spec edited meanwhile=true | settled |   records: ff21=d7fb75
+F pinned at upgrade | old operator, pinned to rev 1 | active=126e cand= sent=2 | verdict Passed
+F pinned at upgrade | old operator, pinned to rev 1 |   records:
+F pinned at upgrade | new operator, pinned | active=126e cand= sent=2 | verdict Passed
+F pinned at upgrade | new operator, pinned |   records:
+F pinned at upgrade | unpinned with the first tool, evaluated | active=126e cand=437f sent=3 | verdict Passed
+F pinned at upgrade | unpinned with the first tool, evaluated |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F pinned at upgrade | unpinned with the first tool, evaluated |   records: 437f=d7fb75
+F pinned at upgrade | settled | active=437f cand= sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F pinned at upgrade | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F pinned at upgrade | settled |   records: 437f=d7fb75
+F incomplete binding serves | rev 1 serves | active=14a9 cand= sent=1 | verdict Passed
+F incomplete binding serves | rev 1 serves |   ToolPolicyApplied=False/ToolBindingIncomplete: tool binding "v2" has no backendRef; native tool policy requires backendRef and allowedTools
+F incomplete binding serves | rev 1 serves |   records:
+F incomplete binding serves | rev 2 evaluated | active=14a9 cand=ff21 sent=2 | verdict Passed
+F incomplete binding serves | rev 2 evaluated |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F incomplete binding serves | rev 2 evaluated |   records: ff21=d7fb75
+F incomplete binding serves | settled | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F incomplete binding serves | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F incomplete binding serves | settled |   records: ff21=d7fb75
+F today, rollback | rev 2 serves | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F today, rollback | rev 2 serves |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F today, rollback | rev 2 serves |   records: ff21=d7fb75
+F today, rollback | pinned to rev 1 | active=126e cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F today, rollback | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F today, rollback | pinned to rev 1 |   records: ff21=d7fb75
+F today, rollback | pin removed | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=4 | verdict Passed
+F today, rollback | pin removed |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F today, rollback | pin removed |   records: ff21=d7fb75
+F with the record, rollback | rev 2 serves | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F with the record, rollback | rev 2 serves |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F with the record, rollback | rev 2 serves |   records: 126e=none ff21=d7fb75
+F with the record, rollback | pinned to rev 1 | active=126e cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F with the record, rollback | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F with the record, rollback | pinned to rev 1 |   records: ff21=d7fb75 126e=none
+F with the record, rollback | pin removed | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=4 | verdict Passed
+F with the record, rollback | pin removed |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F with the record, rollback | pin removed |   records: 126e=none ff21=d7fb75
+F downgrade | new operator, rev 1 | active=126e cand= sent=1 | verdict Passed
+F downgrade | new operator, rev 1 |   records: 126e=none
+F downgrade | old operator, rev 1 | active=126e cand= sent=1 | verdict Passed
+F downgrade | old operator, rev 1 |   records: 126e=none
+F downgrade | old operator, rev 2 evaluated | active=126e cand=ff21 sent=2 | verdict Passed
+F downgrade | old operator, rev 2 evaluated |   ToolPolicyApplied=False/ToolPolicyUnverifiable: cannot read committed tool intent: configmaps "p410-i-1873feaad2-126eb2a71a-tools-0" not found
+F downgrade | old operator, rev 2 evaluated |   records: 126e=none ff21=d7fb75
+F downgrade | old operator, settled | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F downgrade | old operator, settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F downgrade | old operator, settled |   records: 126e=none ff21=d7fb75
+F last tool removed, then one again | rev 2 without tools serves | active=126e cand= sent=2 | verdict Passed
+F last tool removed, then one again | rev 2 without tools serves |   ToolPolicyApplied=False/ToolBindingIncomplete: tool binding removed or incomplete; withdrawing published route (withdrawal pending)
+F last tool removed, then one again | rev 2 without tools serves |   records: 126e=none 8647=4ff45b
+F last tool removed, then one again | rev 3 evaluated | active=126e cand=ff21 sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F last tool removed, then one again | rev 3 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F last tool removed, then one again | rev 3 evaluated |   records: 126e=none 8647=4ff45b ff21=d7fb75
+F last tool removed, then one again | settled | active=ff21 cand= sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F last tool removed, then one again | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F last tool removed, then one again | settled |   records: 126e=none 8647=4ff45b ff21=d7fb75
+F oauth, no A2A route | rev 1 active | active=5fcf cand= sent=1 | verdict Passed
+F oauth, no A2A route | rev 1 active |   records: 5fcf=none
+F oauth, no A2A route | rev 2 evaluated | active=5fcf cand=c4ad sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F oauth, no A2A route | rev 2 evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F oauth, no A2A route | rev 2 evaluated |   records: 5fcf=none c4ad=d7fb75
+F oauth, no A2A route | settled | active=c4ad cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F oauth, no A2A route | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F oauth, no A2A route | settled |   records: 5fcf=none c4ad=d7fb75
+F idle: resourceVersion 483 then 483
+F gate removed with the first tool | ungated candidate, before its workload is up | active=126e cand=ff21 sent=1 | verdict Passed
+F gate removed with the first tool | ungated candidate, before its workload is up |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F gate removed with the first tool | ungated candidate, before its workload is up |   records: 126e=none ff21=d7fb75
+F gate removed with the first tool | settled | active=ff21 cand= sent=1 | host (none): notice-backend: open gen=2 | verdict Passed
+F gate removed with the first tool | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F gate removed with the first tool | settled |   records: 126e=none ff21=d7fb75
+F pinned at upgrade, way out | pin removed, serving spec back | active=126e cand= sent=2 | verdict Passed
+F pinned at upgrade, way out | pin removed, serving spec back |   records: 126e=none
+F pinned at upgrade, way out | first tool evaluated | active=126e cand=ff21 sent=3 | host (none): notice-backend: open gen=2 | verdict Passed
+F pinned at upgrade, way out | first tool evaluated |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F pinned at upgrade, way out | first tool evaluated |   records: 126e=none ff21=d7fb75
+F another change waiting at upgrade | new operator, rev 2 without tools failed | active=126e cand=f750 sent=2 | verdict Failed
+F another change waiting at upgrade | new operator, rev 2 without tools failed |   records: f750=none
+F another change waiting at upgrade | rev 3 adds the first tool | active=126e cand=437f sent=3 | verdict Passed
+F another change waiting at upgrade | rev 3 adds the first tool |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F another change waiting at upgrade | rev 3 adds the first tool |   records: 437f=d7fb75 f750=none
+F serving revision has tools, its record is gone | record of rev 1 removed, rev 2 waits | active=8647 cand=b170 sent=1 | host (none): nothing gen=3 | verdict Passed
+F serving revision has tools, its record is gone | record of rev 1 removed, rev 2 waits |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F serving revision has tools, its record is gone | record of rev 1 removed, rev 2 waits |   records: b170=771a61
+F main, none recorded before=false | rev 1 serves | active=126e cand= sent=1 | verdict Passed
+F main, none recorded before=false | rev 1 serves |   records:
+F main, none recorded before=false | rev 2 evaluated | active=126e cand=ff21 sent=2 | verdict Passed
+F main, none recorded before=false | rev 2 evaluated |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F main, none recorded before=false | rev 2 evaluated |   records: ff21=d7fb75
+F main, none recorded before=false | rev 2 promoted | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F main, none recorded before=false | rev 2 promoted |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F main, none recorded before=false | rev 2 promoted |   records: ff21=d7fb75
+F main, none recorded before=false | pinned to rev 1 | active=126e cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F main, none recorded before=false | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F main, none recorded before=false | pinned to rev 1 |   records: ff21=d7fb75
+F main, none recorded before=true | rev 1 serves | active=126e cand= sent=1 | verdict Passed
+F main, none recorded before=true | rev 1 serves |   records: 126e=none
+F main, none recorded before=true | rev 2 evaluated | active=126e cand=ff21 sent=2 | verdict Passed
+F main, none recorded before=true | rev 2 evaluated |   ToolPolicyApplied=False/ToolPolicyUnverifiable: cannot read committed tool intent: configmaps "m410-1-e73a219dcc-126eb2a71a-tools-0" not found
+F main, none recorded before=true | rev 2 evaluated |   records: 126e=none ff21=d7fb75
+F main, none recorded before=true | rev 2 promoted | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F main, none recorded before=true | rev 2 promoted |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F main, none recorded before=true | rev 2 promoted |   records: 126e=none ff21=d7fb75
+F main, none recorded before=true | pinned to rev 1 | active=126e cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F main, none recorded before=true | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyUnverifiable: cannot read committed tool intent: configmaps "m410-1-e73a219dcc-126eb2a71a-tools-0" not found
+F main, none recorded before=true | pinned to rev 1 |   records: 126e=none ff21=d7fb75
+
+# F, after the review: the uncovered cases and the ways out
+F rolled back after the upgrade | new operator, rev 2 serves its first tool | active=40ea cand= sent=2 | host (none): notice-backend: wrong gen=2 | verdict Passed
+F rolled back after the upgrade | new operator, rev 2 serves its first tool |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F rolled back after the upgrade | new operator, rev 2 serves its first tool |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F rolled back after the upgrade | new operator, rev 2 serves its first tool |   records: 40ea=fbb463
+F rolled back after the upgrade | pinned to rev 1 | active=126e cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F rolled back after the upgrade | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F rolled back after the upgrade | pinned to rev 1 |   GatesPassed=True/EvalPassed: revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) passed against suite digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9, as status.eval.passed[] records; passed[] keeps no score. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F rolled back after the upgrade | pinned to rev 1 |   records: 40ea=fbb463
+F rolled back after the upgrade | pin removed, corrected list | active=126e cand=ff21 sent=3 | host (none): nothing gen=3 | verdict Passed
+F rolled back after the upgrade | pin removed, corrected list |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F rolled back after the upgrade | pin removed, corrected list |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F rolled back after the upgrade | pin removed, corrected list |   records: 40ea=fbb463 ff21=d7fb75
+F status lost says | lost, running | active= cand=ff21 sent=1
+F status lost says | lost, running |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F status lost says | lost, running |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written
+F status lost says | lost, running |   records: ff21=d7fb75
+F status lost says | lost, failed | active= cand=ff21 sent=2 | verdict Failed
+F status lost says | lost, failed |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F status lost says | lost, failed |   GatesPassed=False/EvalFailed: revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 09806ec1c14ce2bd8fd97b0561bfbab597c30883d0cc9bb581b2ab0f7818cbbb) failed: score 0/1 against threshold 1.000; failed cases: a (Mismatch). It holds at zero traffic and is not evaluated again for this pair: an edit to the suite gives a new pair, and an edit to the spec supersedes it with a new revision
+F status lost says | lost, failed |   records: ff21=d7fb75
+F way out, suite untouched | old operator, rev 2 failed | active=126e cand=ff21 sent=2 | verdict Failed
+F way out, suite untouched | old operator, rev 2 failed |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F way out, suite untouched | old operator, rev 2 failed |   GatesPassed=False/EvalFailed: revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 09806ec1c14ce2bd8fd97b0561bfbab597c30883d0cc9bb581b2ab0f7818cbbb) failed: score 0/1 against threshold 1.000; failed cases: a (Mismatch). It holds at zero traffic and is not evaluated again for this pair: an edit to the suite gives a new pair, and an edit to the spec supersedes it with a new revision. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F way out, suite untouched | old operator, rev 2 failed |   records: ff21=d7fb75
+F way out, suite untouched | spec put back | active=126e cand= sent=2 | verdict Failed
+F way out, suite untouched | spec put back |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F way out, suite untouched | spec put back |   GatesPassed=True/EvalPassed: revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) passed against suite digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9, as status.eval.passed[] records; passed[] keeps no score
+F way out, suite untouched | spec put back |   records: 126e=none ff21=d7fb75
+F way out, suite untouched | tool added again, suite untouched | active=126e cand=ff21 sent=2 | host (none): notice-backend: open gen=2 | verdict Failed
+F way out, suite untouched | tool added again, suite untouched |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F way out, suite untouched | tool added again, suite untouched |   GatesPassed=False/EvalFailed: revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 09806ec1c14ce2bd8fd97b0561bfbab597c30883d0cc9bb581b2ab0f7818cbbb) failed: score 0/1 against threshold 1.000; failed cases: a (Mismatch). It holds at zero traffic and is not evaluated again for this pair: an edit to the suite gives a new pair, and an edit to the spec supersedes it with a new revision. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F way out, suite untouched | tool added again, suite untouched |   records: 126e=none ff21=d7fb75
+F pinned after the upgrade | new operator, rev 2 serves, no tools | active=f750 cand= sent=2 | verdict Passed
+F pinned after the upgrade | new operator, rev 2 serves, no tools |   GatesPassed=True/EvalPassed: revision f750286cfc (digest f750286cfcf621628609e4fb00a8212a394e0b211e5fafb8bec596c0195c7d6b) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1
+F pinned after the upgrade | new operator, rev 2 serves, no tools |   records: f750=none
+F pinned after the upgrade | pinned to rev 1 | active=126e cand= sent=2 | verdict Passed
+F pinned after the upgrade | pinned to rev 1 |   GatesPassed=True/EvalPassed: revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) passed against suite digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9, as status.eval.passed[] records; passed[] keeps no score
+F pinned after the upgrade | pinned to rev 1 |   records: f750=none
+F pinned after the upgrade | pin removed with the first tool | active=126e cand=437f sent=3 | verdict Passed
+F pinned after the upgrade | pin removed with the first tool |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F pinned after the upgrade | pin removed with the first tool |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 437f894983 (digest 437f894983f555e9c0a6a06bf188cf61e1b8132bf42b61dea4325dcb01455af1) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F pinned after the upgrade | pin removed with the first tool |   records: 437f=d7fb75 f750=none
+F status lost, way out | lost, tool in the spec | active= cand=ff21 sent=1
+F status lost, way out | lost, tool in the spec |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F status lost, way out | lost, tool in the spec |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written
+F status lost, way out | lost, tool in the spec |   records: ff21=d7fb75
+F status lost, way out | put back | active= cand=126e sent=1
+F status lost, way out | put back |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F status lost, way out | put back |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written
+F status lost, way out | put back |   records: 126e=none ff21=d7fb75
+F status lost, way out | tool again | active= cand=ff21 sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F status lost, way out | tool again |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F status lost, way out | tool again |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written
+F status lost, way out | tool again |   records: 126e=none ff21=d7fb75
+F env source missing at the upgrade | old operator, serves | active=c741 cand= sent=1 | verdict Passed
+F env source missing at the upgrade | old operator, serves |   GatesPassed=True/EvalPassed: revision c741f80d65 (digest c741f80d650c0747b1465d9c27f097dbd85b2f2bcd987e4a5a3681cc929fa933) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1
+F env source missing at the upgrade | old operator, serves |   records:
+F env source missing at the upgrade | new operator, env source gone | active=c741 cand= sent=1 | verdict Passed
+F env source missing at the upgrade | new operator, env source gone |   GatesPassed=True/EvalPassed: revision c741f80d65 (digest c741f80d650c0747b1465d9c27f097dbd85b2f2bcd987e4a5a3681cc929fa933) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1
+F env source missing at the upgrade | new operator, env source gone |   records:
+F env source missing at the upgrade | source reference dropped and tool added | active=c741 cand=ff21 sent=2 | verdict Passed
+F env source missing at the upgrade | source reference dropped and tool added |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F env source missing at the upgrade | source reference dropped and tool added |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F env source missing at the upgrade | source reference dropped and tool added |   records: ff21=d7fb75
+
+# F, after the review: a refused A2A route write, and a failed read, without the fixes
+F route lags, section 2 alone | promotion refused (err=true; A2A names 8647) | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed
+F route lags, section 2 alone | again (err=true; A2A names 8647) | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 edited in (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: wrong gen=4 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: wrong gen=4 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: wrong gen=4 | verdict Passed
+F route lags, section 2 alone | route write allowed (err=false; A2A names 5b8a) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: wrong gen=4 | verdict Passed
+F route lags, section 2 alone | next (err=false; A2A names 5b8a) | active=5b8a cand=50f1 sent=2 | host (none): nothing gen=3 | host v2: nothing gen=5 | verdict Passed
+F route lags, old=true | promotion, A2A route write refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | verdict Passed
+F route lags, old=true | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | verdict Passed
+F route lags, old=true | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | verdict Passed
+F route lags, old=true | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | route write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=1 | verdict Passed
+F route lags, old=true | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F route lags, old=false | promotion, A2A route write refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F route lags, old=false | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: wrong gen=4 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: wrong gen=4 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: wrong gen=4 | verdict Passed
+F route lags, old=false | route write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: wrong gen=4 | verdict Passed
+F route lags, old=false | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=5 | verdict Passed
+F route lags, old=false | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=5 | verdict Passed
+F one failed route read | rev 2 waits | active=126e cand=ff21 sent=1 | host (none): nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+F one failed route read | rev 2 waits |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F one failed route read | rev 2 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read | rev 2 waits |   records: 126e=none ff21=d7fb75
+F err <nil> left 0
+F one failed route read | after one failed read | active=126e cand=ff21 sent=2 | host (none): nothing gen=1 | verdict Passed
+F one failed route read | after one failed read |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F one failed route read | after one failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read | after one failed read |   records: 126e=none ff21=d7fb75
+F one failed route read, section 2 alone | rev 2 waits | active=8647 cand=5b8a sent=1 | host (none): notice-backend: read gen=2 | host v2: nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+F one failed route read, section 2 alone | rev 2 waits |   ToolPolicyApplied=False/ToolPolicyPending: without hostPrefix: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked | hostPrefix v2: tool route and policy pending convergence (its host reaches Backend notice-backend or nothing)
+F one failed route read, section 2 alone | rev 2 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 5b8a5475f6 (digest 5b8a5475f67b811edb31cf34a34fc6fdabc33f7e7e746feaaf31d1a791b9b09c) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read, section 2 alone | rev 2 waits |   records: 5b8a=139fe4 8647=4ff45b
+F err <nil> left 0
+F one failed route read, section 2 alone | after one failed read | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=1 | verdict Passed
+F one failed route read, section 2 alone | after one failed read |   ToolPolicyApplied=False/ToolPolicyPending: without hostPrefix: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked | hostPrefix v2: tool route and policy pending convergence (its host reaches Backend notice-backend or nothing)
+F one failed route read, section 2 alone | after one failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 5b8a5475f6 (digest 5b8a5475f67b811edb31cf34a34fc6fdabc33f7e7e746feaaf31d1a791b9b09c) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read, section 2 alone | after one failed read |   records: 5b8a=139fe4 8647=4ff45b
+F first revision, failed route read | rev 1 waits | active= cand=8647 sent=0 | host (none): nothing gen=1
+F first revision, failed route read | rev 1 waits |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F first revision, failed route read | rev 1 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 8647e89290 (digest 8647e892909c0c6dcafa41f4ec46f44d3840ca43fad9930b38883bad8b56ef9a) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was. No revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate
+F first revision, failed route read | rev 1 waits |   records: 8647=4ff45b
+F err <nil> left 0
+F first revision, failed route read | after a failed read | active= cand=8647 sent=1 | host (none): nothing gen=1 | verdict Passed
+F first revision, failed route read | after a failed read |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F first revision, failed route read | after a failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 8647e89290 (digest 8647e892909c0c6dcafa41f4ec46f44d3840ca43fad9930b38883bad8b56ef9a) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was. No revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate
+F first revision, failed route read | after a failed read |   records: 8647=4ff45b
+F err <nil> left 1
+F first revision, failed route read | after a failed read | active= cand=8647 sent=1 | host (none): nothing gen=1 | verdict Passed
+F first revision, failed route read | after a failed read |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F first revision, failed route read | after a failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 8647e89290 (digest 8647e892909c0c6dcafa41f4ec46f44d3840ca43fad9930b38883bad8b56ef9a) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was. No revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate
+F first revision, failed route read | after a failed read |   records: 8647=4ff45b
+
+# F, after the review: the same with the fixes
+F route lags, section 2 alone | promotion refused (err=true; A2A names 8647) | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed
+F route lags, section 2 alone | again (err=true; A2A names 8647) | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 edited in (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | rev 3 (err=true; A2A names 8647) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | route write allowed (err=false; A2A names 5b8a) | active=5b8a cand=50f1 sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+F route lags, section 2 alone | next (err=false; A2A names 5b8a) | active=5b8a cand=50f1 sent=2 | host (none): nothing gen=3 | host v2: notice-backend: open gen=4 | verdict Passed
+F route lags, old=true | promotion, A2A route write refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | verdict Passed
+F route lags, old=true | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | verdict Passed
+F route lags, old=true | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | verdict Passed
+F route lags, old=true | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | route write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | verdict Passed
+F route lags, old=true | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=1 | verdict Passed
+F route lags, old=true | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F route lags, old=false | promotion, A2A route write refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F route lags, old=false | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | route write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F route lags, old=false | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: open gen=4 | verdict Passed
+F route lags, old=false | next (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): notice-backend: open gen=4 | verdict Passed
+F one failed route read | rev 2 waits | active=126e cand=ff21 sent=1 | host (none): nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+F one failed route read | rev 2 waits |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F one failed route read | rev 2 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read | rev 2 waits |   records: 126e=none ff21=d7fb75
+F err <nil> left 0
+F one failed route read | after one failed read | active=126e cand=ff21 sent=1 | host (none): nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: cannot read who uses its host: injected: timeout
+F one failed route read | after one failed read |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F one failed route read | after one failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision ff21aca486 (digest ff21aca486c5b0b9699a362a01957196e53406664c83124b0ef8e34241f631e5) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read | after one failed read |   records: 126e=none ff21=d7fb75
+F one failed route read, section 2 alone | rev 2 waits | active=8647 cand=5b8a sent=1 | host (none): notice-backend: read gen=2 | host v2: nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+F one failed route read, section 2 alone | rev 2 waits |   ToolPolicyApplied=False/ToolPolicyPending: without hostPrefix: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked | hostPrefix v2: tool route and policy pending convergence (its host reaches Backend notice-backend or nothing)
+F one failed route read, section 2 alone | rev 2 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 5b8a5475f6 (digest 5b8a5475f67b811edb31cf34a34fc6fdabc33f7e7e746feaaf31d1a791b9b09c) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read, section 2 alone | rev 2 waits |   records: 5b8a=139fe4 8647=4ff45b
+F err <nil> left 1
+F one failed route read, section 2 alone | after one failed read | active=8647 cand=5b8a sent=1 | host (none): notice-backend: read gen=2 | host v2: nothing gen=1 | verdict Passed | EvalWaitingForTools: binding mcp: cannot read who uses its host: injected: timeout
+F one failed route read, section 2 alone | after one failed read |   ToolPolicyApplied=False/ToolPolicyPending: without hostPrefix: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked | hostPrefix v2: tool route and policy pending convergence (its host reaches Backend notice-backend or nothing)
+F one failed route read, section 2 alone | after one failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 5b8a5475f6 (digest 5b8a5475f67b811edb31cf34a34fc6fdabc33f7e7e746feaaf31d1a791b9b09c) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F one failed route read, section 2 alone | after one failed read |   records: 5b8a=139fe4 8647=4ff45b
+F first revision, failed route read | rev 1 waits | active= cand=8647 sent=0 | host (none): nothing gen=1
+F first revision, failed route read | rev 1 waits |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F first revision, failed route read | rev 1 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 8647e89290 (digest 8647e892909c0c6dcafa41f4ec46f44d3840ca43fad9930b38883bad8b56ef9a) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was. No revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate
+F first revision, failed route read | rev 1 waits |   records: 8647=4ff45b
+F err <nil> left 0
+F first revision, failed route read | after a failed read | active= cand=8647 sent=0 | host (none): nothing gen=1 | EvalWaitingForTools: binding mcp: cannot read who uses its host: injected: timeout
+F first revision, failed route read | after a failed read |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F first revision, failed route read | after a failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 8647e89290 (digest 8647e892909c0c6dcafa41f4ec46f44d3840ca43fad9930b38883bad8b56ef9a) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was. No revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate
+F first revision, failed route read | after a failed read |   records: 8647=4ff45b
+F err <nil> left 0
+F first revision, failed route read | after a failed read | active= cand=8647 sent=0 | host (none): nothing gen=1 | EvalWaitingForTools: binding mcp: cannot read who uses its host: injected: timeout
+F first revision, failed route read | after a failed read |   ToolPolicyApplied=False/ToolPolicyPending: tool route and policy pending convergence
+F first revision, failed route read | after a failed read |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 8647e89290 (digest 8647e892909c0c6dcafa41f4ec46f44d3840ca43fad9930b38883bad8b56ef9a) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was. No revision is serving, so this one has no tool route during its evals; if its suite needs a tool, publish it once without the gate, which serves it unevaluated, then add the gate
+F first revision, failed route read | after a failed read |   records: 8647=4ff45b
+
+# F, after the second review
+F uncovered pass under the new operator | rev 3 promoted without cover | active=40ea cand= sent=3 | host (none): notice-backend: wrong gen=2 | verdict Passed
+F uncovered pass under the new operator | rev 3 promoted without cover |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F uncovered pass under the new operator | rev 3 promoted without cover |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F uncovered pass under the new operator | rev 3 promoted without cover |   records: 40ea=fbb463 f750=none
+F uncovered pass under the new operator | way out | active=126e cand= sent=3 | verdict Passed
+F uncovered pass under the new operator | way out |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F uncovered pass under the new operator | way out |   GatesPassed=True/EvalPassed: revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) passed against suite digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9, as status.eval.passed[] records; passed[] keeps no score
+F uncovered pass under the new operator | way out |   records: 40ea=fbb463 f750=none 126e=none
+F uncovered pass under the new operator | tool again | active=40ea cand= sent=3 | host (none): notice-backend: wrong gen=2 | verdict Passed
+F uncovered pass under the new operator | tool again |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F uncovered pass under the new operator | tool again |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F uncovered pass under the new operator | tool again |   records: 126e=none 40ea=fbb463 f750=none
+F lag, rev 3 passes | promotion refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F lag, rev 3 passes | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | evals run in the lag | active=ff21 cand=40ea sent=3 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | evals run in the lag |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F lag, rev 3 passes | evals run in the lag |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, rev 3 passes | after evals (err=true; A2A names 126e) | active=40ea cand= sent=3 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | after evals (err=true; A2A names 126e) | active=40ea cand= sent=3 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | after evals | active=40ea cand= sent=3 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 passes | after evals |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F lag, rev 3 passes | after evals |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, rev 3 passes | write allowed, settled | active=40ea cand= sent=3 | host (none): notice-backend: wrong gen=4 | verdict Passed
+F lag, rev 3 passes | write allowed, settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F lag, rev 3 passes | write allowed, settled |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, rev 3 needs the tool | promotion refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F lag, rev 3 needs the tool | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 needs the tool | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 needs the tool | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 needs the tool | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, rev 3 needs the tool | evals run in the lag | active=ff21 cand=40ea sent=3 | host (none): nothing gen=3 | verdict Failed
+F lag, rev 3 needs the tool | evals run in the lag |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F lag, rev 3 needs the tool | evals run in the lag |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) against suite smoke (digest 09806ec1c14ce2bd8fd97b0561bfbab597c30883d0cc9bb581b2ab0f7818cbbb), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, rev 3 needs the tool | after evals (err=true; A2A names 126e) | active=ff21 cand=40ea sent=3 | host (none): nothing gen=3 | verdict Failed
+F lag, rev 3 needs the tool | after evals (err=true; A2A names 126e) | active=ff21 cand=40ea sent=3 | host (none): nothing gen=3 | verdict Failed
+F lag, rev 3 needs the tool | after evals | active=ff21 cand=40ea sent=3 | host (none): nothing gen=3 | verdict Failed
+F lag, rev 3 needs the tool | after evals |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F lag, rev 3 needs the tool | after evals |   GatesPassed=False/EvalFailed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) against suite smoke (digest 09806ec1c14ce2bd8fd97b0561bfbab597c30883d0cc9bb581b2ab0f7818cbbb) failed: score 0/1 against threshold 1.000; failed cases: a (Mismatch). It holds at zero traffic and is not evaluated again for this pair: an edit to the suite gives a new pair, and an edit to the spec supersedes it with a new revision. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, rev 3 needs the tool | write allowed, settled | active=ff21 cand=40ea sent=3 | host (none): notice-backend: open gen=4 | verdict Failed
+F lag, rev 3 needs the tool | write allowed, settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F lag, rev 3 needs the tool | write allowed, settled |   GatesPassed=False/EvalFailed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) against suite smoke (digest 09806ec1c14ce2bd8fd97b0561bfbab597c30883d0cc9bb581b2ab0f7818cbbb) failed: score 0/1 against threshold 1.000; failed cases: a (Mismatch). It holds at zero traffic and is not evaluated again for this pair: an edit to the suite gives a new pair, and an edit to the spec supersedes it with a new revision. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F way out after an uncovered pass | pinned to rev 1 | active=126e cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F way out after an uncovered pass | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F way out after an uncovered pass | pinned to rev 1 |   GatesPassed=True/EvalPassed: revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) passed against suite digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9, as status.eval.passed[] records; passed[] keeps no score. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F way out after an uncovered pass | pinned to rev 1 |   records: 40ea=fbb463
+F way out after an uncovered pass | way out: spec of rev 1, no pin | active=126e cand= sent=2 | verdict Passed
+F way out after an uncovered pass | way out: spec of rev 1, no pin |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F way out after an uncovered pass | way out: spec of rev 1, no pin |   GatesPassed=True/EvalPassed: revision 126eb2a71a (digest 126eb2a71aeefdf32c6269717539c7bc0f509388898d77a3d7477184b75d33a2) passed against suite digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9, as status.eval.passed[] records; passed[] keeps no score
+F way out after an uncovered pass | way out: spec of rev 1, no pin |   records: 126e=none 40ea=fbb463
+F way out after an uncovered pass | same tool added again, NO eval pass ran | active=40ea cand= sent=2 | host (none): notice-backend: wrong gen=2 | verdict Passed
+F way out after an uncovered pass | same tool added again, NO eval pass ran |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F way out after an uncovered pass | same tool added again, NO eval pass ran |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F way out after an uncovered pass | same tool added again, NO eval pass ran |   records: 126e=none 40ea=fbb463
+F way out after an uncovered pass | settled | active=40ea cand= sent=2 | host (none): notice-backend: wrong gen=2 | verdict Passed
+F way out after an uncovered pass | settled |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+F way out after an uncovered pass | settled |   GatesPassed=True/EvalPassed: revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) passed suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), score 1/1. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F way out after an uncovered pass | settled |   records: 126e=none 40ea=fbb463
+F lag, active revision's record gone | promotion refused (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): notice-backend: open gen=2 | verdict Passed
+F lag, active revision's record gone | again (err=true; A2A names 126e) | active=ff21 cand= sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | rev 3 edited in (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | rev 3 (err=true; A2A names 126e) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | rev 3 waits | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | rev 3 waits |   ToolPolicyApplied=False/ToolPolicyPending: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted
+F lag, active revision's record gone | rev 3 waits |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, active revision's record gone | rev 3 waits |   records: 126e=none 40ea=fbb463
+F lag, active revision's record gone | write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | write allowed (err=false; A2A names ff21) | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | settled | active=ff21 cand=40ea sent=2 | host (none): nothing gen=3 | verdict Passed
+F lag, active revision's record gone | settled |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+F lag, active revision's record gone | settled |   GatesPassed=False/EvalRunning: status.eval records no final verdict for revision 40ea7c4da4 (digest 40ea7c4da4e19a634214b801be9a320c17d49a7148992c0bca363f1573f0daf8) against suite smoke (digest 3d97477b6b632f3aeaf238f5ceb29fe5e1f77286f425179139781bc2d1d66ac9), a run of the suite's 1 cases; status.eval.cases[] records the outcomes it has. It holds at zero traffic until a verdict is written. Evals do not use a revision's own tool policy; through the tool route they reach at most the tools of the revision serving at the time, and none if none was
+F lag, active revision's record gone | settled |   records: 126e=none 40ea=fbb463
