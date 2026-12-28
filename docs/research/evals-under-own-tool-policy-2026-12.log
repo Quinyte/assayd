@@ -1,0 +1,136 @@
+# S: the proposed rule. 'host (none)' is the binding without a hostPrefix; 'gen' is the route's generation.
+S first | before the Gateway reports | active= cand=8647 sent=0 | host (none): nothing gen=1 | EvalWaitingForTools: binding mcp: its route is not forwarding yet
+S first | evaluated | active= cand=8647 sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S first | promoted | active=8647 cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S oauth | evaluated | active= cand=2e1d sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S oauth | promoted, no A2A route | active=2e1d cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S oauth | rev 2 adds host v2 | active=2e1d cand=1b1f sent=1 | host (none): notice-backend: read gen=2 | host v2: nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+S oauth | rev 2 evaluated | active=2e1d cand=1b1f sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed
+S oauth | rev 2 promoted | active=1b1f cand= sent=2 | host (none): nothing gen=3 | host v2: notice-backend: open gen=2 | verdict Passed
+S api key | evaluated | active= cand=e56d sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S api key | promotion pass 1 | active=e56d cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S api key | promotion pass 2 | active=e56d cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S api key | A2A served | active=e56d cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S api key | settled | active=e56d cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S gate removed | failed | active= cand=8647 sent=1 | host (none): notice-backend: read gen=2 | verdict Failed
+S gate removed | gate removed, one pass | active=8647 cand= sent=1 | host (none): nothing gen=3 | verdict Failed
+S gate removed | settled | active=8647 cand= sent=1 | host (none): notice-backend: read gen=4 | verdict Failed
+S new host | rev 1 serves | active=8647 cand= sent=1 | host (none): notice-backend: read gen=2 | verdict Passed
+S new host | rev 2 adds host v2, before the Gateway reports | active=8647 cand=5b8a sent=1 | host (none): notice-backend: read gen=2 | host v2: nothing gen=1 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+S new host | rev 2, host up | active=8647 cand=5b8a sent=1 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed | EvalWaitingForTools: binding v2: its route is not forwarding yet
+S new host | rev 2 evaluated | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed
+S new host | rev 2 promoted | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=4 | host v2: notice-backend: open gen=2 | verdict Passed
+S new host | rev 3 drops the old host, before its evals | active=5b8a cand=8d1d sent=2 | host v2: notice-backend: open gen=2 | verdict Passed
+S new host | rev 3 promoted | active=8d1d cand= sent=3 | host v2: notice-backend: open gen=4 | verdict Passed
+S new host fails | rev 2 failed | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Failed
+S new host fails | rev 3 without the host | active=8647 cand=b83b sent=2 | host (none): notice-backend: read gen=2 | verdict Failed
+S changed list on a used host | rev 2 evaluated | active=8647 cand=b170 sent=2 | host (none): notice-backend: read gen=2 | verdict Passed
+S changed list on a used host | rev 2 promoted | active=b170 cand= sent=2 | host (none): notice-backend: refund gen=4 | verdict Passed
+S lost status | status lost and list edited, one pass | active= cand=b170 sent=1 | host (none): notice-backend: read gen=2
+S lost status | later | active=b170 cand= sent=2 | host (none): notice-backend: refund gen=4 | verdict Passed
+S policy | policy widened, before the next Agent pass | active= cand=8647 sent=0 | host (none): notice-backend:  gen=2 | EvalWaitingForTools: binding mcp: its policy is not in force yet
+S policy | policy deleted, before the next Agent pass | active= cand=8647 sent=0 | host (none): policy missing gen=2 | EvalWaitingForTools: binding mcp: agentgatewaypolicies.agentgateway.dev "s1-pol-851ecd32f3-tools" not found
+S policy | repaired | active= cand=8647 sent=1 | host (none): notice-backend: read gen=4 | verdict Passed
+
+# T: states that the second review ran, on the same version with two changes: the live route is compared with the one the operator would write, and a candidate whose tool intent is not recorded waits.
+T first tool later, prefix '' | rev 1 serves without tools | active=126e cand= sent=1 | verdict Passed
+T first tool later, prefix '' | rev 2 with its first tool, after its evals | active=126e cand=ff21 sent=2 | verdict Passed
+T first tool later, prefix '' | rev 2 with its first tool, after its evals |   ToolPolicyApplied=False/ToolPolicyUnverifiable: no verified tool intent checksum for the committed A2A revision
+T first tool later, prefix 'v2' | rev 1 serves without tools | active=126e cand= sent=1 | verdict Passed
+T first tool later, prefix 'v2' | rev 2 with its first tool, after its evals | active=126e cand=8d1d sent=2 | verdict Passed
+T first tool later, prefix 'v2' | rev 2 with its first tool, after its evals |   ToolPolicyApplied=False/ToolPolicyUnverifiable: hostPrefix v2: no verified tool intent checksum for the committed A2A revision
+T A2A route write lost once at promotion | rev 2 passed | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed
+T A2A route write lost once at promotion | promotion pass, route write conflicts (err=true; A2A names 8647) | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Passed
+T A2A route write lost once at promotion | next pass (err=false; A2A names 5b8a) | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Passed
+T A2A route write lost once at promotion | next pass 2 (err=false; A2A names 5b8a) | active=5b8a cand= sent=2 | host (none): nothing gen=3 | host v2: nothing gen=3 | verdict Passed
+T A2A route write lost once at promotion | settled | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=4 | host v2: notice-backend: open gen=4 | verdict Passed
+T Backend not approved | held | active= cand=cb28 sent=0 | EvalWaitingForTools: binding mcp: no publication is recorded for this revision
+T Backend not approved | held |   ToolPolicyApplied=False/ToolBackendNotApproved: Backend assayd-gateway/no-such-backend not found
+T recipe then pin | rev 3, only v2, serves | active=8d1d cand= sent=3 | host v2: notice-backend: open gen=4 | verdict Passed
+T recipe then pin | rev 3, only v2, serves |   ToolPolicyApplied=True/ToolBindingComplete: hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+T recipe then pin | pinned to rev 2 | active=5b8a cand= sent=3 | host v2: notice-backend: open gen=6 | verdict Passed
+T recipe then pin | pinned to rev 2 |   ToolPolicyApplied=True/ToolBindingComplete: hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+T recipe then pin | pinned to rev 1 | active=8647 cand= sent=3 | host v2: nothing gen=7 | verdict Passed
+T recipe then pin | pinned to rev 1 |   ToolPolicyApplied=False/ToolPolicyPending: hostPrefix v2: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted (its host reaches Backend notice-backend or nothing)
+T route repointed | before | active= cand=88fe sent=0 | host (none): r2-m1-be: read gen=2
+T route repointed | after the change, before the next Agent pass | active= cand=88fe sent=0 | host (none): other-backend: read gen=3 | EvalWaitingForTools: binding mcp: its route was changed
+T route deleted | before | active= cand=da1c sent=0 | host (none): r2-m2-be: read gen=2
+T route deleted | after the change, before the next Agent pass | active= cand=da1c sent=0 | EvalWaitingForTools: binding mcp: httproutes.gateway.networking.k8s.io "r2-m2-54ae715a8e-tools" not found
+T backend approval removed | before | active= cand=76ee sent=0 | host (none): r2-m3-be: read gen=2
+T backend approval removed | after the change, before the next Agent pass | active= cand=76ee sent=1 | host (none): r2-m3-be: read gen=2 | verdict Passed
+T backend respecified | before | active= cand=527b sent=0 | host (none): r2-m4-be: read gen=2
+T backend respecified | after the change, before the next Agent pass | active= cand=527b sent=1 | host (none): r2-m4-be: read gen=2 | verdict Passed
+T pin beside a candidate with a new host | rev 2 failed, holds v2 | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Failed
+T pin beside a candidate with a new host | pinned to the serving revision | active=8647 cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Failed
+T pin beside a candidate with a new host | unpinned | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=4 | verdict Failed
+T pin beside a candidate with a new host | unpinned |   ToolPolicyApplied=True/ToolBindingComplete: without hostPrefix: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked | hostPrefix v2: tool policy applied for binding "v2" with backend notice-backend; the caller is not checked
+T oauth, approval lost and restored after promotion | promoted | active=af93 cand= sent=1 | host (none): r2-blip-be: read gen=2 | verdict Passed
+T oauth, approval lost and restored after promotion | approval lost | active=af93 cand= sent=1 | verdict Passed
+T oauth, approval lost and restored after promotion | approval restored | active=af93 cand= sent=1 | verdict Passed
+T oauth, approval lost and restored after promotion | approval restored |   ToolPolicyApplied=False/ToolPolicyPending: waiting for a committed A2A serving route
+T gate removed, later revision | rev 2 failed | active=8647 cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | host v2: notice-backend: open gen=2 | verdict Failed
+T gate removed, later revision | gate removed, one pass | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=2 | host v2: nothing gen=3 | verdict Failed
+T gate removed, later revision | settled | active=5b8a cand= sent=2 | host (none): notice-backend: read gen=4 | host v2: notice-backend: open gen=4 | verdict Failed
+T recipe, pin and old binding back | pinned to rev 1 | active=8647 cand= sent=3 | host v2: nothing gen=5 | verdict Passed
+T recipe, pin and old binding back | old binding back in the spec | active=8647 cand= sent=3 | host (none): notice-backend: read gen=2 | host v2: nothing gen=5 | verdict Passed
+T recipe, pin and old binding back | old binding back in the spec |   ToolPolicyApplied=False/ToolPolicyPending: without hostPrefix: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked | hostPrefix v2: the serving revision does not have this binding, so its host serves nothing until a revision that has it is promoted (its host reaches Backend notice-backend or nothing)
+T recipe, removal fails its gate | rev 3 failed; rev 2 serves | active=5b8a cand=8d1d sent=3 | host v2: notice-backend: open gen=2 | verdict Failed
+T lost status, new host | rev 2 with a new host, after an eval pass | active= cand=5b8a sent=2 | host (none): notice-backend: read gen=2 | verdict Passed
+T lost status, new host | rev 2 with a new host, after an eval pass |   ToolPolicyApplied=False/ToolPolicyUnverifiable: without hostPrefix: no verified tool intent checksum for the committed A2A revision | hostPrefix v2: no verified tool intent checksum for the committed A2A revision
+T two candidates | second candidate, before the Gateway reports the withdrawal | active= cand=b170 sent=0 | host (none): nothing gen=3 | EvalWaitingForTools: binding mcp: no publication is recorded for this revision
+T two candidates | second candidate evaluated | active= cand=b170 sent=1 | host (none): notice-backend: refund gen=4 | verdict Passed
+T first revision, foreign object at the A2A route's name | after evals | active= cand=8647 sent=1 | host (none): nothing gen=1 | verdict Passed
+T first revision, foreign object at the A2A route's name | after evals |   ToolPolicyApplied=False/ToolPolicyPending: waiting for a committed A2A serving route
+T candidate intent not recorded | after an eval pass | active= cand=8647 sent=0 | EvalWaitingForTools: binding mcp: no publication is recorded for this revision
+T candidate intent not recorded | after an eval pass |   ToolPolicyApplied=False/ToolPolicyUnverifiable: cannot record tool intent for revision 8647e89290: tool material r4-intent-0175884c0b-8647e89290-tools-0 could not be read or written; the operator logs carry the error
+T candidate intent not recorded | the ConfigMap can be written again | active= cand=8647 sent=1 | host (none): notice-backend: read gen=2 | verdict Failed
+T candidate intent not recorded | the ConfigMap can be written again |   ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "mcp" with backend notice-backend; the caller is not checked
+# R rows: the first version, with a host per revision, which is not proposed
+# R0: step 1 (shared host carries the first gated candidate)
+TP available, route not accepted | active="" cand="f0f1190a69" | toolroute gen=1 rv=280 backends=(route, no backend) | record digest=f0f1190a | sent=0 blocked=<nil>
+TP eval pass while the route is staged | active="" cand="f0f1190a69" | toolroute gen=1 rv=280 backends=(route, no backend) | record digest=f0f1190a | sent=0 blocked={EvalWaitingForTools binding mcp: its route is not forwarding yet}
+TP tool route accepted | active="" cand="f0f1190a69" | toolroute gen=2 rv=289 backends=probe36-old  | record digest=f0f1190a | sent=0 blocked={EvalWaitingForTools binding mcp: its route is not forwarding yet}
+TP after the edit, pass 1 | active="" cand="f54a1fbe1e" | toolroute gen=2 rv=289 backends=probe36-old  | record digest=f0f1190a | sent=0 blocked={EvalWaitingForTools binding mcp: its route is not forwarding yet}
+TP after the edit, pass 2 | active="" cand="f54a1fbe1e" | toolroute gen=3 rv=301 backends=(route, no backend) | record digest=f0f1190a | sent=0 blocked={EvalWaitingForTools binding mcp: its route is not forwarding yet}
+TP after the edit, pass 3 | active="" cand="f54a1fbe1e" | toolroute gen=3 rv=301 backends=(route, no backend) | record digest=f0f1190a | sent=0 blocked={EvalWaitingForTools binding mcp: its route is not forwarding yet}
+TP eval pass, new candidate available, withdrawal not confirmed | active="" cand="f54a1fbe1e" | toolroute gen=3 rv=301 backends=(route, no backend) | record digest=f0f1190a | sent=0 blocked={EvalWaitingForTools binding mcp: no publication is recorded for this revision}
+TP settled | active="" cand="f54a1fbe1e" | toolroute gen=4 rv=318 backends=probe36-new  | record digest=f54a1fbe | sent=0 blocked={EvalWaitingForTools binding mcp: no publication is recorded for this revision}
+TP evaluated | active="" cand="f54a1fbe1e" | toolroute gen=4 rv=318 backends=probe36-new  | record digest=f54a1fbe | sent=1 blocked=<nil>
+TP promotion pass 1 | active="f54a1fbe1e" cand="" | toolroute gen=4 rv=318 backends=probe36-new  | record digest=f54a1fbe | sent=1 blocked=<nil>
+TP promotion pass 2 | active="f54a1fbe1e" cand="" | toolroute gen=4 rv=318 backends=probe36-new  | record digest=f54a1fbe | sent=1 blocked=<nil>
+TP promotion pass 3 | active="f54a1fbe1e" cand="" | toolroute gen=4 rv=318 backends=probe36-new  | record digest=f54a1fbe | sent=1 blocked=<nil>
+TP promotion pass 4 | active="f54a1fbe1e" cand="" | toolroute gen=4 rv=318 backends=probe36-new  | record digest=f54a1fbe | sent=1 blocked=<nil>
+ROW end | active="f54a1fbe1e" evaluated="f54a1fbe1e" | host in evaluated Pod=probe36.t-testzzdesign36-98d101.tools.assayd.internal | live route -> probe36-new  | live policy=map[mcp:map[authorization:map[action:Require policy:map[matchExpressions:[mcp.tool.name == "refund"]]]]] | ToolPolicyApplied=True/ToolBindingComplete: tool policy applied for binding "mcp" with backend probe36-new; the caller is not checked
+
+# R0, default API-key Agent
+AU before evals | active="" cand="4070885874" tx=<nil> | toolroute gen=2 backends=probe39-b  | ToolBindingComplete: tool policy applied for binding "mcp" with backend probe39-b; the caller is not checked
+AU promotion pass 1 | active="4070885874" cand="" tx=Converging | toolroute gen=2 backends=probe39-b  | ToolBindingComplete: tool policy applied for binding "mcp" with backend probe39-b; the caller is not checked
+AU promotion pass 2 | active="4070885874" cand="" tx=Converging | toolroute gen=3 backends=(route, no backend) | ToolPolicyPending: waiting for a committed A2A serving route
+AU promotion pass 3 | active="4070885874" cand="" tx=Converging | toolroute gen=3 backends=(route, no backend) | ToolPolicyPending: waiting for a committed A2A serving route
+AU A2A served | active="4070885874" cand="" tx=<nil> | toolroute gen=3 backends=(route, no backend) | ToolPolicyPending: tool route and policy pending convergence
+AU settled | active="4070885874" cand="" tx=<nil> | toolroute gen=4 backends=probe39-b  | ToolBindingComplete: tool policy applied for binding "mcp" with backend probe39-b; the caller is not checked
+
+# R1: a host per revision
+RV rev1 candidate, route up (eval held before that: true) | active=rev0 | rev1 deploy=true route-gen=2 serves=p39-old: read
+RV rev1 promoted | active=rev1 | rev1 deploy=true route-gen=2 serves=p39-old: read
+RV rev2 candidate, route up (eval held before that: true) | active=rev1 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=true route-gen=2 serves=p39-new: refund
+RV rev2 promoted | active=rev2 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=true route-gen=2 serves=p39-new: refund
+RV rev3 candidate, route up (eval held before that: true) | active=rev2 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=true route-gen=2 serves=p39-new: refund | rev3 deploy=true route-gen=2 serves=p39-new: list
+RV rev3 promoted | active=rev3 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=true route-gen=2 serves=p39-new: refund | rev3 deploy=true route-gen=2 serves=p39-new: list
+RV rev2's Deployment deleted by hand | active=rev3 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39-new: list
+RV rev4 candidate, route up (eval held before that: true) | active=rev3 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39-new: list | rev4 deploy=true route-gen=2 serves=p39-new: sum
+RV rev4 promoted | active=rev4 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39-new: list | rev4 deploy=true route-gen=2 serves=p39-new: sum
+RV rev5 candidate, route up (eval held before that: true) | active=rev4 | rev1 deploy=true route-gen=2 serves=p39-old: read | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39-new: list | rev4 deploy=true route-gen=2 serves=p39-new: sum | rev5 deploy=true route-gen=2 serves=p39-new: max
+RV rev5 promoted | active=rev5 | rev1 deploy=false route-gen=3 serves=nothing | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39-new: list | rev4 deploy=true route-gen=2 serves=p39-new: sum | rev5 deploy=true route-gen=2 serves=p39-new: max
+
+# R2: opting in and out
+OP rev1 candidate, route up (eval held before that: true) | active=rev0 | shared gen=2 serves=p39o-old: read | rev1 deploy=true route-gen=0 serves=no route
+OP rev1 promoted | active=rev1 | shared gen=2 serves=p39o-old: read | rev1 deploy=true route-gen=0 serves=no route
+OP rev2 candidate, route up (eval held before that: true) | active=rev1 | shared gen=2 serves=p39o-old: read | rev1 deploy=true route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund
+OP rev2 promoted | active=rev2 | shared gen=3 serves=nothing | rev1 deploy=true route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund
+OP rev3 candidate, route up (eval held before that: true) | active=rev2 | shared gen=3 serves=nothing | rev1 deploy=true route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund | rev3 deploy=true route-gen=2 serves=p39o-new: list
+OP rev3 promoted | active=rev3 | shared gen=3 serves=nothing | rev1 deploy=true route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund | rev3 deploy=true route-gen=2 serves=p39o-new: list
+OP rev4 candidate, route up (eval held before that: true) | active=rev3 | shared gen=4 serves=p39o-new: sum | rev1 deploy=true route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route
+OP rev4 promoted | active=rev4 | shared gen=4 serves=p39o-new: sum | rev1 deploy=false route-gen=0 serves=no route | rev2 deploy=true route-gen=2 serves=p39o-new: refund | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route
+OP rev5 candidate, route up (eval held before that: false) | active=rev5 | shared gen=6 serves=p39o-new: max | rev1 deploy=false route-gen=0 serves=no route | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route | rev5 deploy=true route-gen=0 serves=no route
+OP rev5 promoted | active=rev5 | shared gen=6 serves=p39o-new: max | rev1 deploy=false route-gen=0 serves=no route | rev2 deploy=false route-gen=3 serves=nothing | rev3 deploy=true route-gen=2 serves=p39o-new: list | rev4 deploy=true route-gen=0 serves=no route | rev5 deploy=true route-gen=0 serves=no route
