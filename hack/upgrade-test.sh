@@ -1995,6 +1995,18 @@ get_0100_tool_route() {
     jq -er --arg prefix "$1" 'if $prefix == "" then .status.toolPolicy else (.status.toolPolicies // [] | .[] | select(.hostPrefix == $prefix)) end | .routeName'
 }
 
+# assert_0100_no_tool <hostPrefix or ""> <whose>: before the upgrade, v0.10.0 has
+# given that revision no tool host. A read that fails is a failure, not absence.
+assert_0100_no_tool() {
+  local agent
+  agent=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agent "${UPGRADE_AGENT}" -o json) \
+    || die "TEST 9 FAIL: could not read ${UPGRADE_AGENT} before the upgrade"
+  jq -e --arg prefix "$1" 'if .kind != "Agent" then false
+      elif $prefix == "" then .status.toolPolicy == null
+      else all(.status.toolPolicies[]?; .hostPrefix != $prefix) end' <<<"${agent}" >/dev/null \
+    || die "TEST 9 FAIL: v0.10.0 published $2 tool, so the upgrade shows nothing"
+}
+
 # assert_0100_tool <what> <hostPrefix or "">: UPGRADE_AGENT's tool answers at the
 # address of that host.
 assert_0100_tool() {
@@ -2051,7 +2063,7 @@ run_0100_upgrade() {
   apply_0100_agent upgrade-later second
   wait_for_value waiting 180 get_0100_waiting \
     || die "TEST 9 FAIL: ${UPGRADE_AGENT}'s second revision does not wait at the gate before the upgrade"
-  ! get_0100_tool_route files >/dev/null || die "TEST 9 FAIL: v0.10.0 published the waiting revision's tool, so the upgrade shows nothing"
+  assert_0100_no_tool files "the waiting revision's"
   next_digest=$(get_upgrade_agent_field '{.status.candidateRevisionDigest}')
   next_workload=$(get_0100_waiting_workload) || die "TEST 9 FAIL: no workload for ${UPGRADE_AGENT}'s waiting revision"
 
@@ -2059,7 +2071,7 @@ run_0100_upgrade() {
   apply_0100_agent upgrade-later
   wait_for_value waiting 180 get_0100_waiting \
     || die "TEST 9 FAIL: ${UPGRADE_AGENT}'s first revision does not wait at the gate before the upgrade"
-  ! get_0100_tool_route "" >/dev/null || die "TEST 9 FAIL: v0.10.0 published the waiting first revision's tool, so the upgrade shows nothing"
+  assert_0100_no_tool "" "the waiting first revision's"
   first_digest=$(get_upgrade_agent_field '{.status.candidateRevisionDigest}')
   first_workload=$(get_0100_waiting_workload) || die "TEST 9 FAIL: no workload for ${UPGRADE_AGENT}'s waiting revision"
 

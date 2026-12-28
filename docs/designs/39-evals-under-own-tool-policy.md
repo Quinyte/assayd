@@ -94,7 +94,7 @@ The owner took all five as recommended.
 - **Q1: approve this page?** Yes.
 - **Q2: when to build it?** First in the release after v0.10. It is small, and it removes the need to publish a first revision without its gate.
 - **Q3: may a candidate wait when its tools cannot come up?** Yes. A verdict given without its tools can be wrong, and a failed one is final. The other choice is to evaluate it without them, as today, and say so.
-- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done.
+- **Q4: should the build also cover the first tool of an Agent that serves without tools?** Yes, as an amendment to this page with its own review. Each new revision would also record that it has no tools, so that only a missing record is unreadable. Revisions made before the upgrade stay uncovered until their next promotion. It came out of the last review round this page was allowed, so it is neither designed nor tried here, and this approval does not cover how it is done. (Loosened the same day by ADR-0036 Amendment 10: v0.11.0 does not wait for this part, #410.)
 - **Q5: close #375 once this is built?** Yes, with a host per revision left until someone asks for it.
 
 ## 8. What it does NOT do

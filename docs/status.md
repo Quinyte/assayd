@@ -60,7 +60,9 @@ The disclosed security gaps of v0.10.0 are listed with their issues in the [rele
 
 v0.10.0 ([plan and outcome](roadmap/v0.10.md), [release notes](release-notes/v0.10.0.md)) follows v0.9.0 ([release notes](release-notes/v0.9.0.md)). It lets an Agent say which other Agents may call it (#382), refuses a new rollback pin with no recorded pass, on an Agent with a gate, or with a changed Secret value (#178, #161), withdraws or reports a tool route that was replaced (#383), gives a recreated Agent its tools back (#394), and adds end-to-end tests on Kubernetes 1.37 (#384).
 
-Two open issues moved to the [v0.11.0 milestone](https://github.com/Quinyte/assayd/milestone/6). Evaluating a candidate under its own tool policy is built on main and in no release yet (#375, [design 39](designs/39-evals-under-own-tool-policy.md)). Verifying workload image signatures waits for a policy-controller release (#86).
+The v0.11.0 plan is in [roadmap/v0.11.md](roadmap/v0.11.md). One item is built on main and in no release yet: evaluating a revision under its own tool policy (#375, [design 39](designs/39-evals-under-own-tool-policy.md)). Not built yet: the first tool of an Agent that already serves without tools (#410), a status that says why Pods do not start (#411), a rollback after the spec's list of Secrets or ConfigMaps has changed (#412) and an example where one Agent calls another (#413).
+
+Verifying workload image signatures waits for a policy-controller release and is on no milestone (#86).
 
 ## Try it
 
@@ -100,7 +102,7 @@ An *assay* is the test that establishes whether metal is what it claims before i
 
 An agent's identity is the **content** of its resolved spec, not a tag. Change a digest input — `spec.runtime.image`, `spec.runtime.env`, `spec.expose` and the other fields the revision projection reads (`internal/revision/revision.go`) — and you get a new revision with a new digest; a change to labels, annotations or status does not. Roll back with a pin and you get a retained workload, not a re-render of today's inputs that happens to carry yesterday's label.
 
-**Governance — budgets, authentication, which tools an agent may reach — is a design goal that belongs at the gateway**, so it would hold regardless of which SDK or language the agent was written in. Today the operator compiles API-key authentication and group authorization. It also compiles an MCP tool allowlist and an optional per-minute rate limit for each complete `spec.tools` binding of the serving revision (with `requiresApproval` unset or false), against an approved Backend. All of it applies on the gateway path only. Budgets are designed but not built.
+**Governance — budgets, authentication, which tools an agent may reach — is a design goal that belongs at the gateway**, so it would hold regardless of which SDK or language the agent was written in. Today the operator compiles API-key authentication and group authorization. It also compiles an MCP tool allowlist and an optional per-minute rate limit for each complete `spec.tools` binding of the serving revision, and of a revision at the gate on the tool hosts that the serving one does not use (with `requiresApproval` unset or false), against an approved Backend. All of it applies on the gateway path only. Budgets are designed but not built.
 
 Standards in use on `main`: A2A, MCP, Gateway API, OCI. Standards designed but not implemented: SPIFFE identity issuance and OTel export.
 

@@ -40,7 +40,7 @@ For production installs, see [docs/install.md](docs/install.md).
 ## What the gateway policy covers
 
 - **Access:** API-key authentication and group authorization. An attributable anonymous 401 shows only that the replica that answered refused unauthenticated access.
-- **Tools:** the allowlist and rate limit apply to each complete `spec.tools` binding of the serving revision, with `requiresApproval` unset or false, and only against an approved Backend. They cover only calls sent through the gateway.
+- **Tools:** the allowlist and rate limit apply to each complete `spec.tools` binding of the serving revision, and of a version at the gate on the tool hosts that the serving one does not use, with `requiresApproval` unset or false, and only against an approved Backend. They cover only calls sent through the gateway.
 - **Status:** the operator reads Accepted/Attached status from the gateway. `ToolPolicyApplied=True` reports control-plane convergence, not enforcement on every proxy.
 
 ## What assayd does NOT try to be
@@ -54,7 +54,7 @@ An agent framework or LLM runtime, a sandbox, an identity system, or an agent re
 - budget enforcement (`spec.budget` is refused at admission);
 - restricting an agent's direct egress, so a tool call that bypasses the gateway is not governed.
 
-More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-of-scope-for-v010). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
+More exclusions are in [docs/roadmap/v0.11.md §5](docs/roadmap/v0.11.md#5-out-of-scope-for-v011). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
 
 ## Links
 
@@ -63,11 +63,11 @@ More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-o
 | [docs/status.md](docs/status.md) | What assayd does and does not do today, pending work |
 | [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades, and approving MCP tool Backends |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes |
+| [examples/](examples/) | Where to start: see a bad version held, run your own agent, then give one tools |
 | [examples/my-agent/](examples/my-agent/) | Your own agent on the quickstart's cluster, from one small Python file |
-| [examples/](examples/) | The quickstart's echo agent step by step |
 | [examples/google-adk/](examples/google-adk/) | A Google ADK agent behind the gate, with one tool allowed and one refused |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
-| [docs/roadmap/v0.10.md](docs/roadmap/v0.10.md) | The v0.10.0 roadmap and its outcome; [v0.8.md](docs/roadmap/v0.8.md) is complete |
+| [docs/roadmap/v0.11.md](docs/roadmap/v0.11.md) | The active v0.11.0 roadmap; [v0.10.md](docs/roadmap/v0.10.md) is complete |
 | [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |
 | [SECURITY.md](SECURITY.md) | Security policy and what is NOT yet enforced |
 

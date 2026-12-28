@@ -1,11 +1,24 @@
 # SPDX-FileCopyrightText: 2026 Quinyte
 # SPDX-License-Identifier: Apache-2.0
 #
-# The ADK agent: gated by adk-suite, and allowed one tool of the two that the
-# tool server offers.
+# The questions the agent has to answer correctly, and the Agent. It is allowed
+# one tool of the two that the tool server offers.
 #
-# AGENT_IMAGE is yours to fill in, with a digest. The Agent CRD refuses this
-# file as it stands.
+# The question needs no tool, though one that does would work too: a first
+# version is asked with the tools it lists below.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: adk-suite
+spec:
+  dataset:
+    cases:
+      - id: capital-of-france
+        message: "What is the capital of France?"
+        expect:
+          contains: "Paris"
+---
+# examples/try.sh puts the image it builds in place of AGENT_IMAGE.
 apiVersion: assayd.dev/v1alpha1
 kind: Agent
 metadata:

@@ -1,8 +1,8 @@
 # Your own agent
 
-An agent in one small Python file. Run it, break it, then make it yours. Allow about ten minutes.
+An agent in one small Python file. Run it, break it, then make it yours. After the quickstart, allow about ten minutes.
 
-You need the quickstart's cluster. From the repository's root:
+Run every command from the repository's root. If you have not run the quickstart yet, that comes first:
 
 ```bash
 make quickstart
@@ -77,6 +77,10 @@ If your `answer()` needs a Python package, add a line to the `Dockerfile` before
 
 Changing only the questions does not test the version that already serves. They are asked of the next version.
 
+### Go back to an earlier version
+
+Put the folder's files back as they were, with Git for example, and run it again. assayd checks that version like any other, and it takes over if it still passes.
+
 ### Give it a secret
 
 An agent that calls a model needs an API key. Keep it out of the image: put it in a Kubernetes Secret, and name the Secret in `agent.yaml`.
@@ -129,7 +133,7 @@ If it does not work, `try.sh` shows what assayd or Kubernetes says is wrong. [Th
 
 ## Call it yourself
 
-Callers need an API key. `try.sh` makes one and keeps it with the quickstart's other files until `make quickstart-clean`. [`examples/api-key.sh`](../README.md) makes one for you, and shows a `curl` command that uses it.
+Callers need an API key. `try.sh` makes one and keeps it with the quickstart's other files until `make quickstart-clean`. [`examples/api-key.sh`](../echo.md#4-call-it-yourself) makes one for you, and shows a `curl` command that uses it.
 
 ## Take it to a real cluster
 
