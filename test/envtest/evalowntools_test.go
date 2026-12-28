@@ -20,6 +20,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
+	"github.com/Quinyte/assayd/internal/compiler"
 	"github.com/Quinyte/assayd/internal/controller"
 	"github.com/Quinyte/assayd/internal/revision"
 )
@@ -1260,12 +1261,6 @@ func TestNoCaseIsSentWhileAnEarlierCandidatesHostForwards(t *testing.T) {
 			wantServes(t, "withdrawn", g.a, "", nothing)
 			g.evalPass(t)
 			g.waitsForTools(t, 0, "", "the Gateway does not report its route withdrawn yet")
-			if name == "no-list" {
-				c := condIs(t, g.a, assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, controller.ReasonToolBindingIncomplete)
-				if !strings.Contains(c.Message, "has no allowedTools; waiting for the Gateway") {
-					t.Errorf("ToolPolicyApplied does not say what it waits for: %s", c.Message)
-				}
-			}
 
 			g.up(t, 2)
 			driveUntil(t, g, "the promotion", activeIs(digest))
@@ -1288,6 +1283,53 @@ func TestAReplacedToolRouteHoldsNoEvals(t *testing.T) {
 	deletedAndMadeAgain(t, taken)
 	_, digest := g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil })
 	driveUntil(t, g, "the promotion", activeIs(digest))
+}
+
+// Nor is a report of the withdrawal, once the Gateway that would make it is gone.
+func TestAGatewayThatIsGoneHoldsNoEvals(t *testing.T) {
+	g := firstGatedRig(t, "own-left-nogw", completeToolBinding, echo("a", "one"))
+	g.up(t, 4)
+	g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = nil })
+	g.r.Reader = noGateway{k8s}
+	for range 3 {
+		g.agentPass(t)
+	}
+	g.evalPass(t)
+	g.evalPass(t)
+	if got := g.stub.postsTo(g.name); got != 1 {
+		t.Errorf("%d cases were sent, want 1: %+v", got, g.eval(t))
+	}
+}
+
+type noGateway struct{ client.Reader }
+
+func (n noGateway) Get(ctx context.Context, k client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	if _, ok := o.(*gatewayv1.Gateway); ok {
+		return apierrors.NewNotFound(schema.GroupResource{Resource: "gateways"}, k.Name)
+	}
+	return n.Reader.Get(ctx, k, o, opts...)
+}
+
+// An object of another Agent with the A2A route's name is an answer and not a
+// failed read: a first revision is evaluated without its tools, as before
+// design 39 (its §8). The Agent's own passes report the collision and fail.
+func TestAnotherAgentsA2ARouteHoldsNoEvals(t *testing.T) {
+	g := firstGatedRig(t, "own-a2a-taken", completeToolBinding, echo("a", "one"))
+	g.up(t, 3)
+	name, err := compiler.ServingRouteName(g.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Create(context.Background(), &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{
+		Namespace: runNS(g.ns), Name: name, Labels: map[string]string{controller.LabelAgentUID: "another",
+			controller.LabelAgent: "another", controller.LabelAgentNamespace: g.ns}}}); err != nil {
+		t.Fatal(err)
+	}
+	g.evalPass(t)
+	g.evalPass(t)
+	if got := g.stub.postsTo(g.name); got != 1 {
+		t.Errorf("%d cases were sent, want 1: %+v", got, g.eval(t))
+	}
 }
 
 // Nor is one whose route is gone, also before the operator has seen that.

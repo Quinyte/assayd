@@ -2110,8 +2110,8 @@ reasons:
       Sets `ToolPolicyApplied=False` with this reason. Does not change Ready,
       Degraded or A2A serving. No route or policy is emitted. Where an
       earlier candidate's policy is still on the binding's host, and the
-      serving revision does not use that host, the route is withdrawn, and the
-      message says so until the Gateway reports it (design 39).
+      serving revision is known not to use that host, the route is withdrawn
+      and deleted (design 39). Otherwise a route that is there stays.
     traffic: not-withdrawn
     note: >-
       This is a transitional state for Agents created before native tool policy.

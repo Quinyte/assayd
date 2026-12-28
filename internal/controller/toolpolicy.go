@@ -406,6 +406,18 @@ func (r *AgentReconciler) revokeTool(ctx context.Context, agent *assaydv1alpha1.
 		needsRevocation = true
 		reason = ReasonToolBindingUnsupported
 		message = "requiresApproval is not supported; withdrawing published tool route"
+	} else if len(binding.AllowedTools) == 0 {
+		// The candidate before this one may have had a list, and its host still
+		// carries it (design 39). The serving revision's host stays.
+		s := r.toolReads().serving(ctx, agent, RunNamespaceName(agent.Namespace), status)
+		if err := s.failed(); err != nil {
+			return fmt.Errorf("read which tool hosts the serving revision uses: %w", err)
+		}
+		if !s.uses(hostPrefix) {
+			needsRevocation = true
+			reason = ReasonToolBindingIncomplete
+			message = "tool binding has no allowedTools; withdrawing an earlier candidate's route"
+		}
 	}
 
 	// 2. Check if gateway namespace changed (cleanup using old coordinates).
@@ -636,27 +648,10 @@ func (r *AgentReconciler) reconcileTool(ctx context.Context, agent *assaydv1alph
 	}
 
 	if len(binding.AllowedTools) == 0 {
-		message := fmt.Sprintf("tool binding %q has no allowedTools", binding.Name)
-		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolBindingIncomplete, message)
-		tp := toolRecord(status, hostPrefix)
-		if tp == nil {
-			return false, nil
-		}
-		// The candidate before this one may have had a list, and its host still
-		// carries it (design 39).
-		s := r.toolReads().serving(ctx, agent, runNS, status)
-		switch {
-		case s.failed() != nil:
-			return true, nil
-		case s.uses(hostPrefix):
-			return false, nil
-		}
-		withdrawn, err := r.holdToolPolicyUntilWithdrawn(ctx, agent, tp)
-		if err == nil && !withdrawn {
-			conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse, ReasonToolBindingIncomplete, message+
-				"; waiting for the Gateway to report withdrawal of the policy that an earlier candidate left on its host")
-		}
-		return false, err
+		conds.set(assaydv1alpha1.CondToolPolicyApplied, metav1.ConditionFalse,
+			ReasonToolBindingIncomplete,
+			fmt.Sprintf("tool binding %q has no allowedTools", binding.Name))
+		return false, nil
 	}
 
 	host := r.toolReads().hostPolicy(ctx, agent, runNS, status, hostPrefix, gated)

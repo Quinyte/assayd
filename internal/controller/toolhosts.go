@@ -154,7 +154,13 @@ func (t toolReads) serving(ctx context.Context, agent *assaydv1alpha1.Agent, run
 	}
 	route, err := readServingRoute(ctx, t.reader, agent, runNS, name)
 	if err != nil {
-		return servingTools{unread: &unreadIntent{message: err.Error(), err: err}}
+		unread := &unreadIntent{message: err.Error(), err: err}
+		// Another Agent's route at the name is an answer, not a failed read.
+		var taken *routeCollisionError
+		if errors.As(err, &taken) {
+			unread.err = nil
+		}
+		return servingTools{unread: unread}
 	}
 	if route == nil || !route.DeletionTimestamp.IsZero() || !routePublished(route) {
 		s := servingTools{unpublished: true}

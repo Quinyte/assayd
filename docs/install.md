@@ -852,11 +852,12 @@ For an existing Backend, read the current token with the helper above and update
 | A binding on a host that the serving revision uses, with a **changed list** or Backend | The **serving** revision's. The change applies at the promotion, untested |
 | The **first tool** of an Agent that already serves without any | Nothing. The host answers `404` until the promotion |
 
-**Four things to know before you rely on it:**
+**Five things to know before you rely on it:**
 
 - **A revision that has not passed yet can call its real tools.** Whoever can edit a gated Agent can open a tool host with any list, on any Backend that an administrator approved, before any pass. A revision that failed keeps its hosts until another replaces it, so that you can fix the suite and run it again. Without `callerAuth`, any Pod that reaches the gateway can call them, as with every tool host.
 - **A revision whose tools cannot come up waits.** No case is sent until each of its own hosts is up. `GatesPassed` says `EvalWaitingForTools` and names the binding, and `ToolPolicyApplied` says why, most often that its [Backend is not approved](#approving-a-tool-backend). Nothing times this out. Get the Backend approved, take the binding out, or remove the gate. A revision that serves already is not affected.
 - **A revision also waits for a host that an earlier one left behind.** If you take away the list or the binding that a revision under test had, its host is closed first, and no case is sent until the gateway reports that. `GatesPassed` says `EvalWaitingForTools` and names the host. If a promotion finds such a host and cannot close it, the revision is not promoted until it can. `ToolPolicyApplied` then says `ToolPolicyUnverifiable`, with the route and the error.
+- **To take a tool away, remove its binding.** If you only empty `allowedTools`, a revision that is promoted that way can go on serving with the earlier list. `ToolPolicyApplied` then says `ToolBindingIncomplete`.
 - **A changed list on a tool in use is tested with the old list.** To test the new one, use a second binding, as below.
 
 **To have a changed list or Backend evaluated:**
