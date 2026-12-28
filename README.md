@@ -54,7 +54,7 @@ An agent framework or LLM runtime, a sandbox, an identity system, or an agent re
 - budget enforcement (`spec.budget` is refused at admission);
 - restricting an agent's direct egress, so a tool call that bypasses the gateway is not governed.
 
-More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-of-scope-for-v010). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
+More exclusions are in [docs/roadmap/v0.11.md §5](docs/roadmap/v0.11.md#5-out-of-scope-for-v011). The Kubernetes floor is 1.33 ([compatibility](docs/compatibility.md)).
 
 ## Links
 
@@ -67,7 +67,7 @@ More exclusions are in [docs/roadmap/v0.10.md §5](docs/roadmap/v0.10.md#5-out-o
 | [examples/my-agent/](examples/my-agent/) | Your own agent on the quickstart's cluster, from one small Python file |
 | [examples/google-adk/](examples/google-adk/) | A Google ADK agent behind the gate, with one tool allowed and one refused |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
-| [docs/roadmap/v0.10.md](docs/roadmap/v0.10.md) | The v0.10.0 roadmap and its outcome; [v0.8.md](docs/roadmap/v0.8.md) is complete |
+| [docs/roadmap/v0.11.md](docs/roadmap/v0.11.md) | The active v0.11.0 roadmap; [v0.10.md](docs/roadmap/v0.10.md) is complete |
 | [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |
 | [SECURITY.md](SECURITY.md) | Security policy and what is NOT yet enforced |
 
