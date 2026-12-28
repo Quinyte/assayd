@@ -568,7 +568,7 @@ jobs:
   upgrade:
     name: upgrade (kind)
     runs-on: ubuntu-latest
-    # 13 minutes in December 2026, with TESTs 7 and 8; leave headroom for cold
+    # 15 minutes in December 2026, with TESTs 7 to 9; leave headroom for cold
     # image pulls and builds.
     timeout-minutes: 25
     needs: changes
