@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **[`examples/README.md`](examples/README.md) is now the place to start.** It puts the examples in the order to learn them: see a bad version held, run an agent of your own, then give an agent tools. The echo agent has a page of its own, [`examples/echo.md`](examples/echo.md), which CI follows on the quickstart's cluster. `make quickstart` now ends by saying why the echo agent reads `Held`. ([#402](https://github.com/Quinyte/assayd/issues/402))
 - **`make quickstart` also starts a local image registry.** It is a Docker container named `<cluster>-registry`, reachable only from your machine on the first free port from 5001 to 5010. `make quickstart-clean` removes it. A cluster made before this change has none: run `make quickstart-clean` and `make quickstart` again to use `examples/try.sh`.
 
 ## [0.10.0]

@@ -1,8 +1,8 @@
 # Your own agent
 
-An agent in one small Python file. Run it, break it, then make it yours. Allow about ten minutes.
+An agent in one small Python file. Run it, break it, then make it yours. After the quickstart, allow about ten minutes.
 
-You need the quickstart's cluster. From the repository's root:
+Run every command from the repository's root. If you have not run the quickstart yet, that comes first:
 
 ```bash
 make quickstart
@@ -129,7 +129,7 @@ If it does not work, `try.sh` shows what assayd or Kubernetes says is wrong. [Th
 
 ## Call it yourself
 
-Callers need an API key. `try.sh` makes one and keeps it with the quickstart's other files until `make quickstart-clean`. [`examples/api-key.sh`](../README.md) makes one for you, and shows a `curl` command that uses it.
+Callers need an API key. `try.sh` makes one and keeps it with the quickstart's other files until `make quickstart-clean`. [`examples/api-key.sh`](../echo.md#4-call-it-yourself) makes one for you, and shows a `curl` command that uses it.
 
 ## Take it to a real cluster
 

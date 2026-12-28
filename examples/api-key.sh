@@ -102,7 +102,7 @@ fi
 # hashed by the operator (internal/controller/runnamespace.go:~113-137).
 #
 # This requires cluster-scoped namespace list permission. See docs/install.md
-# and examples/README.md for the required RBAC.
+# and examples/echo.md for the required RBAC.
 # Capture stdout and stderr separately so a kubectl warning on stderr
 # does not corrupt the namespace list.
 RUN_NS_STDERR=$(mktemp)
