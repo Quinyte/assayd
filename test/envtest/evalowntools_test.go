@@ -288,6 +288,21 @@ func TestALaterRevisionIsEvaluatedAtTheHostsItAdds(t *testing.T) {
 	wantServes(t, "after the promotion", g.a, "", "notice-backend: refund")
 }
 
+// An edit adds a binding while a candidate without it is pending, and the first
+// pass after it still has that candidate on record: it says what the host waits
+// for.
+func TestAHostThatThePendingCandidateLacksSaysWhyItServesNothing(t *testing.T) {
+	g := servedOwn(t, "own-moved-on")
+	g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[0].AllowedTools = []string{"refund"} })
+	mustEdit(t, g.a, addOwnBinding)
+	g.agentPass(t)
+	c := condition(liveAgent(t, g.a), assaydv1alpha1.CondToolPolicyApplied)
+	if c == nil || c.Reason != controller.ReasonToolPolicyPending ||
+		!strings.Contains(c.Message, "hostPrefix v2: the serving revision does not have this binding") {
+		t.Errorf("ToolPolicyApplied is %+v", c)
+	}
+}
+
 // E3. The candidate's policy holds the candidate's caller check.
 func TestACandidatesOwnHostChecksItsCaller(t *testing.T) {
 	g := firstGatedRig(t, "own-caller", func(a *assaydv1alpha1.Agent) {
@@ -1140,7 +1155,9 @@ func TestAReplacedToolRouteHoldsNoPromotion(t *testing.T) {
 	g.edit(t, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[1].AllowedTools = []string{"close"} })
 	g.up(t, 4)
 	wantServes(t, "setup: before the change", g.a, "v2", "notice-backend: close")
-	deletedAndMadeAgain(t, bindingRoute(t, g.a, "v2"))
+	taken := bindingRoute(t, g.a, "v2")
+	taken.Labels = nil
+	deletedAndMadeAgain(t, taken)
 	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[1].AllowedTools = []string{"open"} })
 	g.agentPass(t)
 	if got := liveAgent(t, g.a).Status.ActiveRevisionDigest; got != second {
