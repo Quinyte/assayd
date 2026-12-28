@@ -3,7 +3,7 @@
 Design 36's first attempt at a tool host per revision was cut because of the rollout around it, not the gateway. These probes ask whether design 39's rule works in the operator's own loop, and whether a host per revision would ([#375](https://github.com/Quinyte/assayd/issues/375)).
 
 - **Date:** 2026-12-28
-- **assayd:** main at `4864c41`, with throwaway changes to `internal/controller`. They are not in the repository.
+- **assayd:** main at `4864c41`, and at `e1cec93` for F, with throwaway changes to `internal/controller`. They are not in the repository.
 - **Raw output:** [`evals-under-own-tool-policy-2026-12.log`](evals-under-own-tool-policy-2026-12.log)
 
 **Scope.** The operator's two controllers ran against a real API server (envtest, Kubernetes 1.36). There was no kubelet and no gateway: the test wrote the Deployment, route and policy statuses, and a stub answered the eval's message. So nothing here shows a tool call, and "evaluated" means that the case was sent while the hosts were as shown. What the 1.8.1 proxy does with two hosts of one Agent is in [the earlier note](eval-tool-policy-2026-12.md), P1 to P6.
@@ -46,6 +46,50 @@ The second reviewer wrote these runs. Three did not do what the page said. Two o
 | Another object at the A2A route's name | A first revision was evaluated without its tools |
 
 **The existing suite.** All 816 envtest tests of main ran on the version with both changes. One failed because of the rule: `TestTheWayOutWorksForAFirstRevisionThatFailed`, which asserts that a held first revision has no tool route. Another 28 failed because `helm` was not installed on that machine; they test the chart, and need another run when this is built.
+
+## F: the first tool of an Agent that already serves without tools
+
+For design 39's amendment A1 ([#410](https://github.com/Quinyte/assayd/issues/410)). Same rig, on main at `e1cec93`, with S's changes and one more: a revision whose spec lists no tools gets the word `none` in `status.toolIntentChecksums`, and reading that word gives an empty list of tools. "The old operator" is the same program with that last change switched off.
+
+| Run | What happened |
+|---|---|
+| Main unchanged; and S's rule without the record | The case was sent with no tool host up. Revision 2 passed, was promoted, and only then had its tool |
+| **With the record**, with and without a `hostPrefix` | 0 cases while the host was not forwarding. Evaluated with its own list. The route stayed at generation 2 through the promotion |
+| The same with `oauth`, which publishes no A2A route | The same |
+| The first tool fails its evals, is removed, and another list is tried | The failed candidate kept its host. The removal withdrew it. The next list was evaluated on a host of its own |
+| An Agent had a tool, lost its last one, and gets one again | The same as with the record |
+| **Served under the old operator**, then the new one, spec unchanged | One pass wrote `none`. The next revision's first tool was evaluated with its own list |
+| At the change of operator, the spec already has the tool, or another image that failed | No `none` for the serving revision. The first tool was evaluated without it. For the first, the old spec put back gave `none`, and the tool added again, with an edited suite, was then covered |
+| Pinned at the change of operator; the pin goes and the tool comes in one edit | No `none`. Evaluated without it. With the serving revision's spec back and no pin first, it was covered |
+| Status lost, spec unchanged | `none` came back, and the first tool was covered |
+| Status lost, tool added before the next pass | No `none`. Evaluated without it |
+| The serving revision lists a binding with no `backendRef` | No `none`. Evaluated without its first complete tool |
+| A serving revision **with** tools loses its record while a changed list waits | Its host lost its backend, as today. The candidate got nothing |
+| Pin back to the revision without tools, then no pin | The host lost its backend, then came back. `none` was kept while the revision could be pinned |
+| The gate removed in the edit that adds the tool | The host had no backend until that revision was active |
+| Main unchanged, with `none` already in the status | As without the word: the first tool was evaluated without it, and a pin back withdrew the host. The message names a ConfigMap that does not exist |
+| Passes with nothing to do | The Agent's `resourceVersion` did not change |
+
+The reviewer of A1 ran more, and the runs were repeated afterwards. The last two rows of this table are each with and without the fix.
+
+| Run | What happened |
+|---|---|
+| The first tool was published by the old operator, then a pin back under the new one, then a corrected list with no pin. Also a pin to an older revision that the new operator never had in the spec | The pinned revision never got `none`. The corrected list was evaluated without its host |
+| The way out for a revision that had already failed, with the suite as it was | `none` was recorded and the host came up, but no new case was sent: that pair is final |
+| Status lost and the spec edited at once | `GatesPassed` said nothing about tools, while running and when failed. The way out worked |
+| A ConfigMap that the Agent reads was missing at the change of operator | Four passes, no `none` |
+| **The write to the A2A route is refused at a promotion, and the list is edited again** | The new list was put on the host of the revision that had just passed, and stayed for one pass after the write worked. The same with S's rule alone and a new `hostPrefix`. When the active revision was asked too, the host had nothing until the write worked, then the list that had passed |
+| **One read of the A2A route fails in the eval controller** | The case was sent at once without the tool, in the throwaway version. The same with S's rule alone: after one failed read for a first revision, and two for a later one. When a failed read held the case, nothing was sent. This is a defect of the throwaway version against §2, which wants the route read before each claim |
+
+The second reviewer's runs, also repeated afterwards:
+
+| Run | What happened |
+|---|---|
+| The way out for a revision that had already **passed** without its tool, with the same tool and suite. Tried with a pass under the old operator and under the new one | `none` was recorded, the revision was promoted again at once, and no case was sent |
+| With the active revision asked too, evals run while the A2A route still names the revision before | The next candidate's case was sent with no tool host. It passed where the case needs no tool, and failed for good where it does |
+| The same, with the active revision's record removed | The host carried nothing |
+
+**The existing suite.** All 816 envtest tests of main ran on the version with every change above. 29 failed, the same ones as in the run above: `TestTheWayOutWorksForAFirstRevisionThatFailed`, because of S's rule, and 28 that need `helm`.
 
 ## R: a host per revision, which is not proposed
 

@@ -913,7 +913,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 - `internal/controller/agent_controller.go:1282` in `phaseCard()` — constant at the call site
 
-**Referenced by a test:** `test/envtest/card_test.go`
+**Referenced by a test:** `test/envtest/card_test.go`, `test/examples/tryscript_test.go`
 
 **State:** The revision serves an Agent Card whose digest differs from the one `status.cards[]` already records for that same revision.
 
@@ -2514,7 +2514,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/toolpolicy.go:576` in `revokeTool()` — from the local `reason`, one of 7 reasons it folds to
 - `internal/controller/toolpolicy.go:762` in `reconcileTool()` — from `result.Reason`, one of the 3 reasons that field can hold
 
-**Referenced by a test:** `internal/controller/toolbackend_test.go`, `test/envtest/toolbackend_test.go`
+**Referenced by a test:** `internal/controller/toolbackend_test.go`, `test/envtest/toolbackend_test.go`, `test/examples/tryscript_test.go`
 
 **State:** The Backend named by spec.tools[].backendRef is missing, in the wrong namespace, non-MCP, uses selector or backendRef target, has >1 target, or uses Stateful routing (design 30 v0.6 approved shape).
 
