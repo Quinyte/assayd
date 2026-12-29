@@ -809,7 +809,7 @@ func (r *AgentReconciler) phaseReleasePin(ctx context.Context, agent *assaydv1al
 // the live Secrets on every pass, and reads no stored judgement. The order is
 // design 38's:
 //
-//  1. the pin resolves, and the revision's copies are intact, so a pin whose
+//  1. the pin resolves, and the revision's copies are there, so a pin whose
 //     material is gone is refused for that and is never told to edit a suite;
 //  2. no Secret value the revision reads has changed (pinnedSecrets);
 //  3. where the gate is enforced, the revision has a recorded pass and is
@@ -826,9 +826,6 @@ func (r *AgentReconciler) judgeReleasePin(ctx context.Context, agent *assaydv1al
 ) (*releasePin, string, error) {
 	pin, err := r.resolveReleasePin(ctx, agent, runNS)
 	if err != nil || pin == nil {
-		return nil, "", err
-	}
-	if err := r.verifyRetainedMaterial(ctx, agent, runNS, pin.Revision, pin.Digest); err != nil {
 		return nil, "", err
 	}
 	if pin.Digest == status.ActiveRevisionDigest {

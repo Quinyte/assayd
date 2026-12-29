@@ -259,16 +259,17 @@ func TestARollbackServesThePinnedRevisionsImage(t *testing.T) {
 	}
 }
 
-// The two refusals A66 claims and that nothing pinned until review found it
-// (reviews/02-step2-fable-review.md X2/T5/T6, both SURVIVED as mutations).
+// The refusal that A66 claims for a copy that is gone, which nothing pinned
+// until review found it (reviews/02-step2-fable-review.md MAJOR 2, T5). The
+// other one there, for a changed list of sources, is gone since A93.
 // Measured behaviour was correct; the point is that no test would have noticed
 // if it stopped being.
 func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
-	mk := func(t *testing.T, name, cmName string) (string, string, *assaydv1alpha1.Agent, string) {
+	mk := func(t *testing.T, name string) (string, string, *assaydv1alpha1.Agent, string) {
 		t.Helper()
 		ns := newNamespace(t)
 		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cfg"},
 			Data:       map[string]string{"MODE": "safe"},
 		}
 		if err := k8s.Create(context.Background(), cm); err != nil {
@@ -277,7 +278,7 @@ func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
 		a := mustCreateAgent(t, ns, name, func(a *assaydv1alpha1.Agent) {
 			a.Spec.Runtime.Env = []corev1.EnvVar{{Name: "MODE", ValueFrom: &corev1.EnvVarSource{
 				ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: cmName}, Key: "MODE"}}}}
+					LocalObjectReference: corev1.LocalObjectReference{Name: "cfg"}, Key: "MODE"}}}}
 		})
 		r := newReconciler(false)
 		got := settle(t, r, a)
@@ -294,7 +295,7 @@ func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
 	}
 
 	t.Run("its immutable copy has been collected", func(t *testing.T) {
-		ns, rev, a, dig := mk(t, "gonecopy", "cfg")
+		ns, rev, a, dig := mk(t, "gonecopy")
 		r := newReconciler(false)
 		var copies corev1.ConfigMapList
 		if err := k8s.List(context.Background(), &copies, client.InNamespace(runNS(ns)),
@@ -319,63 +320,6 @@ func TestAPinIsRefusedWhenItsMaterialCannotVouchForIt(t *testing.T) {
 		if c == nil || c.Reason != "ReleasePinUnresolvable" {
 			t.Errorf("a revision whose evaluated bytes no longer exist was not refused: %+v.\n"+
 				"Reading the user's object instead would serve content that revision never saw.", c)
-		}
-	})
-
-	// The older revision has no copy at that position, and nothing was
-	// collected: the message must not say that something was.
-	t.Run("the spec reads one more source", func(t *testing.T) {
-		ns, _, a, dig := mk(t, "moresource", "cfg")
-		r := newReconciler(false)
-		if err := k8s.Create(context.Background(), &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "later"},
-			Data:       map[string][]byte{"token": []byte("x")},
-		}); err != nil {
-			t.Fatalf("create Secret: %v", err)
-		}
-		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), a); err != nil {
-			t.Fatalf("get: %v", err)
-		}
-		a.Spec.Runtime.Env = append(a.Spec.Runtime.Env, corev1.EnvVar{Name: "TOKEN", ValueFrom: &corev1.EnvVarSource{
-			SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: "later"}, Key: "token"}}})
-		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: dig}
-		if err := k8s.Update(context.Background(), a); err != nil {
-			t.Fatalf("update: %v", err)
-		}
-		got := settle(t, r, a)
-		c := meta.FindStatusCondition(got.Status.Conditions, string(assaydv1alpha1.CondDegraded))
-		if c == nil || c.Reason != "ReleasePinUnresolvable" ||
-			!strings.Contains(c.Message, "the pinned revision never read that object") {
-			t.Errorf("a pin whose spec reads one more source than the revision did is %+v; want "+
-				"ReleasePinUnresolvable saying that the revision may never have read it", c)
-		}
-	})
-
-	t.Run("the spec's source list changed shape", func(t *testing.T) {
-		ns, _, a, dig := mk(t, "shapechange", "cfg1")
-		r := newReconciler(false)
-		other := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cfg2"},
-			Data:       map[string]string{"MODE": "other"},
-		}
-		if err := k8s.Create(context.Background(), other); err != nil {
-			t.Fatalf("create cfg2: %v", err)
-		}
-		if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(a), a); err != nil {
-			t.Fatalf("get: %v", err)
-		}
-		a.Spec.Runtime.Env[0].ValueFrom.ConfigMapKeyRef.Name = "cfg2"
-		a.Spec.Release = &assaydv1alpha1.ReleaseSpec{TargetRevisionDigest: dig}
-		if err := k8s.Update(context.Background(), a); err != nil {
-			t.Fatalf("update: %v", err)
-		}
-		got := settle(t, r, a)
-		c := meta.FindStatusCondition(got.Status.Conditions, string(assaydv1alpha1.CondDegraded))
-		if c == nil || c.Reason != "ReleasePinUnresolvable" {
-			t.Errorf("a pin whose spec declares different sources was not refused: %+v.\n"+
-				"Copies are named by POSITION, so mapping them across a changed list would "+
-				"hand the revision somebody else's bytes.", c)
 		}
 	})
 }

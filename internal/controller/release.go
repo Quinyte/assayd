@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
-	"github.com/Quinyte/assayd/internal/revision"
 )
 
 // releasePin is a resolved rollback request: which retained revision the user
@@ -89,7 +88,7 @@ func (e *unresolvablePinError) Error() string {
 // what this operator created for this Agent.
 //
 // **It selects and does not judge.** The pin step (phaseReleasePin) then checks
-// that the revision's copies are intact, that no Secret value it reads has
+// that the revision's copies are there, that no Secret value it reads has
 // changed since (pinnedSecrets), and, on a gated Agent, that the revision has
 // a recorded pass (pinRule). Those are design 38's answer to what ADR-0031
 // Amendment 1 asked of a rollback.
@@ -286,66 +285,6 @@ func pinHoldSentence(agent *assaydv1alpha1.Agent, status *assaydv1alpha1.AgentSt
 		"leaves it recorded.", status.CandidateRevision, status.CandidateRevisionDigest)
 }
 
-// verifyRetainedMaterial checks that a PINNED revision's immutable copies are
-// still there and are the ones it was minted with. It returns no names, and
-// that is the point: since the BLOCKER fix, a pinned revision's workload is not
-// re-rendered at all, so there is nothing to point at a copy — the Deployment
-// already references them. What remains is a REFUSAL: a revision whose material
-// has been collected, or whose spec has since changed shape, cannot be served,
-// and saying so beats serving something adjacent to what was asked for.
-//
-// This is the operation that makes a rollback a rollback. ensureRevisionMaterial
-// takes buffers resolved from the CURRENT objects and writes them; run against a
-// pinned revision after the source has drifted, it tries to write the drifted
-// bytes into an immutable copy that holds the evaluated ones and the copy
-// correctly refuses — RevisionMaterialUnavailable/MaterialInvalid. That refusal
-// is right and the call was wrong. The retained copies are already there, named
-// deterministically, and the pin should point the workload at them.
-//
-// **The shape must still match, and where it does not this refuses.** The names
-// are MaterialName(agent, rev, i) over the CURRENT spec's source list, so index
-// i means "the i-th source of the spec as it is now". Rolling back to a revision
-// whose spec declared different sources would mis-map them. Each copy records
-// which source it came from, so that is checkable rather than assumed: if copy i
-// does not name the ref the current spec has at i, the pin is refused. The
-// record that would answer this properly is status.revisions[], which is not on
-// the CRD (§5) — so this checks what it can and refuses what it cannot.
-func (r *AgentReconciler) verifyRetainedMaterial(ctx context.Context, agent *assaydv1alpha1.Agent,
-	runNS, rev, revDigest string) error {
-	for i, ref := range revision.EnvSources(agent.Spec) {
-		name := MaterialName(agent.Name, rev, i)
-		var obj client.Object
-		if ref.Kind == "Secret" {
-			obj = &corev1.Secret{}
-		} else {
-			obj = &corev1.ConfigMap{}
-		}
-		err := r.Get(ctx, types.NamespacedName{Namespace: runNS, Name: name}, obj)
-		if apierrors.IsNotFound(err) {
-			return &unresolvablePinError{digest: revDigest, reason: fmt.Sprintf(
-				"it has no immutable copy %q of %s, which the current spec reads. Either the copy was "+
-					"collected, or the pinned revision never read that object: a pin is refused while the "+
-					"spec's env sources differ from the pinned revision's. Clear the pin and revert the "+
-					"spec", name, ref)}
-		}
-		if err != nil {
-			return &unresolvablePinError{digest: revDigest, reason: fmt.Sprintf(
-				"its immutable copy %q of %s is unreadable (%v). A revision whose "+
-					"material has been collected cannot be served: the bytes it was evaluated "+
-					"with no longer exist and reading the user's object instead would serve "+
-					"content that revision never saw", name, ref, err)}
-		}
-		if got := obj.GetAnnotations()[MaterialSourceAnnotation]; got != ref.Kind+"."+ref.Name {
-			return &unresolvablePinError{digest: revDigest, reason: fmt.Sprintf(
-				"its immutable copy %q was made from %q but this spec's source at that position "+
-					"is %q. The pinned revision declared a different set of sources, and nothing "+
-					"records which copy belongs to which — status.revisions[] is not on the CRD. "+
-					"Refusing rather than mapping them by position", name, got, ref.Kind+"."+ref.Name)}
-		}
-	}
-	return nil
-}
-
 // ReasonPinnedSecretChanged is Degraded's reason for a pin to a revision that
 // reads a Secret value which is no longer the live one.
 const ReasonPinnedSecretChanged = "PinnedSecretChanged"
@@ -390,11 +329,15 @@ func readsOf(spec corev1.PodSpec) retainedReads {
 	return out
 }
 
-// pinnedCopies reads every copy the pinned revision's Pods read, by the
-// retained Deployment and not by the current spec, which may no longer name the
-// object a copy was made from (verifyRetainedMaterial walks the spec). A copy
-// that cannot be read refuses the pin: the Pods could not start again. It
-// returns the Secret copies by name.
+// pinnedCopies reads every copy the pinned revision's Pods read. The retained
+// Deployment names them, and it alone is asked: the current spec may have
+// gained, dropped or replaced a Secret or a ConfigMap since, and that refuses
+// no pin (design 02 §5). A copy that cannot be read does, because the Pods
+// could not start again. It returns the Secret copies by name.
+//
+// It does not check what a ConfigMap's copy holds. A copy is immutable, and a
+// pin is not checked against someone who can replace one in the run namespace
+// (design 02 A57, design 38 §7).
 //
 // No message here carries a read error's text, which could hold a value.
 func pinnedCopies(ctx context.Context, from client.Reader, runNS string, pin *releasePin,
@@ -402,7 +345,8 @@ func pinnedCopies(ctx context.Context, from client.Reader, runNS string, pin *re
 	lost := func(kind, name string, err error) *unresolvablePinError {
 		return &unresolvablePinError{digest: pin.Digest, reason: fmt.Sprintf(
 			"its immutable copy %q of a %s cannot be read (%s). Its Pods read that copy and nothing "+
-				"else, so without it the revision cannot be served",
+				"else, so without it the revision cannot be served. If the copy is gone, clear the pin and "+
+				"revert the spec",
 			name, kind, readErrorClass(err))}
 	}
 	for _, name := range reads.configMaps {

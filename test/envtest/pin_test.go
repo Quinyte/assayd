@@ -756,28 +756,23 @@ func TestAnAdmittedPinThatStopsResolvingWithdrawsItsBypass(t *testing.T) {
 // A pin admitted and still coming up stays admitted across passes on which
 // nothing judges it, and is not then refused as its own candidate: the
 // rollout switch recorded it as status.candidateRevisionDigest, but the spec
-// mints another revision. Three such passes: an env-source edit that the
-// pinned revision's material cannot serve, then reverted; spec.gates removed
-// and restored; and the EvalSuite CRD undiscoverable for one pass.
+// mints another revision. Three such passes: an edit that names a ConfigMap
+// which does not exist, then reverted; spec.gates removed and restored; and the
+// EvalSuite CRD undiscoverable for one pass.
 func TestAComingUpPinStaysAdmittedAcrossPassesThatDoNotJudgeIt(t *testing.T) {
 	cases := []struct {
 		name    string
 		disturb func(t *testing.T, ns string, a *assaydv1alpha1.Agent, r *controller.AgentReconciler)
 	}{
-		{"an env-source edit, reverted", func(t *testing.T, ns string, a *assaydv1alpha1.Agent,
+		{"an env-source edit, reverted", func(t *testing.T, _ string, a *assaydv1alpha1.Agent,
 			r *controller.AgentReconciler) {
-			cm2 := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cfg2"},
-				Data: map[string]string{"LEVEL": "1"}}
-			if err := k8s.Create(context.Background(), cm2); err != nil {
-				t.Fatal(err)
-			}
 			mustEdit(t, a, func(a *assaydv1alpha1.Agent) {
 				a.Spec.Runtime.Env = append(a.Spec.Runtime.Env, corev1.EnvVar{Name: "LEVEL",
 					ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: "cfg2"}, Key: "LEVEL"}}})
+						LocalObjectReference: corev1.LocalObjectReference{Name: "absent"}, Key: "LEVEL"}}})
 			})
 			reconcileOnce(t, r, a)
-			condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "ReleasePinUnresolvable")
+			condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "EnvSourceUnresolved")
 			mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Env = a.Spec.Runtime.Env[:1] })
 		}},
 		{"spec.gates removed and restored", func(t *testing.T, _ string, a *assaydv1alpha1.Agent,
