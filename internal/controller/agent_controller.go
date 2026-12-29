@@ -2409,6 +2409,9 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		}
 		existing.Annotations[RevisionDigestAnnotation] = digest
 		existing.Spec.Replicas = desired.Spec.Replicas
+		// ensureMinReady finds a Deployment by its labels, and this one was
+		// found by its name, so its labels may be gone.
+		existing.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
 		existing.Spec.Template = desired.Spec.Template
 		if err := r.Update(ctx, &existing); err != nil {
 			return &workloadWriteError{kind: "Deployment", verb: "converge", name: existing.Name, cause: err}

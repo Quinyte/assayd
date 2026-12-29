@@ -162,7 +162,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2790` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2793` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/envtest/suite_reads_test.go`
 
@@ -851,7 +851,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:3242` in `seedCandidateMaterialHold()` — constant at the call site
+- `internal/controller/agent_controller.go:3245` in `seedCandidateMaterialHold()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/material_test.go`
 
@@ -1327,8 +1327,8 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2761` in `assessPromotedGate()` — constant at the call site
-- `internal/controller/agent_controller.go:2767` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2764` in `assessPromotedGate()` — constant at the call site
+- `internal/controller/agent_controller.go:2770` in `assessPromotedGate()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/e2e/adk_test.go`, `test/e2e/evalowntools_test.go`, `test/e2e/gate_test.go`, `test/e2e/rollback_test.go`, `test/envtest/a29_test.go`, `test/envtest/evalcontroller_test.go`, `test/envtest/evaltoolnotice_test.go`, `test/envtest/gate_test.go`, `test/envtest/passunrecorded_test.go`, `test/envtest/pin_test.go`, `test/examples/tryscript_test.go`, `test/hack/release_floor_eval_test.go`, `test/hack/release_floor_mcp_proxy_test.go`
 
@@ -1432,7 +1432,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2670` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2673` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/chart/chart_test.go`, `test/envtest/discovery_test.go`, `test/envtest/evalmanager_test.go`, `test/envtest/pin_test.go`, `test/envtest/reconciler_blockers_test.go`, `test/envtest/reconciler_test.go`
 
@@ -1620,7 +1620,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2666` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2669` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/reconciler_blockers_test.go`
 
@@ -1845,8 +1845,8 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/agent_controller.go:1499` in `phaseRollout()` — constant at the call site
-- `internal/controller/agent_controller.go:2660` in `assessGates()` — constant at the call site
-- `internal/controller/agent_controller.go:2651` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2663` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2654` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/a29_test.go`, `test/envtest/gate_test.go`, `test/envtest/gatenote_test.go`, `test/envtest/reconciler_test.go`, `test/hack/upgrade_test.go`
 
@@ -1869,7 +1869,7 @@ One section per reason string the operator can set, in alphabetical order.
 **Set at:**
 
 - `internal/controller/agent_controller.go:1533` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:2686` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2689` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `internal/controller/passunrecorded_test.go`, `test/envtest/passunrecorded_test.go`
 
@@ -2016,7 +2016,7 @@ One section per reason string the operator can set, in alphabetical order.
 - `internal/controller/agent_controller.go:814` in `phaseReleasePin()` — constant at the call site
 - `internal/controller/agent_controller.go:1520` in `phaseServingReport()` — constant at the call site
 - `internal/controller/agent_controller.go:1522` in `phaseServingReport()` — constant at the call site
-- `internal/controller/agent_controller.go:2679` in `assessGates()` — constant at the call site
+- `internal/controller/agent_controller.go:2682` in `assessGates()` — constant at the call site
 
 **Referenced by a test:** `test/envtest/pin_test.go`, `test/hack/upgrade_test.go`
 
@@ -2081,7 +2081,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2836` in `assessTaskState()` — constant at the call site
+- `internal/controller/agent_controller.go:2839` in `assessTaskState()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 
@@ -2340,7 +2340,7 @@ One section per reason string the operator can set, in alphabetical order.
 
 **Set at:**
 
-- `internal/controller/agent_controller.go:2811` in `assessSandbox()` — constant at the call site
+- `internal/controller/agent_controller.go:2814` in `assessSandbox()` — constant at the call site
 
 **Referenced by a test:** **no — no test file in this repository names it.** Nothing here fails if it changes or stops being set.
 

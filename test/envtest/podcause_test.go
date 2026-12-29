@@ -170,6 +170,42 @@ func TestAServingRevisionKeepsReadyWhileTheWindowIsWritten(t *testing.T) {
 	saysNoCause(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
 }
 
+// A rollback is held to the window too, and to a count that is about it.
+func TestARollbackWaitsForACountAboutTheWindow(t *testing.T) {
+	g := newRollbackTarget(t, "pinsettles", targetOpts{})
+	dropWindow(t, g.a, g.revA())
+	pinTo(t, g.a, g.dA())
+	for i := 1; i <= 2; i++ {
+		g.pass(t)
+		if live := liveAgent(t, g.a); live.Status.ActiveRevisionDigest == g.dA() {
+			t.Fatalf("pass %d rolled back on a count from before the window", i)
+		}
+	}
+	setReplicas(t, g.a, g.revA(), 1, 0)
+	g.pass(t)
+	g.serving(t, g.dA())
+}
+
+// A repaired Deployment gets the window back in the same write, even when its
+// labels no longer say whose it is.
+func TestARepairedDeploymentGetsTheWindowBack(t *testing.T) {
+	a, r, rev := servingAgent(t, "repaired", nil)
+	d := dropWindow(t, a, rev)
+	delete(d.Labels, controller.LabelAgent)
+	d.Spec.Template.Spec.Containers[0].Image = imageB
+	if err := k8s.Update(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r, a)
+	d = deploymentOf(t, a, rev)
+	if got := d.Spec.Template.Spec.Containers[0].Image; got != a.Spec.Runtime.Image {
+		t.Fatalf("setup: the image was not repaired: %s", got)
+	}
+	if d.Spec.MinReadySeconds != windowSeconds {
+		t.Errorf("the repaired Deployment has minReadySeconds %d, want %d", d.Spec.MinReadySeconds, windowSeconds)
+	}
+}
+
 // liveDeployment answers for one Deployment in place of the API server.
 type liveDeployment struct {
 	client.Client
