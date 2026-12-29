@@ -2,14 +2,15 @@
 # SPDX-FileCopyrightText: 2026 Quinyte
 # SPDX-License-Identifier: Apache-2.0
 #
-# Follows examples/echo.md, examples/my-agent/README.md and
-# examples/google-adk/README.md on the cluster `make quickstart` made, and holds
-# the pages to what happens: each command must be on the page, and each output a
-# page shows must be what the command printed.
+# Follows examples/echo.md, examples/my-agent/README.md,
+# examples/google-adk/README.md and examples/agent-to-agent/README.md on the
+# cluster `make quickstart` made, and holds the pages to what happens: each
+# command must be on the page, and each output a page shows must be what the
+# command printed.
 # test/examples/pages_test.go holds it to running every command that
-# examples/README.md, examples/echo.md and examples/google-adk/README.md give.
+# examples/README.md and those pages give, except my-agent's.
 #
-# It needs a cluster as the quickstart left it. It edits both agents as their
+# It needs a cluster as the quickstart left it. It edits the agents as their
 # pages say to, and puts them back at the end.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -20,7 +21,7 @@ if [[ -e "${COPY}" ]]; then
   exit 1
 fi
 BACKUP="$(mktemp -d)"
-cp -R examples/my-agent examples/google-adk "${BACKUP}/"
+cp -R examples/my-agent examples/google-adk examples/agent-to-agent "${BACKUP}/"
 FORWARD=""
 cleanup() {
   [[ -z "${FORWARD}" ]] || kill "${FORWARD}" 2>/dev/null || true
@@ -197,5 +198,63 @@ shown 4
 cp "${BACKUP}/google-adk/agent.yaml" examples/google-adk/agent.yaml
 follow 0 './examples/try.sh examples/google-adk "use delete_everything: x"'
 [[ "${OUTPUT}" == *"unknown resource"* ]] || fail "the tool was not refused again"
+
+echo "PASS: ${PAGE} does what it says"
+
+PAGE=examples/agent-to-agent/README.md
+ORDERS=examples/agent-to-agent/orders/agent.yaml
+
+# list NAME: what the page has the reader add below the last caller in the file.
+list() {
+  [[ "$(tail -1 "${ORDERS}")" == '        - name: helpdesk' ]] || fail "${ORDERS} does not end with the list of callers"
+  says "        - name: $1"
+  echo "        - name: $1" >> "${ORDERS}"
+}
+serving() { kubectl --kubeconfig "${TMPDIR:-/tmp}/assayd-quickstart-assayd-quickstart/kubeconfig" get agent orders -o jsonpath='{.status.activeRevision}'; }
+
+# 1. Run it: the listed agent gets the answer, the other is refused
+follow 0 './examples/agent-to-agent/run.sh'
+shown 1
+shown 2
+FIRST="$(serving)"
+follow 0 './examples/try.sh examples/agent-to-agent/helpdesk "Where is order 1043?"'
+shown 3
+
+# 2. Let the other one in, with no new version of orders. The answer looked for
+# is newsletter's: helpdesk gets the same one.
+list newsletter
+follow 0 './examples/agent-to-agent/run.sh'
+OUTPUT="${OUTPUT##*=== 3 of 3}"
+shown 4
+[[ -n "${FIRST}" && "$(serving)" == "${FIRST}" ]] || fail "the change to the list made a new version of orders"
+cp "${BACKUP}/agent-to-agent/orders/agent.yaml" "${ORDERS}"
+follow 0 './examples/agent-to-agent/run.sh'
+shown 2
+
+# 3. Use it in your own agent: a copy made as my-agent's page says, with the
+# answer() that this page shows
+rm -r "${COPY}"
+cp -r examples/my-agent examples/weather
+sed -i.bak 's/my-agent/weather/' examples/weather/agent.*
+list weather
+follow 0 './examples/try.sh examples/agent-to-agent/orders'
+says '  agents:'
+says '    - name: orders'
+printf '  agents:\n    - name: orders\n' >> "${COPY}/agent.yaml"
+HELPDESK=examples/agent-to-agent/helpdesk/agent.py
+{
+  grep -E '^(import|from) ' "${HELPDESK}"
+  grep '^NAME = ' "${COPY}/agent.py"
+  awk '/^```python$/ {on = 1; next} /^```$/ {on = 0} on' "${PAGE}"
+  sed -n '/^def ask(/,/^# The rest is/p' "${HELPDESK}"
+  sed '1,/^# The rest is/d' "${COPY}/agent.py"
+} > "${COPY}/new.py"
+mv "${COPY}/new.py" "${COPY}/agent.py"
+follow 0 './examples/try.sh examples/weather'
+shown 5
+
+# If it does not work
+follow 0 "kubectl --kubeconfig \"\${TMPDIR:-/tmp}/assayd-quickstart-assayd-quickstart/kubeconfig\" get agent orders -o jsonpath='{.status.conditions[?(@.type==\"AgentCallersApplied\")].message}'"
+[[ "${OUTPUT}" == *"may call this one"*"helpdesk, weather" ]] || fail "it does not say who may call orders"
 
 echo "PASS: ${PAGE} does what it says"
