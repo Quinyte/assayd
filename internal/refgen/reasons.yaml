@@ -1182,8 +1182,9 @@ reasons:
       candidate's own policy is not up, and `status.eval.blockedFor` matches the
       current candidate, suite and `Lock`. Those are the hosts of the
       candidate's complete bindings that the serving revision does not use: all
-      of them for an Agent's first revision, and for a later one a binding under
-      a new `hostPrefix` (design 39). The eval controller writes it on a pass
+      of them for an Agent's first revision and for the first tools of an Agent
+      that serves a revision recorded as having none, and otherwise a binding
+      under a new `hostPrefix` (design 39). The eval controller writes it on a pass
       that would start a run or claim a case, and is not held by clause 5, when
       the recorded route or policy is missing, is not the one that the operator
       wrote, belongs to another revision, or is not reported current by the

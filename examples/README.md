@@ -2,7 +2,7 @@
 
 assayd asks a new version of your agent some questions before it gets any callers. If an answer is wrong, the new version is held back and the old one keeps answering.
 
-These examples show that on your own machine, first with a ready-made agent, then with yours, then with tools. You need Git, Docker, kind, kubectl, helm, jq, openssl, curl, make and Bash. None of them needs a model API key, or an account anywhere.
+These examples show that on your own machine, first with a ready-made agent, then with yours, then with tools. The last one shows one agent asking another. You need Git, Docker, kind, kubectl, helm, jq, openssl, curl, make and Bash. None of them needs a model API key, or an account anywhere.
 
 Run every command from the repository's root.
 
@@ -36,6 +36,14 @@ This is an agent in one small Python file. The command builds it, has assayd che
 
 The first command starts a tool server and approves it. The second runs an agent built with a framework, Google's ADK, and has it use a tool. [Give an agent tools](google-adk/README.md) goes on from there: see it refused a tool, then allow it that one.
 
+## 4. Have one agent ask another
+
+```bash
+./examples/agent-to-agent/run.sh
+```
+
+This starts three agents. One of them, `orders`, has a list of the agents that may ask it something. `helpdesk` is on the list and gets an answer. `newsletter` is not, and is refused. [Have one agent ask another](agent-to-agent/README.md) goes on from there: let the other one in, then use it in your own agent.
+
 ## Clean up
 
 ```bash
@@ -59,5 +67,6 @@ This deletes the cluster and everything the quickstart started.
 | [`multi-check-suite.yaml`](multi-check-suite.yaml) | Four questions for the same agent, showing both kinds of check: `contains` and `equals` |
 | [`my-agent/`](my-agent/README.md) | Your own agent, in one Python file |
 | [`google-adk/`](google-adk/README.md) | An agent built with Google ADK, with tools |
+| [`agent-to-agent/`](agent-to-agent/README.md) | One agent asks another, which lists who may ask it |
 | [`try.sh`](try.sh) | Builds and runs an agent from a folder on the quickstart's cluster |
 | [`api-key.sh`](api-key.sh) | Makes an API key for calling an agent |

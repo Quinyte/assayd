@@ -63,9 +63,10 @@ More exclusions are in [docs/roadmap/v0.11.md §5](docs/roadmap/v0.11.md#5-out-o
 | [docs/status.md](docs/status.md) | What assayd does and does not do today, pending work |
 | [docs/install.md](docs/install.md) | Installing with a gateway, API keys, CRD upgrades, and approving MCP tool Backends |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Conditions and their causes |
-| [examples/](examples/) | Where to start: see a bad version held, run your own agent, then give one tools |
+| [examples/](examples/) | Where to start: see a bad version held, run your own agent, give one tools, then have one ask another |
 | [examples/my-agent/](examples/my-agent/) | Your own agent on the quickstart's cluster, from one small Python file |
 | [examples/google-adk/](examples/google-adk/) | A Google ADK agent behind the gate, with one tool allowed and one refused |
+| [examples/agent-to-agent/](examples/agent-to-agent/) | One agent asks another, which lists who may ask it |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Your first PR in 30 minutes, DCO |
 | [docs/roadmap/v0.11.md](docs/roadmap/v0.11.md) | The active v0.11.0 roadmap; [v0.10.md](docs/roadmap/v0.10.md) is complete |
 | [docs/architecture.md](docs/architecture.md#the-app-cr--whole-products-not-just-plumbing) | Full architecture (canonical) |

@@ -850,7 +850,7 @@ For an existing Backend, read the current token with the helper above and update
 | Any binding of the Agent's **first** revision, or of one that replaces it before any has served | **Its own** allowlist, Backend and caller check |
 | A binding that a later revision **adds under a new `hostPrefix`**, when the serving revision has a tool already | **Its own**, while the serving revision's hosts do not change |
 | A binding on a host that the serving revision uses, with a **changed list** or Backend | The **serving** revision's. The change applies at the promotion, untested |
-| The **first tool** of an Agent that already serves without any | Nothing. The host answers `404` until the promotion |
+| The **first tool** of an Agent that already serves without any | **Its own**, once the operator has recorded that the serving revision has no tools. [Without that record](#the-first-tool-of-an-agent-that-serves-without-any), nothing: the host answers `404` until the promotion |
 
 **Five things to know before you rely on it:**
 
@@ -868,7 +868,26 @@ For an existing Backend, read the current token with the helper above and update
 
 A rollback to a revision from before step 1 needs the old binding back in the spec beside the pin. Without it, that revision serves with no tools.
 
-**To add the first tool to an Agent that already serves without any**, publish that revision once without the gate:
+### The first tool of an Agent that serves without any
+
+Its revision is tested with that tool only if the operator has recorded that the serving one has none. It records that while the serving revision is the one in the spec, with no rollback pin, so in most cases it is already there, also for an Agent from before the upgrade. To see it:
+
+```bash
+kubectl get agent NAME -o json | jq -r '.status | .toolIntentChecksums[.activeRevisionDigest // ""] // "not recorded"'
+```
+
+`none` is that record. It can say `not recorded` when:
+
+- the spec had moved on from the serving revision before this release was installed;
+- a rollback pin brought the serving revision back, and this release never saw it in the spec without a pin;
+- the Agent's status was lost, and the spec changed right after;
+- something that the serving revision reads, such as a Secret, has been missing since before the upgrade. Put that back.
+
+A checksum there means that the serving revision has a tool already.
+
+**If it says `not recorded`, put the serving revision's spec back first**, without a pin. Wait for `none`, then add the tool. **If the revision with the tool already has a verdict, change its suite or its spec too.** A verdict is final for that pair: a revision that passed without its tool would be promoted again with no case sent, and one that failed would stay held. If the serving revision lists a binding that is not complete, such as one with no `backendRef`, putting its spec back is not enough: promote a revision that lists no tools first.
+
+**You can also publish the first tool once without the gate**, untested:
 
 1. [Approve its Backend](#approving-a-tool-backend) first.
 2. Add the `spec.tools` binding and remove `spec.gates` in one edit. **This revision serves without an evaluation, even if it has failed one**, and reports `GatesSkipped=True/NoGatesDeclared`.
@@ -913,7 +932,7 @@ Each binding has its own host, route, policy and caller check, and an allowlist 
 **What a change does:**
 
 - **Adding a binding under a new `hostPrefix`** makes a new revision. With a gate, its host comes up before the evals, with the new revision's own policy, and stays up if that revision fails. Without a gate it answers `404` until that revision serves.
-- **Adding the first binding of an Agent that already serves without any** is different. Its host answers `404` until the new revision serves, with or without a gate. `ToolPolicyApplied` is `False/ToolPolicyUnverifiable` meanwhile, because the revision that serves has no record of any tools.
+- **Adding the first binding of an Agent that already serves without any** is the same as a new `hostPrefix`, once the operator has [recorded that the serving revision has no tools](#the-first-tool-of-an-agent-that-serves-without-any). Without that record its host answers `404` until the new revision serves, with or without a gate, and `ToolPolicyApplied` is `False/ToolPolicyUnverifiable` meanwhile.
 - **Removing a binding cuts its tools off at once**, before the new revision is gated. The revision that still serves loses them, and does not get them back if the new one fails its gate. The other bindings stay. To avoid the gap, first promote an agent that no longer uses the tool.
 - **Changing, adding or dropping a `hostPrefix`** is a removal and an addition: the old host is cut at once, for the revision that still serves too, and the new one comes up as above.
 - **Rolling back** to a revision from before a binding was added withdraws that binding.
@@ -985,6 +1004,8 @@ The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run 
 ## Letting Agents call each other
 
 New in 0.10.0 ([design 37](designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342)). Without it, an Agent that calls another needs an API key, and the gateway cannot tell which Agent is calling. With it, the called Agent lists its callers and the gateway admits only them, by their Kubernetes ServiceAccount tokens, at a second address: `<agent>.<namespace>.agents.<suffix>`.
+
+[An example](../examples/agent-to-agent/README.md) shows it on the quickstart's cluster with one command.
 
 Both Agents say so, and both are in the same namespace:
 

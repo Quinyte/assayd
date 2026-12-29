@@ -2737,6 +2737,8 @@ from the one that superseded it.<br/>
         <td>
           ToolIntentChecksums records the checksum of the immutable tool intent
 of each retained revision, keyed by its full SHA-256 revision digest.
+It holds the word none for a revision whose spec lists no tools. A
+revision without an entry is one whose tools are not known.
 The published revision's checksum is retained until withdrawal.<br/>
         </td>
         <td>false</td>

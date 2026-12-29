@@ -1041,11 +1041,23 @@ func TestARefusedWriteAtAPromotionEndsWithEveryHostUp(t *testing.T) {
 // E16. The write to the A2A route is refused at a promotion, and the spec
 // changes again before the route has moved. The active revision's own host never
 // gets the next candidate's list, also where the active revision's record is
-// gone, and it is up once the route has moved.
+// gone, and it is up once the route has moved. That host is one that the second
+// revision added to the first one's, or its first tool.
 func TestAHostOfTheActiveRevisionIsNeverTheNextCandidates(t *testing.T) {
-	for name, lost := range map[string]bool{"recorded": false, "record-gone": true} {
+	for name, row := range map[string]struct{ first, lost bool }{
+		"recorded":               {},
+		"record-gone":            {lost: true},
+		"first-tool":             {first: true},
+		"first-tool-record-gone": {first: true, lost: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			g := servedOwn(t, "own-lag-"+name)
+			lost := row.lost
+			var g *evalRig
+			if row.first {
+				g = servedThenGated(t, "own-lag-"+name, noToolsAtAll, echo("a", "one"))
+			} else {
+				g = servedOwn(t, "own-lag-"+name)
+			}
 			_, second := g.edit(t, addOwnBinding)
 			g.up(t, 4)
 			g.evalPass(t)
@@ -1077,7 +1089,9 @@ func TestAHostOfTheActiveRevisionIsNeverTheNextCandidates(t *testing.T) {
 			if lost {
 				loseIntent(t, g.a, second)
 			}
-			mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) { a.Spec.Tools[1].AllowedTools = []string{"close"} })
+			mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) {
+				a.Spec.Tools[len(a.Spec.Tools)-1].AllowedTools = []string{"close"}
+			})
 			spec := liveAgent(t, g.a).Spec
 			lagging(2)
 			markAvailable(t, g.ns, controller.WorkloadName(g.name, revision.MustHash(spec)), 1)
@@ -1125,7 +1139,9 @@ func TestAHostOfTheActiveRevisionIsNeverTheNextCandidates(t *testing.T) {
 			g.r.Client = live
 			g.up(t, 4)
 			wantServes(t, "once the route has moved", g.a, "v2", openOnly)
-			wantServes(t, "once the route has moved", g.a, "", readOnly)
+			if !row.first {
+				wantServes(t, "once the route has moved", g.a, "", readOnly)
+			}
 		})
 	}
 }

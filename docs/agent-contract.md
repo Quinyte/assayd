@@ -128,7 +128,7 @@ Each binding in `spec.tools` has its own host, and behind it its own MCP server,
 - **Q1 (per-Agent, not caller isolation):** the policy is per Agent and binding, not per caller. Unless the binding sets `callerAuth`, any Pod that reaches the gateway and knows the host gets that Agent's tool policy. A Pod that calls the MCP server directly bypasses the gateway; no egress NetworkPolicy is created.
 - **Q2 (per IP, per proxy):** the rate limiter counts per downstream IP (`source.address`) at each proxy replica. Callers behind one NAT or load balancer share a budget, and replicas count separately.
 - **Ungoverned direct egress:** nothing stops an agent calling an MCP server directly ([#296](https://github.com/Quinyte/assayd/issues/296); an administrator can write a policy by hand, see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd)). The gateway governs tool calls only when the agent sends them through `ASSAYD_GATEWAY_URL` with the correct `Host`.
-- **Evals use a revision's own tool policy only on the hosts that the serving revision does not use** ([design 39](designs/39-evals-under-own-tool-policy.md)): every tool of an Agent's first revision, and a binding that a later one adds under a new `hostPrefix`. On a host in use they reach the serving revision's tools, so a changed list there is tested with the old one. The first tool of an Agent that has served without any is not there during the evals at all. `GatesPassed` states the limit. See [Evals and tools](install.md#evals-and-tools).
+- **Evals use a revision's own tool policy only on the hosts that the serving revision does not use** ([design 39](designs/39-evals-under-own-tool-policy.md)): every tool of an Agent's first revision, a binding that a later one adds under a new `hostPrefix`, and the first tool of an Agent that has served without any. On a host in use they reach the serving revision's tools, so a changed list there is tested with the old one. The first tool is not there during the evals if the operator has no record that the serving revision has none. `GatesPassed` states the limit. See [Evals and tools](install.md#evals-and-tools).
 - **A revision that has not passed its gate can call its own tools for real** on those hosts, and one that failed keeps them until another replaces it.
 - **Publication is verified at the control plane:** `ToolPolicyApplied=True` means the operator verified the intended Backend and current Gateway reports for the route and policy; it does not mean every proxy has applied them. A stripped or absent route likewise does not prove withdrawal at every proxy. The operator-emitted policy was exercised on agentgateway 1.8.1 with one route and a single source IP for the limiter check.
 
@@ -164,7 +164,7 @@ New in 0.10.0. An Agent that lists others in `spec.agents` gets a token for each
 - **During its evals a candidate holds the same tokens**, so its calls reach the real Agents.
 - **The Pod runs as its own ServiceAccount**, not `default`. Image pull secrets attached to `default` stop applying.
 
-[Letting Agents call each other](install.md#letting-agents-call-each-other) has the administrator's side and the rest of the limits.
+[An example](../examples/agent-to-agent/README.md) does it in one Python function, on the quickstart's cluster. [Letting Agents call each other](install.md#letting-agents-call-each-other) has the administrator's side and the rest of the limits.
 
 ## Sources
 
