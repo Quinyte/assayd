@@ -9,17 +9,18 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	assaydv1alpha1 "github.com/Quinyte/assayd/api/v1alpha1"
 	"github.com/Quinyte/assayd/internal/compiler"
+	"github.com/Quinyte/assayd/internal/controller"
 )
 
 // Design 03 §6 and §3.4.4, on a real cluster with real RBAC: the two
@@ -88,8 +89,18 @@ func intruderClient(t *testing.T, ctx context.Context, ns string) client.Client 
 	}
 }
 
-// ensureRunNamespace makes sure assayd-e2e's run namespace exists, by giving
-// the namespace an Agent, since only the operator may create one.
+// ensureRunNamespace makes sure assayd-e2e's run namespace exists and stays for
+// this test, by giving the namespace an Agent, since only the operator may
+// create one. Call it before writing anything there, such as ensureAPIKeys' key
+// set.
+//
+// Seeing the namespace is not enough. The previous test's last Agent may be at
+// the end of its finalizer, where the operator has decided that no Agent is left
+// and is about to delete the namespace, which reads Active until it does. What a
+// test writes into it goes with it, and the namespace that replaces it has none
+// of it. So wait for this Agent's own workload: the operator creates it only
+// after it has settled the namespace for this Agent, and it keeps the namespace
+// while an Agent that is not being deleted remains (design 02 §3.2, A60).
 func ensureRunNamespace(t *testing.T, ctx context.Context) {
 	t.Helper()
 	ensureNamespace(t, ctx, "assayd-e2e")
@@ -106,15 +117,18 @@ func ensureRunNamespace(t *testing.T, ctx context.Context) {
 		t.Fatalf("create agent: %v", err)
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), a) })
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		var ns corev1.Namespace
-		if err := k8s.Get(ctx, types.NamespacedName{Name: runNS}, &ns); err == nil && ns.DeletionTimestamp.IsZero() {
+	var ds appsv1.DeploymentList
+	var err error
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if err = k8s.List(ctx, &ds, client.InNamespace(runNS),
+			client.MatchingLabels{controller.LabelAgentUID: string(a.UID)}); err == nil && len(ds.Items) > 0 {
 			return
 		}
-		time.Sleep(2 * time.Second)
 	}
-	t.Fatalf("the operator never created %s", runNS)
+	var live assaydv1alpha1.Agent
+	_ = k8s.Get(ctx, client.ObjectKeyFromObject(a), &live)
+	t.Fatalf("the operator created no workload for Agent %s in %s within 2m (last list error: %v). phase=%s conditions=%+v",
+		a.Name, runNS, err, live.Status.Phase, live.Status.Conditions)
 }
 
 func refusedByPolicy(err error, policy string) bool {

@@ -35,19 +35,18 @@ var agentgatewayPolicyGVK = schema.GroupVersionKind{
 // admitted. Only a real cluster shows this: here the deletes run as the
 // operator's ServiceAccount against the chart's installed policies, while
 // envtest's reconciler runs as an administrator and installs no policy beside
-// it. The gone-checks after it are weaker: if this was the last Agent in
-// assayd-e2e, the run namespace terminates and the namespace controller may
-// remove the two under the terminating-namespace exception instead.
-// TestDeletingTheLastAgentRemovesItsRunNamespace covers that path.
+// it. ensureRunNamespace's Agent keeps the run namespace, so the namespace
+// controller cannot be what removes the two.
+// TestDeletingTheLastAgentRemovesItsRunNamespace covers the last Agent.
 func TestDeletingAnAgentRemovesItsReservedObjects(t *testing.T) {
 	requireCluster(t)
 	requireOperator(t)
 	img := responderImage(t)
 	requireGateway(t)
 	ctx := context.Background()
-	ensureNamespace(t, ctx, "assayd-e2e")
 
 	const name = "teardown"
+	ensureRunNamespace(t, ctx)
 	ensureAPIKeys(t, ctx)
 	deployResponder(t, ctx, name, img)
 	waitForPublishedRoute(t, ctx, name, 3*time.Minute)

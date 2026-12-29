@@ -204,6 +204,7 @@ func TestSeveralToolBindingsAreKeptApart(t *testing.T) {
 	limited := func(b assaydv1alpha1.ToolBinding) assaydv1alpha1.ToolBinding { b.RateLimitPerMinute = &limit; return b }
 	f.create(t, ctx, both, optedIn(plainBinding()), optedIn(filesBinding()))
 	f.create(t, ctx, mixed, limited(plainBinding()), limited(optedIn(filesBinding())))
+	ensureRunNamespace(t, ctx)
 	ensureAPIKeys(t, ctx)
 	f.waitComplete(t, ctx, both)
 	f.waitComplete(t, ctx, mixed)
