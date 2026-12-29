@@ -198,7 +198,8 @@ func (r *AgentReconciler) reportActiveRevision(ctx context.Context, agent *assay
 	}
 	if !available {
 		activeRevisionAtFault(conds, "WorkloadUnavailable",
-			fmt.Sprintf("revision %s is the active revision but has no available replicas", active))
+			fmt.Sprintf("revision %s is the active revision but has no available replicas", active)+
+				r.startCause(ctx, agent, runNS, active))
 		return nil
 	}
 
@@ -225,7 +226,8 @@ func (r *AgentReconciler) reportActiveRevision(ctx context.Context, agent *assay
 		return nil
 	}
 	conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-		fmt.Sprintf("active revision %s remains selected and has available replicas", active))
+		fmt.Sprintf("active revision %s remains selected and has available replicas", active)+
+			r.partCause(ctx, agent, runNS, active))
 	return nil
 }
 

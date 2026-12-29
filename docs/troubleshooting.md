@@ -18,6 +18,8 @@ This page covers common issues when installing and operating assayd. For install
 | EvalSuite refused, naming `assayd-evalsuite-writers` | Writer cannot `update` Agents in that namespace | Grant `update` on `agents.assayd.dev` there |
 | `Registered=False/CardNameMismatch` | Card's `name` differs from Agent's name | Make them match |
 | `Ready=False/ApiKeySourceEmpty` | No labelled key set, or no `data` entries | Write a key set (install.md §4) |
+| `Ready=False/WorkloadNotAvailable`, or a new version that never takes over | The Agent's Pods do not start | Read the message, then see [An Agent's Pods do not start](#an-agents-pods-do-not-start) |
+| Operator exits after 2 minutes, log says `pods is forbidden` | A ClusterRole you manage lacks `list` and `watch` on `pods` | Add them (install.md §6) |
 | Every keyed request gets `401` | Wrong hash, wrong label, or keys under `binaryData` | Check hash, label, and use `data` not `binaryData` |
 | Tool route refused, naming `assayd-gateway-routes` | Writer not in `admission.toolRouteWriters`, or hostname/listener wrong | Add the writer, fix the route |
 | Tool requests get `503 mcp: no backends configured` | Missing `appProtocol: agentgateway.dev/mcp` on Service | Add the `appProtocol` |
@@ -55,6 +57,38 @@ Not tried: Colima, Rancher Desktop, Podman and an Intel Mac. If you use Colima a
 ### Windows with WSL2
 
 Not tried yet. If you run it, add a section like the one above.
+
+## An Agent's Pods do not start
+
+The Agent's status names the image and the cause:
+
+```bash
+kubectl -n <namespace> get agent <agent> \
+  -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+```
+
+A first version shows it on `Ready`, with the reason `WorkloadNotAvailable`. A later version shows it on `Progressing`, with the reason `CandidateNotAvailable`, and the version before it goes on serving.
+
+| The message ends with | What to check |
+|---|---|
+| `the image … cannot be pulled (ImagePullBackOff)` | The image's name and digest exist in the registry, the registry can be reached from the nodes, and it does not need a login. The Agent has no field for a pull secret, so the nodes need access of their own |
+| `the image … cannot be pulled (InvalidImageName)` or `(ImageInspectError)` | The image's name, or the node's own copy of the image |
+| `the container of the image … cannot be created (CreateContainerConfigError)` or `(CreateContainerError)` | An image that runs as root is the usual cause of the first: assayd runs every agent as a non-root user. `kubectl describe` on the Pod has the kubelet's own words |
+| `the container of the image … has stopped more than once, the last time with the reason Error` | The agent's own log. `OOMKilled` means that it needs a higher memory limit. `Completed` means that the process ended by itself, and an agent has to go on running. `StartError` means that it could not be started: its command is not in the image, or its memory limit is far too low |
+
+The status never shows the raw error text. That and the log That text and the log are on the Pod, in the Agent's run namespace. This is `assayd-run-<namespace>`, shortened when the name is long:
+
+```bash
+kubectl -n <run namespace> get pods -l assayd.dev/agent=<agent>
+kubectl -n <run namespace> describe pod <pod>
+kubectl -n <run namespace> logs <pod> --previous
+```
+
+The sentence goes away once the cause is fixed. After a crash that is fixed without a new version, that takes about 10 seconds of running.
+
+**Some causes are not named**, and the message then says only that no replica is available: a Pod that cannot be scheduled, a Pod that a quota or an admission policy refuses, a volume that cannot be mounted, and an init container or sidecar that a webhook adds. `kubectl describe` on the Pod, or on the ReplicaSet when there is no Pod, shows them.
+
+**A version that runs for 9 seconds or more and then exits still takes over.** `Ready` then changes on each restart when the Agent has one replica.
 
 ## Gateway issues
 
@@ -247,6 +281,9 @@ The chart's `gateway.managed: true`, together with `gateway.enabled: true` and t
 |-----------|--------|---------|
 | `Ready=False` | `AuthEnforcementPending` | A Create or Lock is in progress |
 | `Ready=False` | `ApiKeySourceEmpty` | No key set with `data` entries exists |
+| `Ready=False` | `WorkloadNotAvailable` | No replica of the version has run for about 10 seconds yet, and nothing else serves. The message names the cause where it can |
+| `Ready=False`, `Degraded=True` | `WorkloadUnavailable` | The version that serves has no available replica |
+| `Progressing=True` | `CandidateNotAvailable` | The new version has no available replica, and the version before it goes on serving |
 | `PolicyApplyIncomplete` | `AuthEnforcementUnverified` | The anonymous probe has not yet returned `401` |
 | `PolicyApplyIncomplete` | `GatewayAuthPolicy` | Gateway admits ListenerSets or has a Gateway-level policy (applies to API-key Agents during verification) |
 | `PolicyApplyIncomplete` | `AuthRecordNotKept` | The Agent CRD predates `status.auth` |

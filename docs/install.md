@@ -631,6 +631,8 @@ Stop if either command fails or the image is not the one you expected.
 
 **Coming from a chart older than 0.9.0, the operator needs new permissions:** `get`, `create` and `delete` on `serviceaccounts`, and `get` on the non-resource URLs `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: deleting any Agent now looks for its ServiceAccount.
 
+**Not released yet:** after 0.10.0 the operator also needs `list` and `watch` on `pods`, in the whole cluster and read only. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: without them the operator logs `pods is forbidden`, reconciles nothing and exits after 2 minutes. See [compatibility](compatibility.md#not-released-yet-what-main-changes-after-v0100).
+
 **Agent Pods restart once on an upgrade from a chart older than 0.8.0.** An upgrade from 0.8.0 or 0.9.0 with the same values and Agents does not restart them. Their pod template's `terminationGracePeriodSeconds` has been `operator.drainDeadline` plus 30 seconds since 0.8.0 (330 at the default), so each Agent's desired revision rolls out again, and again whenever you change `operator.drainDeadline`. A revision kept only for rollback is not re-rendered. Since 0.8.0 the operator also needs `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events, which the chart's ClusterRole grants. An upgrade with `--reuse-values` from an older chart has no `operator.drainDeadline`, so the chart leaves the flag out and the operator uses its own default of `5m`.
 
 ### Changing namespace settings on an existing release

@@ -111,6 +111,7 @@ func main() {
 	// until the kubelet kills it at its grace, so an e2e can tell "the route
 	// was withdrawn" from "the Pod stopped listening", and can make a drain
 	// run to its deadline.
+	stopSelfAfter(os.Getenv("RESPONDER_EXIT_AFTER"))
 	var term chan os.Signal
 	if os.Getenv("RESPONDER_IGNORE_SIGTERM") == "true" {
 		signal.Ignore(syscall.SIGTERM)
@@ -127,6 +128,30 @@ func main() {
 		log.Fatalf("serve: %v", err)
 	}
 	log.Printf("drained")
+}
+
+// exit ends the process. A unit test replaces it.
+var exit = os.Exit
+
+// stopSelfAfter makes this an agent whose container keeps stopping: with
+// RESPONDER_EXIT_AFTER=5s it answers for five seconds and then exits with an
+// error, on every start (design 02 A94). A value that is not a duration stops
+// the process at once, because an agent that kept running would pass a test
+// that meant it to stop.
+func stopSelfAfter(after string) {
+	if after == "" {
+		return
+	}
+	d, err := time.ParseDuration(after)
+	if err != nil || d <= 0 {
+		log.Printf("RESPONDER_EXIT_AFTER is %q, which is not a duration above zero", after)
+		exit(2)
+		return
+	}
+	time.AfterFunc(d, func() {
+		log.Printf("exiting, as RESPONDER_EXIT_AFTER=%s asks", after)
+		exit(1)
+	})
 }
 
 // serve runs srv on ln until term delivers, then drains: Shutdown stops
@@ -531,6 +556,15 @@ func handler() http.Handler {
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
+
+	// POST /exit stops the process with an error, so an e2e can choose when a
+	// container stops. Registered only when RESPONDER_EXIT=true.
+	if os.Getenv("RESPONDER_EXIT") == "true" {
+		mux.HandleFunc("POST /exit", func(w http.ResponseWriter, _ *http.Request) {
+			log.Printf("exiting, as POST /exit asks")
+			exit(1)
+		})
+	}
 
 	// Hold-mechanism endpoints for e2e tests. GET /held returns 200 when a
 	// SendMessage is blocked; POST /release unblocks it. Registered only when
