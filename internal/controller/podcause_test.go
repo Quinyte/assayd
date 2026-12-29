@@ -355,6 +355,32 @@ func TestTheSameCauseIsNamedWhateverTheOrder(t *testing.T) {
 	}
 }
 
+// A Deployment under the revision's name that is not this Agent's gives no
+// image name, and so no sentence.
+func TestAnotherOwnersDeploymentNamesNoImage(t *testing.T) {
+	agent := &assaydv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "src", UID: "u"}}
+	sch := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme} {
+		if err := add(sch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for owner, names := range map[string]bool{"u": true, "someone-else": false} {
+		pod := podAt(t, "waiting:ErrImagePull|-|0")
+		pod.Name, pod.Namespace = "p", "run"
+		pod.Labels = map[string]string{LabelAgent: "a", LabelRevision: "r1", LabelAgentUID: "u"}
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: WorkloadName("a", "r1"), Namespace: "run",
+				Labels: map[string]string{LabelAgent: "a", LabelRevision: "r1", LabelAgentUID: owner}},
+			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: agentContainer, Image: "registry.example/theirs"}}}}}}
+		r := &AgentReconciler{Client: fake.NewClientBuilder().WithScheme(sch).WithObjects(pod, dep).WithStatusSubresource().Build()}
+		if got := r.startCause(context.Background(), agent, "run", "r1"); (got != "") != names {
+			t.Errorf("a Deployment of %q gives %q, want a sentence: %t", owner, got, names)
+		}
+	}
+}
+
 // Both conditions outlive a pass that does not set them. What is cut is only
 // the sentence, and the rest of the record stays as an earlier pass left it.
 func TestAStoredSentenceComesOffBothConditions(t *testing.T) {

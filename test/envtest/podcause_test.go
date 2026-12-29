@@ -13,7 +13,9 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -151,6 +153,110 @@ func setReplicas(t *testing.T, a *assaydv1alpha1.Agent, rev string, available, u
 		AvailableReplicas: available, UnavailableReplicas: unavailable, ObservedGeneration: d.Generation}
 	if err := k8s.Status().Update(context.Background(), d); err != nil {
 		t.Fatalf("write the status of the Deployment of %s: %v", rev, err)
+	}
+}
+
+// The guard above is for a promotion. A revision that already serves keeps
+// Ready while the count catches up, or an upgrade would take Ready from every
+// healthy Agent.
+func TestAServingRevisionKeepsReadyWhileTheWindowIsWritten(t *testing.T) {
+	a, r, rev := servingAgent(t, "windowserving", nil)
+	dropWindow(t, a, rev)
+	reconcileOnce(t, r, a)
+	d := deploymentOf(t, a, rev)
+	if d.Spec.MinReadySeconds != windowSeconds || d.Status.ObservedGeneration >= d.Generation {
+		t.Fatalf("setup: want the window set and the old count still there: %+v", d.Status)
+	}
+	saysNoCause(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
+}
+
+// liveDeployment answers for one Deployment in place of the API server.
+type liveDeployment struct {
+	client.Client
+	at     client.ObjectKey
+	answer func(*appsv1.Deployment) error
+	asked  bool
+}
+
+func (c *liveDeployment) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	if d, ok := obj.(*appsv1.Deployment); ok && key == c.at && err == nil {
+		c.asked = true
+		return c.answer(d)
+	}
+	return err
+}
+
+// The operator's cache can be behind its own write. What decides a promotion
+// is the Deployment that the API server holds.
+func TestAPromotionIsDecidedOnTheLiveDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  func(*appsv1.Deployment) error
+		fails   bool
+		promote bool
+	}{
+		{name: "same", answer: func(*appsv1.Deployment) error { return nil }, promote: true},
+		{name: "written-since", answer: func(d *appsv1.Deployment) error { d.Generation++; return nil }},
+		{name: "none-available", answer: func(d *appsv1.Deployment) error { d.Status.AvailableReplicas = 0; return nil }},
+		{name: "gone", answer: func(d *appsv1.Deployment) error {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, d.Name)
+		}},
+		{name: "unreadable", fails: true, answer: func(*appsv1.Deployment) error {
+			return apierrors.NewServiceUnavailable("the API server is restarting")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, first := servingAgent(t, "live-"+tc.name, nil)
+			mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Image = imageB })
+			second := revision.MustHash(liveAgent(t, a).Spec)
+			reconcileOnce(t, r, a)
+			setReplicas(t, a, second, 1, 0)
+			live := &liveDeployment{Client: k8s, answer: tc.answer,
+				at: client.ObjectKeyFromObject(deploymentOf(t, a, second))}
+			r.Reader = live
+			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			if (err != nil) != tc.fails {
+				t.Fatalf("the pass ended with %v, want an error: %t", err, tc.fails)
+			}
+			if !live.asked {
+				t.Fatal("the pass did not read the Deployment from the API server")
+			}
+			want := first
+			if tc.promote {
+				want = second
+			}
+			if got := liveAgent(t, a).Status.ActiveRevision; got != want {
+				t.Errorf("active is %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// A window write that fails for a reason that can pass is tried again. A
+// Deployment that is gone by the time of the write has nothing to set.
+func TestAWindowWriteThatFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		fails bool
+	}{
+		{"unavailable", apierrors.NewServiceUnavailable("the API server is restarting"), true},
+		{"gone", apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, "gone"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, rev := servingAgent(t, "write-"+tc.name, nil)
+			d := dropWindow(t, a, rev)
+			failing := &refuseDeploymentUpdate{Client: k8s, at: client.ObjectKeyFromObject(d), err: tc.err}
+			r.Client = failing
+			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			if !failing.refused {
+				t.Fatal("setup: the window was never written")
+			}
+			if (err != nil) != tc.fails {
+				t.Errorf("the pass ended with %v, want an error: %t", err, tc.fails)
+			}
+		})
 	}
 }
 

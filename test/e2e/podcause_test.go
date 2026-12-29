@@ -277,6 +277,7 @@ func TestReadyDoesNotFollowAReplicaThatRestarts(t *testing.T) {
 	img := responderImage(t)
 	ctx := context.Background()
 	ensureRunNamespace(t, ctx)
+	ensureAPIKeys(t, ctx)
 
 	const name, probeName = "restarts", "probe-restarts"
 	t.Cleanup(func() {

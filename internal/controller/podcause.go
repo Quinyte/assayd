@@ -332,7 +332,7 @@ func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alp
 	}
 	for i := range owned {
 		d := &owned[i]
-		if d.Spec.MinReadySeconds == minReadySeconds || d.DeletionTimestamp != nil {
+		if d.Spec.MinReadySeconds == minReadySeconds {
 			continue
 		}
 		d.Spec.MinReadySeconds = minReadySeconds
@@ -354,6 +354,10 @@ func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alp
 // as last written. The Deployment controller fills in the counts after it sees
 // a write, so until then they can be from before the window was set. It reads
 // the API server, because the cache may not hold that write either.
+//
+// A short gap is left, and §5 states it. The controller's first status after
+// the write can carry the new generation with a count that the ReplicaSet
+// still holds from before it.
 func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev string) (bool, error) {
 	var d appsv1.Deployment
 	key := client.ObjectKey{Namespace: runNS, Name: WorkloadName(agent.Name, rev)}

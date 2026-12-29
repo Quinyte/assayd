@@ -76,7 +76,7 @@ A first version shows it on `Ready`, with the reason `WorkloadNotAvailable`. A l
 | `the container of the image … cannot be created (CreateContainerConfigError)` or `(CreateContainerError)` | An image that runs as root is the usual cause of the first: assayd runs every agent as a non-root user. `kubectl describe` on the Pod has the kubelet's own words |
 | `the container of the image … has stopped more than once, the last time with the reason Error` | The agent's own log. `OOMKilled` means that it needs a higher memory limit. `Completed` means that the process ended by itself, and an agent has to go on running. `StartError` means that it could not be started: its command is not in the image, or its memory limit is far too low |
 
-The status never shows the raw error text. That and the log That text and the log are on the Pod, in the Agent's run namespace. This is `assayd-run-<namespace>`, shortened when the name is long:
+The status never shows the raw error text. That text and the log are on the Pod, in the Agent's run namespace. This is `assayd-run-<namespace>`, shortened when the name is long:
 
 ```bash
 kubectl -n <run namespace> get pods -l assayd.dev/agent=<agent>
@@ -172,7 +172,7 @@ The Agent CRD predates `status.eval`. Apply the chart's CRDs.
 
 - **`PinnedRevisionNotEligible`**: the Agent has a gate, and the revision has no recorded pass, failed the current suite, or is the one the gate is evaluating. Clear the pin and revert the spec, or leave the pin in place and remove `spec.gates`. Do not clear the pin before you remove the gate, because that can promote a held candidate.
 - **`PinnedSecretChanged`**: a Secret value the revision reads has changed since. Clear the pin and revert the spec to get a revision with today's Secret.
-- **`ReleasePinUnresolvable`**: no retained revision has that digest, or one of its copies is gone, or its Secret cannot be read. It is also the answer while the current spec reads a ConfigMap or Secret that the pinned revision did not, or reads them in another order: clear the pin and revert the spec instead. `kubectl -n <run namespace> get deploy -l assayd.dev/agent=<agent>` lists the retained revisions.
+- **`ReleasePinUnresolvable`**: no retained revision has that digest, or one of its copies is gone, or its Secret cannot be read. A copy that is gone does not come back while the pin is set: clear the pin and revert the spec instead. A Secret or ConfigMap that was added to the spec, or removed from it, since that revision refuses no pin. `kubectl -n <run namespace> get deploy -l assayd.dev/agent=<agent>` lists the retained revisions.
 
 While the pin is refused, the operator does not repair the active revision's Deployment or Service.
 
