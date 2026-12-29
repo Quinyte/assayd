@@ -25,7 +25,9 @@ import (
 // Design 38 R8. A gated API-key Agent is called through the gateway without a
 // break while its operator rolls it back twice: to a revision whose pass is on
 // record, which takes the calls, and then to one whose Secret has changed,
-// which no call may reach. The rows the two rules decide are envtest's; here
+// which no call may reach. The first of them reads a ConfigMap that the spec no
+// longer names and that is gone, and the spec reads a Secret that it does not
+// (design 02 §5). The rows the two rules decide are envtest's; here
 // the pinned revision is a container that would answer, behind a real proxy.
 func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	requireCluster(t)
@@ -37,26 +39,35 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	ensureAPIKeys(t, ctx)
 
 	const name, secretName = "rollback", "rollback-creds"
+	const markerName, addedName = "rollback-marker", "rollback-later"
 	probeName := "probe-" + name
 	t.Cleanup(func() {
 		_ = k8s.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: probeName, Namespace: "assayd-e2e"}})
 	})
 	probe := startProbePod(t, ctx, probeName)
 	writeSecret(t, ctx, secretName, "before")
+	writeSecret(t, ctx, addedName, "added")
+	marker := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: markerName, Namespace: "assayd-e2e"},
+		Data: map[string]string{"marker": "first"}}
+	if err := k8s.Create(ctx, marker); err != nil {
+		t.Fatalf("create ConfigMap %s: %v", markerName, err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), marker) })
 	applyGateSuite(t, ctx, name+"-suite")
 
 	// Every revision reads the Secret. The first rollback is made before the
 	// Secret changes, and a pin that already serves is not judged again.
-	env := func(marker string) []corev1.EnvVar {
-		return []corev1.EnvVar{
-			{Name: "AGENT_NAME", Value: name},
-			{Name: "ANSWER_MARKER", Value: marker},
-			{Name: "UPSTREAM_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: secretName}, Key: "token"}}},
-		}
+	token := func(env, secret string) corev1.EnvVar {
+		return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: "token"}}}
+	}
+	env := func(marker corev1.EnvVar, more ...corev1.EnvVar) []corev1.EnvVar {
+		marker.Name = "ANSWER_MARKER"
+		return append([]corev1.EnvVar{{Name: "AGENT_NAME", Value: name}, marker, token("UPSTREAM_TOKEN", secretName)}, more...)
 	}
 	a := gatedAgent(name, img, name+"-suite")
-	a.Spec.Runtime.Env = env("first")
+	a.Spec.Runtime.Env = env(corev1.EnvVar{ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: markerName}, Key: "marker"}}})
 	createAgent(t, ctx, a)
 	first, _ := waitPassedAndActive(t, ctx, name, "")
 	waitForPublishedRoute(t, ctx, name, 3*time.Minute)
@@ -65,14 +76,19 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	host := emittedHostname(t, name, "assayd-e2e")
 	waitForMarker(t, ctx, "rollback-first", url, host, "first")
 
-	editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) { s.Runtime.Env = env("second") })
+	editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
+		s.Runtime.Env = env(corev1.EnvVar{Value: "second"}, token("ADDED_TOKEN", addedName))
+	})
 	second, secondRevision := waitPassedAndActive(t, ctx, name, first)
 	waitForMarker(t, ctx, "rollback-second", url, host, "second")
 
 	calls := callWithoutBreak(t, ctx, probe, url, host)
 
 	// The first rollback: the pin names a revision whose pass is on record, so
-	// it takes the calls.
+	// it takes the calls. It answers with what its own copy of the ConfigMap holds.
+	if err := k8s.Delete(ctx, marker); err != nil {
+		t.Fatalf("delete ConfigMap %s: %v", markerName, err)
+	}
 	pinRelease(t, ctx, name, first)
 	waitForAgent(t, ctx, name, 2*time.Minute, "the pinned revision with a recorded pass is active", func(a *assaydv1alpha1.Agent) bool {
 		return a.Status.ActiveRevisionDigest == first
@@ -117,7 +133,7 @@ func TestARollbackIsCheckedBeforeItTakesCalls(t *testing.T) {
 	// carries the new Secret, passes, and takes the calls.
 	editAgent(t, ctx, name, func(s *assaydv1alpha1.AgentSpec) {
 		s.Release = nil
-		s.Runtime.Env = env("third")
+		s.Runtime.Env = env(corev1.EnvVar{Value: "third"})
 	})
 	waitPassedAndActive(t, ctx, name, first)
 	calls.until(t, "third", 2*time.Minute)

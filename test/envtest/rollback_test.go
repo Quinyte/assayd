@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -403,6 +404,202 @@ func TestARollbackIsNotRefusedForWhatItDoesNotRead(t *testing.T) {
 			g := newRollbackTarget(t, "rbok"+tc.name, targetOpts{whole: tc.whole})
 			tc.change(t, g)
 			pinTo(t, g.a, g.dA())
+			g.pass(t)
+			g.serving(t, g.dA())
+		})
+	}
+}
+
+// keyFrom is an env var that reads key k of a Secret or a ConfigMap, and
+// putSource creates one that has it.
+func keyFrom(kind, name string) corev1.EnvVar {
+	ref, from := corev1.LocalObjectReference{Name: name}, &corev1.EnvVarSource{}
+	if kind == "Secret" {
+		from.SecretKeyRef = &corev1.SecretKeySelector{LocalObjectReference: ref, Key: "k"}
+	} else {
+		from.ConfigMapKeyRef = &corev1.ConfigMapKeySelector{LocalObjectReference: ref, Key: "k"}
+	}
+	return corev1.EnvVar{Name: "OTHER", ValueFrom: from}
+}
+
+func putSource(t *testing.T, ns, kind, name string) {
+	t.Helper()
+	om := metav1.ObjectMeta{Namespace: ns, Name: name}
+	var o client.Object = &corev1.ConfigMap{ObjectMeta: om, Data: map[string]string{"k": "v"}}
+	if kind == "Secret" {
+		o = &corev1.Secret{ObjectMeta: om, Data: map[string][]byte{"k": []byte("v")}}
+	}
+	if err := k8s.Create(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// specReads makes the current spec read env, and nothing else.
+func (g *rollbackTarget) specReads(t *testing.T, env ...corev1.EnvVar) {
+	t.Helper()
+	mustEdit(t, g.a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Env = env })
+}
+
+// template is the Pod template of A's Deployment.
+func (g *rollbackTarget) template(t *testing.T) corev1.PodTemplateSpec {
+	t.Helper()
+	var d appsv1.Deployment
+	if err := k8s.Get(context.Background(), types.NamespacedName{Namespace: runNS(g.ns),
+		Name: controller.WorkloadName(g.a.Name, g.revA())}, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d.Spec.Template
+}
+
+// otherSources are the ways the spec's Secrets and ConfigMaps can differ from
+// those of A, which reads ConfigMap cfg and Secret creds. The operator numbers
+// a revision's copies in the order of its spec's list, sorted by kind and then
+// by name, so A's copies are cfg's and then creds'. Each row gives the current
+// spec another object than cfg in the first place, or one more in the last.
+var otherSources = []struct {
+	name    string
+	arrange func(*testing.T, *rollbackTarget)
+}{
+	{"cmadded", func(t *testing.T, g *rollbackTarget) {
+		putSource(t, g.ns, "ConfigMap", "aaa")
+		g.specReads(t, append(readsBoth(), keyFrom("ConfigMap", "aaa"))...)
+	}},
+	{"secretadded", func(t *testing.T, g *rollbackTarget) {
+		putSource(t, g.ns, "Secret", "zzz")
+		g.specReads(t, append(readsBoth(), keyFrom("Secret", "zzz"))...)
+	}},
+	{"firstremoved", func(t *testing.T, g *rollbackTarget) { g.specReads(t, readsBoth()[1:]...) }},
+	{"replaced", func(t *testing.T, g *rollbackTarget) {
+		putSource(t, g.ns, "ConfigMap", "cfg2")
+		g.specReads(t, keyFrom("ConfigMap", "cfg2"), readsBoth()[1])
+	}},
+}
+
+// Design 02 §5: what the current spec reads refuses no pin. The revision's
+// Deployment names its own copies, so it serves as it did, and is not rendered
+// again. A pin that serves stays quiet when the spec changes under it.
+//
+// Mutations: compare the current spec's sources with the revision's copies, for
+// a pin that does not serve yet, or for one that does.
+func TestARollbackServesWhateverTheSpecReadsNow(t *testing.T) {
+	for _, tc := range otherSources {
+		for _, gated := range []bool{false, true} {
+			name := "rbsrc" + tc.name
+			if gated {
+				name += "gated"
+			}
+			t.Run(name, func(t *testing.T) {
+				g := newRollbackTarget(t, name, targetOpts{gated: gated, keepEnv: true})
+				if gated {
+					passOnRecord(t, g.a, g.dA())
+				}
+				was := g.template(t)
+				tc.arrange(t, g)
+				pinTo(t, g.a, g.dA())
+				g.pass(t)
+				g.serving(t, g.dA())
+				if now := g.template(t); !reflect.DeepEqual(now, was) {
+					t.Errorf("the rollback changed the revision's Pod template:\n%+v\nwant\n%+v", now, was)
+				}
+			})
+		}
+		t.Run("rblive"+tc.name, func(t *testing.T) {
+			g := newRollbackTarget(t, "rblive"+tc.name, targetOpts{keepEnv: true})
+			pinTo(t, g.a, g.dA())
+			g.pass(t)
+			g.serving(t, g.dA())
+			tc.arrange(t, g)
+			g.pass(t)
+			g.serving(t, g.dA())
+			condIs(t, g.a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
+		})
+	}
+}
+
+// docs/compatibility.md: a pin that an older operator left refused, only for
+// what the spec reads, takes effect with no edit to the Agent. Its revision has
+// no Pod available at first, so B serves until it has one.
+//
+// Mutations: compare the current spec's sources with the revision's copies;
+// keep a refusal that stands at this generation.
+func TestAPinLeftRefusedForTheSpecsSourcesTakesEffect(t *testing.T) {
+	g := newRollbackTarget(t, "rbupgrade", targetOpts{keepEnv: true})
+	putSource(t, g.ns, "ConfigMap", "aaa")
+	g.specReads(t, append(readsBoth(), keyFrom("ConfigMap", "aaa"))...)
+	markAvailable(t, g.ns, controller.WorkloadName(g.a.Name, g.revA()), 0)
+	pinTo(t, g.a, g.dA())
+	gen := liveAgent(t, g.a).Generation
+	writeAgentStatus(t, g.a, func(st *assaydv1alpha1.AgentStatus) {
+		for typ, s := range map[assaydv1alpha1.ConditionType]metav1.ConditionStatus{
+			assaydv1alpha1.CondDegraded: metav1.ConditionTrue, assaydv1alpha1.CondProgressing: metav1.ConditionFalse} {
+			meta.SetStatusCondition(&st.Conditions, metav1.Condition{Type: string(typ), Status: s,
+				Reason: reasonPinUnresolvable, Message: "left by v0.10.0", ObservedGeneration: gen})
+		}
+	})
+
+	g.r = newReconciler(true)
+	g.pass(t)
+	g.pass(t)
+	g.serving(t, g.dB)
+	if got := liveAgent(t, g.a).Status.CandidateRevisionDigest; got != g.dA() {
+		t.Fatalf("the pinned revision %s is not coming up: the candidate is %s", g.dA(), got)
+	}
+	markAvailable(t, g.ns, controller.WorkloadName(g.a.Name, g.revA()), 1)
+	g.pass(t)
+	g.serving(t, g.dA())
+	if got := liveAgent(t, g.a).Generation; got != gen {
+		t.Errorf("the Agent's spec was edited: generation %d, want %d", got, gen)
+	}
+}
+
+// What still refuses a pin while the spec reads something else: a copy that is
+// gone, and a Secret value that has changed. While the spec names an object
+// that does not exist, no pin is judged at all, and once the object is there
+// the pin serves.
+//
+// Mutations: read no copies; skip the Secret rule; resolve the spec's sources
+// after the pin.
+func TestARollbackIsStillRefusedWhateverTheSpecReadsNow(t *testing.T) {
+	for _, tc := range otherSources {
+		for _, lost := range []string{"Secret", "ConfigMap"} {
+			name := "rbgone" + strings.ToLower(lost) + tc.name
+			t.Run(name, func(t *testing.T) {
+				g := newRollbackTarget(t, name, targetOpts{keepEnv: true})
+				secrets, maps := g.copiesOf(t, g.revA())
+				if lost == "Secret" {
+					mustDelete(t, &secrets[0])
+				} else {
+					mustDelete(t, &maps[0])
+				}
+				tc.arrange(t, g)
+				pinTo(t, g.a, g.dA())
+				g.pass(t)
+				g.refused(t, reasonPinUnresolvable, g.dA(), "immutable copy", "of a "+lost,
+					"clear the pin and revert the spec")
+			})
+		}
+		t.Run("rbrot"+tc.name, func(t *testing.T) {
+			g := newRollbackTarget(t, "rbrot"+tc.name, targetOpts{keepEnv: true})
+			g.rotate(t, newToken)
+			tc.arrange(t, g)
+			pinTo(t, g.a, g.dA())
+			g.pass(t)
+			g.refused(t, reasonSecretChanged, g.dA(), `Secret "creds"`)
+		})
+	}
+	for _, kind := range []string{"Secret", "ConfigMap"} {
+		name := "rbabsent" + strings.ToLower(kind)
+		t.Run(name, func(t *testing.T) {
+			g := newRollbackTarget(t, name, targetOpts{keepEnv: true})
+			g.specReads(t, append(readsBoth(), keyFrom(kind, "absent"))...)
+			pinTo(t, g.a, g.dA())
+			g.pass(t)
+			mustContain(t, condIs(t, g.a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "EnvSourceUnresolved"),
+				"Ready", "absent")
+			if got := liveAgent(t, g.a).Status.ActiveRevisionDigest; got != g.dB {
+				t.Fatalf("revision %s serves while the spec names an object that does not exist, want B's %s", got, g.dB)
+			}
+			putSource(t, g.ns, kind, "absent")
 			g.pass(t)
 			g.serving(t, g.dA())
 		})
