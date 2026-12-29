@@ -1,0 +1,1156 @@
+# Raw output for pod-start-failures-2026-12.md. k3s v1.37.4+k3s1, one node, 2026-12-28.
+# Each line starts with seconds since the recorder started. "#5" is the fifth event of that object.
+# In sections B, D and E a message longer than 170 characters is cut by the recorder.
+
+== A. States of one Pod per failure (kubectl get pods -w). The Deployment is as the operator renders it; no operator was running.
+   1.7 ADDED     badtag-5bc4c9b99-gqjlp       #1 phase=Pending del=False
+   1.7 MODIFIED  badtag-5bc4c9b99-gqjlp       #2 phase=Pending del=False
+   1.7 ADDED     crash5s-5d994f5db7-7qd6w     #1 phase=Pending del=False
+   1.7 ADDED     crash1-846c959545-ttlc4      #1 phase=Pending del=False
+   1.7 MODIFIED  crash1-846c959545-ttlc4      #2 phase=Pending del=False
+   1.7 MODIFIED  badtag-5bc4c9b99-gqjlp       #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   1.7 MODIFIED  crash1-846c959545-ttlc4      #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   1.7 ADDED     exit0-69bb746788-tjpgf       #1 phase=Pending del=False
+   1.8 ADDED     badcmd-c77fb7d87-j5rj9       #1 phase=Pending del=False
+   1.8 MODIFIED  exit0-69bb746788-tjpgf       #2 phase=Pending del=False
+   1.8 MODIFIED  badcmd-c77fb7d87-j5rj9       #2 phase=Pending del=False
+   1.8 MODIFIED  exit0-69bb746788-tjpgf       #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   1.8 MODIFIED  badcmd-c77fb7d87-j5rj9       #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   1.8 MODIFIED  crash5s-5d994f5db7-7qd6w     #2 phase=Pending del=False
+   1.8 MODIFIED  crash5s-5d994f5db7-7qd6w     #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   1.9 ADDED     root-764b98dd4b-vdf6v        #1 phase=Pending del=False
+   1.9 MODIFIED  root-764b98dd4b-vdf6v        #2 phase=Pending del=False
+   1.9 MODIFIED  root-764b98dd4b-vdf6v        #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   1.9 ADDED     oom-77fb45886c-fj5z5         #1 phase=Pending del=False
+   1.9 MODIFIED  oom-77fb45886c-fj5z5         #2 phase=Pending del=False
+   1.9 MODIFIED  oom-77fb45886c-fj5z5         #3 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.2 MODIFIED  crash1-846c959545-ttlc4      #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.2 MODIFIED  badtag-5bc4c9b99-gqjlp       #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   2.3 MODIFIED  badcmd-c77fb7d87-j5rj9       #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.3 MODIFIED  exit0-69bb746788-tjpgf       #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.4 MODIFIED  crash5s-5d994f5db7-7qd6w     #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.4 MODIFIED  oom-77fb45886c-fj5z5         #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.5 MODIFIED  root-764b98dd4b-vdf6v        #4 phase=Pending del=False state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+   2.5 MODIFIED  crash5s-5d994f5db7-7qd6w     #5 phase=Running del=False state=running: last=- rc=0 ready=True img=localhost:5111/bb:1
+   2.5 MODIFIED  exit0-69bb746788-tjpgf       #5 phase=Running del=False state=running: last=- rc=0 ready=True img=localhost:5111/bb:1
+   2.6 MODIFIED  crash1-846c959545-ttlc4      #5 phase=Running del=False state=running: last=- rc=0 ready=True img=localhost:5111/bb:1
+   2.6 MODIFIED  oom-77fb45886c-fj5z5         #5 phase=Running del=False state=running: last=- rc=0 ready=True img=localhost:5111/bb:1
+   3.3 MODIFIED  crash1-846c959545-ttlc4      #6 phase=Running del=False state=terminated:Error:3 last=- rc=0 ready=False img=localhost:5111/bb:1
+   3.3 MODIFIED  badtag-5bc4c9b99-gqjlp       #5 phase=Pending del=False state=waiting:ErrImagePull last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: not found
+   3.3 MODIFIED  exit0-69bb746788-tjpgf       #6 phase=Running del=False state=terminated:Completed:0 last=- rc=0 ready=False img=localhost:5111/bb:1
+   3.3 MODIFIED  badcmd-c77fb7d87-j5rj9       #5 phase=Running del=False state=waiting:RunContainerError last=terminated:StartError:128 rc=0 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+   3.3 MODIFIED  root-764b98dd4b-vdf6v        #5 phase=Pending del=False state=waiting:CreateContainerConfigError last=- rc=0 ready=False img=localhost:5111/bb:1 | MSG container has runAsNonRoot and image will run as root (pod: "root-764b98dd4b-vdf6v_spike(7c46f282-c48a-4105-a977-1252512ac5f4)", container: agent)
+   3.4 MODIFIED  oom-77fb45886c-fj5z5         #6 phase=Running del=False state=terminated:OOMKilled:137 last=- rc=0 ready=False img=localhost:5111/bb:1
+   3.4 MODIFIED  oom-77fb45886c-fj5z5         #7 phase=Running del=False state=running: last=terminated:OOMKilled:137 rc=1 ready=True img=localhost:5111/bb:1
+   3.4 MODIFIED  crash1-846c959545-ttlc4      #7 phase=Running del=False state=running: last=terminated:Error:3 rc=1 ready=True img=localhost:5111/bb:1
+   3.4 MODIFIED  exit0-69bb746788-tjpgf       #7 phase=Running del=False state=running: last=terminated:Completed:0 rc=1 ready=True img=localhost:5111/bb:1
+   4.3 MODIFIED  exit0-69bb746788-tjpgf       #8 phase=Running del=False state=terminated:Completed:0 last=terminated:Completed:0 rc=1 ready=False img=localhost:5111/bb:1
+   4.3 MODIFIED  crash1-846c959545-ttlc4      #8 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=1 ready=False img=localhost:5111/bb:1
+   4.3 MODIFIED  badcmd-c77fb7d87-j5rj9       #6 phase=Running del=False state=waiting:RunContainerError last=terminated:StartError:128 rc=1 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+   4.3 MODIFIED  oom-77fb45886c-fj5z5         #8 phase=Running del=False state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=1 ready=False img=localhost:5111/bb:1
+   5.3 MODIFIED  crash1-846c959545-ttlc4      #9 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=1 ready=False img=localhost:5111/bb:1 | MSG back-off 10s restarting failed container=agent pod=crash1-846c959545-ttlc4_spike(268c3904-3a58-4e5f-9580-fe2839df36b7)
+   8.3 MODIFIED  crash5s-5d994f5db7-7qd6w     #6 phase=Running del=False state=terminated:Error:3 last=- rc=0 ready=False img=localhost:5111/bb:1
+   8.4 MODIFIED  crash5s-5d994f5db7-7qd6w     #7 phase=Running del=False state=running: last=terminated:Error:3 rc=1 ready=True img=localhost:5111/bb:1
+  14.3 MODIFIED  crash5s-5d994f5db7-7qd6w     #8 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=1 ready=False img=localhost:5111/bb:1
+  15.1 MODIFIED  oom-77fb45886c-fj5z5         #9 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:OOMKilled:137 rc=1 ready=False img=localhost:5111/bb:1 | MSG back-off 10s restarting failed container=agent pod=oom-77fb45886c-fj5z5_spike(908906b5-18c1-4959-ba01-63c14d9bca5d)
+  15.2 MODIFIED  oom-77fb45886c-fj5z5         #10 phase=Running del=False state=running: last=terminated:OOMKilled:137 rc=2 ready=True img=localhost:5111/bb:1
+  15.3 MODIFIED  oom-77fb45886c-fj5z5         #11 phase=Running del=False state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=2 ready=False img=localhost:5111/bb:1
+  16.1 MODIFIED  exit0-69bb746788-tjpgf       #9 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Completed:0 rc=1 ready=False img=localhost:5111/bb:1 | MSG back-off 10s restarting failed container=agent pod=exit0-69bb746788-tjpgf_spike(55015b47-4c14-4743-8c76-65ae85f66c9b)
+  16.2 MODIFIED  crash1-846c959545-ttlc4      #10 phase=Running del=False state=running: last=terminated:Error:3 rc=2 ready=True img=localhost:5111/bb:1
+  16.2 MODIFIED  exit0-69bb746788-tjpgf       #10 phase=Running del=False state=running: last=terminated:Completed:0 rc=2 ready=True img=localhost:5111/bb:1
+  16.3 MODIFIED  exit0-69bb746788-tjpgf       #11 phase=Running del=False state=terminated:Completed:0 last=terminated:Completed:0 rc=2 ready=False img=localhost:5111/bb:1
+  16.3 MODIFIED  crash1-846c959545-ttlc4      #11 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=2 ready=False img=localhost:5111/bb:1
+  17.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #6 phase=Pending del=False state=waiting:ImagePullBackOff last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG Back-off pulling image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  18.1 MODIFIED  badcmd-c77fb7d87-j5rj9       #7 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:StartError:128 rc=1 ready=False img=localhost:5111/bb:1 | MSG back-off 10s restarting failed container=agent pod=badcmd-c77fb7d87-j5rj9_spike(91f68ddd-3f46-4d99-916a-dbabff37ee74)
+  18.3 MODIFIED  badcmd-c77fb7d87-j5rj9       #8 phase=Running del=False state=waiting:RunContainerError last=terminated:StartError:128 rc=2 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+  27.1 MODIFIED  crash5s-5d994f5db7-7qd6w     #9 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=1 ready=False img=localhost:5111/bb:1 | MSG back-off 10s restarting failed container=agent pod=crash5s-5d994f5db7-7qd6w_spike(c87151aa-76d4-434e-b6cd-cf9c82681947)
+  27.2 MODIFIED  crash5s-5d994f5db7-7qd6w     #10 phase=Running del=False state=running: last=terminated:Error:3 rc=2 ready=True img=localhost:5111/bb:1
+  29.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #7 phase=Pending del=False state=waiting:ErrImagePull last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: not found
+  33.4 MODIFIED  crash5s-5d994f5db7-7qd6w     #11 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=2 ready=False img=localhost:5111/bb:1
+  37.1 MODIFIED  exit0-69bb746788-tjpgf       #12 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Completed:0 rc=2 ready=False img=localhost:5111/bb:1 | MSG back-off 20s restarting failed container=agent pod=exit0-69bb746788-tjpgf_spike(55015b47-4c14-4743-8c76-65ae85f66c9b)
+  37.2 MODIFIED  exit0-69bb746788-tjpgf       #13 phase=Running del=False state=running: last=terminated:Completed:0 rc=3 ready=True img=localhost:5111/bb:1
+  37.4 MODIFIED  exit0-69bb746788-tjpgf       #14 phase=Running del=False state=terminated:Completed:0 last=terminated:Completed:0 rc=3 ready=False img=localhost:5111/bb:1
+  40.1 MODIFIED  oom-77fb45886c-fj5z5         #12 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:OOMKilled:137 rc=2 ready=False img=localhost:5111/bb:1 | MSG back-off 20s restarting failed container=agent pod=oom-77fb45886c-fj5z5_spike(908906b5-18c1-4959-ba01-63c14d9bca5d)
+  40.3 MODIFIED  oom-77fb45886c-fj5z5         #13 phase=Running del=False state=running: last=terminated:OOMKilled:137 rc=3 ready=True img=localhost:5111/bb:1
+  40.4 MODIFIED  oom-77fb45886c-fj5z5         #14 phase=Running del=False state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=3 ready=False img=localhost:5111/bb:1
+  42.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #8 phase=Pending del=False state=waiting:ImagePullBackOff last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG Back-off pulling image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  44.1 MODIFIED  crash1-846c959545-ttlc4      #12 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=2 ready=False img=localhost:5111/bb:1 | MSG back-off 20s restarting failed container=agent pod=crash1-846c959545-ttlc4_spike(268c3904-3a58-4e5f-9580-fe2839df36b7)
+  44.2 MODIFIED  badcmd-c77fb7d87-j5rj9       #9 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:StartError:128 rc=2 ready=False img=localhost:5111/bb:1 | MSG back-off 20s restarting failed container=agent pod=badcmd-c77fb7d87-j5rj9_spike(91f68ddd-3f46-4d99-916a-dbabff37ee74)
+  44.3 MODIFIED  crash1-846c959545-ttlc4      #13 phase=Running del=False state=running: last=terminated:Error:3 rc=3 ready=True img=localhost:5111/bb:1
+  44.4 MODIFIED  crash1-846c959545-ttlc4      #14 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=3 ready=False img=localhost:5111/bb:1
+  44.5 MODIFIED  badcmd-c77fb7d87-j5rj9       #10 phase=Running del=False state=waiting:RunContainerError last=terminated:StartError:128 rc=3 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+  56.1 MODIFIED  crash5s-5d994f5db7-7qd6w     #12 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=2 ready=False img=localhost:5111/bb:1 | MSG back-off 20s restarting failed container=agent pod=crash5s-5d994f5db7-7qd6w_spike(c87151aa-76d4-434e-b6cd-cf9c82681947)
+  56.2 MODIFIED  crash5s-5d994f5db7-7qd6w     #13 phase=Running del=False state=running: last=terminated:Error:3 rc=3 ready=True img=localhost:5111/bb:1
+  57.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #9 phase=Pending del=False state=waiting:ErrImagePull last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: not found
+  61.5 MODIFIED  crash5s-5d994f5db7-7qd6w     #14 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=3 ready=False img=localhost:5111/bb:1
+  72.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #10 phase=Pending del=False state=waiting:ImagePullBackOff last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG Back-off pulling image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  93.1 MODIFIED  crash1-846c959545-ttlc4      #15 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=3 ready=False img=localhost:5111/bb:1 | MSG back-off 40s restarting failed container=agent pod=crash1-846c959545-ttlc4_spike(268c3904-3a58-4e5f-9580-fe2839df36b7)
+  93.2 MODIFIED  crash1-846c959545-ttlc4      #16 phase=Running del=False state=running: last=terminated:Error:3 rc=4 ready=True img=localhost:5111/bb:1
+  94.6 MODIFIED  crash1-846c959545-ttlc4      #17 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=4 ready=False img=localhost:5111/bb:1
+  95.1 MODIFIED  exit0-69bb746788-tjpgf       #15 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Completed:0 rc=3 ready=False img=localhost:5111/bb:1 | MSG back-off 40s restarting failed container=agent pod=exit0-69bb746788-tjpgf_spike(55015b47-4c14-4743-8c76-65ae85f66c9b)
+  95.2 MODIFIED  exit0-69bb746788-tjpgf       #16 phase=Running del=False state=running: last=terminated:Completed:0 rc=4 ready=True img=localhost:5111/bb:1
+  95.6 MODIFIED  exit0-69bb746788-tjpgf       #17 phase=Running del=False state=terminated:Completed:0 last=terminated:Completed:0 rc=4 ready=False img=localhost:5111/bb:1
+  97.1 MODIFIED  oom-77fb45886c-fj5z5         #15 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:OOMKilled:137 rc=3 ready=False img=localhost:5111/bb:1 | MSG back-off 40s restarting failed container=agent pod=oom-77fb45886c-fj5z5_spike(908906b5-18c1-4959-ba01-63c14d9bca5d)
+  97.2 MODIFIED  oom-77fb45886c-fj5z5         #16 phase=Running del=False state=running: last=terminated:OOMKilled:137 rc=4 ready=True img=localhost:5111/bb:1
+  97.6 MODIFIED  oom-77fb45886c-fj5z5         #17 phase=Running del=False state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=4 ready=False img=localhost:5111/bb:1
+  98.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #11 phase=Pending del=False state=waiting:ErrImagePull last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: not found
+ 104.1 MODIFIED  badcmd-c77fb7d87-j5rj9       #11 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:StartError:128 rc=3 ready=False img=localhost:5111/bb:1 | MSG back-off 40s restarting failed container=agent pod=badcmd-c77fb7d87-j5rj9_spike(91f68ddd-3f46-4d99-916a-dbabff37ee74)
+ 104.6 MODIFIED  badcmd-c77fb7d87-j5rj9       #12 phase=Running del=False state=waiting:RunContainerError last=terminated:StartError:128 rc=4 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+ 110.1 MODIFIED  crash5s-5d994f5db7-7qd6w     #15 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=3 ready=False img=localhost:5111/bb:1 | MSG back-off 40s restarting failed container=agent pod=crash5s-5d994f5db7-7qd6w_spike(c87151aa-76d4-434e-b6cd-cf9c82681947)
+ 110.2 MODIFIED  crash5s-5d994f5db7-7qd6w     #16 phase=Running del=False state=running: last=terminated:Error:3 rc=4 ready=True img=localhost:5111/bb:1
+ 111.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #12 phase=Pending del=False state=waiting:ImagePullBackOff last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG Back-off pulling image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ErrImagePull: rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ 115.7 MODIFIED  crash5s-5d994f5db7-7qd6w     #17 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=4 ready=False img=localhost:5111/bb:1
+ 158.1 MODIFIED  crash1-846c959545-ttlc4      #18 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=4 ready=False img=localhost:5111/bb:1 | MSG back-off 1m20s restarting failed container=agent pod=crash1-846c959545-ttlc4_spike(268c3904-3a58-4e5f-9580-fe2839df36b7)
+ 161.1 MODIFIED  exit0-69bb746788-tjpgf       #18 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Completed:0 rc=4 ready=False img=localhost:5111/bb:1 | MSG back-off 1m20s restarting failed container=agent pod=exit0-69bb746788-tjpgf_spike(55015b47-4c14-4743-8c76-65ae85f66c9b)
+ 178.2 MODIFIED  exit0-69bb746788-tjpgf       #19 phase=Running del=False state=running: last=terminated:Completed:0 rc=5 ready=True img=localhost:5111/bb:1
+ 178.2 MODIFIED  crash1-846c959545-ttlc4      #19 phase=Running del=False state=running: last=terminated:Error:3 rc=5 ready=True img=localhost:5111/bb:1
+ 178.8 MODIFIED  exit0-69bb746788-tjpgf       #20 phase=Running del=False state=terminated:Completed:0 last=terminated:Completed:0 rc=5 ready=False img=localhost:5111/bb:1
+ 178.8 MODIFIED  crash1-846c959545-ttlc4      #20 phase=Running del=False state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 180.1 MODIFIED  crash5s-5d994f5db7-7qd6w     #18 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:Error:3 rc=4 ready=False img=localhost:5111/bb:1 | MSG back-off 1m20s restarting failed container=agent pod=crash5s-5d994f5db7-7qd6w_spike(c87151aa-76d4-434e-b6cd-cf9c82681947)
+ 183.1 MODIFIED  oom-77fb45886c-fj5z5         #18 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:OOMKilled:137 rc=4 ready=False img=localhost:5111/bb:1 | MSG back-off 1m20s restarting failed container=agent pod=oom-77fb45886c-fj5z5_spike(908906b5-18c1-4959-ba01-63c14d9bca5d)
+ 183.2 MODIFIED  oom-77fb45886c-fj5z5         #19 phase=Running del=False state=running: last=terminated:OOMKilled:137 rc=5 ready=True img=localhost:5111/bb:1
+ 183.8 MODIFIED  oom-77fb45886c-fj5z5         #20 phase=Running del=False state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=5 ready=False img=localhost:5111/bb:1
+ 187.1 MODIFIED  badtag-5bc4c9b99-gqjlp       #13 phase=Pending del=False state=waiting:ErrImagePull last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: not found
+ 189.1 MODIFIED  badcmd-c77fb7d87-j5rj9       #13 phase=Running del=False state=waiting:CrashLoopBackOff last=terminated:StartError:128 rc=4 ready=False img=localhost:5111/bb:1 | MSG back-off 1m20s restarting failed container=agent pod=badcmd-c77fb7d87-j5rj9_spike(91f68ddd-3f46-4d99-916a-dbabff37ee74)
+ 189.9 MODIFIED  badcmd-c77fb7d87-j5rj9       #14 phase=Running del=False state=waiting:RunContainerError last=terminated:StartError:128 rc=5 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+ 196.2 MODIFIED  crash5s-5d994f5db7-7qd6w     #19 phase=Running del=False state=running: last=terminated:Error:3 rc=5 ready=True img=localhost:5111/bb:1
+ 196.7 MODIFIED  badcmd-c77fb7d87-j5rj9       #15 phase=Running del=True state=waiting:RunContainerError last=terminated:StartError:128 rc=5 ready=False img=localhost:5111/bb:1 | MSG failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "/nosuch": stat /nosuch: no such file or directory
+ 196.7 MODIFIED  badtag-5bc4c9b99-gqjlp       #14 phase=Pending del=True state=waiting:ErrImagePull last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | MSG rpc error: code = NotFound desc = failed to pull and unpack image "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": failed to resolve reference "localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: not found
+ 196.7 MODIFIED  crash1-846c959545-ttlc4      #21 phase=Running del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 196.7 MODIFIED  badcmd-c77fb7d87-j5rj9       #16 phase=Running del=True state=terminated:StartError:128 last=terminated:StartError:128 rc=5 ready=False img=localhost:5111/bb:1
+ 196.7 MODIFIED  crash5s-5d994f5db7-7qd6w     #20 phase=Running del=True state=running: last=terminated:Error:3 rc=5 ready=True img=localhost:5111/bb:1
+ 196.7 MODIFIED  badtag-5bc4c9b99-gqjlp       #15 phase=Pending del=True state=waiting:ContainerCreating last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ 196.7 MODIFIED  exit0-69bb746788-tjpgf       #21 phase=Running del=True state=terminated:Completed:0 last=terminated:Completed:0 rc=5 ready=False img=localhost:5111/bb:1
+ 196.8 MODIFIED  oom-77fb45886c-fj5z5         #21 phase=Running del=True state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=5 ready=False img=localhost:5111/bb:1
+ 196.8 MODIFIED  crash1-846c959545-ttlc4      #22 phase=Running del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 196.8 MODIFIED  root-764b98dd4b-vdf6v        #6 phase=Pending del=True state=waiting:CreateContainerConfigError last=- rc=0 ready=False img=localhost:5111/bb:1 | MSG container has runAsNonRoot and image will run as root (pod: "root-764b98dd4b-vdf6v_spike(7c46f282-c48a-4105-a977-1252512ac5f4)", container: agent)
+ 196.8 MODIFIED  oom-77fb45886c-fj5z5         #22 phase=Running del=True state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=5 ready=False img=localhost:5111/bb:1
+ 196.8 MODIFIED  exit0-69bb746788-tjpgf       #22 phase=Running del=True state=terminated:Completed:0 last=terminated:Completed:0 rc=5 ready=False img=localhost:5111/bb:1
+ 196.9 MODIFIED  root-764b98dd4b-vdf6v        #7 phase=Pending del=True state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+ 196.9 MODIFIED  crash1-846c959545-ttlc4      #23 phase=Failed del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 196.9 MODIFIED  badtag-5bc4c9b99-gqjlp       #16 phase=Pending del=True state=waiting:ContainerCreating last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ 196.9 MODIFIED  exit0-69bb746788-tjpgf       #23 phase=Succeeded del=True state=terminated:Completed:0 last=terminated:Completed:0 rc=5 ready=False img=localhost:5111/bb:1
+ 196.9 MODIFIED  crash5s-5d994f5db7-7qd6w     #21 phase=Running del=True state=running: last=terminated:Error:3 rc=5 ready=True img=localhost:5111/bb:1
+ 197.0 MODIFIED  badcmd-c77fb7d87-j5rj9       #17 phase=Failed del=True state=terminated:StartError:128 last=terminated:StartError:128 rc=5 ready=False img=localhost:5111/bb:1
+ 197.0 MODIFIED  root-764b98dd4b-vdf6v        #8 phase=Pending del=True state=waiting:ContainerCreating last=- rc=0 ready=False img=localhost:5111/bb:1
+ 197.0 MODIFIED  oom-77fb45886c-fj5z5         #23 phase=Failed del=True state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=5 ready=False img=localhost:5111/bb:1
+ 197.2 MODIFIED  crash1-846c959545-ttlc4      #24 phase=Failed del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 197.2 DELETED   crash1-846c959545-ttlc4      #25 phase=Failed del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 197.9 MODIFIED  exit0-69bb746788-tjpgf       #24 phase=Succeeded del=True state=terminated:Completed:0 last=terminated:Completed:0 rc=5 ready=False img=localhost:5111/bb:1
+ 197.9 DELETED   exit0-69bb746788-tjpgf       #25 phase=Succeeded del=True state=terminated:Completed:0 last=terminated:Completed:0 rc=5 ready=False img=localhost:5111/bb:1
+ 197.9 MODIFIED  badcmd-c77fb7d87-j5rj9       #18 phase=Failed del=True state=terminated:StartError:128 last=terminated:StartError:128 rc=5 ready=False img=localhost:5111/bb:1
+ 197.9 DELETED   badcmd-c77fb7d87-j5rj9       #19 phase=Failed del=True state=terminated:StartError:128 last=terminated:StartError:128 rc=5 ready=False img=localhost:5111/bb:1
+ 198.0 MODIFIED  root-764b98dd4b-vdf6v        #9 phase=Failed del=True state=terminated:ContainerStatusUnknown:137 last=- rc=0 ready=False img=localhost:5111/bb:1
+ 198.0 MODIFIED  root-764b98dd4b-vdf6v        #10 phase=Failed del=True state=terminated:ContainerStatusUnknown:137 last=- rc=0 ready=False img=localhost:5111/bb:1
+ 198.0 DELETED   root-764b98dd4b-vdf6v        #11 phase=Failed del=True state=terminated:ContainerStatusUnknown:137 last=- rc=0 ready=False img=localhost:5111/bb:1
+ 198.0 MODIFIED  oom-77fb45886c-fj5z5         #24 phase=Failed del=True state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=5 ready=False img=localhost:5111/bb:1
+ 198.0 DELETED   oom-77fb45886c-fj5z5         #25 phase=Failed del=True state=terminated:OOMKilled:137 last=terminated:OOMKilled:137 rc=5 ready=False img=localhost:5111/bb:1
+ 198.0 MODIFIED  badtag-5bc4c9b99-gqjlp       #17 phase=Failed del=True state=terminated:ContainerStatusUnknown:137 last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ 198.0 MODIFIED  badtag-5bc4c9b99-gqjlp       #18 phase=Failed del=True state=terminated:ContainerStatusUnknown:137 last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ 198.0 DELETED   badtag-5bc4c9b99-gqjlp       #19 phase=Failed del=True state=terminated:ContainerStatusUnknown:137 last=- rc=0 ready=False img=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ 201.3 MODIFIED  crash5s-5d994f5db7-7qd6w     #22 phase=Failed del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 201.9 MODIFIED  crash5s-5d994f5db7-7qd6w     #23 phase=Failed del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+ 201.9 DELETED   crash5s-5d994f5db7-7qd6w     #24 phase=Failed del=True state=terminated:Error:3 last=terminated:Error:3 rc=5 ready=False img=localhost:5111/bb:1
+
+== B. Operator from main 16997a9. a3, a4, a5 served a healthy image. At about 80 s a3 gets an image that exits after 1 s, a4 one that exits after 5 s, a5 one that does not exist. f1 to f5 are new Agents: f1 no such image, f2 exits after 1 s, f3 runs as root, f4 command not in the image, f5 exits with code 0.
+  79.9 a3       #7 phase=Ready active=43c08fd2a3 cand=None
+        Ready=True/Available "revision 43c08fd2a3 is serving"
+        Progressing=False/RolloutComplete "revision 43c08fd2a3 is the active revision"
+        Registered=True/CardValidated "revision 43c08fd2a3 serves a valid A2A card (digest a74013593882)"
+  79.9 a3       #8 phase=Ready active=43c08fd2a3 cand=None
+        Ready=True/Available "revision 43c08fd2a3 is serving"
+        Progressing=False/RolloutComplete "revision 43c08fd2a3 is the active revision"
+        Registered=True/CardValidated "revision 43c08fd2a3 serves a valid A2A card (digest a74013593882)"
+  80.0 a3       #9 phase=Ready active=43c08fd2a3 cand=0139a66372
+        Ready=True/Available "revision 43c08fd2a3 is serving"
+        Progressing=True/CandidateNotAvailable "revision 0139a66372 is rolling out; 43c08fd2a3 continues to serve"
+        Registered=True/CardValidated "revision 43c08fd2a3 serves a valid A2A card (digest a74013593882)"
+  80.1 a4       #7 phase=Ready active=d3e6d04878 cand=None
+        Ready=True/Available "revision d3e6d04878 is serving"
+        Progressing=False/RolloutComplete "revision d3e6d04878 is the active revision"
+        Registered=True/CardValidated "revision d3e6d04878 serves a valid A2A card (digest 6af0508088c5)"
+  80.2 a4       #8 phase=Ready active=d3e6d04878 cand=None
+        Ready=True/Available "revision d3e6d04878 is serving"
+        Progressing=False/RolloutComplete "revision d3e6d04878 is the active revision"
+        Registered=True/CardValidated "revision d3e6d04878 serves a valid A2A card (digest 6af0508088c5)"
+  80.2 a4       #9 phase=Ready active=d3e6d04878 cand=e1827240fd
+        Ready=True/Available "revision d3e6d04878 is serving"
+        Progressing=True/CandidateNotAvailable "revision e1827240fd is rolling out; d3e6d04878 continues to serve"
+        Registered=True/CardValidated "revision d3e6d04878 serves a valid A2A card (digest 6af0508088c5)"
+  80.4 a5       #7 phase=Ready active=7d0c9833c5 cand=None
+        Ready=True/Available "revision 7d0c9833c5 is serving"
+        Progressing=False/RolloutComplete "revision 7d0c9833c5 is the active revision"
+        Registered=True/CardValidated "revision 7d0c9833c5 serves a valid A2A card (digest d6f5b9998739)"
+  80.5 f1       #1 phase=None active=None cand=None
+
+  80.5 a5       #8 phase=Ready active=7d0c9833c5 cand=None
+        Ready=True/Available "revision 7d0c9833c5 is serving"
+        Progressing=False/RolloutComplete "revision 7d0c9833c5 is the active revision"
+        Registered=True/CardValidated "revision 7d0c9833c5 serves a valid A2A card (digest d6f5b9998739)"
+  80.6 a5       #9 phase=Ready active=7d0c9833c5 cand=dd7bf756cf
+        Ready=True/Available "revision 7d0c9833c5 is serving"
+        Progressing=True/CandidateNotAvailable "revision dd7bf756cf is rolling out; 7d0c9833c5 continues to serve"
+        Registered=True/CardValidated "revision 7d0c9833c5 serves a valid A2A card (digest d6f5b9998739)"
+  80.6 f2       #1 phase=None active=None cand=None
+
+  80.7 f3       #1 phase=None active=None cand=None
+
+  80.7 f4       #1 phase=None active=None cand=None
+
+  80.8 a4       #10 phase=Ready active=e1827240fd cand=None
+        Ready=True/Available "revision e1827240fd is serving"
+        Progressing=False/RolloutComplete "revision e1827240fd is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+  80.8 f5       #1 phase=None active=None cand=None
+
+  80.9 a3       #10 phase=Ready active=0139a66372 cand=None
+        Ready=True/Available "revision 0139a66372 is serving"
+        Progressing=False/RolloutComplete "revision 0139a66372 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+  81.0 f1       #2 phase=None active=None cand=None
+
+  81.1 f2       #2 phase=None active=None cand=None
+
+  81.1 f3       #2 phase=None active=None cand=None
+
+  81.1 f4       #2 phase=None active=None cand=None
+
+  81.2 f5       #2 phase=None active=None cand=None
+
+  81.3 f1       #3 phase=None active=None cand=None
+
+  81.3 f1       #4 phase=Pending active=None cand=0f8f731222
+        Ready=False/WorkloadNotAvailable "revision 0f8f731222 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  81.4 f2       #3 phase=None active=None cand=None
+
+  81.5 f2       #4 phase=Pending active=None cand=889e01bf0a
+        Ready=False/WorkloadNotAvailable "revision 889e01bf0a has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  81.7 f3       #3 phase=None active=None cand=None
+
+  81.7 f3       #4 phase=Pending active=None cand=d09c8d71b7
+        Ready=False/WorkloadNotAvailable "revision d09c8d71b7 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  81.9 f4       #3 phase=None active=None cand=None
+
+  82.0 f4       #4 phase=Pending active=None cand=0b946bd39c
+        Ready=False/WorkloadNotAvailable "revision 0b946bd39c has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  82.0 f5       #3 phase=None active=None cand=None
+
+  82.0 f5       #4 phase=Pending active=None cand=a2bb8ab77c
+        Ready=False/WorkloadNotAvailable "revision a2bb8ab77c has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  82.4 f2       #5 phase=Ready active=889e01bf0a cand=None
+        Ready=True/Available "revision 889e01bf0a is serving"
+        Progressing=False/RolloutComplete "revision 889e01bf0a is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+  82.6 f5       #5 phase=Ready active=a2bb8ab77c cand=None
+        Ready=True/Available "revision a2bb8ab77c is serving"
+        Progressing=False/RolloutComplete "revision a2bb8ab77c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+  82.8 f5       #6 phase=Degraded active=a2bb8ab77c cand=None
+        Ready=False/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+  83.0 f5       #7 phase=Ready active=a2bb8ab77c cand=None
+        Ready=True/Available "revision a2bb8ab77c is serving"
+        Progressing=False/RolloutComplete "revision a2bb8ab77c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+  83.8 a3       #11 phase=Degraded active=0139a66372 cand=None
+        Ready=False/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+  83.9 f5       #8 phase=Degraded active=a2bb8ab77c cand=None
+        Ready=False/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+  85.8 a4       #11 phase=Degraded active=e1827240fd cand=None
+        Ready=False/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+  85.9 f2       #6 phase=Degraded active=889e01bf0a cand=None
+        Ready=False/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+  86.0 a4       #12 phase=Ready active=e1827240fd cand=None
+        Ready=True/Available "revision e1827240fd is serving"
+        Progressing=False/RolloutComplete "revision e1827240fd is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+  91.8 a4       #13 phase=Degraded active=e1827240fd cand=None
+        Ready=False/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+  95.8 a3       #12 phase=Ready active=0139a66372 cand=None
+        Ready=True/Available "revision 0139a66372 is serving"
+        Progressing=False/RolloutComplete "revision 0139a66372 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+  95.9 f5       #9 phase=Ready active=a2bb8ab77c cand=None
+        Ready=True/Available "revision a2bb8ab77c is serving"
+        Progressing=False/RolloutComplete "revision a2bb8ab77c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+  96.0 f2       #7 phase=Ready active=889e01bf0a cand=None
+        Ready=True/Available "revision 889e01bf0a is serving"
+        Progressing=False/RolloutComplete "revision 889e01bf0a is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+  96.8 f5       #10 phase=Degraded active=a2bb8ab77c cand=None
+        Ready=False/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+  97.8 a3       #13 phase=Degraded active=0139a66372 cand=None
+        Ready=False/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+  97.9 f2       #8 phase=Degraded active=889e01bf0a cand=None
+        Ready=False/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+ 101.8 a4       #14 phase=Ready active=e1827240fd cand=None
+        Ready=True/Available "revision e1827240fd is serving"
+        Progressing=False/RolloutComplete "revision e1827240fd is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+ 106.9 a4       #15 phase=Degraded active=e1827240fd cand=None
+        Ready=False/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+ 120.8 a3       #14 phase=Ready active=0139a66372 cand=None
+        Ready=True/Available "revision 0139a66372 is serving"
+        Progressing=False/RolloutComplete "revision 0139a66372 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+ 121.8 f2       #9 phase=Ready active=889e01bf0a cand=None
+        Ready=True/Available "revision 889e01bf0a is serving"
+        Progressing=False/RolloutComplete "revision 889e01bf0a is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+ 121.9 a3       #15 phase=Degraded active=0139a66372 cand=None
+        Ready=False/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+ 122.9 f2       #10 phase=Degraded active=889e01bf0a cand=None
+        Ready=False/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+ 124.8 f5       #11 phase=Ready active=a2bb8ab77c cand=None
+        Ready=True/Available "revision a2bb8ab77c is serving"
+        Progressing=False/RolloutComplete "revision a2bb8ab77c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+ 124.9 f5       #12 phase=Degraded active=a2bb8ab77c cand=None
+        Ready=False/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+ 135.8 a4       #16 phase=Ready active=e1827240fd cand=None
+        Ready=True/Available "revision e1827240fd is serving"
+        Progressing=False/RolloutComplete "revision e1827240fd is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+ 141.0 a4       #17 phase=Degraded active=e1827240fd cand=None
+        Ready=False/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+ 171.8 a3       #16 phase=Ready active=0139a66372 cand=None
+        Ready=True/Available "revision 0139a66372 is serving"
+        Progressing=False/RolloutComplete "revision 0139a66372 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+ 172.8 f5       #13 phase=Ready active=a2bb8ab77c cand=None
+        Ready=True/Available "revision a2bb8ab77c is serving"
+        Progressing=False/RolloutComplete "revision a2bb8ab77c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+ 173.1 a3       #17 phase=Degraded active=0139a66372 cand=None
+        Ready=False/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 0139a66372 is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.158.252:8080/.well-known/agent-card.json: Get "http://10.43.158.252:8080/.well-known/agent-card.json": dial tcp 10.43.158"
+ 173.1 f5       #14 phase=Degraded active=a2bb8ab77c cand=None
+        Ready=False/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision a2bb8ab77c is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.42.80:8080/.well-known/agent-card.json: Get "http://10.43.42.80:8080/.well-known/agent-card.json": dial tcp 10.43.42.80:8"
+ 176.7 f2       #11 phase=Ready active=889e01bf0a cand=None
+        Ready=True/Available "revision 889e01bf0a is serving"
+        Progressing=False/RolloutComplete "revision 889e01bf0a is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+ 178.1 f2       #12 phase=Degraded active=889e01bf0a cand=None
+        Ready=False/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 889e01bf0a is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.234.189:8080/.well-known/agent-card.json: Get "http://10.43.234.189:8080/.well-known/agent-card.json": dial tcp 10.43.234"
+ 198.8 a4       #18 phase=Ready active=e1827240fd cand=None
+        Ready=True/Available "revision e1827240fd is serving"
+        Progressing=False/RolloutComplete "revision e1827240fd is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+ 204.2 a4       #19 phase=Degraded active=e1827240fd cand=None
+        Ready=False/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision e1827240fd is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.107.77:8080/.well-known/agent-card.json: Get "http://10.43.107.77:8080/.well-known/agent-card.json": dial tcp 10.43.107.7"
+
+== C. The change (prototype, last version), one run. Marks: seconds, what was done. Lines without a number: the Deployments' name and minReadySeconds, and the Pod of u1, before and after the upgrade.
+0 main's operator: r1 gets an image that exits after 1 s; u1 a healthy one
+-- before: [["r1-57e8debc2b",null],["r1-f2f0a09128",null],["u1-720f77230c",null]]
+pod/u1-720f77230c-576d79d56b-5k6kd
+27 upgraded to the changed operator
+-- after: [["r1-57e8debc2b",10],["r1-f2f0a09128",10],["u1-720f77230c",10]]
+pod/u1-720f77230c-576d79d56b-5k6kd
+27 new: f1 no such image, f2 exit after 1 s, f3 root, f4 bad command, f5 exit 0, k1 exit after 1 s from the second registry, l1 image not pushed yet; h1 h2 h3 h4 m1 s1 healthy; r1 is pinned to its old version, 57e8debc2b7b7e0538c0d56efa68f858338a08138f6839a606ba0df309f9469d
+35 the second registry now answers 404
+45 h1 exit after 1 s, h2 exit after 5 s, h3 no such image, h4 another healthy version; m1 the same version with a memory limit it cannot start in; s1 no such image
+50 image of l1 pushed
+54 s1 healthy image and a Secret that does not exist
+99 h1 and m1 back to their healthy spec
+144 other memory limits on the serving versions: h4 64Ki, m1 1Mi, u1 4Mi, h3 8Mi (see section G)
+-- Agent events
+t0 21:15:00
+   0.1 r1       #1 phase=None active=None cand=None
+        
+   0.1 r1       #2 phase=None active=None cand=None
+        
+   0.2 r1       #3 phase=Pending active=None cand=57e8debc2b
+        Ready=False/WorkloadNotAvailable "revision 57e8debc2b has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   0.2 u1       #1 phase=None active=None cand=None
+        
+   0.2 u1       #2 phase=None active=None cand=None
+        
+   0.3 u1       #3 phase=None active=None cand=None
+        
+   0.3 u1       #4 phase=Pending active=None cand=720f77230c
+        Ready=False/WorkloadNotAvailable "revision 720f77230c has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   0.7 r1       #4 phase=Ready active=57e8debc2b cand=None
+        Ready=True/Available "revision 57e8debc2b is serving"
+        Progressing=False/RolloutComplete "revision 57e8debc2b is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   0.9 u1       #5 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.233.210:8080/.well-known/agent-card.json: Get "http://10.43.233.210:8080/.well-known/agent-card.json": dial tcp 10.43.233.210:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   2.0 r1       #5 phase=Degraded active=57e8debc2b cand=None
+        Ready=False/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   2.1 r1       #6 phase=Ready active=57e8debc2b cand=None
+        Ready=True/Available "revision 57e8debc2b is serving"
+        Progressing=False/RolloutComplete "revision 57e8debc2b is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   4.0 r1       #7 phase=Degraded active=57e8debc2b cand=None
+        Ready=False/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   4.4 r1       #8 phase=Degraded active=57e8debc2b cand=None
+        Ready=False/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   4.4 r1       #9 phase=Degraded active=57e8debc2b cand=None
+        Ready=False/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 57e8debc2b is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   4.5 r1       #10 phase=Pending active=57e8debc2b cand=f2f0a09128
+        Ready=False/WorkloadNotAvailable "revision f2f0a09128 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.44.20:8080/.well-known/agent-card.json: Get "http://10.43.44.20:8080/.well-known/agent-card.json": dial tcp 10.43.44.20:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+   4.8 r1       #11 phase=Ready active=f2f0a09128 cand=None
+        Ready=True/Available "revision f2f0a09128 is serving"
+        Progressing=False/RolloutComplete "revision f2f0a09128 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.133.136:8080/.well-known/agent-card.json: Get "http://10.43.133.136:8080/.well-known/agent-card.json": dial tcp 10.43.133.136:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  11.9 r1       #12 phase=Degraded active=f2f0a09128 cand=None
+        Ready=False/WorkloadUnavailable "revision f2f0a09128 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision f2f0a09128 is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.133.136:8080/.well-known/agent-card.json: Get "http://10.43.133.136:8080/.well-known/agent-card.json": dial tcp 10.43.133.136:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  14.7 r1       #13 phase=Ready active=f2f0a09128 cand=None
+        Ready=True/Available "revision f2f0a09128 is serving"
+        Progressing=False/RolloutComplete "revision f2f0a09128 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.133.136:8080/.well-known/agent-card.json: Get "http://10.43.133.136:8080/.well-known/agent-card.json": dial tcp 10.43.133.136:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  20.0 r1       #14 phase=Ready active=f2f0a09128 cand=None
+        Ready=True/Available "revision f2f0a09128 is serving"
+        Progressing=False/RolloutComplete "revision f2f0a09128 is the active revision"
+        Registered=True/CardValidated "revision f2f0a09128 serves a valid A2A card (digest 8a6d57a75212)"
+  27.2 f1       #1 phase=None active=None cand=None
+        
+  27.2 f1       #2 phase=None active=None cand=None
+        
+  27.2 f1       #3 phase=None active=None cand=None
+        
+  27.3 f1       #4 phase=Pending active=None cand=0f8f731222
+        Ready=False/WorkloadNotAvailable "revision 0f8f731222 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  27.3 f2       #1 phase=None active=None cand=None
+        
+  27.4 f3       #1 phase=None active=None cand=None
+        
+  27.5 f4       #1 phase=None active=None cand=None
+        
+  27.5 f2       #2 phase=None active=None cand=None
+        
+  27.5 f3       #2 phase=None active=None cand=None
+        
+  27.5 f4       #2 phase=None active=None cand=None
+        
+  27.5 u1       #6 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+  27.5 f5       #1 phase=None active=None cand=None
+        
+  27.6 k1       #1 phase=None active=None cand=None
+        
+  27.6 f2       #3 phase=None active=None cand=None
+        
+  27.7 f2       #4 phase=Pending active=None cand=889e01bf0a
+        Ready=False/WorkloadNotAvailable "revision 889e01bf0a has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  27.7 l1       #1 phase=None active=None cand=None
+        
+  27.8 f3       #3 phase=None active=None cand=None
+        
+  27.8 f3       #4 phase=Pending active=None cand=d09c8d71b7
+        Ready=False/WorkloadNotAvailable "revision d09c8d71b7 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  27.8 h1       #1 phase=None active=None cand=None
+        
+  27.9 h2       #1 phase=None active=None cand=None
+        
+  28.0 h3       #1 phase=None active=None cand=None
+        
+  28.0 f4       #3 phase=None active=None cand=None
+        
+  28.1 f4       #4 phase=Pending active=None cand=0b946bd39c
+        Ready=False/WorkloadNotAvailable "revision 0b946bd39c has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  28.1 h4       #1 phase=None active=None cand=None
+        
+  28.2 m1       #1 phase=None active=None cand=None
+        
+  28.3 s1       #1 phase=None active=None cand=None
+        
+  28.3 r1       #15 phase=Ready active=f2f0a09128 cand=None
+        Ready=True/Available "revision f2f0a09128 is serving"
+        Progressing=False/RolloutComplete "revision f2f0a09128 is the active revision"
+        Registered=True/CardValidated "revision f2f0a09128 serves a valid A2A card (digest 8a6d57a75212)"
+  28.4 r1       #16 phase=Ready active=f2f0a09128 cand=57e8debc2b
+        Ready=True/Available "revision f2f0a09128 is serving"
+        Progressing=True/CandidateNotAvailable "revision 57e8debc2b is rolling out; f2f0a09128 continues to serve. A Pod of revision 57e8debc2b reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Registered=True/CardValidated "revision f2f0a09128 serves a valid A2A card (digest 8a6d57a75212)"
+  28.5 f5       #2 phase=None active=None cand=None
+        
+  28.5 k1       #2 phase=None active=None cand=None
+        
+  28.6 l1       #2 phase=None active=None cand=None
+        
+  28.7 h1       #2 phase=None active=None cand=None
+        
+  28.7 h2       #2 phase=None active=None cand=None
+        
+  28.8 h3       #2 phase=None active=None cand=None
+        
+  28.8 f1       #5 phase=Pending active=None cand=0f8f731222
+        Ready=False/WorkloadNotAvailable "revision 0f8f731222 has no available replicas yet. A Pod of revision 0f8f731222 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  28.9 h4       #2 phase=None active=None cand=None
+        
+  28.9 m1       #2 phase=None active=None cand=None
+        
+  28.9 s1       #2 phase=None active=None cand=None
+        
+  29.2 f5       #3 phase=None active=None cand=None
+        
+  29.2 f5       #4 phase=Pending active=None cand=a2bb8ab77c
+        Ready=False/WorkloadNotAvailable "revision a2bb8ab77c has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  29.4 k1       #3 phase=None active=None cand=None
+        
+  29.4 k1       #4 phase=Pending active=None cand=145e157629
+        Ready=False/WorkloadNotAvailable "revision 145e157629 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  29.7 l1       #3 phase=None active=None cand=None
+        
+  29.8 l1       #4 phase=Pending active=None cand=bff13730d3
+        Ready=False/WorkloadNotAvailable "revision bff13730d3 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  30.0 h1       #3 phase=None active=None cand=None
+        
+  30.0 h1       #4 phase=Pending active=None cand=e89e666760
+        Ready=False/WorkloadNotAvailable "revision e89e666760 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  30.1 h2       #3 phase=None active=None cand=None
+        
+  30.1 h2       #4 phase=Pending active=None cand=c67dfb49ec
+        Ready=False/WorkloadNotAvailable "revision c67dfb49ec has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  30.5 h3       #3 phase=None active=None cand=None
+        
+  30.5 h3       #4 phase=Pending active=None cand=1c2e876a20
+        Ready=False/WorkloadNotAvailable "revision 1c2e876a20 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  30.8 h4       #3 phase=None active=None cand=None
+        
+  30.8 h4       #4 phase=Pending active=None cand=a541e24cc1
+        Ready=False/WorkloadNotAvailable "revision a541e24cc1 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  30.9 m1       #3 phase=None active=None cand=None
+        
+  30.9 m1       #4 phase=Pending active=None cand=5ab100b4d8
+        Ready=False/WorkloadNotAvailable "revision 5ab100b4d8 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  31.1 s1       #3 phase=None active=None cand=None
+        
+  31.1 s1       #4 phase=Pending active=None cand=adeb96e475
+        Ready=False/WorkloadNotAvailable "revision adeb96e475 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  31.4 f2       #5 phase=Pending active=None cand=889e01bf0a
+        Ready=False/WorkloadNotAvailable "revision 889e01bf0a has no available replicas yet. A Pod of revision 889e01bf0a reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  31.6 f3       #5 phase=Pending active=None cand=d09c8d71b7
+        Ready=False/WorkloadNotAvailable "revision d09c8d71b7 has no available replicas yet. A Pod of revision d09c8d71b7 reports: the container of the image localhost:5111/root@sha256:084c4aed4f935acccc2d6a2f36e8a5fbcdf114ecce1f4bb35b6288173160c1bb cannot be created (CreateContainerConfigError)"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  31.7 f5       #5 phase=Pending active=None cand=a2bb8ab77c
+        Ready=False/WorkloadNotAvailable "revision a2bb8ab77c has no available replicas yet. A Pod of revision a2bb8ab77c reports: the container of the image localhost:5111/exit0@sha256:24f8607f5795b8b5f91f9d2412d0be9a57b7963fd68eed1a270f34898968ad6c has stopped more than once, the last time with the reason Completed"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  31.8 l1       #5 phase=Pending active=None cand=bff13730d3
+        Ready=False/WorkloadNotAvailable "revision bff13730d3 has no available replicas yet. A Pod of revision bff13730d3 reports: the image localhost:5111/late5@sha256:db6687079810d9f87cd5d3095699a9bf1deb01dd1bda5d4ec6a4678736c36489 cannot be pulled (ImagePullBackOff)"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  31.9 f4       #5 phase=Pending active=None cand=0b946bd39c
+        Ready=False/WorkloadNotAvailable "revision 0b946bd39c has no available replicas yet. A Pod of revision 0b946bd39c reports: the container of the image localhost:5111/badcmd@sha256:fa8fee1e9bbb26f43244b1683b889e76399f6c643d27e76c341176e9e3ffdc2f has stopped more than once, the last time with the reason StartError"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  33.3 k1       #5 phase=Pending active=None cand=145e157629
+        Ready=False/WorkloadNotAvailable "revision 145e157629 has no available replicas yet. A Pod of revision 145e157629 reports: the container of the image localhost:5997/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  39.7 h2       #5 phase=Ready active=c67dfb49ec cand=None
+        Ready=True/Available "revision c67dfb49ec is serving"
+        Progressing=False/RolloutComplete "revision c67dfb49ec is the active revision"
+        Registered=True/CardValidated "revision c67dfb49ec serves a valid A2A card (digest 43095ace5cfa)"
+  39.8 h1       #5 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  40.7 m1       #5 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+  40.8 s1       #5 phase=Ready active=adeb96e475 cand=None
+        Ready=True/Available "revision adeb96e475 is serving"
+        Progressing=False/RolloutComplete "revision adeb96e475 is the active revision"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  40.9 h3       #5 phase=Ready active=1c2e876a20 cand=None
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=False/RolloutComplete "revision 1c2e876a20 is the active revision"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+  41.0 h4       #5 phase=Ready active=a541e24cc1 cand=None
+        Ready=True/Available "revision a541e24cc1 is serving"
+        Progressing=False/RolloutComplete "revision a541e24cc1 is the active revision"
+        Registered=True/CardValidated "revision a541e24cc1 serves a valid A2A card (digest aa018db907aa)"
+  45.5 h1       #6 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  45.6 h1       #7 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  45.6 h1       #8 phase=Ready active=e89e666760 cand=3c6a0fccfc
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=True/CandidateNotAvailable "revision 3c6a0fccfc is rolling out; e89e666760 continues to serve"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  45.8 h2       #6 phase=Ready active=c67dfb49ec cand=None
+        Ready=True/Available "revision c67dfb49ec is serving"
+        Progressing=False/RolloutComplete "revision c67dfb49ec is the active revision"
+        Registered=True/CardValidated "revision c67dfb49ec serves a valid A2A card (digest 43095ace5cfa)"
+  45.9 h3       #6 phase=Ready active=1c2e876a20 cand=None
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=False/RolloutComplete "revision 1c2e876a20 is the active revision"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+  46.1 h2       #7 phase=Ready active=c67dfb49ec cand=None
+        Ready=True/Available "revision c67dfb49ec is serving"
+        Progressing=False/RolloutComplete "revision c67dfb49ec is the active revision"
+        Registered=True/CardValidated "revision c67dfb49ec serves a valid A2A card (digest 43095ace5cfa)"
+  46.1 h2       #8 phase=Ready active=c67dfb49ec cand=c5d4fdc05f
+        Ready=True/Available "revision c67dfb49ec is serving"
+        Progressing=True/CandidateNotAvailable "revision c5d4fdc05f is rolling out; c67dfb49ec continues to serve"
+        Registered=True/CardValidated "revision c67dfb49ec serves a valid A2A card (digest 43095ace5cfa)"
+  46.2 h4       #6 phase=Ready active=a541e24cc1 cand=None
+        Ready=True/Available "revision a541e24cc1 is serving"
+        Progressing=False/RolloutComplete "revision a541e24cc1 is the active revision"
+        Registered=True/CardValidated "revision a541e24cc1 serves a valid A2A card (digest aa018db907aa)"
+  46.3 h3       #7 phase=Ready active=1c2e876a20 cand=None
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=False/RolloutComplete "revision 1c2e876a20 is the active revision"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+  46.3 s1       #6 phase=Ready active=adeb96e475 cand=None
+        Ready=True/Available "revision adeb96e475 is serving"
+        Progressing=False/RolloutComplete "revision adeb96e475 is the active revision"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  46.4 h3       #8 phase=Ready active=1c2e876a20 cand=acbcc15bf7
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=True/CandidateNotAvailable "revision acbcc15bf7 is rolling out; 1c2e876a20 continues to serve"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+  46.4 m1       #6 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+  46.5 m1       #7 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+  46.7 s1       #7 phase=Ready active=adeb96e475 cand=None
+        Ready=True/Available "revision adeb96e475 is serving"
+        Progressing=False/RolloutComplete "revision adeb96e475 is the active revision"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  46.8 s1       #8 phase=Ready active=adeb96e475 cand=3f7107bf47
+        Ready=True/Available "revision adeb96e475 is serving"
+        Progressing=True/CandidateNotAvailable "revision 3f7107bf47 is rolling out; adeb96e475 continues to serve"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  46.8 h4       #7 phase=Ready active=a541e24cc1 cand=None
+        Ready=True/Available "revision a541e24cc1 is serving"
+        Progressing=False/RolloutComplete "revision a541e24cc1 is the active revision"
+        Registered=True/CardValidated "revision a541e24cc1 serves a valid A2A card (digest aa018db907aa)"
+  46.9 h4       #8 phase=Ready active=a541e24cc1 cand=96e4bb1968
+        Ready=True/Available "revision a541e24cc1 is serving"
+        Progressing=True/CandidateNotAvailable "revision 96e4bb1968 is rolling out; a541e24cc1 continues to serve"
+        Registered=True/CardValidated "revision a541e24cc1 serves a valid A2A card (digest aa018db907aa)"
+  47.5 h3       #9 phase=Ready active=1c2e876a20 cand=acbcc15bf7
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=True/CandidateNotAvailable "revision acbcc15bf7 is rolling out; 1c2e876a20 continues to serve. A Pod of revision acbcc15bf7 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+  47.7 s1       #9 phase=Ready active=adeb96e475 cand=3f7107bf47
+        Ready=True/Available "revision adeb96e475 is serving"
+        Progressing=True/CandidateNotAvailable "revision 3f7107bf47 is rolling out; adeb96e475 continues to serve. A Pod of revision 3f7107bf47 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  49.5 h1       #9 phase=Ready active=e89e666760 cand=3c6a0fccfc
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=True/CandidateNotAvailable "revision 3c6a0fccfc is rolling out; e89e666760 continues to serve. A Pod of revision 3c6a0fccfc reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  54.7 s1       #10 phase=Ready active=adeb96e475 cand=3f7107bf47
+        Ready=True/Available "revision adeb96e475 is serving"
+        Progressing=True/CandidateNotAvailable "revision 3f7107bf47 is rolling out; adeb96e475 continues to serve. A Pod of revision 3f7107bf47 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  54.7 s1       #11 phase=Pending active=adeb96e475 cand=3f7107bf47
+        Ready=False/EnvSourceUnresolved "Secret/missing: cannot mint a revision: [Secret/missing] unresolved. A missing referent is UNRESOLVED, never a zero digest — a zero would let deleting an object mint the same hash as never having referenced it (A20). Create them, or remove the reference from spec.runtime"
+        Progressing=True/CandidateNotAvailable "revision 3f7107bf47 is rolling out; adeb96e475 continues to serve"
+        Registered=True/CardValidated "revision adeb96e475 serves a valid A2A card (digest 26dfc6822287)"
+  56.7 h4       #9 phase=Ready active=96e4bb1968 cand=None
+        Ready=True/Available "revision 96e4bb1968 is serving"
+        Progressing=False/RolloutComplete "revision 96e4bb1968 is the active revision"
+        Registered=True/CardValidated "revision 96e4bb1968 serves a valid A2A card (digest aa018db907aa)"
+  58.5 h2       #9 phase=Ready active=c67dfb49ec cand=c5d4fdc05f
+        Ready=True/Available "revision c67dfb49ec is serving"
+        Progressing=True/CandidateNotAvailable "revision c5d4fdc05f is rolling out; c67dfb49ec continues to serve. A Pod of revision c5d4fdc05f reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Registered=True/CardValidated "revision c67dfb49ec serves a valid A2A card (digest 43095ace5cfa)"
+  74.1 l1       #6 phase=Pending active=None cand=bff13730d3
+        Ready=False/WorkloadNotAvailable "revision bff13730d3 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  83.7 l1       #7 phase=Ready active=bff13730d3 cand=None
+        Ready=True/Available "revision bff13730d3 is serving"
+        Progressing=False/RolloutComplete "revision bff13730d3 is the active revision"
+        Registered=True/CardValidated "revision bff13730d3 serves a valid A2A card (digest c4f45c6e99e6)"
+  99.8 h1       #10 phase=Ready active=e89e666760 cand=3c6a0fccfc
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=True/CandidateNotAvailable "revision 3c6a0fccfc is rolling out; e89e666760 continues to serve. A Pod of revision 3c6a0fccfc reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  99.9 h1       #11 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  99.9 m1       #8 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+ 100.1 m1       #9 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+ 144.5 h4       #10 phase=Ready active=96e4bb1968 cand=None
+        Ready=True/Available "revision 96e4bb1968 is serving"
+        Progressing=False/RolloutComplete "revision 96e4bb1968 is the active revision"
+        Registered=True/CardValidated "revision 96e4bb1968 serves a valid A2A card (digest aa018db907aa)"
+ 144.5 h4       #11 phase=Ready active=96e4bb1968 cand=None
+        Ready=True/Available "revision 96e4bb1968 is serving"
+        Progressing=False/RolloutComplete "revision 96e4bb1968 is the active revision"
+        Registered=True/CardValidated "revision 96e4bb1968 serves a valid A2A card (digest aa018db907aa)"
+ 144.6 m1       #10 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+ 144.6 u1       #7 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+ 144.7 h3       #10 phase=Ready active=1c2e876a20 cand=acbcc15bf7
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=True/CandidateNotAvailable "revision acbcc15bf7 is rolling out; 1c2e876a20 continues to serve. A Pod of revision acbcc15bf7 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+ 144.8 u1       #8 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+ 144.9 m1       #11 phase=Ready active=5ab100b4d8 cand=None
+        Ready=True/Available "revision 5ab100b4d8 is serving"
+        Progressing=False/RolloutComplete "revision 5ab100b4d8 is the active revision"
+        Registered=True/CardValidated "revision 5ab100b4d8 serves a valid A2A card (digest c77ec0a0f2b7)"
+ 145.2 h3       #11 phase=Ready active=1c2e876a20 cand=acbcc15bf7
+        Ready=True/Available "revision 1c2e876a20 is serving"
+        Progressing=True/CandidateNotAvailable "revision acbcc15bf7 is rolling out; 1c2e876a20 continues to serve. A Pod of revision acbcc15bf7 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Registered=True/CardValidated "revision 1c2e876a20 serves a valid A2A card (digest c767ed5fd0fe)"
+ 146.1 u1       #9 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving. A Pod of revision 720f77230c reports: the container of the image localhost:5111/good@sha256:db6687079810d9f87cd5d3095699a9bf1deb01dd1bda5d4ec6a4678736c36489 has stopped more than once, the last time with the reason StartError"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+-- Pods at the end
+NAME                             READY   STATUS                       RESTARTS       AGE
+f1-0f8f731222-5446d475f6-dv6gs   0/1     ImagePullBackOff             0              2m13s
+f2-889e01bf0a-68fd855dd7-q762t   0/1     Error                        4 (91s ago)    2m13s
+f3-d09c8d71b7-75746585d7-h4cpb   0/1     CreateContainerConfigError   0              2m12s
+f4-0b946bd39c-7794c5cdc5-srzqs   0/1     RunContainerError            4 (42s ago)    2m12s
+f5-a2bb8ab77c-7c8d9d8c86-2v6xk   0/1     Completed                    4 (86s ago)    2m11s
+h1-3c6a0fccfc-5fccf5cb4b-qj6cq   0/1     Error                        4 (73s ago)    115s
+h1-e89e666760-68954998b8-mmslm   1/1     Running                      0              2m10s
+h2-c5d4fdc05f-58dc977789-k4bcf   1/1     Running                      4 (57s ago)    114s
+h2-c67dfb49ec-64665f564b-bg89c   1/1     Running                      0              2m10s
+h3-1c2e876a20-865f8d9dc5-8ptzg   1/1     Running                      0              2m10s
+h3-acbcc15bf7-64fd4d5898-m56kv   0/1     ErrImagePull                 0              114s
+h3-acbcc15bf7-7c5c9fb79c-hpn6v   0/1     ImagePullBackOff             0              15s
+h4-96e4bb1968-68f99f77c7-82z9w   1/1     Running                      0              113s
+h4-96e4bb1968-75dcc9f7cc-6pnhx   0/1     ContainerCreating            0              16s
+h4-a541e24cc1-658ffbc798-dnqcq   1/1     Running                      0              2m9s
+k1-145e157629-84f867b6bf-wmxb8   0/1     ErrImagePull                 1 (2m8s ago)   2m11s
+l1-bff13730d3-6479d55bdb-xxrbf   1/1     Running                      0              2m10s
+m1-5ab100b4d8-745b59557c-j7jd5   1/1     Running                      0              2m9s
+m1-5ab100b4d8-7f74c7c5c7-lz5h9   0/1     ContainerCreating            0              15s
+r1-57e8debc2b-b79d5874-hjs8t     0/1     Error                        4 (111s ago)   2m40s
+r1-f2f0a09128-688c8767dd-lxpwk   1/1     Running                      0              2m36s
+s1-3f7107bf47-758fb8f947-bglxf   0/1     ErrImagePull                 0              113s
+s1-adeb96e475-5dff4d8479-xk2d6   1/1     Running                      0              2m9s
+u1-720f77230c-576d79d56b-5k6kd   1/1     Running                      0              2m40s
+u1-720f77230c-7b547b849c-c9qz8   0/1     CrashLoopBackOff             1 (15s ago)    15s
+
+== D. Prototype, earlier version (other message wording). l2 exits after 25 s and was already active when this recording began.
+ 798.2 l2       #6 phase=Degraded active=925282c476 cand=None
+        Ready=False/WorkloadUnavailable "revision 925282c476 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 925282c476 is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.183.138:8080/.well-known/agent-card.json: Get "http://10.43.183.138:8080/.well-known/agent-card.json": dial tcp 10.43.183"
+--
+ 807.4 l2       #7 phase=Ready active=925282c476 cand=None
+        Ready=True/Available "revision 925282c476 is serving"
+        Progressing=False/RolloutComplete "revision 925282c476 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.183.138:8080/.well-known/agent-card.json: Get "http://10.43.183.138:8080/.well-known/agent-card.json": dial tcp 10.43.183"
+ 822.5 l2       #8 phase=Ready active=925282c476 cand=None
+        Ready=True/Available "revision 925282c476 is serving"
+        Progressing=False/RolloutComplete "revision 925282c476 is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.183.138:8080/.well-known/agent-card.json: Get "http://10.43.183.138:8080/.well-known/agent-card.json": dial tcp 10.43.183"
+ 824.3 l2       #9 phase=Degraded active=925282c476 cand=None
+        Ready=False/WorkloadUnavailable "revision 925282c476 is the active revision but has no available replicas. Revision 925282c476 is not available: the container of the image localhost:5111/crash@sha256:49e"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 925282c476 is the active revision but has no available replicas. Revision 925282c476 is not available: the container of the image localhost:5111/crash@sha256:49e"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.183.138:8080/.well-known/agent-card.json: Get "http://10.43.183.138:8080/.well-known/agent-card.json": dial tcp 10.43.183"
+
+== E. Prototype, earlier version. At 914 s h1 gets a new healthy revision and the only Pod of l3 is deleted.
+ 914.1 h1       #15 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+ 914.2 h1       #16 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+ 914.3 h1       #17 phase=Ready active=e89e666760 cand=6438fbd543
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=True/CandidateNotAvailable "revision 6438fbd543 is rolling out; e89e666760 continues to serve"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+ 915.0 l3       #8 phase=Degraded active=f93ea8f108 cand=None
+        Ready=False/WorkloadUnavailable "revision f93ea8f108 is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision f93ea8f108 is the active revision but has no available replicas"
+        Registered=True/CardValidated "revision f93ea8f108 serves a valid A2A card (digest 1a18da568cf3)"
+ 924.5 h1       #18 phase=Ready active=6438fbd543 cand=None
+        Ready=True/Available "revision 6438fbd543 is serving"
+        Progressing=False/RolloutComplete "revision 6438fbd543 is the active revision"
+        Registered=True/CardValidated "revision 6438fbd543 serves a valid A2A card (digest 1f3b10011f27)"
+ 924.5 l3       #9 phase=Ready active=f93ea8f108 cand=None
+        Ready=True/Available "revision f93ea8f108 is serving"
+        Progressing=False/RolloutComplete "revision f93ea8f108 is the active revision"
+        Registered=True/CardValidated "revision f93ea8f108 serves a valid A2A card (digest 1a18da568cf3)"
+
+== F. Prototype started without the Pod permission
+{"level":"error","ts":"2026-12-28T20:59:44Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:59:45Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:59:47Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:59:51Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T21:00:01Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:57:43Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:57:43Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:57:46Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:57:49Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:57:57Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:58:14Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:58:53Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:59:32Z","logger":"controller-runtime.cache.UnhandledError","msg":"Failed to watch","reflector":"pkg/mod/k8s.io/client-go@v0.37.3/tools/cache/reflector.go:343","type":"*v1.Pod","error":"failed to list *v1.Pod: pods is forbidden: User \"system:serviceaccount:assayd-system:assayd-agent-operator\" cannot list resource \"pods\" in API group \"\" at the cluster scope"
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"Could not wait for Cache to sync","controller":"run-namespace","controllerGroup":"","controllerKind":"Namespace","source":"kind source: *v1.Namespace","error":"failed to wait for run-namespace caches to sync kind source: *v1.Namespace: timed out waiting for cache to be synced for kind source: *v1.Namespace"
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"Could not wait for Cache to sync","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","source":"kind source: *v1.LimitRange","error":"failed to wait for agent caches to sync kind source: *v1.LimitRange: timed out waiting for cache to be synced for kind source: *v1.LimitRange"
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"Could not wait for Cache to sync","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","source":"kind source: *v1.Deployment","error":"failed to wait for agent caches to sync kind source: *v1.Deployment: timed out waiting for cache to be synced for kind source: *v1.Deployment"
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"Could not wait for Cache to sync","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","source":"kind source: *v1.Pod","error":"failed to wait for agent caches to sync kind source: *v1.Pod: timed out waiting for cache to be synced for kind source: *v1.Pod"
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"Could not wait for Cache to sync","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","source":"kind source: *v1.ResourceQuota","error":"failed to wait for agent caches to sync kind source: *v1.ResourceQuota: timed out waiting for cache to be synced for kind source: *v1.ResourceQuota"
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"Could not wait for Cache to sync","controller":"agent-eval","controllerGroup":"assayd.dev","controllerKind":"Agent","source":"kind source: *v1alpha1.Agent","error":"failed to wait for agent-eval caches to sync kind source: *v1alpha1.Agent: timed out waiting for cache to be synced for kind source: *v1alpha1.Agent"
+{"level":"info","ts":"2026-12-28T20:59:43Z","msg":"error dropped during shutdown to prevent goroutine leak","error":"failed to wait for agent caches to sync kind source: *v1.Deployment: timed out waiting for cache to be synced for kind source: *v1.Deployment"}
+{"level":"error","ts":"2026-12-28T20:59:43Z","msg":"error received after stop sequence was engaged","error":"failed to wait for agent-eval caches to sync kind source: *v1alpha1.Agent: timed out waiting for cache to be synced for kind source: *v1alpha1.Agent"
+operator: manager exited: failed to wait for run-namespace caches to sync kind source: *v1.Namespace: timed out waiting for cache to be synced for kind source: *v1.Namespace
+
+== G. The change, a second recorder that ran while section C ended (its 0 s is 144 s there). At 0 s the serving version of u1 gets a memory limit of 4Mi. Recorded for 35 s.
+   0.1 u1       #1 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+   0.2 u1       #2 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+   0.3 u1       #3 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+   1.7 u1       #4 phase=Ready active=720f77230c cand=None
+        Ready=True/Available "revision 720f77230c is serving. A Pod of revision 720f77230c reports: the container of the image localhost:5111/good@sha256:db6687079810d9f87cd5d3095699a9bf1deb01dd1bda5d4ec6a4678736c36489 has stopped more than once, the last time with the reason StartError"
+        Progressing=False/RolloutComplete "revision 720f77230c is the active revision"
+        Registered=True/CardValidated "revision 720f77230c serves a valid A2A card (digest 3efa1f66d957)"
+
+== H. The change as the second review left it, one run. Marks: seconds, what was done
+0 new: f1 no such image, f2 exit after 1 s, e8 exit after 8 s, e9 exit after 9.4 s; h1, w1 healthy; r3 healthy with 3 replicas, r2 with 2
+16 one container of r3 and one of r2 stopped by hand
+16 w1 a second healthy version
+19 the same container of r3 stopped again, 3 s later
+31 the operator's update of w1's first version is refused from now on, its window taken off by hand; w1 a third healthy version
+32 the same container of r2 stopped again, after more than 12 s
+NAME                             READY   STATUS    RESTARTS      AGE
+r3-6c41ef48cd-5ccc76b68d-ckjq4   1/1     Running   2 (27s ago)   44s
+r3-6c41ef48cd-5ccc76b68d-jhncq   1/1     Running   0             44s
+r3-6c41ef48cd-5ccc76b68d-p8fkd   1/1     Running   0             44s
+46 r3 asks for 900 CPUs
+46 h1 gets a memory limit of 4Mi
+72 (the container of r2 was stopped a third time at 46 and had not started again; a stop at 72 found nothing running)
+-- Agent events
+t0 21:31:18
+   0.2 f1       #1 phase=None active=None cand=None
+        
+   0.2 f1       #2 phase=None active=None cand=None
+        
+   0.2 f1       #3 phase=None active=None cand=None
+        
+   0.3 f1       #4 phase=Pending active=None cand=0f8f731222
+        Ready=False/WorkloadNotAvailable "revision 0f8f731222 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   0.3 f2       #1 phase=None active=None cand=None
+        
+   0.4 e8       #1 phase=None active=None cand=None
+        
+   0.5 e9       #1 phase=None active=None cand=None
+        
+   0.6 h1       #1 phase=None active=None cand=None
+        
+   0.6 f2       #2 phase=None active=None cand=None
+        
+   0.6 e8       #2 phase=None active=None cand=None
+        
+   0.6 e9       #2 phase=None active=None cand=None
+        
+   0.6 h1       #2 phase=None active=None cand=None
+        
+   0.6 w1       #1 phase=None active=None cand=None
+        
+   0.7 f2       #3 phase=None active=None cand=None
+        
+   0.7 f2       #4 phase=Pending active=None cand=889e01bf0a
+        Ready=False/WorkloadNotAvailable "revision 889e01bf0a has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   0.7 r2       #1 phase=None active=None cand=None
+        
+   0.8 e8       #3 phase=None active=None cand=None
+        
+   0.8 e8       #4 phase=Pending active=None cand=f3a5199af9
+        Ready=False/WorkloadNotAvailable "revision f3a5199af9 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   0.8 r3       #1 phase=None active=None cand=None
+        
+   0.9 r3       #2 phase=None active=None cand=None
+        
+   1.0 r2       #2 phase=None active=None cand=None
+        
+   1.2 e9       #3 phase=None active=None cand=None
+        
+   1.2 e9       #4 phase=Pending active=None cand=639d2abc5c
+        Ready=False/WorkloadNotAvailable "revision 639d2abc5c has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   1.3 h1       #3 phase=None active=None cand=None
+        
+   1.3 h1       #4 phase=Pending active=None cand=e89e666760
+        Ready=False/WorkloadNotAvailable "revision e89e666760 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   1.5 w1       #2 phase=None active=None cand=None
+        
+   1.6 r2       #3 phase=None active=None cand=None
+        
+   1.7 r3       #3 phase=None active=None cand=None
+        
+   1.8 f1       #5 phase=Pending active=None cand=0f8f731222
+        Ready=False/WorkloadNotAvailable "revision 0f8f731222 has no available replicas yet. A Pod of revision 0f8f731222 reports: the image localhost:5111/nope@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa cannot be pulled (ImagePullBackOff)"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   1.9 w1       #3 phase=None active=None cand=None
+        
+   1.9 w1       #4 phase=Pending active=None cand=ba31d65728
+        Ready=False/WorkloadNotAvailable "revision ba31d65728 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   2.3 r2       #4 phase=None active=None cand=None
+        
+   2.3 r2       #5 phase=Pending active=None cand=3c9d1c0f15
+        Ready=False/WorkloadNotAvailable "revision 3c9d1c0f15 has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   2.4 r3       #4 phase=None active=None cand=None
+        
+   2.4 r3       #5 phase=Pending active=None cand=6c41ef48cd
+        Ready=False/WorkloadNotAvailable "revision 6c41ef48cd has no available replicas yet"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+   5.0 f2       #5 phase=Pending active=None cand=889e01bf0a
+        Ready=False/WorkloadNotAvailable "revision 889e01bf0a has no available replicas yet. A Pod of revision 889e01bf0a reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  10.7 e9       #5 phase=Ready active=639d2abc5c cand=None
+        Ready=True/Available "revision 639d2abc5c is serving"
+        Progressing=False/RolloutComplete "revision 639d2abc5c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.227.100:8080/.well-known/agent-card.json: Get "http://10.43.227.100:8080/.well-known/agent-card.json": dial tcp 10.43.227.100:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  10.7 h1       #5 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  11.1 e9       #6 phase=Degraded active=639d2abc5c cand=None
+        Ready=False/WorkloadUnavailable "revision 639d2abc5c is the active revision but has no available replicas"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 639d2abc5c is the active revision but has no available replicas"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.227.100:8080/.well-known/agent-card.json: Get "http://10.43.227.100:8080/.well-known/agent-card.json": dial tcp 10.43.227.100:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  11.7 w1       #5 phase=Ready active=ba31d65728 cand=None
+        Ready=True/Available "revision ba31d65728 is serving"
+        Progressing=False/RolloutComplete "revision ba31d65728 is the active revision"
+        Registered=True/CardValidated "revision ba31d65728 serves a valid A2A card (digest 6e5a400790b7)"
+  11.7 r2       #6 phase=Ready active=3c9d1c0f15 cand=None
+        Ready=True/Available "revision 3c9d1c0f15 is serving"
+        Progressing=False/RolloutComplete "revision 3c9d1c0f15 is the active revision"
+        Registered=True/CardValidated "revision 3c9d1c0f15 serves a valid A2A card (digest d9e58efd3b4e)"
+  12.7 r3       #6 phase=Ready active=6c41ef48cd cand=None
+        Ready=True/Available "revision 6c41ef48cd is serving"
+        Progressing=False/RolloutComplete "revision 6c41ef48cd is the active revision"
+        Registered=True/CardValidated "revision 6c41ef48cd serves a valid A2A card (digest 194bc00ed534)"
+  15.9 w1       #6 phase=Ready active=ba31d65728 cand=None
+        Ready=True/Available "revision ba31d65728 is serving"
+        Progressing=False/RolloutComplete "revision ba31d65728 is the active revision"
+        Registered=True/CardValidated "revision ba31d65728 serves a valid A2A card (digest 6e5a400790b7)"
+  15.9 w1       #7 phase=Ready active=ba31d65728 cand=None
+        Ready=True/Available "revision ba31d65728 is serving"
+        Progressing=False/RolloutComplete "revision ba31d65728 is the active revision"
+        Registered=True/CardValidated "revision ba31d65728 serves a valid A2A card (digest 6e5a400790b7)"
+  16.0 w1       #8 phase=Ready active=ba31d65728 cand=91759854e6
+        Ready=True/Available "revision ba31d65728 is serving"
+        Progressing=True/CandidateNotAvailable "revision 91759854e6 is rolling out; ba31d65728 continues to serve"
+        Registered=True/CardValidated "revision ba31d65728 serves a valid A2A card (digest 6e5a400790b7)"
+  19.2 e8       #5 phase=Pending active=None cand=f3a5199af9
+        Ready=False/WorkloadNotAvailable "revision f3a5199af9 has no available replicas yet. A Pod of revision f3a5199af9 reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+  20.2 r3       #7 phase=Ready active=6c41ef48cd cand=None
+        Ready=True/Available "revision 6c41ef48cd is serving. A Pod of revision 6c41ef48cd reports: the container of the image localhost:5111/good@sha256:db6687079810d9f87cd5d3095699a9bf1deb01dd1bda5d4ec6a4678736c36489 has stopped more than once, the last time with the reason Error"
+        Progressing=False/RolloutComplete "revision 6c41ef48cd is the active revision"
+        Registered=True/CardValidated "revision 6c41ef48cd serves a valid A2A card (digest 194bc00ed534)"
+  20.7 e9       #7 phase=Ready active=639d2abc5c cand=None
+        Ready=True/Available "revision 639d2abc5c is serving"
+        Progressing=False/RolloutComplete "revision 639d2abc5c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.227.100:8080/.well-known/agent-card.json: Get "http://10.43.227.100:8080/.well-known/agent-card.json": dial tcp 10.43.227.100:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  21.2 e9       #8 phase=Degraded active=639d2abc5c cand=None
+        Ready=False/WorkloadUnavailable "revision 639d2abc5c is the active revision but has no available replicas. A Pod of revision 639d2abc5c reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 639d2abc5c is the active revision but has no available replicas. A Pod of revision 639d2abc5c reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.227.100:8080/.well-known/agent-card.json: Get "http://10.43.227.100:8080/.well-known/agent-card.json": dial tcp 10.43.227.100:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  25.7 w1       #9 phase=Ready active=91759854e6 cand=None
+        Ready=True/Available "revision 91759854e6 is serving"
+        Progressing=False/RolloutComplete "revision 91759854e6 is the active revision"
+        Registered=True/CardValidated "revision 91759854e6 serves a valid A2A card (digest 6e5a400790b7)"
+  31.5 w1       #10 phase=Ready active=91759854e6 cand=None
+        Ready=True/Available "revision 91759854e6 is serving"
+        Progressing=False/RolloutComplete "revision 91759854e6 is the active revision"
+        Registered=True/CardValidated "revision 91759854e6 serves a valid A2A card (digest 6e5a400790b7)"
+  31.5 w1       #11 phase=Ready active=91759854e6 cand=None
+        Ready=True/Available "revision 91759854e6 is serving"
+        Progressing=False/RolloutComplete "revision 91759854e6 is the active revision"
+        Registered=True/CardValidated "revision 91759854e6 serves a valid A2A card (digest 6e5a400790b7)"
+  31.5 w1       #12 phase=Ready active=91759854e6 cand=a4cd31d21c
+        Ready=True/Available "revision 91759854e6 is serving"
+        Progressing=True/CandidateNotAvailable "revision a4cd31d21c is rolling out; 91759854e6 continues to serve"
+        Registered=True/CardValidated "revision 91759854e6 serves a valid A2A card (digest 6e5a400790b7)"
+  41.7 w1       #13 phase=Ready active=a4cd31d21c cand=None
+        Ready=True/Available "revision a4cd31d21c is serving"
+        Progressing=False/RolloutComplete "revision a4cd31d21c is the active revision"
+        Registered=True/CardValidated "revision a4cd31d21c serves a valid A2A card (digest 6e5a400790b7)"
+  42.7 e9       #9 phase=Ready active=639d2abc5c cand=None
+        Ready=True/Available "revision 639d2abc5c is serving"
+        Progressing=False/RolloutComplete "revision 639d2abc5c is the active revision"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.227.100:8080/.well-known/agent-card.json: Get "http://10.43.227.100:8080/.well-known/agent-card.json": dial tcp 10.43.227.100:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  42.7 r3       #8 phase=Ready active=6c41ef48cd cand=None
+        Ready=True/Available "revision 6c41ef48cd is serving"
+        Progressing=False/RolloutComplete "revision 6c41ef48cd is the active revision"
+        Registered=True/CardValidated "revision 6c41ef48cd serves a valid A2A card (digest 194bc00ed534)"
+  43.3 e9       #10 phase=Degraded active=639d2abc5c cand=None
+        Ready=False/WorkloadUnavailable "revision 639d2abc5c is the active revision but has no available replicas. A Pod of revision 639d2abc5c reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Progressing=False/NoRolloutInFlight "no other revision is coming up"
+        Degraded=True/WorkloadUnavailable "revision 639d2abc5c is the active revision but has no available replicas. A Pod of revision 639d2abc5c reports: the container of the image localhost:5111/crash@sha256:49ecb4dc89568afe46ecc92c1df27a94195878cd5e92b10d61edc63fbb816ad6 has stopped more than once, the last time with the reason Error"
+        Registered=False/CardUnreachable "could not fetch the agent card from http://10.43.227.100:8080/.well-known/agent-card.json: Get "http://10.43.227.100:8080/.well-known/agent-card.json": dial tcp 10.43.227.100:8080: connect: connection refused. Retrying every 15s; this does not withhold traffic"
+  46.0 r3       #9 phase=Ready active=6c41ef48cd cand=None
+        Ready=True/Available "revision 6c41ef48cd is serving"
+        Progressing=False/RolloutComplete "revision 6c41ef48cd is the active revision"
+        Registered=True/CardValidated "revision 6c41ef48cd serves a valid A2A card (digest 194bc00ed534)"
+  46.0 r3       #10 phase=Ready active=6c41ef48cd cand=None
+        Ready=True/Available "revision 6c41ef48cd is serving"
+        Progressing=False/RolloutComplete "revision 6c41ef48cd is the active revision"
+        Registered=True/CardValidated "revision 6c41ef48cd serves a valid A2A card (digest 194bc00ed534)"
+  46.0 h1       #6 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  46.2 h1       #7 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+  48.4 h1       #8 phase=Ready active=e89e666760 cand=None
+        Ready=True/Available "revision e89e666760 is serving. A Pod of revision e89e666760 reports: the container of the image localhost:5111/good@sha256:db6687079810d9f87cd5d3095699a9bf1deb01dd1bda5d4ec6a4678736c36489 has stopped more than once, the last time with the reason StartError"
+        Progressing=False/RolloutComplete "revision e89e666760 is the active revision"
+        Registered=True/CardValidated "revision e89e666760 serves a valid A2A card (digest 1f3b10011f27)"
+-- Pods at the end
+NAME                             READY   STATUS              RESTARTS      AGE
+e8-f3a5199af9-56fb5c6667-74fdr   0/1     Error               3 (57s ago)   93s
+e9-639d2abc5c-666b98698d-52k54   0/1     Error               3 (52s ago)   93s
+f1-0f8f731222-7cd54cc64d-jngsp   0/1     ImagePullBackOff    0             94s
+f2-889e01bf0a-78ffd64bb5-58rr7   1/1     Running             4 (55s ago)   93s
+h1-e89e666760-557c5f7bdd-7pcdv   0/1     RunContainerError   3 (6s ago)    48s
+h1-e89e666760-5cdb8b7995-bxbtt   1/1     Running             0             93s
+r2-3c9d1c0f15-5b9857f845-6j6m9   0/1     Error               2 (62s ago)   92s
+r2-3c9d1c0f15-5b9857f845-9j52v   1/1     Running             0             92s
+r3-6c41ef48cd-5ccc76b68d-ckjq4   1/1     Running             2 (75s ago)   92s
+r3-6c41ef48cd-5ccc76b68d-jhncq   1/1     Running             0             92s
+r3-6c41ef48cd-5ccc76b68d-p8fkd   1/1     Running             0             92s
+r3-6c41ef48cd-6659f4b7d-hh56f    0/1     Pending             0             48s
+w1-91759854e6-9b4bd7f48-bz7b5    1/1     Running             0             78s
+w1-a4cd31d21c-77df4cbb5d-7p28t   1/1     Running             0             63s
+w1-ba31d65728-6c6797fccb-jk65z   1/1     Running             0             92s
+-- window of w1's Deployments
+[["w1-91759854e6",10],["w1-a4cd31d21c",10],["w1-ba31d65728",null]]
+-- operator log, first of the refused writes
+{"level":"info","ts":"2026-12-28T21:31:49Z","msg":"minReadySeconds refused by API server; this revision is not held to it","controller":"agent","controllerGroup":"assayd.dev","controllerKind":"Agent","Agent":{"name":"w1","namespace":"t8"},"namespace":"t8","name":"w1","reconcileID":"39b05095-6400-4f09-9209-faf2d2bb3d2f","deployment":"w1-ba31d65728","error":"deployments.apps \"w1-ba31d65728\" is for
