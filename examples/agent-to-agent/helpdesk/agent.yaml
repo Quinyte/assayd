@@ -1,0 +1,27 @@
+# The question the agent has to answer correctly before it takes any traffic.
+# It needs no other agent, so helpdesk can pass while orders is away.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: helpdesk-suite
+spec:
+  dataset:
+    cases:
+      - id: says-what-it-does
+        message: "Hello"
+        expect:
+          contains: "Ask me about an order"
+---
+# The agent that asks. try.sh puts the image it builds in place of AGENT_IMAGE.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: helpdesk
+spec:
+  runtime:
+    image: AGENT_IMAGE
+  gates:
+    - evalSuiteRef: helpdesk-suite
+  # The agents this one asks. It gets a token for each.
+  agents:
+    - name: orders

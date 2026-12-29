@@ -67,8 +67,16 @@ updates:
     commit-message:
       prefix: "build(deps)"
 
+  # The plain Python agents share a base image, so they move together.
   - package-ecosystem: "docker"
-    directory: "/examples/my-agent"
+    directories:
+      - "/examples/my-agent"
+      - "/examples/agent-to-agent/orders"
+      - "/examples/agent-to-agent/helpdesk"
+    groups:
+      example-agents:
+        patterns:
+          - "*"
     schedule:
       interval: "weekly"
       day: "monday"
