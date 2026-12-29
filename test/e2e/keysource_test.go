@@ -40,9 +40,9 @@ func TestAnEmptiedKeySetDegradesAServedAgentUntilKeysReturn(t *testing.T) {
 	img := responderImage(t)
 	requireGateway(t)
 	ctx := context.Background()
-	ensureNamespace(t, ctx, "assayd-e2e")
 
 	const name = "keysource"
+	ensureRunNamespace(t, ctx)
 	ensureAPIKeys(t, ctx)
 	deployResponder(t, ctx, name, img)
 	waitForPublishedRoute(t, ctx, name, 3*time.Minute)

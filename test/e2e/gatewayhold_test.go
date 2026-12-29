@@ -35,7 +35,7 @@ func TestAGatewayLevelAuthPolicyHoldsANewAgent(t *testing.T) {
 	img := responderImage(t)
 	gwNS, gwName := requireGateway(t)
 	ctx := context.Background()
-	ensureNamespace(t, ctx, "assayd-e2e")
+	ensureRunNamespace(t, ctx)
 	ensureAPIKeys(t, ctx)
 
 	gp := applyGatewayLevelAuthPolicy(t, ctx, gwNS, gwName, "assayd-e2e-gateway-auth")
