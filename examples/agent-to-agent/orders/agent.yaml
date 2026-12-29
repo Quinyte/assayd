@@ -1,0 +1,29 @@
+# The question the agent has to answer correctly before it takes any traffic.
+apiVersion: assayd.dev/v1alpha1
+kind: EvalSuite
+metadata:
+  name: orders-suite
+spec:
+  dataset:
+    cases:
+      - id: knows-an-order
+        message: "Where is order 1042?"
+        expect:
+          contains: "ships on Friday"
+---
+# The agent that is asked. try.sh puts the image it builds in place of AGENT_IMAGE.
+apiVersion: assayd.dev/v1alpha1
+kind: Agent
+metadata:
+  name: orders
+spec:
+  runtime:
+    image: AGENT_IMAGE
+  gates:
+    - evalSuiteRef: orders-suite
+  expose:
+    a2a:
+      auth: apikey
+      # The agents that may call this one. The gateway refuses every other.
+      agentCallers:
+        - name: helpdesk

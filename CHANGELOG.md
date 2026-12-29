@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Give an agent tools on the quickstart's cluster with two commands.** `./examples/google-adk/tool-server.sh` starts the example's tool server and approves it, and `./examples/try.sh examples/google-adk` runs an agent built with Google's ADK that may use one of its two tools. [The page](examples/google-adk/README.md) then has you ask for both tools, and allow the second one. `make quickstart` now lets the cluster's administrator approve tool servers. The steps for a cluster of your own moved to [`own-cluster.md`](examples/google-adk/own-cluster.md), and `suite.yaml` is now the first part of `agent.yaml`. ([#404](https://github.com/Quinyte/assayd/issues/404))
 
+- **See one agent ask another on the quickstart's cluster with one command.** `./examples/agent-to-agent/run.sh` starts three agents. `orders` lists `helpdesk` in `spec.expose.a2a.agentCallers`, so `helpdesk` gets an answer from it, and `newsletter` is refused. [The page](examples/agent-to-agent/README.md) then has you let `newsletter` in, and has an agent of your own ask `orders`. It also says what the list does not protect. ([#413](https://github.com/Quinyte/assayd/issues/413))
+
 ### Changed
 
 - **[`examples/README.md`](examples/README.md) is now the place to start.** It puts the examples in the order to learn them: see a bad version held, run an agent of your own, then give an agent tools. The echo agent has a page of its own, [`examples/echo.md`](examples/echo.md), which CI follows on the quickstart's cluster. `make quickstart` now ends by saying why the echo agent reads `Held`. ([#402](https://github.com/Quinyte/assayd/issues/402))

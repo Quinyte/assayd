@@ -164,7 +164,7 @@ New in 0.10.0. An Agent that lists others in `spec.agents` gets a token for each
 - **During its evals a candidate holds the same tokens**, so its calls reach the real Agents.
 - **The Pod runs as its own ServiceAccount**, not `default`. Image pull secrets attached to `default` stop applying.
 
-[Letting Agents call each other](install.md#letting-agents-call-each-other) has the administrator's side and the rest of the limits.
+[An example](../examples/agent-to-agent/README.md) does it in one Python function, on the quickstart's cluster. [Letting Agents call each other](install.md#letting-agents-call-each-other) has the administrator's side and the rest of the limits.
 
 ## Sources
 

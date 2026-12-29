@@ -1005,6 +1005,8 @@ The Agent then runs as its own ServiceAccount, `assayd-agent-<name>` in the run 
 
 New in 0.10.0 ([design 37](designs/37-agent-to-agent-identity.md), [#342](https://github.com/Quinyte/assayd/issues/342)). Without it, an Agent that calls another needs an API key, and the gateway cannot tell which Agent is calling. With it, the called Agent lists its callers and the gateway admits only them, by their Kubernetes ServiceAccount tokens, at a second address: `<agent>.<namespace>.agents.<suffix>`.
 
+[An example](../examples/agent-to-agent/README.md) shows it on the quickstart's cluster with one command.
+
 Both Agents say so, and both are in the same namespace:
 
 ```yaml
