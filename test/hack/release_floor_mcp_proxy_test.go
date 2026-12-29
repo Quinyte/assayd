@@ -692,8 +692,13 @@ func TestPublishedFloorMCPProxy(t *testing.T) {
 				t.Fatal("unexpected number of direct/proxy RPCs")
 			}
 			if tc.scenario == "persistent-route-miss" {
-				if proxyCalls < 2 || proxyCalls > 4 || string(readMCPTestFile(t, filepath.Join(fixture, "proxy-rpcs"))) != strings.Repeat("initialize \n", proxyCalls) {
-					t.Fatal("persistent 404 must spend one shortened deadline on initialize only")
+				// The deadline can kill the last exec after its stub logs the
+				// call and before its child records the RPC. Every earlier exec
+				// completed, so only that one record may be missing.
+				rpcs := string(readMCPTestFile(t, filepath.Join(fixture, "proxy-rpcs")))
+				if proxyCalls < 2 || proxyCalls > 4 ||
+					rpcs != strings.Repeat("initialize \n", proxyCalls) && rpcs != strings.Repeat("initialize \n", proxyCalls-1) {
+					t.Fatalf("persistent 404 must spend one shortened deadline on initialize only: %d execs recorded %q", proxyCalls, rpcs)
 				}
 			}
 			if tc.failure != "" && (strings.Contains(tc.scenario, "route-miss") || strings.HasPrefix(tc.scenario, "retry-")) {
