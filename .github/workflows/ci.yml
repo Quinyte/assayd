@@ -425,7 +425,13 @@ jobs:
             "Kubernetes v${FLOOR_K8S_MINOR}."*) ;;
             *) echo "::error::expected kube-apiserver ${FLOOR_K8S_MINOR}.x, got ${version}"; exit 1 ;;
           esac
-          KUBEBUILDER_ASSETS="${assets}" go test ./test/envtest/... -count=1 -timeout=30m -v 2>&1 | tee /tmp/envtest.log
+          # Floor-only aggregate budget. Kubernetes 1.33 floor suites passed in
+          # 1696s and 1749s on Dec 29/30; PR #428 run 52697472542 passed 871
+          # top-level tests before 30m expired just as the next test started.
+          # Seven added regression rows took 17.53s, and shared rows took
+          # 42.52s longer than the preceding passing run. Give the full suite
+          # five minutes' headroom without relaxing any individual test bound.
+          KUBEBUILDER_ASSETS="${assets}" go test ./test/envtest/... -count=1 -timeout=35m -v 2>&1 | tee /tmp/envtest.log
           missing=0
           for row in TestOnlyAnAgentEditorWritesAnEvalSuite TestAStoredCardPathStaysEditable \
               TestAnAgentStoredWithUnreadFieldsCanStillBeUpdatedAndFinalized \
