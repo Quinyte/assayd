@@ -49,6 +49,13 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 			if step.Condition.Kind != 0 {
 				t.Fatal("scheduled envtest step must be unconditional")
 			}
+			// The real workflow must invoke Make, not dry-run it. The
+			// validator adds its own -n below, so successful expansion alone
+			// cannot distinguish an actual run from a workflow containing -n.
+			const wantRun = "make envtest ENVTEST_COUNT=3 ENVTEST_TIMEOUT=90m ENVTEST_VERBOSE=true"
+			if strings.TrimSpace(step.Run) != wantRun {
+				t.Fatalf("scheduled workflow command = %q, want %q", step.Run, wantRun)
+			}
 			repeat = fields[1:]
 		}
 	}
