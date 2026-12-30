@@ -28,20 +28,23 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 		Defaults         yaml.Node
 		Shell            yaml.Node
 		WorkingDirectory yaml.Node `yaml:"working-directory"`
+		ContinueOnError  yaml.Node `yaml:"continue-on-error"`
 	}
 	noOverrides := func(scope string, overrides ExecutionOverrides) {
 		t.Helper()
 		if overrides.Env.Kind != 0 || overrides.Defaults.Kind != 0 ||
-			overrides.Shell.Kind != 0 || overrides.WorkingDirectory.Kind != 0 {
-			t.Fatalf("scheduled envtest %s must not override env, defaults, shell or working directory", scope)
+			overrides.Shell.Kind != 0 || overrides.WorkingDirectory.Kind != 0 ||
+			overrides.ContinueOnError.Kind != 0 {
+			t.Fatalf("envtest %s must not override env, defaults, shell, working directory or error handling", scope)
 		}
 	}
-	var workflow struct {
+	type Workflow struct {
 		ExecutionOverrides `yaml:",inline"`
 		Jobs               map[string]struct {
 			ExecutionOverrides `yaml:",inline"`
 			Timeout            int       `yaml:"timeout-minutes"`
 			Condition          yaml.Node `yaml:"if"`
+			Needs              yaml.Node
 			Steps              []struct {
 				ExecutionOverrides `yaml:",inline"`
 				Run                string
@@ -49,12 +52,13 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 			}
 		}
 	}
+	var workflow Workflow
 	if err := yaml.Unmarshal(raw, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	noOverrides("workflow", workflow.ExecutionOverrides)
+	noOverrides("scheduled workflow", workflow.ExecutionOverrides)
 	job := workflow.Jobs["envtest-rerun"]
-	noOverrides("job", job.ExecutionOverrides)
+	noOverrides("scheduled job", job.ExecutionOverrides)
 	if job.Timeout != 105 {
 		t.Fatalf("scheduled job timeout = %d, want 105 minutes", job.Timeout)
 	}
@@ -67,7 +71,7 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 			if repeat != nil {
 				t.Fatal("scheduled workflow has multiple envtest invocations")
 			}
-			noOverrides("step", step.ExecutionOverrides)
+			noOverrides("scheduled step", step.ExecutionOverrides)
 			if step.Condition.Kind != 0 {
 				t.Fatal("scheduled envtest step must be unconditional")
 			}
@@ -91,19 +95,47 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ci struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Run string
-			}
-		}
-	}
+	var ci Workflow
 	if err := yaml.Unmarshal(raw, &ci); err != nil {
 		t.Fatal(err)
 	}
+	// ci.yml has global version/image constants used by other lanes. Allow
+	// those names, not arbitrary execution-affecting environment variables.
+	// Their values belong to the floor/upper/chart checks, not this guard.
+	if env := ci.Env; env.Kind != 0 {
+		if env.Kind != yaml.MappingNode {
+			t.Fatal("ordinary CI global env must be a map of known unrelated constants")
+		}
+		for i := 0; i < len(env.Content); i += 2 {
+			if env.Content[i].Kind != yaml.ScalarNode {
+				t.Fatal("ordinary CI global env names must be scalars")
+			}
+			switch env.Content[i].Value {
+			case "K3D_VERSION", "K3D_SHA256", "KUBECONFORM_VERSION", "KUBECONFORM_SHA256",
+				"KIND_VERSION", "RUNNER_ARCH_SUFFIX",
+				"FLOOR_K8S_MINOR", "FLOOR_K3S_IMAGE", "FLOOR_KUBECTL_VERSION", "FLOOR_KUBECTL_SHA256",
+				"UPPER_K8S_MINOR", "UPPER_K3S_IMAGE", "UPPER_KUBECTL_VERSION", "UPPER_KUBECTL_SHA256":
+				continue
+			default:
+				t.Fatalf("ordinary CI has an unmodelled global env override %q", env.Content[i].Value)
+			}
+		}
+	}
+	ci.Env = yaml.Node{}
+	noOverrides("ordinary CI workflow", ci.ExecutionOverrides)
+	requiredJob := ci.Jobs["envtest"]
+	noOverrides("ordinary CI job", requiredJob.ExecutionOverrides)
+	if requiredJob.Condition.Kind != yaml.ScalarNode || requiredJob.Condition.Value != "needs.changes.outputs.code != 'false'" ||
+		requiredJob.Needs.Kind != yaml.ScalarNode || requiredJob.Needs.Value != "changes" {
+		t.Fatal("ordinary envtest must depend on changes and run when code is not false")
+	}
 	var required []string
-	for _, step := range ci.Jobs["envtest"].Steps {
+	for _, step := range requiredJob.Steps {
 		if fields := strings.Fields(step.Run); len(fields) >= 2 && fields[0] == "make" && fields[1] == "envtest" {
+			noOverrides("ordinary CI step", step.ExecutionOverrides)
+			if step.Condition.Kind != 0 {
+				t.Fatal("ordinary CI envtest step must be unconditional")
+			}
 			const wantRun = "make envtest ENVTEST_TIMEOUT=35m"
 			if required != nil || strings.TrimSpace(step.Run) != wantRun {
 				t.Fatalf("ordinary CI must invoke %q once, got %q", wantRun, step.Run)
