@@ -10,11 +10,12 @@ ENVTEST_K8S    ?= 1.36.x
 # `make envtest` runs the suite once. A scheduled workflow reruns it with
 # ENVTEST_COUNT=3 so that a test which cannot run twice in one process is caught,
 # which a single run never shows (#32). The timeout is above go test's own 10m:
-# one run on a CI runner took 18 to 19 minutes in December 2026, and passed 20
-# with design 37's rows. A run that passes the bound is killed however healthy
-# it is.
+# on main at 31d951e one CI run took 1700.837s (28m21s). A run that passes
+# the bound is killed however healthy it is. The repeat workflow enables
+# verbose progress and row timings to see where the package budget goes (#429).
 ENVTEST_COUNT   ?= 1
 ENVTEST_TIMEOUT ?= 30m
+ENVTEST_VERBOSE ?= false
 CLUSTER        ?= assayd-local
 
 # Tool versions are pinned here, not floated with @latest. A build whose output
@@ -132,7 +133,7 @@ race: ## unit tests under the race detector (required evidence for review)
 	go test -race ./internal/... ./api/... ./cmd/... ./test/responder/... ./test/mcpserver/... ./test/examples/... -count=1
 	go test -race ./test/hack/... -count=1 -timeout=25m
 envtest: $(SETUP_ENVTEST) ## reconcile behaviour against a real API server
-	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path)" go test ./test/envtest/... -count=$(ENVTEST_COUNT) -timeout=$(ENVTEST_TIMEOUT)
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S) -p path)" go test ./test/envtest/... -count=$(ENVTEST_COUNT) -timeout=$(ENVTEST_TIMEOUT) $(if $(filter true,$(ENVTEST_VERBOSE)),-v=true)
 cover: ## coverage over changed packages
 	go test ./internal/... ./api/... ./cmd/... -coverprofile=cover.out -count=1 && go tool cover -func=cover.out | tail -1
 docs: ## a superseded guarantee must not survive in the text implementers build from

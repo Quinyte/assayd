@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Quinyte
+// SPDX-License-Identifier: Apache-2.0
+
+package docs
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Read the scheduled workflow's actual command and dry-run its Make target.
+// This checks the entire flag handoff without running the long API-server suite.
+func TestScheduledEnvtestShowsProgress(t *testing.T) {
+	raw, err := os.ReadFile(repoRoot + "/.github/workflows/envtest-rerun.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Timeout int `yaml:"timeout-minutes"`
+			Steps   []struct {
+				Run string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	job := workflow.Jobs["envtest-rerun"]
+	if job.Timeout != 105 {
+		t.Fatalf("scheduled job timeout = %d, want 105 minutes", job.Timeout)
+	}
+	var repeat []string
+	for _, step := range job.Steps {
+		if fields := strings.Fields(step.Run); len(fields) >= 2 && fields[0] == "make" && fields[1] == "envtest" {
+			if repeat != nil {
+				t.Fatal("scheduled workflow has multiple envtest invocations")
+			}
+			repeat = fields[1:]
+		}
+	}
+	if repeat == nil {
+		t.Fatal("scheduled workflow does not invoke make envtest")
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"scheduled", repeat, "go test ./test/envtest/... -count=3 -timeout=90m -v=true"},
+		{"default", []string{"envtest"}, "go test ./test/envtest/... -count=1 -timeout=30m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("make", append([]string{"-n", "--no-print-directory"}, tc.args...)...)
+			cmd.Dir = repoRoot
+			for _, entry := range os.Environ() {
+				key, _, _ := strings.Cut(entry, "=")
+				switch key {
+				case "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "GNUMAKEFLAGS", "ENVTEST_COUNT", "ENVTEST_TIMEOUT", "ENVTEST_VERBOSE":
+					continue
+				}
+				cmd.Env = append(cmd.Env, entry)
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("make dry run: %v\n%s", err, out)
+			}
+			if !strings.HasSuffix(strings.TrimSpace(string(out)), tc.want) || strings.Count(string(out), "go test ./test/envtest/...") != 1 {
+				t.Errorf("want one invocation ending in %q, got:\n%s", tc.want, out)
+			}
+		})
+	}
+}

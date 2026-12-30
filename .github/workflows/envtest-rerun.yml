@@ -32,4 +32,6 @@ jobs:
           cache: true
 
       - name: envtest, -count=3
-        run: make envtest ENVTEST_COUNT=3 ENVTEST_TIMEOUT=90m
+        # Stream each test's start, result and duration; the same process and
+        # all three repetitions still share the existing package timeout.
+        run: make envtest ENVTEST_COUNT=3 ENVTEST_TIMEOUT=90m ENVTEST_VERBOSE=true
