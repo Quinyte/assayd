@@ -1675,7 +1675,8 @@ exit 0
 
 	// Error message should mention jq or encoding
 	if !strings.Contains(string(out), "jq") && !strings.Contains(string(out), "encode") {
-		t.Errorf("error should mention jq failure; got:\n%s", out)
+		t.Errorf("error should mention jq failure (run error: %v; process: %v; exit code: %d); got:\n%s",
+			runErr, cmd.ProcessState, cmd.ProcessState.ExitCode(), out)
 	}
 
 	// No create or patch should have run
