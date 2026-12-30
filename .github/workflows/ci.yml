@@ -231,7 +231,11 @@ jobs:
           cache: true
 
       - name: envtest against a real API server
-        run: make envtest
+        # The post-#430 main run 52793898599 hit the 30m package alarm
+        # in a test that had just started, near the end of the suite.
+        # No failing assertion was identified. Match the floor's aggregate
+        # budget without changing local defaults or individual test bounds.
+        run: make envtest ENVTEST_TIMEOUT=35m
 
   lint-vuln:
     name: lint, govulncheck
