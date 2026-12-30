@@ -624,10 +624,15 @@ EOF
 fi
 
 echo "==> running e2e suite"
-# 55 minutes: design 32's rows wait out a ten-minute token, the shortest the API
-# server gives, plus the gateway's 60-second allowance. The suite took 35 of the
-# former 40 minutes on GitHub in December 2026.
-ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 55m -v ${E2E_RUN:+-run "${E2E_RUN}"}
+# 70 minutes is the aggregate suite budget, not a per-row deadline. Design
+# 32 waits out the shortest ten-minute token and the gateway's allowance;
+# A94 adds two real-kubelet rows and a ten-second readiness floor. In PR
+# #428, run 52457473289 passed the 1.35 k3d suite in 3295.829s (only 4.171s
+# below the former 55m cap) and the 1.33 suite reached the final weight-zero
+# test before the cap killed it. The base's 1.33 run took 2719.808s.
+# Leave headroom for the full suite; individual row deadlines, assertions,
+# required floor rows and the separate ingress/key-rotation caps are unchanged.
+ASSAYD_E2E=1 ASSAYD_E2E_INGRESS_PHASE= go test ./test/e2e/... -count=1 -timeout 70m -v ${E2E_RUN:+-run "${E2E_RUN}"}
 
 # The direct-Service tests require the ordinary opt-out tier. Test ingress
 # afterwards, on a disposable cluster: the policy is retained when disabled.
