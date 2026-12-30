@@ -1418,7 +1418,7 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionTrue, "AuthInputUncompilable",
 			fmt.Sprintf("revision %s is available and held at zero traffic: %s", desired, authHold))
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-			fmt.Sprintf("revision %s is serving", status.ActiveRevision))
+			r.servingMessage(ctx, agent, runNS, status.ActiveRevision))
 		// The I1 hold comes before the gate, so a gated candidate under it is
 		// held here and no case is sent while it stands (design 16 §1.1).
 		if gating == gateEnforced {
@@ -1736,10 +1736,19 @@ func withholdReady(status *assaydv1alpha1.AgentStatus, conds *conditionSet, gw g
 	if w == nil {
 		return
 	}
-	if ready, ok := conds.get(assaydv1alpha1.CondReady); ok && ready.Status != metav1.ConditionTrue {
-		return
+	message := w.message
+	if ready, ok := conds.get(assaydv1alpha1.CondReady); ok {
+		if ready.Status != metav1.ConditionTrue {
+			return
+		}
+		// A94: the gateway's failure still leads, with its reason and
+		// message intact. Keep a serving revision's freshly computed Pod
+		// cause alongside it rather than losing that independent diagnosis.
+		if _, cause, found := strings.Cut(ready.Message, startCauseSep); found {
+			message += startCauseSep + cause
+		}
 	}
-	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, w.reason, w.message)
+	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, w.reason, message)
 	if gw.served {
 		conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, w.reason, w.message)
 		status.Phase = assaydv1alpha1.PhaseDegraded

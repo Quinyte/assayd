@@ -443,26 +443,31 @@ func TestAServingRevisionThatLosesItsReplicasSaysWhy(t *testing.T) {
 // Each message that says a revision serves gains the sentence, and only while
 // the Deployment counts a replica as unavailable.
 func TestEveryServingMessageSaysWhyAReplicaDoesNotComeUp(t *testing.T) {
-	check := func(t *testing.T, r *controller.AgentReconciler, a *assaydv1alpha1.Agent, serving, image string) {
+	check := func(t *testing.T, r *controller.AgentReconciler, a *assaydv1alpha1.Agent, serving, image string, status metav1.ConditionStatus, reason string) {
 		t.Helper()
 		pod := podOf(t, a, serving, "second-replica", pullFails, nil)
 		setReplicas(t, a, serving, 1, 0)
 		reconcileOnce(t, r, a)
-		saysNoCause(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
+		saysNoCause(t, a, assaydv1alpha1.CondReady, status, reason)
+		before := condIs(t, a, assaydv1alpha1.CondReady, status, reason).Message
 		setReplicas(t, a, serving, 1, 1)
 		reconcileOnce(t, r, a)
-		says(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available", pullSentence(serving, image))
+		want := before + pullSentence(serving, image)
+		says(t, a, assaydv1alpha1.CondReady, status, reason, pullSentence(serving, image))
+		if got := condIs(t, a, assaydv1alpha1.CondReady, status, reason).Message; got != want {
+			t.Errorf("adding the Pod cause changed the underlying Ready message: got %q, want %q", got, want)
+		}
 		writesNoStatus(t, r, a, pod, pullFails)
 		// It counts as available between its stops, so its sentence would come
 		// and go.
 		setPod(t, pod, keepsStopping(3, 25*time.Second))
 		reconcileOnce(t, r, a)
-		saysNoCause(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
+		saysNoCause(t, a, assaydv1alpha1.CondReady, status, reason)
 	}
 
 	t.Run("nothing else going on", func(t *testing.T) {
 		a, r, rev := servingAgent(t, "servingplain", nil)
-		check(t, r, a, rev, a.Spec.Runtime.Image)
+		check(t, r, a, rev, a.Spec.Runtime.Image, metav1.ConditionTrue, "Available")
 		// The same container is named once nothing serves.
 		setReplicas(t, a, rev, 0, 2)
 		reconcileOnce(t, r, a)
@@ -481,14 +486,48 @@ func TestEveryServingMessageSaysWhyAReplicaDoesNotComeUp(t *testing.T) {
 		markAvailable(t, a.Namespace, controller.WorkloadName(a.Name, second), 1)
 		reconcileOnce(t, r, a)
 		condIs(t, a, assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, "EvalAwaitingCard")
-		check(t, r, a, first, a.Spec.Runtime.Image)
+		check(t, r, a, first, a.Spec.Runtime.Image, metav1.ConditionTrue, "Available")
+	})
+	t.Run("a candidate held by auth", func(t *testing.T) {
+		a, r, _ := servedAPIKeyAgent(t, "servingauth")
+		r.EvalSuiteInstalled = func() bool { return true }
+		mustCreateSuite(t, a.Namespace, "smoke")
+		first := a.Status.ActiveRevision
+		mustEdit(t, a, func(a *assaydv1alpha1.Agent) {
+			a.Spec.Expose = &assaydv1alpha1.ExposeSpec{A2A: &assaydv1alpha1.ExposeProtocol{Auth: "oauth"}}
+			a.Spec.Gates = []assaydv1alpha1.GateRef{{EvalSuiteRef: "smoke"}}
+		})
+		second := revision.MustHash(liveAgent(t, a).Spec)
+		reconcileOnce(t, r, a)
+		markAvailable(t, a.Namespace, controller.WorkloadName(a.Name, second), 1)
+		reconcileOnce(t, r, a)
+		reconcileOnce(t, r, a)
+		assertHeld := func() {
+			t.Helper()
+			if got := liveAgent(t, a).Status; got.ActiveRevision != first ||
+				got.CandidateRevision != second {
+				t.Fatalf("want the first revision serving and the candidate held; got active %s, candidate %s",
+					got.ActiveRevision, got.CandidateRevision)
+			}
+			condIs(t, a, assaydv1alpha1.CondProgressing, metav1.ConditionTrue, "AuthInputUncompilable")
+			condIs(t, a, assaydv1alpha1.CondGatesPassed, metav1.ConditionFalse, "EvalHeldForAuth")
+		}
+		assertHeld()
+		// Design 03's gateway aggregation keeps Ready=False for the
+		// uncompilable input even though the first revision serves.
+		before := condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "AuthInputAbsent").Message
+		check(t, r, a, first, a.Spec.Runtime.Image, metav1.ConditionFalse, "AuthInputAbsent")
+		if got := condIs(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "AuthInputAbsent").Message; got != before {
+			t.Errorf("recovering the replica changed the auth error: got %q, want %q", got, before)
+		}
+		assertHeld()
 	})
 	t.Run("a pin that does not resolve", func(t *testing.T) {
 		a, r, rev := servingAgent(t, "servingpin", nil)
 		pinTo(t, a, strings.Repeat("e", 64))
 		reconcileOnce(t, r, a)
 		condIs(t, a, assaydv1alpha1.CondDegraded, metav1.ConditionTrue, reasonPinUnresolvable)
-		check(t, r, a, rev, a.Spec.Runtime.Image)
+		check(t, r, a, rev, a.Spec.Runtime.Image, metav1.ConditionTrue, "Available")
 		setReplicas(t, a, rev, 0, 2)
 		reconcileOnce(t, r, a)
 		says(t, a, assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadUnavailable",
