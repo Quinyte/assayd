@@ -84,12 +84,43 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 	if repeat == nil {
 		t.Fatal("scheduled workflow does not invoke make envtest")
 	}
+	// The ordinary required CI lane has a separate aggregate budget after
+	// the post-#430 main run timed out near the end. Read its actual Make
+	// invocation too: neither local defaults nor the repeat lane should move.
+	raw, err = os.ReadFile(repoRoot + "/.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ci struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(raw, &ci); err != nil {
+		t.Fatal(err)
+	}
+	var required []string
+	for _, step := range ci.Jobs["envtest"].Steps {
+		if fields := strings.Fields(step.Run); len(fields) >= 2 && fields[0] == "make" && fields[1] == "envtest" {
+			const wantRun = "make envtest ENVTEST_TIMEOUT=35m"
+			if required != nil || strings.TrimSpace(step.Run) != wantRun {
+				t.Fatalf("ordinary CI must invoke %q once, got %q", wantRun, step.Run)
+			}
+			required = fields[1:]
+		}
+	}
+	if required == nil {
+		t.Fatal("ordinary CI does not invoke make envtest")
+	}
 	for _, tc := range []struct {
 		name string
 		args []string
 		want string
 	}{
 		{"scheduled", repeat, "go test ./test/envtest/... -count=3 -timeout=90m -v=true"},
+		{"required-ci", required, "go test ./test/envtest/... -count=1 -timeout=35m"},
 		{"default", []string{"envtest"}, "go test ./test/envtest/... -count=1 -timeout=30m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
