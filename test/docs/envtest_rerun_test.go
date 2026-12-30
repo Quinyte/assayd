@@ -6,6 +6,7 @@ package docs
 import (
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -21,9 +22,11 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 	}
 	var workflow struct {
 		Jobs map[string]struct {
-			Timeout int `yaml:"timeout-minutes"`
-			Steps   []struct {
-				Run string
+			Timeout   int       `yaml:"timeout-minutes"`
+			Condition yaml.Node `yaml:"if"`
+			Steps     []struct {
+				Run       string
+				Condition yaml.Node `yaml:"if"`
 			}
 		}
 	}
@@ -34,11 +37,17 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 	if job.Timeout != 105 {
 		t.Fatalf("scheduled job timeout = %d, want 105 minutes", job.Timeout)
 	}
+	if job.Condition.Kind != 0 {
+		t.Fatal("scheduled envtest job must be unconditional")
+	}
 	var repeat []string
 	for _, step := range job.Steps {
 		if fields := strings.Fields(step.Run); len(fields) >= 2 && fields[0] == "make" && fields[1] == "envtest" {
 			if repeat != nil {
 				t.Fatal("scheduled workflow has multiple envtest invocations")
+			}
+			if step.Condition.Kind != 0 {
+				t.Fatal("scheduled envtest step must be unconditional")
 			}
 			repeat = fields[1:]
 		}
@@ -69,8 +78,13 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 			if err != nil {
 				t.Fatalf("make dry run: %v\n%s", err, out)
 			}
-			if !strings.HasSuffix(strings.TrimSpace(string(out)), tc.want) || strings.Count(string(out), "go test ./test/envtest/...") != 1 {
-				t.Errorf("want one invocation ending in %q, got:\n%s", tc.want, out)
+			// The dry run may also print the setup-envtest install recipe. The
+			// last line must be the actual envtest command, not merely end in its
+			// text (a short-circuit prefix could skip go test).
+			lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+			command := regexp.MustCompile(`^KUBEBUILDER_ASSETS="\$\([-[:alnum:]_./]+ use [-[:alnum:]_.]+ -p path\)" ` + regexp.QuoteMeta(tc.want) + `$`)
+			if !command.MatchString(lines[len(lines)-1]) || strings.Count(string(out), "go test ./test/envtest/...") != 1 {
+				t.Errorf("want one envtest invocation with %q and the assets assignment, got:\n%s", tc.want, out)
 			}
 		})
 	}
