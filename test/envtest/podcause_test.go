@@ -235,6 +235,12 @@ func TestAPromotionIsDecidedOnTheLiveDeployment(t *testing.T) {
 		{name: "same", answer: func(*appsv1.Deployment) error { return nil }, promote: true},
 		{name: "written-since", answer: func(d *appsv1.Deployment) error { d.Generation++; return nil }},
 		{name: "none-available", answer: func(d *appsv1.Deployment) error { d.Status.AvailableReplicas = 0; return nil }},
+		{name: "window-gone", answer: func(d *appsv1.Deployment) error {
+			d.Spec.MinReadySeconds = 0
+			d.Generation++
+			d.Status.ObservedGeneration = d.Generation
+			return nil
+		}},
 		{name: "wrong-uid", answer: func(d *appsv1.Deployment) error {
 			d.Labels[controller.LabelAgentUID] = "another-agent"
 			return nil
@@ -937,6 +943,196 @@ func TestACandidateFoundByNameAloneWaitsForTheWindow(t *testing.T) {
 			reconcileOnce(t, r, a)
 			if got := liveAgent(t, a).Status.ActiveRevision; got != second {
 				t.Errorf("active is %s once the count is about the window, want %s", got, second)
+			}
+		})
+	}
+}
+
+// A refused update is an exception only for that same Deployment in that
+// generation, not another revision or a live object that changed since.
+func TestARefusedWindowWriteIsEvidenceOnlyForItsOwnDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		refuseOther, promote bool
+		answer               func(*appsv1.Deployment)
+	}{
+		{name: "same", promote: true},
+		{name: "different-object", answer: func(d *appsv1.Deployment) { d.UID = "another-deployment" }},
+		{name: "different-generation", answer: func(d *appsv1.Deployment) {
+			d.Generation++
+			d.Status.ObservedGeneration = d.Generation
+		}},
+		{name: "another-revision", refuseOther: true, answer: func(d *appsv1.Deployment) {
+			d.Spec.MinReadySeconds = 0
+			d.Generation++
+			d.Status.ObservedGeneration = d.Generation
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, first := servingAgent(t, "windowrefusal-"+tc.name, nil)
+			mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Image = imageB })
+			second := revision.MustHash(liveAgent(t, a).Spec)
+			reconcileOnce(t, r, a)
+			refusedRev := second
+			if tc.refuseOther {
+				refusedRev = first
+			}
+			d := dropWindow(t, a, refusedRev)
+			setReplicas(t, a, second, 1, 0)
+			refusing := &refuseDeploymentUpdate{Client: k8s, at: client.ObjectKeyFromObject(d)}
+			r.Client = refusing
+			live := &liveDeployment{Client: k8s, at: client.ObjectKeyFromObject(deploymentOf(t, a, second)),
+				answer: func(d *appsv1.Deployment) error {
+					if tc.answer != nil {
+						tc.answer(d)
+					}
+					return nil
+				}}
+			r.Reader = live
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			if err != nil || !refusing.refused || !live.asked {
+				t.Fatalf("setup: err=%v, refused=%t, asked=%t", err, refusing.refused, live.asked)
+			}
+			want := first
+			if tc.promote {
+				want = second
+			} else if res.RequeueAfter <= 0 {
+				t.Error("the held candidate has no retry to repair its missing window")
+			}
+			if got := liveAgent(t, a).Status.ActiveRevision; got != want {
+				t.Errorf("active is %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// Simulate an admission mutation that accepts a window-only update but
+// rewrites the field back to its old value.
+type eraseWindowUpdate struct {
+	client.Client
+	at     client.ObjectKey
+	erased bool
+}
+
+func (c *eraseWindowUpdate) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if d, ok := obj.(*appsv1.Deployment); ok && client.ObjectKeyFromObject(d) == c.at && d.Spec.MinReadySeconds == windowSeconds {
+		c.erased = true
+		d.Spec.MinReadySeconds = 0
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func TestAnAcceptedWindowWriteThatAdmissionErasesDoesNotPromote(t *testing.T) {
+	a, r, first := servingAgent(t, "erasedwindow", nil)
+	mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Image = imageB })
+	second := revision.MustHash(liveAgent(t, a).Spec)
+	reconcileOnce(t, r, a)
+	d := dropWindow(t, a, second)
+	// A prior pass's refusal cannot justify this pass's accepted-but-erased
+	// write. No replicas are available in the prior pass, so it cannot promote.
+	refusing := &refuseDeploymentUpdate{Client: k8s, at: client.ObjectKeyFromObject(d)}
+	r.Client = refusing
+	reconcileOnce(t, r, a)
+	if !refusing.refused || liveAgent(t, a).Status.ActiveRevision != first {
+		t.Fatal("setup: the preceding refusal was not exercised while the candidate was unavailable")
+	}
+	setReplicas(t, a, second, 1, 0)
+	erasing := &eraseWindowUpdate{Client: k8s, at: client.ObjectKeyFromObject(d)}
+	r.Client = erasing
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	if err != nil || !erasing.erased {
+		t.Fatalf("setup: accepted but erased window write not exercised: err=%v, erased=%t", err, erasing.erased)
+	}
+	if got := liveAgent(t, a).Status.ActiveRevision; got != first {
+		t.Fatalf("revision %s promoted after an accepted write erased its window", got)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Error("the held candidate has no retry to repair its missing window")
+	}
+	r.Client = k8s
+	reconcileOnce(t, r, a)
+	if got := liveAgent(t, a).Status.ActiveRevision; got != first {
+		t.Fatalf("revision %s promoted before a count about its repaired window", got)
+	}
+	setReplicas(t, a, second, 1, 0)
+	reconcileOnce(t, r, a)
+	if got := liveAgent(t, a).Status.ActiveRevision; got != second {
+		t.Errorf("active is %s after a count about its repaired window, want %s", got, second)
+	}
+}
+
+// A stale discovery list may still name a Deployment that the desired
+// convergence path reads by name, or the convergence path may repair its
+// template. In either case an accepted later write supersedes the refusal.
+type refuseThenEraseWindow struct {
+	client.Client
+	before     *appsv1.Deployment
+	staleLabel string
+	writes     int
+}
+
+func (c *refuseThenEraseWindow) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if ds, ok := list.(*appsv1.DeploymentList); ok && c.staleLabel != "" {
+		// A cached list that still has the old discovery label; Get sees
+		// the current object without it.
+		d := c.before.DeepCopy()
+		d.Labels[controller.LabelAgent] = c.staleLabel
+		ds.Items = append(ds.Items, *d)
+	}
+	return nil
+}
+
+func (c *refuseThenEraseWindow) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if d, ok := obj.(*appsv1.Deployment); ok && d.UID == c.before.UID && d.Spec.MinReadySeconds == windowSeconds {
+		c.writes++
+		if c.writes == 1 {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, d.Name, fmt.Errorf("window write refused"))
+		}
+		// Admission now accepts the request but leaves the old spec intact.
+		d.Spec = *c.before.Spec.DeepCopy()
+	}
+	return c.Client.Update(ctx, obj, opts...)
+}
+
+func TestALaterWindowWriteSupersedesAnEarlierRefusal(t *testing.T) {
+	for _, drift := range []string{"discovery-label", "template"} {
+		t.Run(drift, func(t *testing.T) {
+			a, r, first := servingAgent(t, "windowlater-"+drift, nil)
+			mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Image = imageB })
+			second := revision.MustHash(liveAgent(t, a).Spec)
+			reconcileOnce(t, r, a)
+			d := dropWindow(t, a, second)
+			staleLabel := ""
+			if drift == "discovery-label" {
+				staleLabel = a.Name
+				delete(d.Labels, controller.LabelAgent)
+			} else {
+				d.Spec.Template.Spec.Containers[0].Image = a.Spec.Runtime.Image
+			}
+			if err := k8s.Update(context.Background(), d); err != nil {
+				t.Fatal(err)
+			}
+			setReplicas(t, a, second, 1, 0)
+			before := deploymentOf(t, a, second)
+			c := &refuseThenEraseWindow{Client: k8s, before: before, staleLabel: staleLabel}
+			r.Client = c
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+			if err != nil || c.writes != 2 {
+				t.Fatalf("setup: expected refusal then accepted write, err=%v, writes=%d", err, c.writes)
+			}
+			after := deploymentOf(t, a, second)
+			if after.Spec.MinReadySeconds != 0 || after.Generation != before.Generation {
+				t.Fatalf("setup: accepted write should leave the same windowless generation, got window=%d generation=%d want generation=%d",
+					after.Spec.MinReadySeconds, after.Generation, before.Generation)
+			}
+			if got := liveAgent(t, a).Status.ActiveRevision; got != first {
+				t.Fatalf("revision %s was promoted on a refusal superseded by a later accepted write", got)
+			}
+			if res.RequeueAfter <= 0 {
+				t.Error("the held candidate has no retry")
 			}
 		})
 	}

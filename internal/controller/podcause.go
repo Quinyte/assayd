@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -318,6 +319,12 @@ func seedStartCause(agent *assaydv1alpha1.Agent, conds *conditionSet) {
 	}
 }
 
+// windowRefusals holds current-pass evidence that the API rejected a
+// window-only write. The Deployment UID and generation identify that same
+// object and spec; a refusal cannot excuse a replacement or a later write.
+// This never lives on the reconciler or in status.
+type windowRefusals map[types.UID]int64
+
 // ensureMinReady gives the window to every revision Deployment of this Agent
 // that lacks it: those an earlier release made, and the ones kept for a
 // rollback, which nothing else here writes. It is not in the Pod template, so
@@ -325,13 +332,13 @@ func seedStartCause(agent *assaydv1alpha1.Agent, conds *conditionSet) {
 // stopping there would take Ready from a healthy Agent on upgrade, and refuse
 // a rollback in the middle of an outage, for a field that only guards the
 // next change.
-func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string) error {
+func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alpha1.Agent, runNS string, windowRefused windowRefusals) error {
 	owned, err := r.ownedWorkloads(ctx, agent, runNS)
 	if err != nil {
 		return err
 	}
 	for i := range owned {
-		if err := r.ensureDeploymentMinReady(ctx, &owned[i]); err != nil {
+		if err := r.ensureDeploymentMinReady(ctx, &owned[i], windowRefused); err != nil {
 			return err
 		}
 	}
@@ -340,15 +347,18 @@ func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alp
 
 // ensureDeploymentMinReady applies the window-only update to an already
 // validated revision Deployment, without changing its template.
-func (r *AgentReconciler) ensureDeploymentMinReady(ctx context.Context, d *appsv1.Deployment) error {
+func (r *AgentReconciler) ensureDeploymentMinReady(ctx context.Context, d *appsv1.Deployment, windowRefused windowRefusals) error {
 	if d.Spec.MinReadySeconds == minReadySeconds {
 		return nil
 	}
+	uid, generation := d.UID, d.Generation
+	delete(windowRefused, uid)
 	d.Spec.MinReadySeconds = minReadySeconds
 	err := r.Update(ctx, d)
 	switch {
 	case err == nil, apierrors.IsNotFound(err):
 	case rejectedByAPIServer(err):
+		windowRefused[uid] = generation
 		log.FromContext(ctx).Info("the API server refused minReadySeconds on a Deployment; "+
 			"its revision counts as available after one ready instant",
 			"deployment", d.Name, "error", err.Error())
@@ -366,7 +376,7 @@ func (r *AgentReconciler) ensureDeploymentMinReady(ctx context.Context, d *appsv
 // A short gap is left, and §5 states it. The controller's first status after
 // the write can carry the new generation with a count that the ReplicaSet
 // still holds from before it.
-func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string) (bool, error) {
+func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string, windowRefused windowRefusals) (bool, error) {
 	var d appsv1.Deployment
 	key := client.ObjectKey{Namespace: runNS, Name: WorkloadName(agent.Name, rev)}
 	if err := r.reader().Get(ctx, key, &d); err != nil {
@@ -379,6 +389,17 @@ func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1al
 	// name. Apply the UID and digest check to this same live count too.
 	if d.Labels[LabelAgentUID] != string(agent.UID) || d.Annotations[RevisionDigestAnnotation] != digest {
 		return false, nil
+	}
+	if d.Spec.MinReadySeconds != minReadySeconds {
+		// A generation can be settled without the window. Only a rejected
+		// window-only write in this pass for this object and generation is
+		// A94's exception; a successful write may have been mutated.
+		generation, refused := windowRefused[d.UID]
+		if !refused || generation != d.Generation {
+			log.FromContext(ctx).Info("revision is not promoted while its live Deployment lacks the readiness window",
+				"deployment", d.Name, "minReadySeconds", d.Spec.MinReadySeconds)
+			return false, nil
+		}
 	}
 	return d.Status.ObservedGeneration >= d.Generation && d.Status.AvailableReplicas > 0, nil
 }

@@ -628,7 +628,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// what it has no record of — rebuilding R1's pod template needs R1's spec,
 	// and status.revisions[] is not on the CRD. Correcting it from the current
 	// spec is exactly the defect above.
-	res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material)
+	windowRefused := make(windowRefusals)
+	res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material, windowRefused)
 	if stop {
 		return res, err
 	}
@@ -646,8 +647,13 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	if ready && status.ActiveRevisionDigest != desiredDigest {
 		// A count from before the last write to the Deployment does not
 		// promote: ensureMinReady may just have set the window (A94).
-		if ready, err = r.workloadSettled(ctx, &agent, runNS, desired, desiredDigest); err != nil {
+		if ready, err = r.workloadSettled(ctx, &agent, runNS, desired, desiredDigest, windowRefused); err != nil {
 			return ctrl.Result{}, err
+		}
+		if !ready {
+			// The live read and cached availability disagree. An admission
+			// mutation may have erased the window without any watch event.
+			intentRecheck = earliest(intentRecheck, 5*time.Second)
 		}
 	}
 
@@ -1007,11 +1013,11 @@ func (r *AgentReconciler) foldActiveServiceUnavailable(ctx context.Context,
 // phaseWorkload ensures the Deployment for the revision exists.
 func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alpha1.Agent,
 	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
-	pin *releasePin, desired, desiredDigest string, material map[revision.SourceRef]string,
+	pin *releasePin, desired, desiredDigest string, material map[revision.SourceRef]string, windowRefused windowRefusals,
 ) (_ ctrl.Result, stop bool, _ error) {
 	// Before the pin's return: a pinned Deployment is otherwise left alone, and
 	// a rollback is held to the window as well (A94).
-	if err := r.ensureMinReady(ctx, agent, runNS); err != nil {
+	if err := r.ensureMinReady(ctx, agent, runNS, windowRefused); err != nil {
 		return ctrl.Result{}, true, err
 	}
 	if pin != nil {
@@ -1019,7 +1025,7 @@ func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alph
 	}
 	err := r.ensureToolCallerAccount(ctx, agent, runNS)
 	if err == nil {
-		err = r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material)
+		err = r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material, windowRefused)
 	}
 	if err != nil {
 		if foreign := (*foreignServiceAccountError)(nil); errors.As(err, &foreign) {
@@ -2304,7 +2310,7 @@ func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *as
 }
 
 func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string,
-	status *assaydv1alpha1.AgentStatus, material map[revision.SourceRef]string) error {
+	status *assaydv1alpha1.AgentStatus, material map[revision.SourceRef]string, windowRefused windowRefusals) error {
 	desired := r.deploymentFor(agent, runNS, rev, material)
 	if desired.Annotations == nil {
 		desired.Annotations = map[string]string{}
@@ -2422,6 +2428,8 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		// found by its name, so its labels may be gone.
 		existing.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
 		existing.Spec.Template = desired.Spec.Template
+		// This write supersedes any earlier window-only refusal of this object.
+		delete(windowRefused, existing.UID)
 		if err := r.Update(ctx, &existing); err != nil {
 			return &workloadWriteError{kind: "Deployment", verb: "converge", name: existing.Name, cause: err}
 		}
@@ -2432,7 +2440,7 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 	// template or stamp drift to write its window. The window-only refusal
 	// rule is the same as for a Deployment found by the sweep.
 	if existing.Labels[LabelAgent] != agent.Name || !isRevisionWorkload(agent, &existing) {
-		return r.ensureDeploymentMinReady(ctx, &existing)
+		return r.ensureDeploymentMinReady(ctx, &existing, windowRefused)
 	}
 	return nil
 }

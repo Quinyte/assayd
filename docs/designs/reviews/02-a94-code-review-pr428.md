@@ -42,3 +42,17 @@ The three snapshots now compare Deployment UID and the adjusted generation plus 
 ### Verification
 
 The added controller tests run the full reconcile against Kubernetes 1.36.2 envtest (the API server is real but the Deployment/Pod status is injected). Restoring the original window fallback behavior, removing either fresh identity mark, turning the window-only refusal into a rejected converge, and dropping the spec from the upgrade snapshot each failed at the expected assertion. Both discovery-label fallback arms are individually mutation-checked. Mutated files were restored from backup, byte-compared, and the final source retested. Full CI and fresh independent review of the resulting head remain owed.
+
+## Follow-up independent review of `72a92dfc517a6b974de563751600e166560d2854`
+
+**Verdict: REVISE** on one MAJOR. The implementer reproduced it against the exact reviewed head. No independent PASS is claimed.
+
+### MAJOR — The fresh availability count can still be about a windowless Deployment
+
+`internal/controller/podcause.go:366–381`. The fresh-read guard checked identity, generation and count, but did not check the persisted readiness window itself. The cached and live views can differ; a successful window update can also be changed by admission. The initial code promoted in both cases, even though the full live object's generation and count were current.
+
+The fresh read now requires the actual ten-second window except when this reconcile received a genuine API rejection of the window-only update for the same Deployment UID and generation. The exception remains local to the pass, and a later write to that object supersedes it. No other revision's refusal or earlier pass's refusal excuses a missing window. A live disagreement holds promotion and schedules a retry, preserving the old active revision and existing conditions/reasons. The A94 exception for an intentionally rejected window-only write, pin resolution and ordinary template-repair refusal semantics are unchanged.
+
+The full-reconcile envtest regressions exercise stale live window absence, an accepted write whose mutation is forwarded to the actual API server, recovery only after a post-repair count, the bona fide refusal exception, and refusal mismatches (object, generation, another revision). They also cover a prior-pass refusal followed by an accepted-but-erased write and same-pass supersession of a refusal by a later accepted write through both name fallback and combined template convergence. The initial implementation failed the live-window and accepted-write rows, and the refusal-mismatch rows. No real kubelet or cluster promotion is implied by these injected status transitions.
+
+**Mutation evidence:** independently removing the live-window guard, treating an accepted write as a refusal, ignoring the refusal's object or generation, omitting the bona fide exception, keeping stale refusal evidence across either later write, or dropping the retry each compiled and failed at the expected semantic assertion (eight killed). Both modified controller files were restored from backup and byte-compared. Full CI and fresh independent review remain owed.
