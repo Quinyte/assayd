@@ -72,3 +72,11 @@ The evaluator now uses the uncached availability predicate and requires the obse
 The new regressions exercise run start and resume with the actual API server and the existing A2A stub (no real kubelet), recovery after a count covering the new generation, independent live-reader overlays for identity, generation, available count, absence and API error, and the allowed refusal path through eval and promotion. The baseline stale-count rows sent too early, and the baseline cached reader ignored the live overlays.
 
 **Mutation evidence:** removing settled-generation validation, reading from the cached client, removing either identity mark, and making the evaluator unconditionally require the persisted window each independently compiled and failed the expected full-reconcile assertion (five killed). The modified controller files were restored from backup and byte-compared. Full CI and independent review of the resulting head remain owed.
+
+## Follow-up independent review of `7dfa5430ba6264ef10315dbd563da92e84c1e18d`
+
+The fifth reviewer ran the targeted envtest cases on this exact head and killed the settled-generation mutation. It reported one remaining in-scope documentation MINOR.
+
+### MINOR — User-facing readiness wording omits the window exception and rounding
+
+`docs/compatibility.md:41`, `CHANGELOG.md:22` and `docs/troubleshooting.md:91` overstate A94 §4: the normal readiness window does not apply when the API server refuses the window-only write, and a Pod exiting near the 9–10 second boundary can fall on either side of the count. The three pages now describe the expected window, genuine logged refusal and the whole-second rounding limit. No controller behavior or design policy changes.

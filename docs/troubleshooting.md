@@ -88,7 +88,7 @@ The sentence goes away once the cause is fixed. After a crash that is fixed with
 
 **Some causes are not named**, and the message then says only that no replica is available: a Pod that cannot be scheduled, a Pod that a quota or an admission policy refuses, a volume that cannot be mounted, and an init container or sidecar that a webhook adds. `kubectl describe` on the Pod, or on the ReplicaSet when there is no Pod, shows them.
 
-**A version that runs for 9 seconds or more and then exits still takes over.** `Ready` then changes on each restart when the Agent has one replica.
+**A version that exits after running for about 9–10 seconds may still take over.** Kubernetes stores the readiness timestamp in whole seconds, so a run near the boundary can fall on either side of the window. Once a version has counted as available and been promoted, `Ready` can still change on each restart when the Agent has one replica. If the API server refused the window-only write, the revision is not held to the window; the operator's logs report the refusal.
 
 ## Gateway issues
 
