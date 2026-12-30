@@ -235,6 +235,14 @@ func TestAPromotionIsDecidedOnTheLiveDeployment(t *testing.T) {
 		{name: "same", answer: func(*appsv1.Deployment) error { return nil }, promote: true},
 		{name: "written-since", answer: func(d *appsv1.Deployment) error { d.Generation++; return nil }},
 		{name: "none-available", answer: func(d *appsv1.Deployment) error { d.Status.AvailableReplicas = 0; return nil }},
+		{name: "wrong-uid", answer: func(d *appsv1.Deployment) error {
+			d.Labels[controller.LabelAgentUID] = "another-agent"
+			return nil
+		}},
+		{name: "wrong-digest", answer: func(d *appsv1.Deployment) error {
+			d.Annotations[controller.RevisionDigestAnnotation] = strings.Repeat("e", 64)
+			return nil
+		}},
 		{name: "gone", answer: func(d *appsv1.Deployment) error {
 			return apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, d.Name)
 		}},
@@ -863,5 +871,73 @@ func TestACountFromBeforeTheWindowDoesNotPromote(t *testing.T) {
 	reconcileOnce(t, r, a)
 	if got := liveAgent(t, a).Status.ActiveRevision; got != second {
 		t.Errorf("active is %s once the count is about the window, want %s", got, second)
+	}
+}
+
+// The desired workload can be found by its name and validated by its UID and
+// digest even when its metadata label no longer selects it in ownedWorkloads.
+// No template or stamp drift is present to trigger an ordinary converge.
+func TestACandidateFoundByNameAloneWaitsForTheWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		refused     bool
+	}{
+		{"without-agent", controller.LabelAgent, false},
+		{"without-revision", controller.LabelRevision, false},
+		{"refused", controller.LabelAgent, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, r, first := servingAgent(t, "windowname-"+tc.name, nil)
+			mustEdit(t, a, func(a *assaydv1alpha1.Agent) { a.Spec.Runtime.Image = imageB })
+			second := revision.MustHash(liveAgent(t, a).Spec)
+			reconcileOnce(t, r, a)
+			d := dropWindow(t, a, second)
+			delete(d.Labels, tc.label)
+			if err := k8s.Update(context.Background(), d); err != nil {
+				t.Fatal(err)
+			}
+			setReplicas(t, a, second, 1, 0)
+			before := deploymentOf(t, a, second)
+			var refusing *refuseDeploymentUpdate
+			if tc.refused {
+				refusing = &refuseDeploymentUpdate{Client: k8s, at: client.ObjectKeyFromObject(before)}
+				r.Client = refusing
+			}
+			reconcileOnce(t, r, a)
+			after := deploymentOf(t, a, second)
+			if !reflect.DeepEqual(after.Spec.Template, before.Spec.Template) || after.Labels[tc.label] != "" {
+				t.Error("the window-only write changed the Pod template or repaired the missing metadata label")
+			}
+			if tc.refused {
+				if !refusing.refused {
+					t.Fatal("the window write was never attempted")
+				}
+				if after.Spec.MinReadySeconds != 0 {
+					t.Fatalf("setup: refused write unexpectedly set the window: %d", after.Spec.MinReadySeconds)
+				}
+				if got := liveAgent(t, a).Status.ActiveRevision; got != second {
+					t.Fatalf("a refused window-only write held the candidate: active %s, want %s", got, second)
+				}
+				saysNoCause(t, a, assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available")
+				return
+			}
+			if got := liveAgent(t, a).Status.ActiveRevision; got != first {
+				t.Fatalf("revision %s was promoted on a count from before its window", got)
+			}
+			if after.Spec.MinReadySeconds != windowSeconds || after.Status.AvailableReplicas != 1 ||
+				after.Status.ObservedGeneration >= after.Generation {
+				t.Fatalf("want the window set with the pre-window count still there: window %d, status %+v, generation %d",
+					after.Spec.MinReadySeconds, after.Status, after.Generation)
+			}
+			reconcileOnce(t, r, a)
+			if got := liveAgent(t, a).Status.ActiveRevision; got != first {
+				t.Fatalf("revision %s was promoted on a count from before its window, one pass later", got)
+			}
+			setReplicas(t, a, second, 1, 0)
+			reconcileOnce(t, r, a)
+			if got := liveAgent(t, a).Status.ActiveRevision; got != second {
+				t.Errorf("active is %s once the count is about the window, want %s", got, second)
+			}
+		})
 	}
 }

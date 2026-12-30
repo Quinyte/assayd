@@ -699,9 +699,9 @@ get_080_workload() {
   selector="assayd.dev/agent=${UPGRADE_AGENT},assayd.dev/revision=${active}"
   deploy=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get deploy -A -l "${selector}" -o json) || return 1
   pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get pods -A -l "${selector}" -o json) || return 1
-  jq -enr --argjson d "${deploy}" --argjson p "${pods}" "${WRITES_BESIDES_WINDOW}"'
+  jq -encS --argjson d "${deploy}" --argjson p "${pods}" "${WRITES_BESIDES_WINDOW}"'
     if ($d.items | length) == 1 and ($p.items | length) > 0 then
-      "deployment \($d.items[0].metadata.uid) writes \($d.items[0] | writes) pods \([$p.items[].metadata.uid] | sort | join(","))"
+      [($d.items[0] | deployment_snapshot), ([$p.items[].metadata.uid] | sort)]
     else empty end'
 }
 
@@ -1099,10 +1099,13 @@ KEYEOF
 
 # HEAD writes the 10-second window onto each revision's Deployment, once
 # (design 02 A94). That write is expected and restarts no Pod, so a comparison
-# across the upgrade counts the Deployment's other writes only.
+# across the upgrade counts the Deployment's other writes only. Also compare
+# the spec without that field: one generation could contain both the window
+# and an unrelated spec change.
 # shellcheck disable=SC2016 # a jq program, not a shell expansion
 WRITES_BESIDES_WINDOW='
-  def writes: .metadata.generation - (if .spec.minReadySeconds == 10 then 1 else 0 end);'
+  def writes: .metadata.generation - (if .spec.minReadySeconds == 10 then 1 else 0 end);
+  def deployment_snapshot: [.metadata.uid, writes, (.spec // {} | del(.minReadySeconds))];'
 
 # How many of the revisions' Deployments have the window, as "with/all". It
 # fails when there is none, so an empty reading is no evidence.
@@ -1290,7 +1293,7 @@ get_090_snapshot() {
   jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" --argjson r "${routes}" --argjson g "${policies}" "${WRITES_BESIDES_WINDOW}"'
     def id: "\(.metadata.namespace)/\(.metadata.name)";
     {agents: ($a.items | map({key: id, value: [.metadata.uid, .status.activeRevision, .status.activeRevisionDigest]}) | from_entries),
-     deployments: ($d.items | map({key: id, value: [.metadata.uid, writes]}) | from_entries),
+     deployments: ($d.items | map({key: id, value: deployment_snapshot}) | from_entries),
      pods: ($p.items | map({key: id, value: .metadata.uid}) | from_entries),
      routes: ($r.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries),
      policies: ($g.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries)} |
@@ -2067,7 +2070,7 @@ get_0100_revisions() {
   jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" "${WRITES_BESIDES_WINDOW}"'
     {agents: ($a.items | map({key: .metadata.name, value: (.status |
         [.activeRevision, .activeRevisionDigest, .candidateRevision, .candidateRevisionDigest] | map(. // ""))}) | from_entries),
-     deployments: ($d.items | map({key: .metadata.name, value: [.metadata.uid, writes]}) | from_entries),
+     deployments: ($d.items | map({key: .metadata.name, value: deployment_snapshot}) | from_entries),
      pods: ($p.items | map({key: .metadata.name, value: .metadata.uid}) | from_entries)} |
     select((.deployments | length) == 4 and (.pods | length) == 4 and
       (.agents["upgrade-serving"] | length == 4 and all(. != "")) and

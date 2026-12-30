@@ -784,6 +784,7 @@ func TestUpgrade080Assertions(t *testing.T) {
 		{"after: the Agent's Deployment was written", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3"},
 		{"after: HEAD wrote the window and nothing else", "assert_080_after_upgrade", "True", "401", "PASS: activeRevisionDigest unchanged after upgrade: baseline-digest", false, "DEPLOY_GENERATION=3 WINDOW=10"},
 		{"after: HEAD wrote the window and then something else", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=4 WINDOW=10"},
+		{"after: HEAD wrote the window and another field in one write", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3 WINDOW=10 REPLICAS=2"},
 		{"after: HEAD wrote another window", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3 WINDOW=9"},
 		{"after: no workload to compare", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "PRE_UPGRADE_WORKLOAD="},
 		{"after: the tool policy changed", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_ACTION=Require"},
@@ -806,7 +807,7 @@ source "$1"
 export ACTIVE_KUBECONFIG=/fake/kubeconfig
 IMAGE=assayd-operator:upgrade-test
 PRE_UPGRADE_DIGEST=baseline-digest
-PRE_UPGRADE_WORKLOAD='deployment deploy-uid writes 2 pods pod-uid'
+PRE_UPGRADE_WORKLOAD='[["deploy-uid",2,{"replicas":1}],["pod-uid"]]'
 PRE_UPGRADE_TOOL_POLICY='["policy-uid",{"action":"Allow"}]'
 PRE_UPGRADE_PUBLICATION='[{"intentFormat":"v1","materialName":"intent"},"intent-uid",{"intent":"one"}]'
 PRE_UPGRADE_ROUTE_UID=route-uid
@@ -820,7 +821,7 @@ SERVED='Ready/True/apikey/True'
 KEYED_STATUS=200
 KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-test"},"artifacts":[{"parts":[{"text":"echo: probe"}]}]}}'
 OPERATOR_IMAGE=assayd-operator:upgrade-test
-DEPLOY_GENERATION=2 WINDOW=null POD_UID=pod-uid POLICY_UID=policy-uid POLICY_ACTION=Allow
+DEPLOY_GENERATION=2 WINDOW=null REPLICAS=1 POD_UID=pod-uid POLICY_UID=policy-uid POLICY_ACTION=Allow
 ROUTE_UID=route-uid INTENT_FORMAT=v1 INTENT=one INTENT_UID=intent-uid
 TOOL_BODY=$'data: echo: upgrade\n200'
 [ -z "$5" ] || eval "$5"
@@ -832,7 +833,7 @@ kubectl() {
     *"get agent upgrade-test"*"status.activeRevisionDigest"*) echo 'baseline-digest' ;;
     *"get agent upgrade-test"*"{.status.activeRevision}"*) echo 'rev-active' ;;
     *"get deploy -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
-      echo '{"items":[{"metadata":{"uid":"deploy-uid","generation":'"$DEPLOY_GENERATION"'},"spec":{"minReadySeconds":'"$WINDOW"'}}]}' ;;
+      echo '{"items":[{"metadata":{"uid":"deploy-uid","generation":'"$DEPLOY_GENERATION"'},"spec":{"minReadySeconds":'"$WINDOW"',"replicas":'"$REPLICAS"'}}]}' ;;
     *"get pods -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
       echo '{"items":[{"metadata":{"uid":"'"$POD_UID"'"}}]}' ;;
     *"get agent upgrade-test"*"status.toolPolicy.routeName"*) echo 'tools-route' ;;
@@ -892,6 +893,7 @@ func TestUpgrade090Unchanged(t *testing.T) {
 		{"a Deployment was written", "get_090_snapshot", `.deploy[1].metadata.generation = 2`, changed, true},
 		{"HEAD wrote the window and nothing else", "get_090_snapshot", `.deploy[] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10)`, unchanged, false},
 		{"HEAD wrote the window and then something else", "get_090_snapshot", `.deploy[1] |= (.metadata.generation = 3 | .spec.minReadySeconds = 10)`, changed, true},
+		{"HEAD wrote the window and another field in one write", "get_090_snapshot", `.deploy[1] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10 | .spec.replicas = 2)`, changed, true},
 		{"a Deployment was replaced", "get_090_snapshot", `.deploy[0].metadata.uid = "other"`, changed, true},
 		{"a Pod was replaced", "get_090_snapshot", `.pods[1].metadata.uid = "other"`, changed, true},
 		{"a Pod was added", "get_090_snapshot", `.pods += [.pods[0] | .metadata.name = "third"]`, changed, true},
@@ -934,6 +936,43 @@ assert_090_unchanged "after the upgrade" "$before" "$3"
 	}
 	if out, err := run090(t, ".", `assert_090_unchanged "after the upgrade" "" get_090_snapshot`); err == nil {
 		t.Fatalf("an empty baseline was accepted:\n%s", out)
+	}
+}
+
+// The v0.10 snapshot uses the same normalization as the earlier upgrade
+// lanes. Give its three Agent/four revision rows to the stub API and check
+// that an unrelated spec edit cannot hide inside the one window generation.
+func TestUpgrade0100WindowSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		unchanged    bool
+	}{
+		{"window only", `.deploy[] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10)`, true},
+		{"window and replicas in one write", `.deploy[] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10) | .deploy[0].spec.replicas = 2`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := run090(t, tc.change, `
+CLUSTER=$(jq '
+  .agents = [
+    {metadata: {name: "upgrade-serving"}, status: {activeRevision: "a", activeRevisionDigest: "ad", candidateRevision: "b", candidateRevisionDigest: "bd"}},
+    {metadata: {name: "upgrade-toolless"}, status: {activeRevision: "c", activeRevisionDigest: "cd"}},
+    {metadata: {name: "upgrade-waiting"}, status: {candidateRevision: "d", candidateRevisionDigest: "dd"}}
+  ] |
+  .deploy += [.deploy[] | .metadata.name += "-extra" | .metadata.uid += "-extra"] |
+  .pods += [.pods[] | .metadata.name += "-extra" | .metadata.uid += "-extra"]
+' <<< "$CLUSTER")
+before=$(CHANGE=. get_0100_revisions)
+after=$(get_0100_revisions)
+if [ "$before" = "$after" ]; then echo unchanged; else echo changed; fi
+`)
+			want := "changed"
+			if tc.unchanged {
+				want = "unchanged"
+			}
+			if err != nil || strings.TrimSpace(out) != want {
+				t.Fatalf("want %s, got %v: %s", want, err, out)
+			}
+		})
 	}
 }
 

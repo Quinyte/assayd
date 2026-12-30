@@ -646,7 +646,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	if ready && status.ActiveRevisionDigest != desiredDigest {
 		// A count from before the last write to the Deployment does not
 		// promote: ensureMinReady may just have set the window (A94).
-		if ready, err = r.workloadSettled(ctx, &agent, runNS, desired); err != nil {
+		if ready, err = r.workloadSettled(ctx, &agent, runNS, desired, desiredDigest); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -2425,6 +2425,14 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		if err := r.Update(ctx, &existing); err != nil {
 			return &workloadWriteError{kind: "Deployment", verb: "converge", name: existing.Name, cause: err}
 		}
+		return nil
+	}
+	// A name-resolved Deployment that passed the provenance checks above
+	// may be absent from the label-selected window sweep. Do not require
+	// template or stamp drift to write its window. The window-only refusal
+	// rule is the same as for a Deployment found by the sweep.
+	if existing.Labels[LabelAgent] != agent.Name || !isRevisionWorkload(agent, &existing) {
+		return r.ensureDeploymentMinReady(ctx, &existing)
 	}
 	return nil
 }

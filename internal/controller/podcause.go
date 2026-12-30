@@ -331,21 +331,29 @@ func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alp
 		return err
 	}
 	for i := range owned {
-		d := &owned[i]
-		if d.Spec.MinReadySeconds == minReadySeconds {
-			continue
+		if err := r.ensureDeploymentMinReady(ctx, &owned[i]); err != nil {
+			return err
 		}
-		d.Spec.MinReadySeconds = minReadySeconds
-		err := r.Update(ctx, d)
-		switch {
-		case err == nil, apierrors.IsNotFound(err):
-		case rejectedByAPIServer(err):
-			log.FromContext(ctx).Info("the API server refused minReadySeconds on a Deployment; "+
-				"its revision counts as available after one ready instant",
-				"deployment", d.Name, "error", err.Error())
-		default:
-			return fmt.Errorf("set minReadySeconds on %s/%s: %w", d.Namespace, d.Name, err)
-		}
+	}
+	return nil
+}
+
+// ensureDeploymentMinReady applies the window-only update to an already
+// validated revision Deployment, without changing its template.
+func (r *AgentReconciler) ensureDeploymentMinReady(ctx context.Context, d *appsv1.Deployment) error {
+	if d.Spec.MinReadySeconds == minReadySeconds {
+		return nil
+	}
+	d.Spec.MinReadySeconds = minReadySeconds
+	err := r.Update(ctx, d)
+	switch {
+	case err == nil, apierrors.IsNotFound(err):
+	case rejectedByAPIServer(err):
+		log.FromContext(ctx).Info("the API server refused minReadySeconds on a Deployment; "+
+			"its revision counts as available after one ready instant",
+			"deployment", d.Name, "error", err.Error())
+	default:
+		return fmt.Errorf("set minReadySeconds on %s/%s: %w", d.Namespace, d.Name, err)
 	}
 	return nil
 }
@@ -358,7 +366,7 @@ func (r *AgentReconciler) ensureMinReady(ctx context.Context, agent *assaydv1alp
 // A short gap is left, and §5 states it. The controller's first status after
 // the write can carry the new generation with a count that the ReplicaSet
 // still holds from before it.
-func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev string) (bool, error) {
+func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string) (bool, error) {
 	var d appsv1.Deployment
 	key := client.ObjectKey{Namespace: runNS, Name: WorkloadName(agent.Name, rev)}
 	if err := r.reader().Get(ctx, key, &d); err != nil {
@@ -366,6 +374,11 @@ func (r *AgentReconciler) workloadSettled(ctx context.Context, agent *assaydv1al
 			return false, nil
 		}
 		return false, fmt.Errorf("get workload %s: %w", key, err)
+	}
+	// The cached availability check may have seen another object under this
+	// name. Apply the UID and digest check to this same live count too.
+	if d.Labels[LabelAgentUID] != string(agent.UID) || d.Annotations[RevisionDigestAnnotation] != digest {
+		return false, nil
 	}
 	return d.Status.ObservedGeneration >= d.Generation && d.Status.AvailableReplicas > 0, nil
 }
