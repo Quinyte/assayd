@@ -782,6 +782,10 @@ func TestUpgrade080Assertions(t *testing.T) {
 		{"after: the tool does not answer", "assert_080_after_upgrade", "True", "401", "the tool after upgrade: expected served", true, "TOOL_BODY=404"},
 		{"after: the Agent's Pod was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "POD_UID=other"},
 		{"after: the Agent's Deployment was written", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3"},
+		{"after: HEAD wrote the window and nothing else", "assert_080_after_upgrade", "True", "401", "PASS: activeRevisionDigest unchanged after upgrade: baseline-digest", false, "DEPLOY_GENERATION=3 WINDOW=10"},
+		{"after: HEAD wrote the window and then something else", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=4 WINDOW=10"},
+		{"after: HEAD wrote the window and another field in one write", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3 WINDOW=10 REPLICAS=2"},
+		{"after: HEAD wrote another window", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "DEPLOY_GENERATION=3 WINDOW=9"},
 		{"after: no workload to compare", "assert_080_after_upgrade", "True", "401", "the Agent's Deployment or Pods changed after upgrade", true, "PRE_UPGRADE_WORKLOAD="},
 		{"after: the tool policy changed", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_ACTION=Require"},
 		{"after: the tool policy was replaced", "assert_080_after_upgrade", "True", "401", "the Agent's tool policy changed after upgrade", true, "POLICY_UID=other"},
@@ -803,7 +807,7 @@ source "$1"
 export ACTIVE_KUBECONFIG=/fake/kubeconfig
 IMAGE=assayd-operator:upgrade-test
 PRE_UPGRADE_DIGEST=baseline-digest
-PRE_UPGRADE_WORKLOAD='deployment deploy-uid generation 2 pods pod-uid'
+PRE_UPGRADE_WORKLOAD='[["deploy-uid",2,{"replicas":1}],["pod-uid"]]'
 PRE_UPGRADE_TOOL_POLICY='["policy-uid",{"action":"Allow"}]'
 PRE_UPGRADE_PUBLICATION='[{"intentFormat":"v1","materialName":"intent"},"intent-uid",{"intent":"one"}]'
 PRE_UPGRADE_ROUTE_UID=route-uid
@@ -817,7 +821,7 @@ SERVED='Ready/True/apikey/True'
 KEYED_STATUS=200
 KEYED_BODY='{"task":{"status":{"state":"TASK_STATE_COMPLETED"},"metadata":{"agent":"upgrade-test"},"artifacts":[{"parts":[{"text":"echo: probe"}]}]}}'
 OPERATOR_IMAGE=assayd-operator:upgrade-test
-DEPLOY_GENERATION=2 POD_UID=pod-uid POLICY_UID=policy-uid POLICY_ACTION=Allow
+DEPLOY_GENERATION=2 WINDOW=null REPLICAS=1 POD_UID=pod-uid POLICY_UID=policy-uid POLICY_ACTION=Allow
 ROUTE_UID=route-uid INTENT_FORMAT=v1 INTENT=one INTENT_UID=intent-uid
 TOOL_BODY=$'data: echo: upgrade\n200'
 [ -z "$5" ] || eval "$5"
@@ -829,7 +833,7 @@ kubectl() {
     *"get agent upgrade-test"*"status.activeRevisionDigest"*) echo 'baseline-digest' ;;
     *"get agent upgrade-test"*"{.status.activeRevision}"*) echo 'rev-active' ;;
     *"get deploy -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
-      echo '{"items":[{"metadata":{"uid":"deploy-uid","generation":'"$DEPLOY_GENERATION"'}}]}' ;;
+      echo '{"items":[{"metadata":{"uid":"deploy-uid","generation":'"$DEPLOY_GENERATION"'},"spec":{"minReadySeconds":'"$WINDOW"',"replicas":'"$REPLICAS"'}}]}' ;;
     *"get pods -A -l assayd.dev/agent=upgrade-test,assayd.dev/revision=rev-active -o json")
       echo '{"items":[{"metadata":{"uid":"'"$POD_UID"'"}}]}' ;;
     *"get agent upgrade-test"*"status.toolPolicy.routeName"*) echo 'tools-route' ;;
@@ -887,6 +891,9 @@ func TestUpgrade090Unchanged(t *testing.T) {
 		{"a new digest", "get_090_snapshot", `.agents[1].status.activeRevisionDigest = "other"`, changed, true},
 		{"an Agent was replaced", "get_090_snapshot", `.agents[0].metadata.uid = "other"`, changed, true},
 		{"a Deployment was written", "get_090_snapshot", `.deploy[1].metadata.generation = 2`, changed, true},
+		{"HEAD wrote the window and nothing else", "get_090_snapshot", `.deploy[] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10)`, unchanged, false},
+		{"HEAD wrote the window and then something else", "get_090_snapshot", `.deploy[1] |= (.metadata.generation = 3 | .spec.minReadySeconds = 10)`, changed, true},
+		{"HEAD wrote the window and another field in one write", "get_090_snapshot", `.deploy[1] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10 | .spec.replicas = 2)`, changed, true},
 		{"a Deployment was replaced", "get_090_snapshot", `.deploy[0].metadata.uid = "other"`, changed, true},
 		{"a Pod was replaced", "get_090_snapshot", `.pods[1].metadata.uid = "other"`, changed, true},
 		{"a Pod was added", "get_090_snapshot", `.pods += [.pods[0] | .metadata.name = "third"]`, changed, true},
@@ -929,6 +936,72 @@ assert_090_unchanged "after the upgrade" "$before" "$3"
 	}
 	if out, err := run090(t, ".", `assert_090_unchanged "after the upgrade" "" get_090_snapshot`); err == nil {
 		t.Fatalf("an empty baseline was accepted:\n%s", out)
+	}
+}
+
+// The v0.10 snapshot uses the same normalization as the earlier upgrade
+// lanes. Give its three Agent/four revision rows to the stub API and check
+// that an unrelated spec edit cannot hide inside the one window generation.
+func TestUpgrade0100WindowSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		unchanged    bool
+	}{
+		{"window only", `.deploy[] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10)`, true},
+		{"window and replicas in one write", `.deploy[] |= (.metadata.generation = 2 | .spec.minReadySeconds = 10) | .deploy[0].spec.replicas = 2`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := run090(t, tc.change, `
+CLUSTER=$(jq '
+  .agents = [
+    {metadata: {name: "upgrade-serving"}, status: {activeRevision: "a", activeRevisionDigest: "ad", candidateRevision: "b", candidateRevisionDigest: "bd"}},
+    {metadata: {name: "upgrade-toolless"}, status: {activeRevision: "c", activeRevisionDigest: "cd"}},
+    {metadata: {name: "upgrade-waiting"}, status: {candidateRevision: "d", candidateRevisionDigest: "dd"}}
+  ] |
+  .deploy += [.deploy[] | .metadata.name += "-extra" | .metadata.uid += "-extra"] |
+  .pods += [.pods[] | .metadata.name += "-extra" | .metadata.uid += "-extra"]
+' <<< "$CLUSTER")
+before=$(CHANGE=. get_0100_revisions)
+after=$(get_0100_revisions)
+if [ "$before" = "$after" ]; then echo unchanged; else echo changed; fi
+`)
+			want := "changed"
+			if tc.unchanged {
+				want = "unchanged"
+			}
+			if err != nil || strings.TrimSpace(out) != want {
+				t.Fatalf("want %s, got %v: %s", want, err, out)
+			}
+		})
+	}
+}
+
+// Design 02 A94: an upgrade gives every revision's Deployment the window. The
+// first filter is the cluster of the published release, the second is HEAD's.
+func TestUpgradeWindowWritten(t *testing.T) {
+	const all = `.deploy[].spec.minReadySeconds = 10`
+	const nothingShown, notWritten = "so the upgrade shows nothing", "HEAD did not write the 10-second window onto each of the 2 Deployments"
+	for _, tt := range []struct{ name, before, after, want string }{
+		{"onto each", ".", all, "PASS: HEAD wrote the 10-second window onto each of the 2 Deployments"},
+		{"onto none", ".", ".", notWritten},
+		{"onto one of two", ".", `.deploy[0].spec.minReadySeconds = 10`, notWritten},
+		{"another length", ".", `.deploy[].spec.minReadySeconds = 9`, notWritten},
+		{"one had it before", `.deploy[0].spec.minReadySeconds = 10`, all, nothingShown},
+		{"no Deployment before", `.deploy = []`, all, "no reading"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := run090(t, tt.after, `
+UPGRADE_TEST="TEST 7"
+windowed=$(CHANGE="$3" get_windowed_deployments) || { echo "no reading"; exit 1; }
+assert_window_written "$windowed" 2>&1
+`, tt.before)
+			if (err != nil) == strings.HasPrefix(tt.want, "PASS") || !strings.Contains(out, tt.want) {
+				t.Fatalf("want %q; got %v\n%s", tt.want, err, out)
+			}
+		})
+	}
+	if out, err := run090(t, all, `UPGRADE_TEST="TEST 7"; assert_window_written "" 2>&1`); err == nil {
+		t.Fatalf("an empty reading before the upgrade was accepted:\n%s", out)
 	}
 }
 
@@ -1235,7 +1308,8 @@ func TestRollbackUpgrade(t *testing.T) {
 		{"the pinned Agent is not Ready", fmt.Sprintf(pinned, `.status.conditions[0].status = "False"`), ".", kept},
 		{"HEAD never reconciles the pinned Agent", fmt.Sprintf(pinned, `.status.observedGeneration = 3`), ".", kept},
 		{"the pinned Pods are replaced", ".", `if .items[0].metadata.uid == "pods-d-first" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: upgrade-pinned's pinned Deployment or its Pods changed"},
-		{"the pinned Deployment is written", ".", `if .items[0].metadata.uid == "deploy-d-first" then .items[0].metadata.generation = 2 else . end`, "TEST 8 FAIL: upgrade-pinned's pinned Deployment or its Pods changed"},
+		{"the pinned Deployment is written", ".", `if .items[0].metadata.uid == "deploy-d-first" then .items[0].metadata.generation = 3 else . end`, "TEST 8 FAIL: upgrade-pinned's pinned Deployment or its Pods changed"},
+		{"HEAD gives no Deployment the window", ".", `del(.items[0].spec.minReadySeconds)`, "TEST 8 FAIL: HEAD did not write the 10-second window onto each of the 1 Deployments"},
 		{"the pin whose Secret changed is refused", fmt.Sprintf(rotated, `if .spec.pin == .status.activeRevisionDigest then .status.conditions[1] = {type: "Degraded", status: "True", reason: "PinnedSecretChanged"} else . end`), ".", secretKept},
 		{"the pin whose Secret changed is dropped", fmt.Sprintf(rotated, `.status.activeRevisionDigest = "d-second-after"`), ".", secretKept},
 		{"the Pods of the pin whose Secret changed are replaced", ".", `if .items[0].metadata.uid == "pods-d-first-before" then .items[0].metadata.uid = "other" else . end`, "TEST 8 FAIL: upgrade-rotated's pinned Deployment or its Pods changed"},
@@ -1316,8 +1390,9 @@ read_agent() {
 }
 workload() {
   local filter=.
-  if [ -e "$HEAD_RUNS" ]; then filter="$WORKLOAD"; fi
-  jq -n --arg uid "$1-${2##*revision=}" "{items: [{metadata: {uid: \$uid, generation: 1}}]} | $filter"
+  # HEAD's one write to a Deployment is the window.
+  if [ -e "$HEAD_RUNS" ]; then filter=".items[0].metadata.generation = 2 | .items[0].spec.minReadySeconds = 10 | ($WORKLOAD)"; fi
+  jq -n --arg uid "$1-${2##*revision=}" "{items: [{metadata: {uid: \$uid, generation: 1}, spec: {}}]} | $filter"
 }
 kubectl() {
   local args="$*" body name
@@ -1340,6 +1415,7 @@ kubectl() {
     "get agent "*" -o json") read_agent "$(cut -d' ' -f3 <<< "$args")" ;;
     "get agent "*"-o jsonpath={.status.activeRevision}") read_agent "$(cut -d' ' -f3 <<< "$args")" | jq -r .status.activeRevision ;;
     "get agent "*"-o jsonpath={.status.conditions"*"Degraded"*"].message}") read_agent "$(cut -d' ' -f3 <<< "$args")" | jq -r '.status.conditions[] | select(.type == "Degraded") | .message' ;;
+    "-n assayd-run-default get deploy -o json") workload deploy revision=any ;;
     "get deploy -A -l "*) workload deploy "${args% -o json}" ;;
     "get pods -A -l "*) workload pods "${args% -o json}" ;;
     *) echo "unexpected kubectl call: $args" >&2; return 2 ;;

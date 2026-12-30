@@ -33,8 +33,8 @@ import (
 //	                                            with no pin set, the
 //	                                            supersession
 //	the candidate is available                  workloadAvailableIn,        workloadAvailableIn
-//	                                            before the gate (not-ready
-//	                                            branches: EvalPaused)
+//	                                            before the gate (not-ready       with a settled count from
+//	                                            branches: EvalPaused)            the API server (A94)
 //	no I1 hold stands                           i1Hold, before the gate     i1Hold
 //	                                            (EvalHeldForAuth)
 //	a card is recorded for the candidate        hasCardFor (decideGate's    hasCardFor
@@ -221,8 +221,15 @@ func i1Hold(gw GatewayConfig, status *assaydv1alpha1.AgentStatus, d authDesire, 
 // it also answers "available workload of WHICH revision?": a same-named object
 // created by anyone with deployments/create is Available too, and the digest
 // stamp and the Agent's UID label are the operator's own marks.
+//
+// A94: the eval controller requires a count from the current Deployment
+// generation. The Agent reconciler separately checks a fresh settled count
+// before promotion, not when a revision already serves. The evaluator has no
+// current-pass refusal evidence: a settled count can be about a windowless
+// Deployment if the Agent reconciler's window-only write was refused. It
+// cannot distinguish that case from other causes of a missing window.
 func workloadAvailableIn(ctx context.Context, reader client.Reader, agent *assaydv1alpha1.Agent,
-	runNS, rev, digest string) (bool, error) {
+	runNS, rev, digest string, requireSettled bool) (bool, error) {
 	var d appsv1.Deployment
 	key := types.NamespacedName{Namespace: runNS, Name: WorkloadName(agent.Name, rev)}
 	if err := reader.Get(ctx, key, &d); err != nil {
@@ -234,5 +241,5 @@ func workloadAvailableIn(ctx context.Context, reader client.Reader, agent *assay
 	if d.Annotations[RevisionDigestAnnotation] != digest || d.Labels[LabelAgentUID] != string(agent.UID) {
 		return false, nil
 	}
-	return d.Status.AvailableReplicas > 0, nil
+	return d.Status.AvailableReplicas > 0 && (!requireSettled || d.Status.ObservedGeneration >= d.Generation), nil
 }

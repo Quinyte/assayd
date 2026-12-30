@@ -473,7 +473,9 @@ reasons:
       revision material. It is a controller report, not a traffic probe.
     operator: >-
       Sets `Ready=True`, phase `Ready` for rollout or completed promotion and
-      `Held` for a hold. Subsequent active-Service and Gateway checks can withhold
+      `Held` for a hold. While a replica of the active revision is unavailable
+      and its Pod does not start, the message names the image and the cause
+      (design 02 A94), and the status stays `True`. Subsequent active-Service and Gateway checks can withhold
       Ready; Gateway convergence uses `status.activeRevision`.
     traffic: not-withdrawn
 
@@ -571,7 +573,10 @@ reasons:
       revision is verified available and holding traffic.
     operator: >-
       Records the candidate, sets `Progressing=True`, keeps `Ready=True` with
-      reason `Available` and phase `Ready`, and does not promote.
+      reason `Available` and phase `Ready`, and does not promote. A workload
+      counts as available after about 10 seconds of running. While a Pod of the
+      revision does not start, the `Progressing` message names the image and the
+      cause, where the cause is one design 02 A94 lists.
     traffic: not-withdrawn
 
   - reason: CardDrifted
@@ -2339,7 +2344,10 @@ reasons:
       also down.
     operator: >-
       Records the candidate, sets `Ready=False` and phase `Pending`. No error is
-      returned and no requeue is set on this line.
+      returned and no requeue is set on this line. The message names the image
+      and the cause while a Pod of the revision does not start, where the cause
+      is one design 02 A94 lists: an image that cannot be pulled, a container
+      that cannot be created, or one that has stopped more than once.
     traffic: not-withdrawn
     note: >-
       Not withdrawn where an earlier revision is active. Where nothing ever
@@ -2382,7 +2390,8 @@ reasons:
       Sets `Degraded=True` and `Ready=False`, clears the candidate and sets phase
       `Degraded`. `status.activeRevision` is deliberately KEPT. While a rollback
       pin is refused the candidate is kept too, and the message carries the
-      refusal beside this (design 38).
+      refusal beside this (design 38). While a Pod of the revision does not
+      start, the message also names the image and the cause (design 02 A94).
     traffic: not-withdrawn
     note: >-
       Because the active revision is kept, the route goes on naming a Service

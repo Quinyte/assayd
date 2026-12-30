@@ -4,16 +4,21 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -229,5 +234,36 @@ func TestRegisterEvalControllerUsesUncachedReader(t *testing.T) {
 	if !usesAPIReader {
 		t.Error("NewEvalReconciler's reader argument is not mgr.GetAPIReader(); " +
 			"the eval controller must read the Agent uncached before every write (design 16 §1.1 step 10)")
+	}
+}
+
+// Design 02 A94: the binary's own Pod informer carries the selector and the
+// stripping. RBAC gives the operator every Pod in the cluster, so an option
+// lost here would put all of them, environment values included, in its memory.
+func TestTheManagerCachesOnlyRevisionPodsAndStripsThem(t *testing.T) {
+	var pods cache.ByObject
+	found := 0
+	for obj, by := range managerOptions(":8080", ":8081", true).Cache.ByObject {
+		if _, ok := obj.(*corev1.Pod); ok {
+			pods, found = by, found+1
+		}
+	}
+	if found != 1 {
+		t.Fatalf("the manager options configure the Pod cache %d times, want once", found)
+	}
+	if pods.Label == nil || pods.Label.Matches(labels.Set{"app": "someone-elses"}) ||
+		!pods.Label.Matches(labels.Set{controller.LabelAgentUID: "a-uid"}) {
+		t.Errorf("the Pod cache selects %v, want only Pods with %s", pods.Label, controller.LabelAgentUID)
+	}
+	if pods.Transform == nil {
+		t.Fatal("the Pod cache keeps whole Pods, with their environment and raw error texts")
+	}
+	got, err := pods.Transform(&corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "agent",
+		Env: []corev1.EnvVar{{Name: "TOKEN", Value: "a-token"}}}}}, Status: corev1.PodStatus{Message: "a raw error"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept := fmt.Sprintf("%+v", got); strings.Contains(kept, "a-token") || strings.Contains(kept, "a raw error") {
+		t.Errorf("the Pod cache keeps an environment value or an error text: %s", kept)
 	}
 }

@@ -13,15 +13,18 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -737,6 +740,130 @@ func TestAnUnavailableCandidatePausesTheRun(t *testing.T) {
 	if g.stub.sent(g.name, g.rev, "two") != 1 || g.stub.sent(g.name, g.rev, "one") != 1 {
 		t.Errorf("after the pause the run sent one=%d two=%d; want the second case, and the first not again",
 			g.stub.sent(g.name, g.rev, "one"), g.stub.sent(g.name, g.rev, "two"))
+	}
+}
+
+// A94: a candidate can already have a recorded card, and even a run in
+// progress, before the Deployment's availability count catches up to the
+// readiness window write. Neither run-start nor resume may use that old count.
+func TestTheEvalWaitsForACountAboutTheWindow(t *testing.T) {
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume=%t", resume), func(t *testing.T) {
+			g := newEvalRig(t, fmt.Sprintf("evalwindow%t", resume), echo("a", "one"), echo("b", "two"))
+			sent := 0
+			if resume {
+				g.evalPass(t)
+				sent = 1
+			}
+			// Reproduce the pre-upgrade window, count a ready instant, and
+			// have the Agent pass install the window without a new count.
+			dropWindow(t, g.a, g.rev)
+			setReplicas(t, g.a, g.rev, 1, 0)
+			g.agentPass(t)
+			d := deploymentOf(t, g.a, g.rev)
+			if d.Spec.MinReadySeconds != windowSeconds || d.Status.ObservedGeneration >= d.Generation ||
+				d.Status.AvailableReplicas != 1 {
+				t.Fatalf("setup: want the new window and the old available count: %+v", d)
+			}
+			before := g.eval(t)
+			res := g.evalPass(t)
+			if got := g.stub.sentTo(g.name, g.rev); got != sent {
+				t.Fatalf("eval sent on a count from before the readiness window: got %d sends, want %d", got, sent)
+			}
+			if !reflect.DeepEqual(g.eval(t), before) {
+				t.Error("the stale count changed the run or claimed a case")
+			}
+			if res.RequeueAfter != controller.CardDriftInterval {
+				t.Errorf("paused eval requeued after %v, want CardDriftInterval", res.RequeueAfter)
+			}
+			setReplicas(t, g.a, g.rev, 1, 0)
+			g.evalPass(t)
+			if got := g.stub.sentTo(g.name, g.rev); got != sent+1 {
+				t.Errorf("eval did not resume on a current count: got %d sends, want %d", got, sent+1)
+			}
+			if resume && g.stub.sent(g.name, g.rev, "one") != 1 {
+				t.Error("resuming the run repeated its first case")
+			}
+		})
+	}
+}
+
+// A ready cached Deployment is not authority for a different live object
+// or for an older count; the evaluator must read availability and identity
+// from the same live object.
+func TestEvalAvailabilityUsesTheLiveDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		answer       func(*appsv1.Deployment) error
+		sends, fails bool
+	}{
+		{name: "same", sends: true, answer: func(*appsv1.Deployment) error { return nil }},
+		{name: "old-generation", answer: func(d *appsv1.Deployment) error { d.Generation++; return nil }},
+		{name: "wrong-uid", answer: func(d *appsv1.Deployment) error {
+			d.Labels[controller.LabelAgentUID] = "another-agent"
+			return nil
+		}},
+		{name: "wrong-digest", answer: func(d *appsv1.Deployment) error {
+			d.Annotations[controller.RevisionDigestAnnotation] = strings.Repeat("e", 64)
+			return nil
+		}},
+		{name: "none-available", answer: func(d *appsv1.Deployment) error { d.Status.AvailableReplicas = 0; return nil }},
+		{name: "gone", answer: func(d *appsv1.Deployment) error {
+			return apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, d.Name)
+		}},
+		{name: "unreadable", fails: true, answer: func(*appsv1.Deployment) error {
+			return apierrors.NewServiceUnavailable("the API server is restarting")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newEvalRig(t, "eval-live-"+tc.name, echo("a", "one"))
+			live := &liveDeployment{Client: k8s, at: client.ObjectKeyFromObject(deploymentOf(t, g.a, g.rev)), answer: tc.answer}
+			g.e = a20EvalReader(t, g.stub, controller.GatewayConfig{}, live)
+			before := g.eval(t)
+			res, err := g.e.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g.a)})
+			if (err != nil) != tc.fails {
+				t.Fatalf("pass ended with %v, want error=%t", err, tc.fails)
+			}
+			if !live.asked {
+				t.Error("eval did not read the live Deployment")
+			}
+			want := 0
+			if tc.sends {
+				want = 1
+			} else {
+				if !reflect.DeepEqual(g.eval(t), before) {
+					t.Error("unavailable live Deployment changed the run or claimed a case")
+				}
+				if !tc.fails && res.RequeueAfter != controller.CardDriftInterval {
+					t.Errorf("paused eval requeued after %v, want CardDriftInterval", res.RequeueAfter)
+				}
+			}
+			if got := g.stub.sentTo(g.name, g.rev); got != want {
+				t.Errorf("eval sent %d cases, want %d", got, want)
+			}
+		})
+	}
+}
+
+// A94 logs an actual window-only API refusal and lets the revision count as
+// available without the window. The independent evaluator has no durable
+// refusal record, so it requires identity/current count, not the field itself.
+func TestEvalCanRunAfterAWindowWriteIsRefused(t *testing.T) {
+	g := newEvalRig(t, "eval-window-refused", echo("a", "one"))
+	d := dropWindow(t, g.a, g.rev)
+	setReplicas(t, g.a, g.rev, 1, 0)
+	refusing := &refuseDeploymentUpdate{Client: k8s, at: client.ObjectKeyFromObject(d)}
+	g.r.Client = refusing
+	g.agentPass(t)
+	if !refusing.refused {
+		t.Fatal("setup: the window update was never refused")
+	}
+	g.both(t, 1)
+	if got := g.stub.sentTo(g.name, g.rev); got != 1 {
+		t.Errorf("settled windowless revision after genuine refusal received %d cases, want 1", got)
+	}
+	if got := liveAgent(t, g.a).Status.ActiveRevisionDigest; got != g.dgst {
+		t.Errorf("candidate did not promote on its passed verdict after an allowed refusal: active=%s want %s", got, g.dgst)
 	}
 }
 

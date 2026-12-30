@@ -199,6 +199,32 @@ func TestTheOperatorMayWriteItsPolicyAndNotPatchOne(t *testing.T) {
 	}
 }
 
+// Design 02 A94: the operator reads Pods to say why they do not start, and
+// changes none. The grant covers the whole cluster, so its verbs are the only
+// bound that RBAC enforces: no `get`, no write, and no subresource, since
+// `pods/log` and `pods/exec` reach what an agent handles. Every role the chart
+// renders is read, whoever it binds, with and without the gateway.
+func TestTheOperatorMayListAndWatchPodsAndNothingElse(t *testing.T) {
+	for _, args := range [][]string{nil, {"--set", "gateway.enabled=true", "--set", "gateway.servingUrl=http://gw.example:8080"}} {
+		docs := render(t, args...)
+		granted := map[string][]string{}
+		for _, role := range append(kindsOf(docs, "ClusterRole"), kindsOf(docs, "Role")...) {
+			for _, r := range toList(role["rules"]) {
+				rule, _ := r.(map[string]any)
+				for _, res := range toStrings(rule["resources"]) {
+					if res == "*" || res == "pods" || strings.HasPrefix(res, "pods/") || strings.HasPrefix(res, "*/") {
+						granted[res] = append(granted[res], toStrings(rule["verbs"])...)
+					}
+				}
+			}
+		}
+		sort.Strings(granted["pods"])
+		if want := map[string][]string{"pods": {"list", "watch"}}; !reflect.DeepEqual(granted, want) {
+			t.Errorf("with %v the chart grants %v on Pods, want exactly %v", args, granted, want)
+		}
+	}
+}
+
 func TestTheNackReadIsARoleInTheGatewaysNamespace(t *testing.T) {
 	const role = "assayd-agent-operator-gateway-events"
 	if r := byName(render(t), "Role")[role]; r != nil {

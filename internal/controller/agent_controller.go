@@ -406,6 +406,10 @@ func (r *AgentReconciler) installIdentity(ctx context.Context) (string, error) {
 // cluster, green in envtest, which runs as admin (design 07 A5.7).
 // +kubebuilder:rbac:groups="",resources=configmaps;secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// Why a revision's Pods do not start (A94). list and watch are all the informer
+// needs. RBAC cannot select by label, so this covers every Pod in the cluster;
+// PodCache is what narrows it.
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // A42/A60: the operator creates, labels and — when the last Agent of a source
 // namespace goes — deletes run namespaces. RBAC cannot bound a dynamic name, so
@@ -489,6 +493,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	seedCandidateMaterialHold(&agent, conds)
 	// Design 38: likewise a stored Progressing that names a refused pin.
 	seedRefusedPinProgressing(&agent, conds)
+	// A94: and a sentence saying why Pods do not start, which the rollout step
+	// writes again while it is true.
+	seedStartCause(&agent, conds)
 
 	// Withdraw using the recorded publication before trying to resolve the
 	// next revision's material. That revision may never become materializable.
@@ -621,7 +628,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	// what it has no record of — rebuilding R1's pod template needs R1's spec,
 	// and status.revisions[] is not on the CRD. Correcting it from the current
 	// spec is exactly the defect above.
-	res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material)
+	windowRefused := make(windowRefusals)
+	res, stop, err = r.phaseWorkload(ctx, &agent, status, conds, runNS, pin, desired, desiredDigest, material, windowRefused)
 	if stop {
 		return res, err
 	}
@@ -635,6 +643,18 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (resu
 	ready, err := r.workloadAvailable(ctx, &agent, runNS, desired, desiredDigest)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if ready && status.ActiveRevisionDigest != desiredDigest {
+		// A count from before the last write to the Deployment does not
+		// promote: ensureMinReady may just have set the window (A94).
+		if ready, err = r.workloadSettled(ctx, &agent, runNS, desired, desiredDigest, windowRefused); err != nil {
+			return ctrl.Result{}, err
+		}
+		if !ready {
+			// The live read and cached availability disagree. An admission
+			// mutation may have erased the window without any watch event.
+			intentRecheck = earliest(intentRecheck, 5*time.Second)
+		}
 	}
 
 	// What the current spec's -auth compiles to (design 03 §3.3.1). It decides
@@ -956,7 +976,8 @@ func (r *AgentReconciler) candidateMaterialHold(ctx context.Context, agent *assa
 		fmt.Sprintf("revision %s material is unavailable; revision %s remains selected",
 			desired, status.ActiveRevision))
 	conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-		fmt.Sprintf("active revision %s remains selected and has available replicas", status.ActiveRevision))
+		fmt.Sprintf("active revision %s remains selected and has available replicas", status.ActiveRevision)+
+			r.partCause(ctx, agent, runNS, status.ActiveRevision))
 
 	r.foldActiveServiceUnavailable(ctx, agent, runNS, status, conds, desired)
 	// Don't carry old gateway reports: the normal -auth phase re-derives them.
@@ -992,14 +1013,19 @@ func (r *AgentReconciler) foldActiveServiceUnavailable(ctx context.Context,
 // phaseWorkload ensures the Deployment for the revision exists.
 func (r *AgentReconciler) phaseWorkload(ctx context.Context, agent *assaydv1alpha1.Agent,
 	status *assaydv1alpha1.AgentStatus, conds *conditionSet, runNS string,
-	pin *releasePin, desired, desiredDigest string, material map[revision.SourceRef]string,
+	pin *releasePin, desired, desiredDigest string, material map[revision.SourceRef]string, windowRefused windowRefusals,
 ) (_ ctrl.Result, stop bool, _ error) {
+	// Before the pin's return: a pinned Deployment is otherwise left alone, and
+	// a rollback is held to the window as well (A94).
+	if err := r.ensureMinReady(ctx, agent, runNS, windowRefused); err != nil {
+		return ctrl.Result{}, true, err
+	}
 	if pin != nil {
 		return ctrl.Result{}, false, nil
 	}
 	err := r.ensureToolCallerAccount(ctx, agent, runNS)
 	if err == nil {
-		err = r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material)
+		err = r.ensureWorkload(ctx, agent, runNS, desired, desiredDigest, status, material, windowRefused)
 	}
 	if err != nil {
 		if foreign := (*foreignServiceAccountError)(nil); errors.As(err, &foreign) {
@@ -1337,17 +1363,19 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 		status.CandidateRevision, status.CandidateRevisionDigest = desired, desiredDigest
 		status.Phase = assaydv1alpha1.PhaseReady
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-			fmt.Sprintf("revision %s is serving", status.ActiveRevision))
+			r.servingMessage(ctx, agent, runNS, status.ActiveRevision))
 		// The guard on this case now CHECKS that. `ready` is computed for the
 		// DESIRED revision only, so this branch used to report "revision X is
 		// serving" from the mere presence of a name in status — true of an agent
 		// whose active workload had been deleted, which then read as a healthy
 		// rollout instead of an outage.
 		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionTrue, "CandidateNotAvailable",
-			fmt.Sprintf("revision %s is rolling out; %s continues to serve", desired, status.ActiveRevision))
+			fmt.Sprintf("revision %s is rolling out; %s continues to serve", desired, status.ActiveRevision)+
+				r.startCause(ctx, agent, runNS, desired))
 		gate.report(conds)
 
 	case !ready:
+		why := r.startCause(ctx, agent, runNS, desired)
 		// Either nothing has ever served, or — the case the guard above exists for
 		// — the ACTIVE revision itself has no available replicas. `ready` is
 		// computed for the DESIRED revision, so without the active != desired test
@@ -1375,14 +1403,14 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 			// CLEARS it — and an alert keyed on the condition would miss the worst
 			// case in this machine.
 			conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, "WorkloadUnavailable",
-				fmt.Sprintf("revision %s is the active revision but has no available replicas", desired))
+				fmt.Sprintf("revision %s is the active revision but has no available replicas", desired)+why)
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadUnavailable",
-				fmt.Sprintf("revision %s is the active revision but has no available replicas", desired))
+				fmt.Sprintf("revision %s is the active revision but has no available replicas", desired)+why)
 			return
 		}
 		status.Phase = assaydv1alpha1.PhasePending
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, "WorkloadNotAvailable",
-			fmt.Sprintf("revision %s has no available replicas yet", desired))
+			fmt.Sprintf("revision %s has no available replicas yet", desired)+why)
 		gate.report(conds)
 
 	case authHold != "" && status.ActiveRevision != "" && status.ActiveRevisionDigest != desiredDigest:
@@ -1396,7 +1424,7 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionTrue, "AuthInputUncompilable",
 			fmt.Sprintf("revision %s is available and held at zero traffic: %s", desired, authHold))
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-			fmt.Sprintf("revision %s is serving", status.ActiveRevision))
+			r.servingMessage(ctx, agent, runNS, status.ActiveRevision))
 		// The I1 hold comes before the gate, so a gated candidate under it is
 		// held here and no case is sent while it stands (design 16 §1.1).
 		if gating == gateEnforced {
@@ -1432,7 +1460,7 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 		gate.report(conds)
 		if status.ActiveRevision != "" {
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-				fmt.Sprintf("revision %s is serving", status.ActiveRevision))
+				r.servingMessage(ctx, agent, runNS, status.ActiveRevision))
 		} else if gate.reason != "" {
 			conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, gate.readyReason,
 				fmt.Sprintf("no earlier revision is serving, and %s", gate.message))
@@ -1461,7 +1489,7 @@ func (r *AgentReconciler) phaseRollout(ctx context.Context, logger logr.Logger, 
 		conds.set(assaydv1alpha1.CondProgressing, metav1.ConditionFalse, "RolloutComplete",
 			fmt.Sprintf("revision %s is the active revision", desired))
 		conds.set(assaydv1alpha1.CondReady, metav1.ConditionTrue, "Available",
-			fmt.Sprintf("revision %s is serving", desired))
+			r.servingMessage(ctx, agent, runNS, desired))
 		switch {
 		case gating == gateEnforced:
 			assessPromotedGate(conds, status.Eval, desired, desiredDigest, specPinDigest(agent),
@@ -1714,10 +1742,19 @@ func withholdReady(status *assaydv1alpha1.AgentStatus, conds *conditionSet, gw g
 	if w == nil {
 		return
 	}
-	if ready, ok := conds.get(assaydv1alpha1.CondReady); ok && ready.Status != metav1.ConditionTrue {
-		return
+	message := w.message
+	if ready, ok := conds.get(assaydv1alpha1.CondReady); ok {
+		if ready.Status != metav1.ConditionTrue {
+			return
+		}
+		// A94: the gateway's failure still leads, with its reason and
+		// message intact. Keep a serving revision's freshly computed Pod
+		// cause alongside it rather than losing that independent diagnosis.
+		if _, cause, found := strings.Cut(ready.Message, startCauseSep); found {
+			message += startCauseSep + cause
+		}
 	}
-	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, w.reason, w.message)
+	conds.set(assaydv1alpha1.CondReady, metav1.ConditionFalse, w.reason, message)
 	if gw.served {
 		conds.set(assaydv1alpha1.CondDegraded, metav1.ConditionTrue, w.reason, w.message)
 		status.Phase = assaydv1alpha1.PhaseDegraded
@@ -2273,7 +2310,7 @@ func (r *AgentReconciler) reportUnresolvedSources(ctx context.Context, agent *as
 }
 
 func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string,
-	status *assaydv1alpha1.AgentStatus, material map[revision.SourceRef]string) error {
+	status *assaydv1alpha1.AgentStatus, material map[revision.SourceRef]string, windowRefused windowRefusals) error {
 	desired := r.deploymentFor(agent, runNS, rev, material)
 	if desired.Annotations == nil {
 		desired.Annotations = map[string]string{}
@@ -2387,10 +2424,23 @@ func (r *AgentReconciler) ensureWorkload(ctx context.Context, agent *assaydv1alp
 		}
 		existing.Annotations[RevisionDigestAnnotation] = digest
 		existing.Spec.Replicas = desired.Spec.Replicas
+		// ensureMinReady finds a Deployment by its labels, and this one was
+		// found by its name, so its labels may be gone.
+		existing.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
 		existing.Spec.Template = desired.Spec.Template
+		// This write supersedes any earlier window-only refusal of this object.
+		delete(windowRefused, existing.UID)
 		if err := r.Update(ctx, &existing); err != nil {
 			return &workloadWriteError{kind: "Deployment", verb: "converge", name: existing.Name, cause: err}
 		}
+		return nil
+	}
+	// A name-resolved Deployment that passed the provenance checks above
+	// may be absent from the label-selected window sweep. Do not require
+	// template or stamp drift to write its window. The window-only refusal
+	// rule is the same as for a Deployment found by the sweep.
+	if existing.Labels[LabelAgent] != agent.Name || !isRevisionWorkload(agent, &existing) {
+		return r.ensureDeploymentMinReady(ctx, &existing, windowRefused)
 	}
 	return nil
 }
@@ -2494,8 +2544,9 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 			Labels:    labels,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
-			Selector: &metav1.LabelSelector{MatchLabels: selector},
+			Replicas:        &replicas,
+			MinReadySeconds: minReadySeconds,
+			Selector:        &metav1.LabelSelector{MatchLabels: selector},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
@@ -2520,7 +2571,7 @@ func (r *AgentReconciler) deploymentFor(agent *assaydv1alpha1.Agent, runNS, rev 
 					DNSPolicy:                     corev1.DNSClusterFirst,
 					SchedulerName:                 corev1.DefaultSchedulerName,
 					Containers: []corev1.Container{{
-						Name:      "agent",
+						Name:      agentContainer,
 						Image:     rt.Image,
 						Resources: rt.Resources,
 						Env:       withInjectedEnv(rewriteEnv(rt.Env, material), injected),
@@ -2607,7 +2658,7 @@ func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEn
 // replica, through the manager's client. It is the shared send predicate
 // workloadAvailableIn (sendpredicates.go), which the eval controller calls too.
 func (r *AgentReconciler) workloadAvailable(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string) (bool, error) {
-	return workloadAvailableIn(ctx, r.Client, agent, runNS, rev, digest)
+	return workloadAvailableIn(ctx, r.Client, agent, runNS, rev, digest, false)
 }
 
 // assessGates sets the gate reasons that can be decided before the card fetch,
@@ -3264,6 +3315,8 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	agents := ctrl.NewControllerManagedBy(mgr).
 		For(&assaydv1alpha1.Agent{}).
 		Watches(&appsv1.Deployment{}, byAgentLabels).
+		// Read only, and only on a changed cause (A94, PodCache).
+		Watches(&corev1.Pod{}, byAgentLabels, builder.WithPredicates(podFaultChanged())).
 		Watches(&corev1.ResourceQuota{}, byNamespace).
 		Watches(&corev1.LimitRange{}, byNamespace)
 	// Routes are watched only where they exist. Registering the watch

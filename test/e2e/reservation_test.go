@@ -233,12 +233,15 @@ func TestPoliciesInRunNamespacesAreReservedToTheOperator(t *testing.T) {
 	t.Cleanup(func() { _ = operatorClient(t).Delete(context.Background(), policy()) })
 }
 
+// operatorMay asks the cluster's authorizer whether the operator may do verb.
+// resource names a subresource as kubectl does, like pods/exec.
 func operatorMay(t *testing.T, ctx context.Context, group, resource, verb, ns string) (bool, string) {
 	t.Helper()
+	resource, subresource, _ := strings.Cut(resource, "/")
 	sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 		User: operatorUser,
 		ResourceAttributes: &authorizationv1.ResourceAttributes{
-			Group: group, Resource: resource, Verb: verb, Namespace: ns}}}
+			Group: group, Resource: resource, Subresource: subresource, Verb: verb, Namespace: ns}}}
 	if err := k8s.Create(ctx, sar); err != nil {
 		t.Fatalf("SubjectAccessReview: %v", err)
 	}

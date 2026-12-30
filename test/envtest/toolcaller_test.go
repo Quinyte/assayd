@@ -322,6 +322,9 @@ func TestOptingInWithoutKeysWithdrawsTheUncheckedRoute(t *testing.T) {
 	r.ToolCallerKeys = fixedCallerKeys{}
 	unchecked := liveAgent(t, a).Status.ActiveRevisionDigest
 	reconcileOnce(t, r, a)
+	// The gateway's address is new in the Pod template, and the rollback below
+	// needs a count from after that write (design 02 A94).
+	markAvailable(t, a.Namespace, workloadOf(t, a).Name, 1)
 	if !toolsForward(t, a) {
 		t.Fatal("missing keys withdrew the route of an Agent that did not opt in")
 	}

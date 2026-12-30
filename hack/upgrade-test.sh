@@ -690,7 +690,7 @@ mint_080_token() {
 }
 
 # What the upgrade must not touch on an Agent that did not opt in: the active
-# revision's Deployment, down to its generation, and its Pods. With $1, that
+# revision's Deployment, down to its writes, and its Pods. With $1, that
 # revision's.
 get_080_workload() {
   local active="${1:-}" selector deploy pods
@@ -699,9 +699,9 @@ get_080_workload() {
   selector="assayd.dev/agent=${UPGRADE_AGENT},assayd.dev/revision=${active}"
   deploy=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get deploy -A -l "${selector}" -o json) || return 1
   pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get pods -A -l "${selector}" -o json) || return 1
-  jq -enr --argjson d "${deploy}" --argjson p "${pods}" '
+  jq -encS --argjson d "${deploy}" --argjson p "${pods}" "${WRITES_BESIDES_WINDOW}"'
     if ($d.items | length) == 1 and ($p.items | length) > 0 then
-      "deployment \($d.items[0].metadata.uid) generation \($d.items[0].metadata.generation) pods \([$p.items[].metadata.uid] | sort | join(","))"
+      [($d.items[0] | deployment_snapshot), ([$p.items[].metadata.uid] | sort)]
     else empty end'
 }
 
@@ -1097,6 +1097,35 @@ data:
 KEYEOF
 }
 
+# HEAD writes the 10-second window onto each revision's Deployment, once
+# (design 02 A94). That write is expected and restarts no Pod, so a comparison
+# across the upgrade counts the Deployment's other writes only. Also compare
+# the spec without that field: one generation could contain both the window
+# and an unrelated spec change.
+# shellcheck disable=SC2016 # a jq program, not a shell expansion
+WRITES_BESIDES_WINDOW='
+  def writes: .metadata.generation - (if .spec.minReadySeconds == 10 then 1 else 0 end);
+  def deployment_snapshot: [.metadata.uid, writes, (.spec // {} | del(.minReadySeconds))];'
+
+# How many of the revisions' Deployments have the window, as "with/all". It
+# fails when there is none, so an empty reading is no evidence.
+get_windowed_deployments() {
+  kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get deploy -o json |
+    jq -er '.items | select(length > 0) | "\(map(select(.spec.minReadySeconds == 10)) | length)/\(length)"'
+}
+
+# assert_window_written <reading before the upgrade>: the published release
+# gave no Deployment the window, and HEAD gives it to every one, the retained
+# revisions' too.
+assert_window_written() {
+  local all="${1#0/}"
+  [ -n "${all}" ] && [ "${all}" != "$1" ] \
+    || die "${UPGRADE_TEST} FAIL: before the upgrade, '$1' of the revisions' Deployments had the 10-second window, so the upgrade shows nothing"
+  wait_for_value "${all}/${all}" 180 get_windowed_deployments \
+    || die "${UPGRADE_TEST} FAIL: HEAD did not write the 10-second window onto each of the ${all} Deployments"
+  log "    PASS: HEAD wrote the 10-second window onto each of the ${all} Deployments"
+}
+
 upgrade_to_head() {
   log "  upgrading to HEAD chart with the same local and gateway values"
   helm --kubeconfig "${ACTIVE_KUBECONFIG}" upgrade assayd charts/assayd \
@@ -1122,7 +1151,7 @@ assert_upgrade_values_unchanged() {
 }
 
 run_080_upgrade() {
-  local apply_step="$1" API_KEY SERVING_URL TOOLS_URL TOOL_HOST
+  local apply_step="$1" API_KEY SERVING_URL TOOLS_URL TOOL_HOST windowed
   local PRE_UPGRADE_DIGEST="" PRE_UPGRADE_WORKLOAD="" PRE_UPGRADE_TOOL_POLICY="" PRE_UPGRADE_PUBLICATION="" PRE_UPGRADE_ROUTE_UID="" crd_versions crd_total
   local -a VALUES_ARGS
   log "  upgrade ${apply_step} CRD apply on ${CLUSTER_4}"
@@ -1215,7 +1244,9 @@ OVERRIDEEOF
     log "  leaving v0.8.0 CRDs installed (no CRD apply)"
   fi
 
+  windowed=$(get_windowed_deployments) || die "${UPGRADE_TEST} FAIL: could not read the revisions' Deployments before the upgrade"
   upgrade_to_head
+  assert_window_written "${windowed}"
 
   if [ "${apply_step}" = without ]; then
     [ "$(get_080_crd_versions)" = "${crd_versions}" ] \
@@ -1259,10 +1290,10 @@ get_090_snapshot() {
   pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get pods -o json) || return 1
   routes=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get httproute -A -o json) || return 1
   policies=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s get agentgatewaypolicy -A -o json) || return 1
-  jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" --argjson r "${routes}" --argjson g "${policies}" '
+  jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" --argjson r "${routes}" --argjson g "${policies}" "${WRITES_BESIDES_WINDOW}"'
     def id: "\(.metadata.namespace)/\(.metadata.name)";
     {agents: ($a.items | map({key: id, value: [.metadata.uid, .status.activeRevision, .status.activeRevisionDigest]}) | from_entries),
-     deployments: ($d.items | map({key: id, value: [.metadata.uid, .metadata.generation]}) | from_entries),
+     deployments: ($d.items | map({key: id, value: deployment_snapshot}) | from_entries),
      pods: ($p.items | map({key: id, value: .metadata.uid}) | from_entries),
      routes: ($r.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries),
      policies: ($g.items | map({key: id, value: {uid: .metadata.uid, generation: .metadata.generation, spec}}) | from_entries)} |
@@ -1618,7 +1649,7 @@ recover_090_tools() {
 # Design 37 D8. Two live Agents of v0.9.0, one that proves itself to its tools,
 # must not notice the upgrade; then they use both new fields.
 run_090_upgrade() {
-  local API_KEY SERVING_URL TOOLS_URL RESPONDER_090_IMAGE before UPGRADE_AGENT
+  local API_KEY SERVING_URL TOOLS_URL RESPONDER_090_IMAGE before UPGRADE_AGENT windowed
   local -a VALUES_ARGS
   install_published_release "${CHART_090_DIR}" "${OPERATOR_090_DIGEST}"
   load_090_responder
@@ -1670,7 +1701,9 @@ AGENTSEOF
 
   log "  applying checkout CRDs server-side"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+  windowed=$(get_windowed_deployments) || die "${UPGRADE_TEST} FAIL: could not read the revisions' Deployments before the upgrade"
   upgrade_to_head
+  assert_window_written "${windowed}"
   assert_upgrade_values_unchanged
   wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 7 FAIL: HEAD operator image not running after upgrade"
   assert_090_serving after
@@ -1795,7 +1828,7 @@ assert_rollback_kept() {
 # has a gateway or a caller here: the e2e suite sends calls through a rollback.
 run_rollback_upgrade() {
   local UPGRADE_AGENT pinned_old unpinned_old unpinned_new rotated_old rotated_new
-  local workload unpinned_workload rotated_workload old new
+  local workload unpinned_workload rotated_workload old new windowed
   local operator_image="ghcr.io/quinyte/assayd-operator@${OPERATOR_090_DIGEST}"
   local -a VALUES_ARGS=(-f "${CHART_090_DIR}/values-local.yaml")
   create_kind_cluster_with_image "${CLUSTER_4}" "${KUBECONFIG_4}" CLUSTER_4_CREATED
@@ -1854,7 +1887,9 @@ SUITEEOF
 
   log "  applying checkout CRDs server-side"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+  windowed=$(get_windowed_deployments) || die "${UPGRADE_TEST} FAIL: could not read the revisions' Deployments before the upgrade"
   upgrade_to_head
+  assert_window_written "${windowed}"
   assert_upgrade_values_unchanged
   wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 8 FAIL: HEAD operator image not running after upgrade"
 
@@ -2032,10 +2067,10 @@ get_0100_revisions() {
   agents=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n default get agents -o json) || return 1
   deploys=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get deploy -o json) || return 1
   pods=$(kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=10s -n assayd-run-default get pods -o json) || return 1
-  jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" '
+  jq -enS --argjson a "${agents}" --argjson d "${deploys}" --argjson p "${pods}" "${WRITES_BESIDES_WINDOW}"'
     {agents: ($a.items | map({key: .metadata.name, value: (.status |
         [.activeRevision, .activeRevisionDigest, .candidateRevision, .candidateRevisionDigest] | map(. // ""))}) | from_entries),
-     deployments: ($d.items | map({key: .metadata.name, value: [.metadata.uid, .metadata.generation]}) | from_entries),
+     deployments: ($d.items | map({key: .metadata.name, value: deployment_snapshot}) | from_entries),
      pods: ($p.items | map({key: .metadata.name, value: .metadata.uid}) | from_entries)} |
     select((.deployments | length) == 4 and (.pods | length) == 4 and
       (.agents["upgrade-serving"] | length == 4 and all(. != "")) and
@@ -2122,7 +2157,7 @@ get_0100_waiting_workload() {
 # next revision's first tool could not have a host. HEAD keeps that it has none.
 run_0100_upgrade() {
   local UPGRADE_AGENT API_KEY SERVING_URL TOOLS_URL RESPONDER_090_IMAGE revisions published
-  local first_digest first_workload next_digest next_workload
+  local first_digest first_workload next_digest next_workload windowed
   local -a VALUES_ARGS
   install_published_release "${CHART_0100_DIR}" "${OPERATOR_0100_DIGEST}"
   load_090_responder
@@ -2168,7 +2203,9 @@ run_0100_upgrade() {
 
   log "  applying checkout CRDs server-side"
   kubectl --kubeconfig "${ACTIVE_KUBECONFIG}" --request-timeout=30s apply --server-side --force-conflicts -f charts/assayd/crds/ >/dev/null
+  windowed=$(get_windowed_deployments) || die "${UPGRADE_TEST} FAIL: could not read the revisions' Deployments before the upgrade"
   upgrade_to_head
+  assert_window_written "${windowed}"
   assert_upgrade_values_unchanged
   wait_for_value "${IMAGE}" 60 get_operator_image || die "TEST 9 FAIL: HEAD operator image not running after upgrade"
 
