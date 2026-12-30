@@ -308,9 +308,10 @@ func TestTheRunScript(t *testing.T) {
 			cmd.WaitDelay = time.Second
 			cmd.Dir = dir // not the repository's root, which the script goes to
 			cmd.Env = []string{"PATH=" + filepath.Join(dir, "bin") + ":" + os.Getenv("PATH"), "TMPDIR=" + dir, "HOME=" + dir, "CLUSTER=stub"}
-			out, _ := cmd.CombinedOutput()
+			out, runErr := cmd.CombinedOutput()
 			if code := cmd.ProcessState.ExitCode(); code != tc.code || !strings.Contains(string(out), tc.want) {
-				t.Errorf("exit code %d, want %d and %q:\n%s", code, tc.code, tc.want, out)
+				t.Errorf("exit code %d, want %d and %q (run error: %v; process: %v; context: %v):\n%s",
+					code, tc.code, tc.want, runErr, cmd.ProcessState, ctx.Err(), out)
 			}
 
 			record, _ := os.ReadFile(filepath.Join(dir, "log"))
