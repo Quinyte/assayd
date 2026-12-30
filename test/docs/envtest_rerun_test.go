@@ -20,20 +20,41 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The dry-run model below intentionally inherits the ordinary runner's
+	// shell and environment, not arbitrary workflow overrides. Require this
+	// supported execution shape at every scope that can override those defaults.
+	type ExecutionOverrides struct {
+		Env              yaml.Node
+		Defaults         yaml.Node
+		Shell            yaml.Node
+		WorkingDirectory yaml.Node `yaml:"working-directory"`
+	}
+	noOverrides := func(scope string, overrides ExecutionOverrides) {
+		t.Helper()
+		if overrides.Env.Kind != 0 || overrides.Defaults.Kind != 0 ||
+			overrides.Shell.Kind != 0 || overrides.WorkingDirectory.Kind != 0 {
+			t.Fatalf("scheduled envtest %s must not override env, defaults, shell or working directory", scope)
+		}
+	}
 	var workflow struct {
-		Jobs map[string]struct {
-			Timeout   int       `yaml:"timeout-minutes"`
-			Condition yaml.Node `yaml:"if"`
-			Steps     []struct {
-				Run       string
-				Condition yaml.Node `yaml:"if"`
+		ExecutionOverrides `yaml:",inline"`
+		Jobs               map[string]struct {
+			ExecutionOverrides `yaml:",inline"`
+			Timeout            int       `yaml:"timeout-minutes"`
+			Condition          yaml.Node `yaml:"if"`
+			Steps              []struct {
+				ExecutionOverrides `yaml:",inline"`
+				Run                string
+				Condition          yaml.Node `yaml:"if"`
 			}
 		}
 	}
 	if err := yaml.Unmarshal(raw, &workflow); err != nil {
 		t.Fatal(err)
 	}
+	noOverrides("workflow", workflow.ExecutionOverrides)
 	job := workflow.Jobs["envtest-rerun"]
+	noOverrides("job", job.ExecutionOverrides)
 	if job.Timeout != 105 {
 		t.Fatalf("scheduled job timeout = %d, want 105 minutes", job.Timeout)
 	}
@@ -46,6 +67,7 @@ func TestScheduledEnvtestShowsProgress(t *testing.T) {
 			if repeat != nil {
 				t.Fatal("scheduled workflow has multiple envtest invocations")
 			}
+			noOverrides("step", step.ExecutionOverrides)
 			if step.Condition.Kind != 0 {
 				t.Fatal("scheduled envtest step must be unconditional")
 			}
