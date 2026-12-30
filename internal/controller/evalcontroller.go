@@ -255,7 +255,9 @@ func (r *EvalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	cand, candDigest := st.CandidateRevision, st.CandidateRevisionDigest
 	runNS := RunNamespaceName(agent.Namespace)
-	available, err := workloadAvailableIn(ctx, r.Client, agent, runNS, cand, candDigest)
+	// A94: a cache entry may predate the readiness-window write. Authorize
+	// sending only from the identity and settled count in the live object.
+	available, err := workloadAvailableIn(ctx, r.uncached, agent, runNS, cand, candDigest, true)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

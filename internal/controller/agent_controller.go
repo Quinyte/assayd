@@ -2658,7 +2658,7 @@ func (r *AgentReconciler) injectedEnvFor(agent *assaydv1alpha1.Agent) InjectedEn
 // replica, through the manager's client. It is the shared send predicate
 // workloadAvailableIn (sendpredicates.go), which the eval controller calls too.
 func (r *AgentReconciler) workloadAvailable(ctx context.Context, agent *assaydv1alpha1.Agent, runNS, rev, digest string) (bool, error) {
-	return workloadAvailableIn(ctx, r.Client, agent, runNS, rev, digest)
+	return workloadAvailableIn(ctx, r.Client, agent, runNS, rev, digest, false)
 }
 
 // assessGates sets the gate reasons that can be decided before the card fetch,
