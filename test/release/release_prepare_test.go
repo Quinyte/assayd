@@ -20,16 +20,24 @@ func TestPublishedReleasePreparationBeforePackageWrites(t *testing.T) {
 	image := w.Jobs["image"]
 	step, index := releaseStep(t, image, "check exact release preparation")
 	_, guardIndex := releaseStep(t, image, "reject existing release")
-	_, setupIndex := releaseStep(t, image, "actions/setup-go")
+	setup, setupIndex := releaseStep(t, image, "actions/setup-go")
 	_, buildIndex := releaseStep(t, image, "docker/setup-buildx-action")
 	_, pushIndex := releaseStep(t, image, "push")
 	if !(guardIndex < setupIndex && setupIndex < index && index < buildIndex && index < pushIndex) ||
-		step.If != "" || continues(step.ContinueOnError) || step.Shell != "" ||
-		image.Defaults.Run.Shell != "" || w.Defaults.Run.Shell != "" ||
-		!maps.Equal(step.Env, map[string]string{"VERSION": "${{ steps.version.outputs.version }}", "GOTOOLCHAIN": "local"}) {
+		step.If != "" || continues(step.ContinueOnError) || step.Shell != "" || step.WorkingDirectory != "" ||
+		image.If != "" || continues(image.ContinueOnError) || image.Defaults.Run.Shell != "" || image.Defaults.Run.WorkingDirectory != "" ||
+		w.Defaults.Run.Shell != "" || w.Defaults.Run.WorkingDirectory != "" || len(image.Env) != 0 ||
+		!maps.Equal(w.Env, map[string]string{"REGISTRY": "ghcr.io", "IMAGE_NAME": "quinyte/assayd-operator", "CHART_NAME": "quinyte/charts/assayd", "CHART_REPO": "quinyte/charts"}) ||
+		setup.If != "" || continues(setup.ContinueOnError) || len(setup.Env) != 0 || setup.With["go-version-file"] != "go.mod" || setup.With["cache"] != false ||
+		!maps.Equal(step.Env, map[string]string{"VERSION": "${{ steps.version.outputs.version }}", "GOTOOLCHAIN": "local", "GOENV": "off", "GOWORK": "off", "GOFLAGS": "-buildvcs=false"}) {
 		t.Fatal("exact release preparation must run with ordinary Bash success semantics and exact tag before any image/package writes")
 	}
-	const command = "set -euo pipefail\ngo run -mod=readonly ./hack/release-pin prepare . \"v$VERSION\" \"$GITHUB_SHA\" > /dev/null"
+	const command = `set -euo pipefail
+receipt=$(go run -mod=readonly ./hack/release-pin prepare . "v$VERSION" "$GITHUB_SHA")
+if [ "$receipt" != "prepared v$VERSION $GITHUB_SHA" ]; then
+  echo '::error::release preparation receipt missing or mismatched'
+  exit 1
+fi`
 	if strings.TrimSpace(step.Run) != command {
 		t.Fatal("publisher must run the checked local preparation command against its exact tag and SHA")
 	}
@@ -55,6 +63,8 @@ func TestPublishedReleasePreparationBeforePackageWrites(t *testing.T) {
 		{"wrong tag", version + "0", changelog, docs, supply, "newest release heading"},
 		{"wrong series", "99.0.0-rc.1", strings.Replace(changelog, "## ["+version+"]", "## [99.0.0-rc.1]", 1), docs, supply, "upgrade supports"},
 		{"wrong baseline", version, strings.Replace(changelog, "## ["+strings.TrimPrefix(releaseversion.BaselineTag, "v")+"]", "", 1), docs, supply, "upgrade baseline"},
+		{"parser dry-run has no receipt", version, changelog, docs, supply, "receipt missing or mismatched"},
+		{"parser receipt cannot bind another SHA", version, changelog, docs, supply, "receipt missing or mismatched"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -80,7 +90,34 @@ func TestPublishedReleasePreparationBeforePackageWrites(t *testing.T) {
 			writeReleaseFixture(t, dir, "docs/supply-chain.md", tc.verify)
 			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", step.Run+"\n: > would-push")
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "VERSION="+tc.tag, "GITHUB_SHA="+recordCommit, "GOTOOLCHAIN=local", "GOWORK=off", "GOFLAGS=-buildvcs=false", "GOPROXY=off", "GOSUMDB=off")
+			// Mirror Actions' env precedence, including an ambient dry-run flag.
+			// The declared step pins must win; don't inject the desired flags in the test.
+			cmd.Env = append(os.Environ(), "GOFLAGS=-n", "GOPROXY=off", "GOSUMDB=off")
+			for _, vars := range []map[string]string{w.Env, image.Env, step.Env} {
+				for key, value := range vars {
+					cmd.Env = append(cmd.Env, key+"="+value)
+				}
+			}
+			cmd.Env = append(cmd.Env, "VERSION="+tc.tag, "GITHUB_SHA="+recordCommit)
+			if tc.name == "parser dry-run has no receipt" {
+				// Even if a future runtime ignores the pin, no-op Go cannot
+				// synthesize the receipt required before package writes.
+				cmd.Env = append(cmd.Env, "GOFLAGS=-n")
+			}
+			if tc.name == "parser receipt cannot bind another SHA" {
+				source := filepath.Join(dir, "hack/release-pin/prepare.go")
+				code, err := os.ReadFile(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed := strings.Replace(string(code), `fmt.Printf("prepared %s %s\n", tag, commit)`, `fmt.Printf("prepared %s %s\n", tag, strings.Repeat("f", 40))`, 1)
+				if changed == string(code) {
+					t.Fatal("receipt fixture did not change")
+				}
+				if err := os.WriteFile(source, []byte(changed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			out, err := cmd.CombinedOutput()
 			_, touched := os.Stat(filepath.Join(dir, "would-push"))
 			if tc.want == "" {

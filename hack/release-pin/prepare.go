@@ -33,6 +33,7 @@ func prepareRelease(root, tag, commit string) error {
 	if err := releaseRecipeData(root, tag, commit, "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64), io.Discard); err != nil {
 		return err
 	}
+	fmt.Printf("prepared %s %s\n", tag, commit)
 	fmt.Fprintln(os.Stderr, "release preparation: exact tagged recipes and upgrade pair checked (no artifact verification)")
 	return nil
 }

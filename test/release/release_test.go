@@ -44,22 +44,24 @@ import (
 const workflowPath = "../../.github/workflows/release.yml"
 
 type step struct {
-	ID              string            `yaml:"id"`
-	Name            string            `yaml:"name"`
-	Uses            string            `yaml:"uses"`
-	If              string            `yaml:"if"`
-	Env             map[string]string `yaml:"env"`
-	Run             string            `yaml:"run"`
-	Shell           string            `yaml:"shell"`
-	With            map[string]any    `yaml:"with"`
-	ContinueOnError yaml.Node         `yaml:"continue-on-error"`
+	ID               string            `yaml:"id"`
+	Name             string            `yaml:"name"`
+	Uses             string            `yaml:"uses"`
+	If               string            `yaml:"if"`
+	Env              map[string]string `yaml:"env"`
+	Run              string            `yaml:"run"`
+	Shell            string            `yaml:"shell"`
+	WorkingDirectory string            `yaml:"working-directory"`
+	With             map[string]any    `yaml:"with"`
+	ContinueOnError  yaml.Node         `yaml:"continue-on-error"`
 }
 
 // defaults is the `defaults:` block a workflow or a job may carry; only its
-// shell matters here.
+// execution context matters here.
 type defaults struct {
 	Run struct {
-		Shell string `yaml:"shell"`
+		Shell            string `yaml:"shell"`
+		WorkingDirectory string `yaml:"working-directory"`
 	} `yaml:"run"`
 }
 
@@ -79,6 +81,7 @@ func (s step) label() string {
 }
 
 type job struct {
+	Env             map[string]string
 	If              string
 	Needs           []string
 	Steps           []step
@@ -102,6 +105,7 @@ type job struct {
 // UnmarshalYAML accepts `needs:` as a string or a list, as GitHub does.
 func (j *job) UnmarshalYAML(n *yaml.Node) error {
 	var raw struct {
+		Env             map[string]string `yaml:"env"`
 		If              string            `yaml:"if"`
 		Needs           yaml.Node         `yaml:"needs"`
 		Steps           []step            `yaml:"steps"`
@@ -119,6 +123,7 @@ func (j *job) UnmarshalYAML(n *yaml.Node) error {
 	if err := n.Decode(&raw); err != nil {
 		return err
 	}
+	j.Env = raw.Env
 	j.If, j.Steps, j.Defaults, j.ContinueOnError = raw.If, raw.Steps, raw.Defaults, raw.ContinueOnError
 	j.Outputs, j.Permissions = raw.Outputs, raw.Permissions
 	j.Uses, j.With, j.Secrets, j.RunsOn, j.TimeoutMinutes = raw.Uses, raw.With, raw.Secrets, raw.RunsOn, raw.TimeoutMinutes
@@ -140,6 +145,7 @@ func (j *job) UnmarshalYAML(n *yaml.Node) error {
 }
 
 type workflow struct {
+	Env         map[string]string         `yaml:"env"`
 	Defaults    defaults                  `yaml:"defaults"`
 	Jobs        map[string]job            `yaml:"jobs"`
 	Permissions map[string]string         `yaml:"permissions"`
