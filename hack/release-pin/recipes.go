@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -434,7 +435,7 @@ func (doc recipeDoc) checkCompeting(file string, scopes map[recipeLocation]bool,
 	return nil
 }
 
-func releaseRecipeData(root, tag, commit, chart, image string) error {
+func releaseRecipeData(root, tag, commit, chart, image string, output io.Writer) error {
 	version, hasV := strings.CutPrefix(tag, "v")
 	if !hasV || !validVersion.MatchString(version) || !commitSHA.MatchString(commit) || !ociDigest.MatchString(chart) || !ociDigest.MatchString(image) {
 		return fmt.Errorf("invalid recipe input: expected exact tag, commit, chart digest and image digest")
@@ -550,7 +551,7 @@ func releaseRecipeData(root, tag, commit, chart, image string) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(struct {
+	return json.NewEncoder(output).Encode(struct {
 		ReleaseURL string                `json:"release_url"`
 		Recipes    map[string]recipeData `json:"recipes"`
 		PathA      pathAData             `json:"path_a"`

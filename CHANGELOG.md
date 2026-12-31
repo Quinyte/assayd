@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+<!-- Nothing yet. -->
+
+## [0.11.0-rc.2]
+
+The second candidate for v0.11.0 prepares the exact tagged install and verification recipes and the upgrade from v0.10.0. It does not replace v0.10.0 as the latest stable release. The v0.11.0-rc.1 tag has signed packages but did not pass the release verifier and has no GitHub Release from that workflow; do not install it. See [candidate notes](docs/release-notes/v0.11.0-rc.2.md).
+
 ### Added
 
 - **Run an agent of your own on the quickstart's cluster with one command.** `./examples/try.sh FOLDER` builds the folder's image, gives it to assayd, waits for the verdict and asks the agent a question through the gateway. A version that answers wrong is held, and the script shows the question it got wrong while the version before it still answers. [`examples/my-agent`](examples/my-agent/README.md) is a small Python agent to start from. The script works only with the cluster `make quickstart` creates. ([#400](https://github.com/Quinyte/assayd/issues/400))
@@ -27,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`make quickstart` also starts a local image registry.** It is a Docker container named `<cluster>-registry`, reachable only from your machine on the first free port from 5001 to 5010. `make quickstart-clean` removes it. A cluster made before this change has none: run `make quickstart-clean` and `make quickstart` again to use `examples/try.sh`.
 
 ### Fixed
+
+- **Reject stale published-release instructions before package writes.** The publisher checks the target tag against the same install, upgrade, verification and smoke recipe compiler used by the read-only verifier, and checks its changelog and supported upgrade pair. The read-only verifier still verifies the actual published artifacts and exercises its cluster rows.
 
 - **Editing an Agent no longer interrupts its tools when the edit lands in the middle of the operator's work.** The operator took the serving revision's tool routes down for a moment, about half a second when it was seen, because it compared the edited Agent with the copy it was working on. It now leaves the routes as they are and decides on its next pass. ([#375](https://github.com/Quinyte/assayd/issues/375))
 
@@ -372,7 +380,8 @@ Initial release under the `plume.dev/v1alpha1` API group. The e2e ran `registry.
 - CI runs on k3d and kind; pinned supply chain.
 - Docs: architecture, designs, ADRs, diagrams.
 
-[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Quinyte/assayd/compare/v0.11.0-rc.2...HEAD
+[0.11.0-rc.2]: https://github.com/Quinyte/assayd/compare/v0.10.0...v0.11.0-rc.2
 [0.10.0]: https://github.com/Quinyte/assayd/compare/v0.9.0...v0.10.0
 [0.10.0-rc.1]: https://github.com/Quinyte/assayd/compare/v0.9.0...v0.10.0-rc.1
 [0.9.0]: https://github.com/Quinyte/assayd/compare/v0.8.0...v0.9.0

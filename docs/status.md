@@ -2,6 +2,10 @@
 
 > **Pre-1.0.** Releases are published and signed (`docs/supply-chain.md`), but read this page before assuming a capability. This project keeps an honest account of what it does and does not enforce.
 
+## Candidate status
+
+The v0.11.0-rc.2 candidate prepares the v0.11.0 [roadmap](roadmap/v0.11.md) and [candidate changes](release-notes/v0.11.0-rc.2.md). The latest stable release remains v0.10.0. The v0.11.0-rc.1 image and chart were signed, but its release run stopped at the tagged-document check before exercising cluster rows; it is not a verified GitHub Release. Do not infer publication or completed artifact verification from this page or the main CI results.
+
 ## What is true today
 
 Evidence as of `main` at `4864c41` (2026-12-28), the operator code of v0.10.0 (agentgateway 1.8.1, Gateway API v1.7.1; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 52208664305 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and in the lanes on Kubernetes 1.33 and 1.37, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases, and `TestAnOptedInAgentSurvivesATokenKeyChange` reported `SKIP` there and `PASS` in its own phase. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy, and the token-key test's is that it needs a disposable k3d cluster. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
