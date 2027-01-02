@@ -51,6 +51,12 @@ fi`
 		t.Fatal("missing newest release heading")
 	}
 	version := heading[1]
+	// A different valid tag in the same series, whether the newest heading
+	// names a stable release or a candidate.
+	wrongTag := strings.TrimPrefix(releaseversion.Series, "v")
+	if wrongTag == version {
+		wrongTag += "-rc.2"
+	}
 	docs := readReleaseFixture(t, root, "docs/install.md")
 	supply := readReleaseFixture(t, root, "docs/supply-chain.md")
 	// Actual publisher step, actual compiler and actual checkout docs, in
@@ -60,7 +66,7 @@ fi`
 		{"exact candidate", version, changelog, docs, supply, ""},
 		{"stale rc1-style docs", version, changelog, strings.ReplaceAll(docs, version, strings.TrimPrefix(releaseversion.BaselineTag, "v")), supply, "chart-pin"},
 		{"stale supply-chain pin", version, changelog, docs, strings.ReplaceAll(supply, version, strings.TrimPrefix(releaseversion.BaselineTag, "v")), "image-verify"},
-		{"wrong tag", version + "0", changelog, docs, supply, "newest release heading"},
+		{"wrong tag", wrongTag, changelog, docs, supply, "newest release heading"},
 		{"wrong series", "99.0.0-rc.1", strings.Replace(changelog, "## ["+version+"]", "## [99.0.0-rc.1]", 1), docs, supply, "upgrade supports"},
 		{"wrong baseline", version, strings.Replace(changelog, "## ["+strings.TrimPrefix(releaseversion.BaselineTag, "v")+"]", "", 1), docs, supply, "upgrade baseline"},
 		{"parser dry-run has no receipt", version, changelog, docs, supply, "receipt missing or mismatched"},

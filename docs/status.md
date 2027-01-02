@@ -2,11 +2,13 @@
 
 > **Pre-1.0.** Releases are published and signed (`docs/supply-chain.md`), but read this page before assuming a capability. This project keeps an honest account of what it does and does not enforce.
 
-## Candidate status
+## Release status
 
-The v0.11.0-rc.2 candidate prepares the v0.11.0 [roadmap](roadmap/v0.11.md) and [candidate changes](release-notes/v0.11.0-rc.2.md). The latest stable release remains v0.10.0. The v0.11.0-rc.1 image and chart were signed, but its release run stopped at the tagged-document check before exercising cluster rows; it is not a verified GitHub Release. Do not infer publication or completed artifact verification from this page or the main CI results.
+This checkout prepares the stable v0.11.0 [release](release-notes/v0.11.0.md). The [v0.11.0-rc.2 prerelease](https://github.com/Quinyte/assayd/releases/tag/v0.11.0-rc.2) passed all release checks in [run 53262955570](https://github.com/Quinyte/assayd/actions/runs/53262955570), including the Kubernetes 1.33 install, refusal below the floor and upgrade from v0.10.0. It is not the stable release. The v0.11.0-rc.1 image and chart were signed, but verification stopped before its cluster rows; it has no verified GitHub Release. Do not install RC1. The latest stable version and exact artifact digests are determined by the [GitHub release records](https://github.com/Quinyte/assayd/releases), not this page or green main CI. Do not use v0.11.0's published installation path until its own verified release exists.
 
 ## What is true today
+
+This is the historical capability baseline, not a claim that the later eval-tool policy changes are absent. See the v0.11.0 scope and verification status above and the limitations below.
 
 Evidence as of `main` at `4864c41` (2026-12-28), the operator code of v0.10.0 (agentgateway 1.8.1, Gateway API v1.7.1; the chart's Kubernetes floor is 1.33). Each capability is measured on a real cluster (k3d) by `make e2e` unless otherwise noted, and the test column cites what proves the claim. In `main` CI run 52208664305 at that commit, every e2e test cited below reported `PASS` in the `e2e (k3d)` lane, and in the lanes on Kubernetes 1.33 and 1.37, and the `test/envtest` package passed in the `envtest` lane. `TestTheGatewayIsTheOnlyWayIn` reported `SKIP` in the default suite, then `PASS` in both its baseline and enforced ingress phases, and `TestAnOptedInAgentSurvivesATokenKeyChange` reported `SKIP` there and `PASS` in its own phase. The `e2e (kind)` lane reported `SKIP` for every cited e2e test. The ingress test's logged cause is that kind's default CNI does not enforce NetworkPolicy, and the token-key test's is that it needs a disposable k3d cluster. Every other cited test's logged cause is that the responder needs a registry wired in at cluster creation, which only the k3d lane has. The `e2e (kind)` lane also installs no gateway.
 
@@ -48,7 +50,7 @@ Stated plainly, because a promise nothing enforces is worse than an absent featu
 - **Agent egress is not restricted.** No egress NetworkPolicy is created, so an agent can call an MCP server or any other endpoint directly. Tool policy governs only calls sent through the gateway ([#296](https://github.com/Quinyte/assayd/issues/296)). An administrator can write an egress policy by hand; see [Restricting agent egress](install.md#restricting-agent-egress-not-managed-by-assayd).
 - **Knowledge-graph and drift work is designed, not built.** Designs are hypotheses until their Status line says otherwise.
 
-The disclosed security gaps of v0.10.0 are listed with their issues in the [release notes](release-notes/v0.10.0.md#known-security-gaps).
+The disclosed security gaps and remaining limitations are listed with their issues in the [v0.11.0 release notes](release-notes/v0.11.0.md#known-security-gaps).
 
 `docs/designs/02-agent-crd-operator.md` §5 is the authoritative list. `SECURITY.md` repeats it.
 
@@ -64,7 +66,7 @@ The disclosed security gaps of v0.10.0 are listed with their issues in the [rele
 
 v0.10.0 ([plan and outcome](roadmap/v0.10.md), [release notes](release-notes/v0.10.0.md)) follows v0.9.0 ([release notes](release-notes/v0.9.0.md)). It lets an Agent say which other Agents may call it (#382), refuses a new rollback pin with no recorded pass, on an Agent with a gate, or with a changed Secret value (#178, #161), withdraws or reports a tool route that was replaced (#383), gives a recreated Agent its tools back (#394), and adds end-to-end tests on Kubernetes 1.37 (#384).
 
-The v0.11.0 plan is in [roadmap/v0.11.md](roadmap/v0.11.md). Built on main and in no release yet: evaluating a revision under its own tool policy (#375, [design 39](designs/39-evals-under-own-tool-policy.md)), also for the first tool of an Agent that already serves without tools (#410), a rollback after the spec's list of Secrets or ConfigMaps has changed (#412), [an example where one Agent calls another](../examples/agent-to-agent/README.md) (#413), and a status that says why an Agent's Pods do not start (#411, [design 02](designs/02-agent-crd-operator.md) A94). Everything the plan names is built.
+The v0.11.0 plan is in [roadmap/v0.11.md](roadmap/v0.11.md). Built on main and included in the verified v0.11.0-rc.2 prerelease: evaluating a revision under its own tool policy (#375, [design 39](designs/39-evals-under-own-tool-policy.md)), also for the first tool of an Agent that already serves without tools (#410), a rollback after the spec's list of Secrets or ConfigMaps has changed (#412), [an example where one Agent calls another](../examples/agent-to-agent/README.md) (#413), and a status that says why an Agent's Pods do not start (#411, [design 02](designs/02-agent-crd-operator.md) A94). Everything the plan names is built.
 
 Verifying workload image signatures waits for a policy-controller release and is on no milestone (#86).
 

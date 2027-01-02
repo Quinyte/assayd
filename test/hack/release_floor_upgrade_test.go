@@ -351,7 +351,7 @@ const upgradeCases = `  'helm '*' install assayd '*)
     [[ -f "$fixture/proxy-last-rpc" && -f "$fixture/auth-before" ]] || exit 71
     version=0.10.0 revision=1 status=deployed
     if [[ -f "$fixture/upgraded" ]]; then
-      version=0.11.0-rc.2 revision=2
+      version=0.11.0 revision=2
       if [[ "$scenario" == helm-revision-not-advanced ]]; then revision=1; fi
     elif [[ "$scenario" == history-pending ]]; then status=pending-upgrade; fi
     printf '[{"chart":"assayd-%s","app_version":"%s","revision":%s,"status":"%s"}]' "$version" "$version" "$revision" "$status" ;;
