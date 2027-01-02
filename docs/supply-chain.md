@@ -12,7 +12,7 @@ So read what follows as a claim about **assayd's own released artifacts**, which
 
 Use cosign 3.1.5 to check the signing bundle and the separate software bill of materials (SBOM) attestation.
 
-Set `TAG` to `v0.11.0-rc.2` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `IMAGE_DIGEST` to the operator image digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.11.0-rc.2), not the chart digest. Stop if it differs from `operator.image.digest` in the [verified chart](install.md#8-verifying-artifacts).
+Set `TAG` to `v0.11.0` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `IMAGE_DIGEST` to the operator image digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.11.0), not the chart digest. Stop if it differs from `operator.image.digest` in the [verified chart](install.md#8-verifying-artifacts).
 
 <!-- assayd-release:image-verify -->
 ```bash

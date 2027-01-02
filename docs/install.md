@@ -1,6 +1,6 @@
 # Installing assayd
 
-This guide is pinned to the v0.11.0-rc.2 candidate. Use Path A only once the [verified GitHub prerelease](https://github.com/Quinyte/assayd/releases/tag/v0.11.0-rc.2) exists with its exact tag and digest record; v0.10.0 remains the stable release. This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [the echo agent](../examples/echo.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
+This guide is pinned to v0.11.0. Use Path A only once the [verified GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.11.0) exists with its exact tag and digest record. Until then, use the [v0.10.0 install guide](https://github.com/Quinyte/assayd/blob/v0.10.0/docs/install.md) for a stable installation. This guide takes a fresh cluster to a working assayd install with the gateway enabled. For a walkthrough that shows the eval gate holding a bad revision, see [the echo agent](../examples/echo.md). If you already use kgateway, see the [optional A2A edge guide](guides/kgateway.md); agentgateway remains the assayd policy gateway. For routing kagent-managed agents through the gateway, see [guides/kagent.md](guides/kagent.md). For agentgateway diagnostics and route ownership, see [guides/agentgateway.md](guides/agentgateway.md).
 
 **What you get:** authentication, the eval gate and, optionally, native tool policy. The operator emits each **new** API-key Agent's route and `AgentgatewayPolicy`; a route published before the compiler, or whose status was lost, has no new policy written and authentication is not guaranteed—it is reported as `Adopt` (see [status.md](status.md)). On an Agent that declares a gate, new candidates are held until they pass; a revision already serving is never re-evaluated. The gate has three exceptions:
 
@@ -14,12 +14,12 @@ Check the gate status before relying on it; see [status.md § Gate exceptions](s
 
 | Component | Version | Source |
 |-----------|---------|--------|
-| Kubernetes | `>=1.33.0-0` (chart 0.11.0-rc.2 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
+| Kubernetes | `>=1.33.0-0` (chart 0.11.0 and checkout; published charts up to 0.6.0 declare `>=1.30.0-0`) | `charts/assayd/Chart.yaml` |
 | Gateway API CRDs | `v1.7.1`, standard channel | `hack/lib.sh` |
 | agentgateway | `1.8.1` | `hack/lib.sh` |
 | Helm | 3.x | — |
 
-Chart 0.11.0-rc.2 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.7.1 standard CRDs in this guide keep that rule.
+Chart 0.11.0 and the checkout chart require Kubernetes 1.33 or later ([ADR-0037](decisions/0037-kubernetes-floor-1-33.md)). CI measures that floor in the `envtest (Kubernetes 1.33)` and `e2e (k3d, Kubernetes 1.33)` lanes. Published charts up to 0.6.0 declare 1.30, but the API server on 1.30 refuses `TLSRoute`'s `isIP()` validation rule, measured with Gateway API v1.6.0. The v1.7.1 standard CRDs in this guide keep that rule.
 
 Gateway API CRDs are shared by every Gateway API controller in the cluster, so agree the version with their owners first. The standard bundle also installs the `safe-upgrades.gateway.networking.k8s.io` ValidatingAdmissionPolicy. From v1.7.0 it refuses Gateway API CRDs older than v1.7.0, so going back to an earlier bundle means removing that policy first.
 
@@ -60,6 +60,7 @@ Use the **published chart** for a released operator image, or install **from a c
 <!-- Keep these anchors for existing links to Path A. -->
 <a name="path-a-published-chart-050-bring-your-own-gateway"></a>
 <a name="path-a-published-chart-060-bring-your-own-gateway"></a>
+<a name="path-a-published-chart-0110-rc2-bring-your-own-gateway"></a>
 
 ### Prepare the Gateway for Path A
 
@@ -126,7 +127,7 @@ gateway:
 
 On kind, include `kubeadm:cluster-admins` in `admission.apiKeyWriters.groups` alongside `system:masters`. On other clusters, use the identities described in [Admission identities](#admission-identities). Do not override the chart's pinned operator image. If this install will use tool Backends, [select a Backend writer](#backend-approval-procedure) before installing.
 
-### Path A: Published chart 0.11.0-rc.2 (bring-your-own Gateway)
+### Path A: Published chart 0.11.0 (bring-your-own Gateway)
 
 For the published chart, [prepare the Gateway and your values](#prepare-the-gateway-for-path-a) first. Use the same explicit `CONTEXT` here.
 
@@ -136,7 +137,7 @@ Pull the published version in an empty scratch directory. Stop unless Helm repor
 
 <!-- assayd-release:chart-pin -->
 ```bash
-helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.11.0-rc.2
+helm pull oci://ghcr.io/quinyte/charts/assayd --version 0.11.0
 ```
 
 #### Install this version
@@ -516,7 +517,7 @@ EOF
 
 **`helm upgrade` never updates `crds/`.** Apply them before every upgrade, after confirming the release below.
 
-**Check the cluster version first.** Chart 0.11.0-rc.2 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
+**Check the cluster version first.** Chart 0.11.0 refuses an install or upgrade on Kubernetes earlier than 1.33. Upgrade the cluster before the chart.
 
 ```bash
 CONTEXT=my-cluster   # your kube context
@@ -561,7 +562,7 @@ fi
 
 ### Path A: Upgrading from the published chart
 
-This example upgrades a published 0.10.0 release with a bring-your-own Gateway to 0.11.0-rc.2. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
+This example upgrades a published 0.10.0 release with a bring-your-own Gateway to 0.11.0. Keep the Gateway and put your reviewed release overrides in a values file. If you used a managed Gateway, keep `gateway.managed: true` and its existing settings. Drop or update any `operator.image.digest` or `operator.image.tag` override. An old digest takes precedence over the chart's release image pin. Use `--reset-values` with the reviewed overrides, never `--reuse-values`.
 
 #### Render and read the stored manifest
 
@@ -596,7 +597,7 @@ helm --kube-context "${CONTEXT:?}" upgrade assayd "${ASSAYD_CHART_FILE:?}" \
 
 The upgrade does not change a bring-your-own Gateway. If you already use native tool policy, keep its configuration and approved Backends. Otherwise, check these requirements before enabling it:
 
-- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-0110-rc2-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. From 0.8.0 the delete is reserved: delete a route as an identity in `admission.toolRouteWriters` and a Backend as one in `admission.backendWriters`, or as the operator. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
+- **A `tools` listener that admits routes from the Gateway namespace.** The operator writes its tool routes there. A Gateway with only `http` cannot serve them. A `tools` listener that admits only another namespace cannot either; the retired 0.5.0 walkthrough's admitted only `demo-tools`. If needed, change it to `from: Same`, as in [Path A](#path-a-published-chart-0110-bring-your-own-gateway). Before that, delete the hand-written routes it served, or migrate them together with the Backend and policy they reference, and verify them. From 0.8.0 the delete is reserved: delete a route as an identity in `admission.toolRouteWriters` and a Backend as one in `admission.backendWriters`, or as the operator. Moving only an `HTTPRoute` breaks its namespace-local Backend reference.
 - **`gateway.url`** in your reviewed Helm overrides, set to that listener's in-cluster URL.
 - **An approved Backend** for each MCP server, written by an operator or a trusted identity listed in `admission.backendWriters`. The writer also needs RBAC. `admission.toolRouteWriters` is not needed for the operator's routes. See [Admission identities](#admission-identities) and [Approving a tool Backend](#approving-a-tool-backend).
 
@@ -631,7 +632,7 @@ Stop if either command fails or the image is not the one you expected.
 
 **Coming from a chart older than 0.9.0, the operator needs new permissions:** `get`, `create` and `delete` on `serviceaccounts`, and `get` on the non-resource URLs `/.well-known/openid-configuration` and `/openid/v1/jwks`. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: deleting any Agent now looks for its ServiceAccount.
 
-**New in the candidate:** after 0.10.0 the operator also needs `list` and `watch` on `pods`, in the whole cluster and read only. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: without them the operator logs `pods is forbidden`, reconciles nothing and exits after 2 minutes. See [compatibility](compatibility.md#what-the-v0110-rc2-candidate-changes).
+**New in v0.11.0:** after 0.10.0 the operator also needs `list` and `watch` on `pods`, in the whole cluster and read only. The chart's ClusterRole grants them. If you manage that role yourself, add them before you upgrade: without them the operator logs `pods is forbidden`, reconciles nothing and exits after 2 minutes. See [compatibility](compatibility.md#what-v0110-changes).
 
 **Agent Pods restart once on an upgrade from a chart older than 0.8.0.** An upgrade from 0.8.0, 0.9.0 or 0.10.0 with the same values and Agents does not by itself restart them. An otherwise unrelated rollout (including a newly eligible rollback pin) can still change which revision serves. Their pod template's `terminationGracePeriodSeconds` has been `operator.drainDeadline` plus 30 seconds since 0.8.0 (330 at the default), so each Agent's desired revision rolls out again, and again whenever you change `operator.drainDeadline`. A revision kept only for rollback is not re-rendered. Since 0.8.0 the operator also needs `get` and `list` on `replicasets`, and `create` and `patch` on `events.k8s.io` events, which the chart's ClusterRole grants. An upgrade with `--reuse-values` from an older chart has no `operator.drainDeadline`, so the chart leaves the flag out and the operator uses its own default of `5m`.
 
@@ -1056,7 +1057,7 @@ Before going back to an older chart, remove both fields, as in [Going back to ch
 
 ### Going back to chart 0.10.0
 
-A pin to a retained revision whose Secret or ConfigMap list differs from the current spec can serve in this candidate while v0.10.0 refuses it. An already-serving pin may keep serving with `Degraded=ReleasePinUnresolvable` on v0.10.0. Review [Rollback pins](compatibility.md#rollback-pins) before either upgrade or rollback and clear pins that should not serve, knowing that clearing a pin lets the current spec roll out. The older operator also evaluates a first revision without its new tool hosts and does not apply the new Pod availability diagnostics or 10-second readiness window. Do not rely on candidate tool evaluation when returning to 0.10.0. Keep reviewed deployment overrides, the newer CRDs, and the namespace preservation procedure. Verify the old signed release by digest, not by retagging this candidate.
+A pin to a retained revision whose Secret or ConfigMap list differs from the current spec can serve in v0.11.0 while v0.10.0 refuses it. An already-serving pin may keep serving with `Degraded=ReleasePinUnresolvable` on v0.10.0. Review [Rollback pins](compatibility.md#rollback-pins) before either upgrade or rollback and clear pins that should not serve, knowing that clearing a pin lets the current spec roll out. The older operator also evaluates a first revision without its new tool hosts and does not apply the new Pod availability diagnostics or 10-second readiness window. Do not rely on candidate tool evaluation when returning to 0.10.0. Keep reviewed deployment overrides, the newer CRDs, and the namespace preservation procedure. Verify the old signed release by digest, not by retagging this release.
 
 ### Going back to chart 0.9.0
 
@@ -1200,7 +1201,7 @@ CRDs remain after `helm uninstall`. To remove them:
 
 Use Helm 3.19.4 and cosign 3.1.5.
 
-Set `TAG` to `v0.11.0-rc.2` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.11.0-rc.2), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
+Set `TAG` to `v0.11.0` and `RELEASE_COMMIT` to the full commit SHA at that tag. Set `CHART_DIGEST` to the chart OCI manifest digest from the [exact GitHub release](https://github.com/Quinyte/assayd/releases/tag/v0.11.0), not a tag lookup or an archive hash. Verify and pull by digest into a second empty scratch directory, separate from the version pull.
 
 <!-- assayd-release:chart-verify -->
 ```bash
