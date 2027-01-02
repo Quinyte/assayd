@@ -88,6 +88,29 @@ jobs:
           source hack/release-finalize.sh
           require_no_published_release "v$VERSION"
 
+      # Refuse stale install/verification recipes and an unsupported upgrade
+      # pair before any package writes. Reuse the read-only verifier's recipe
+      # compiler with placeholder digests; this cannot certify OCI artifacts.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: check exact release preparation
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GOTOOLCHAIN: local
+          GOENV: "off"
+          GOWORK: "off"
+          GOFLAGS: -buildvcs=false
+        run: |
+          set -euo pipefail
+          receipt=$(go run -mod=readonly ./hack/release-pin prepare . "v$VERSION" "$GITHUB_SHA")
+          if [ "$receipt" != "prepared v$VERSION $GITHUB_SHA" ]; then
+            echo '::error::release preparation receipt missing or mismatched'
+            exit 1
+          fi
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

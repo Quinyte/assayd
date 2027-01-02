@@ -40,13 +40,19 @@ func inlineCommentLineEnds(p *ast.Paragraph, source []byte) map[int]int {
 }
 
 func previousStable(source []byte, tag string) (string, error) {
+	return selectPreviousStable(source, tag, false)
+}
+
+// The preparation gate additionally requires the first release heading to be
+// the requested tag. A public historical lookup must not impose that rule.
+func selectPreviousStable(source []byte, tag string, requireCurrent bool) (string, error) {
 	if v, ok := strings.CutPrefix(tag, "v"); !ok || !validVersion.MatchString(v) {
 		return "", fmt.Errorf("CHANGELOG.md: invalid target release tag")
 	}
 	base, _, _ := strings.Cut(tag, "-rc.")
 	doc := goldmark.DefaultParser().Parse(text.NewReader(source))
 	seen := make(map[string]bool)
-	var best string
+	var best, current string
 	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
 		// Without the separator, ##[version] is paragraph text, not a
 		// heading. Reject it at the root without scanning nested examples.
@@ -78,6 +84,9 @@ func previousStable(source []byte, tag string) (string, error) {
 			return "", fmt.Errorf("CHANGELOG.md:%d: invalid release heading", lineNumber(source, at))
 		}
 		candidate := "v" + match[1]
+		if current == "" {
+			current = candidate
+		}
 		if seen[candidate] {
 			return "", fmt.Errorf("CHANGELOG.md:%d: duplicate release heading for %s", lineNumber(source, at), candidate)
 		}
@@ -85,6 +94,9 @@ func previousStable(source []byte, tag string) (string, error) {
 		if semver.Prerelease(candidate) == "" && semver.Compare(candidate, base) < 0 && semver.Compare(candidate, best) > 0 {
 			best = candidate
 		}
+	}
+	if requireCurrent && current != tag {
+		return "", fmt.Errorf("CHANGELOG.md: newest release heading %q does not match requested %s", current, tag)
 	}
 	if best == "" {
 		return "", fmt.Errorf("CHANGELOG.md: no previous stable release below %s", base)

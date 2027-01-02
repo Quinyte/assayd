@@ -211,6 +211,13 @@ func checkPin(source []byte, tag string) error {
 }
 
 func main() {
+	if len(os.Args) == 5 && os.Args[1] == "prepare" {
+		if err := prepareRelease(os.Args[2], os.Args[3], os.Args[4]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "previous-stable" {
 		source, err := os.ReadFile(os.Args[2])
 		if err == nil {
@@ -225,7 +232,7 @@ func main() {
 		os.Exit(1)
 	}
 	if len(os.Args) == 7 && os.Args[1] == "recipes" {
-		if err := releaseRecipeData(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6]); err != nil {
+		if err := releaseRecipeData(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

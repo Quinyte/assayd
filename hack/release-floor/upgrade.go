@@ -7,17 +7,13 @@ import (
 	"context"
 	json "encoding/json/v2"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Quinyte/assayd/internal/releaserow"
+	"github.com/Quinyte/assayd/internal/releaseversion"
 )
 
 const (
-	// Move both for each release series. TestTheUpgradeRowMatchesTheChangelog
-	// fails while they differ from the newest release in CHANGELOG.md.
-	upgradeSeries      = "v0.10.0"
-	upgradeBaselineTag = "v0.9.0"
 	upgradeServer      = "v1.35.0"
 	upgradeNodeImage   = "kindest/node:v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f"
 	upgradeOperator    = "assayd-agent-operator"
@@ -41,15 +37,15 @@ func runUpgrade(ctx context.Context, dir, baselineDir, checkout, socket string, 
 	}
 	// The launcher selects and verifies the changelog predecessor. This row
 	// has reviewed compatibility only for this release series and predecessor.
-	if base, _, _ := strings.Cut(target.Record.Tag, "-rc."); base != upgradeSeries {
-		return "", fmt.Errorf("upgrade supports the %s release series, got %s", upgradeSeries, target.Record.Tag)
+	if err := releaseversion.CheckTarget(target.Record.Tag); err != nil {
+		return "", err
 	}
 	baseline, err := readVerifiedArtifacts(baselineDir)
 	if err != nil {
 		return "", fmt.Errorf("read verified upgrade baseline: %w", err)
 	}
-	if baseline.Record.Tag != upgradeBaselineTag {
-		return "", fmt.Errorf("upgrade baseline: expected %s, got %s", upgradeBaselineTag, baseline.Record.Tag)
+	if err := releaseversion.CheckBaseline(baseline.Record.Tag); err != nil {
+		return "", err
 	}
 	p, err := target.readPathA()
 	if err != nil {
