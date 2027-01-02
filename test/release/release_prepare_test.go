@@ -23,7 +23,7 @@ func TestPublishedReleasePreparationBeforePackageWrites(t *testing.T) {
 	setup, setupIndex := releaseStep(t, image, "actions/setup-go")
 	_, buildIndex := releaseStep(t, image, "docker/setup-buildx-action")
 	_, pushIndex := releaseStep(t, image, "push")
-	if !(guardIndex < setupIndex && setupIndex < index && index < buildIndex && index < pushIndex) ||
+	if guardIndex >= setupIndex || setupIndex >= index || index >= buildIndex || index >= pushIndex ||
 		step.If != "" || continues(step.ContinueOnError) || step.Shell != "" || step.WorkingDirectory != "" ||
 		image.If != "" || continues(image.ContinueOnError) || image.Defaults.Run.Shell != "" || image.Defaults.Run.WorkingDirectory != "" ||
 		w.Defaults.Run.Shell != "" || w.Defaults.Run.WorkingDirectory != "" || len(image.Env) != 0 ||
